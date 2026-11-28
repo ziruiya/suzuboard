@@ -10,6 +10,7 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class TrafficFetchJob implements ShouldQueue
 {
@@ -89,15 +90,25 @@ class TrafficFetchJob implements ShouldQueue
             // seen) or waits until this transaction commits (and then
             // resets the counters including this batch's charge). Both
             // orders are correct.
+            $inbox = null;
+            if ($this->batchId !== null && $this->batchHash !== null && Schema::hasTable('suzu_gov_applied_batches')) {
+                $inbox = DB::table('suzu_traffic_batches')
+                    ->where('batch_hash', $this->batchHash)
+                    ->where('processor', TrafficBatchGuard::PROCESSOR_INBOX)
+                    ->first(['receipt_hash']);
+            }
+            $captureApplied = $inbox !== null;
+
+            $before = collect();
+            if (($captureApplied || $this->collectedTo !== null) && !empty($userIds)) {
+                $columns = $captureApplied ? ['id', 'last_reset_at', 'u', 'd'] : ['id', 'last_reset_at'];
+                $before = User::whereIn('id', $userIds)->orderBy('id')->lockForUpdate()->get($columns)->keyBy('id');
+            }
+
             $skipUids = [];
             if ($this->collectedTo !== null && !empty($userIds)) {
-                $resetAts = User::whereIn('id', $userIds)
-                    ->orderBy('id')
-                    ->lockForUpdate()
-                    ->get(['id', 'last_reset_at'])
-                    ->mapWithKeys(fn($u) => [(int) $u->id => (int) ($u->last_reset_at ?? 0)]);
                 foreach ($userIds as $uid) {
-                    $resetAt = (int) ($resetAts[$uid] ?? 0);
+                    $resetAt = (int) ($before->get($uid)->last_reset_at ?? 0);
                     if ($resetAt > 0 && $this->collectedTo <= $resetAt) {
                         $skipUids[] = $uid;
                     } elseif ($resetAt > 0 && $this->collectedFrom !== null && $this->collectedFrom < $resetAt) {
@@ -119,8 +130,9 @@ class TrafficFetchJob implements ShouldQueue
                 }
             }
 
+            $appliedIds = [];
             foreach ($data as $uid => $v) {
-                if (in_array($uid, $skipUids, true)) {
+                if (in_array($uid, $skipUids, true) || ($captureApplied && !$before->has($uid))) {
                     continue;
                 }
                 User::where('id', $uid)
@@ -131,6 +143,40 @@ class TrafficFetchJob implements ShouldQueue
                         ],
                         ['t' => time()]
                     );
+                if ($captureApplied) {
+                    $appliedIds[] = $uid;
+                }
+            }
+
+            if ($captureApplied) {
+                // Read back the counters under the same locks to preserve
+                // the database's integer accounting and the node rate.
+                $applied = [];
+                $afterRows = User::whereIn('id', $appliedIds)->orderBy('id')->lockForUpdate()->get(['id', 'u', 'd']);
+                foreach ($afterRows as $after) {
+                    $previous = $before->get($after->id);
+                    $applied[$after->id] = [
+                        (int) $after->u - (int) $previous->u,
+                        (int) $after->d - (int) $previous->d,
+                    ];
+                }
+                DB::table('suzu_gov_applied_batches')->insert([
+                    'batch_identity' => $this->batchHash,
+                    'receipt_hash' => $inbox->receipt_hash,
+                    'node_id' => (int) ($this->server['id'] ?? 0),
+                    'collected_from' => $this->collectedFrom,
+                    'collected_to' => $this->collectedTo ?? $this->timestamp,
+                    // G0-R1 (GPT M-01): the fact of accounting is certified
+                    // HERE, inside the accounting transaction. This row only
+                    // exists if the counter updates and the fetch claim
+                    // commit with it, so a non-null accounted_at means the
+                    // usage really was booked — regardless of whether the
+                    // statistics processors later complete or the inbox row
+                    // ends UNRECOVERABLE. Governance eligibility must never
+                    // depend on statistics completion again.
+                    'accounted_at' => time(),
+                    'applied_deltas' => json_encode($applied, JSON_THROW_ON_ERROR),
+                ]);
             }
 
             // SB-TA-006: the over-quota check event is persisted HERE,

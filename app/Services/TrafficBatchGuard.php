@@ -341,27 +341,35 @@ class TrafficBatchGuard
      */
     public static function noteBatchProcessed(string $batchKey, int $serverId): bool
     {
-        $inbox = DB::table('suzu_traffic_batches')
-            ->where('batch_hash', $batchKey)
-            ->where('processor', self::PROCESSOR_INBOX)
-            ->first();
-        if (!$inbox) {
-            return false;
-        }
-        if (($inbox->status ?? null) === self::STATUS_PROCESSED) {
-            return true;
-        }
+        return DB::transaction(function () use ($batchKey) {
+            $inbox = DB::table('suzu_traffic_batches')
+                ->where('batch_hash', $batchKey)
+                ->where('processor', self::PROCESSOR_INBOX)
+                ->lockForUpdate()
+                ->first();
+            if (!$inbox || $inbox->status === self::STATUS_UNRECOVERABLE) {
+                return false;
+            }
+            if ($inbox->status === self::STATUS_PROCESSED) {
+                return true;
+            }
+            if (count(self::completedProcessors($batchKey)) < 3) {
+                return false;
+            }
 
-        if (count(self::completedProcessors($batchKey)) < 3) {
-            return false;
-        }
-
-        DB::table('suzu_traffic_batches')
-            ->where('id', $inbox->id)
-            ->update([
+            $processedAt = time();
+            DB::table('suzu_traffic_batches')->where('id', $inbox->id)->update([
                 'status' => self::STATUS_PROCESSED,
-                'processed_at' => time(),
+                'processed_at' => $processedAt,
             ]);
-        return true;
+
+            // G0-R1 (GPT M-01): governance certification no longer happens
+            // here. suzu_gov_applied_batches.accounted_at is written by
+            // TrafficFetchJob inside the accounting transaction itself, so
+            // statistics completion (this method) and inbox isolation
+            // (UNRECOVERABLE) can neither delay nor erase booked usage.
+
+            return true;
+        }, 3);
     }
 }

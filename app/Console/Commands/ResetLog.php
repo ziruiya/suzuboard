@@ -5,7 +5,10 @@ namespace App\Console\Commands;
 use App\Models\AdminAuditLog;
 use App\Models\StatServer;
 use App\Models\StatUser;
+use App\Services\TrafficBatchGuard;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class ResetLog extends Command
 {
@@ -132,6 +135,15 @@ class ResetLog extends Command
                             ->where('status', '<>', \App\Services\TrafficBatchGuard::STATUS_PROCESSED);
                     }, 'protected_receipts');
                 });
+            }
+            if (Schema::hasTable('suzu_gov_applied_batches')) {
+                // Keep the dedup markers for retained G0 results so a late
+                // replay cannot book the same result again. Inbox payloads
+                // may still age out under the ordinary 48-hour rule.
+                $applied = DB::table('suzu_gov_applied_batches');
+                $prune->where(fn ($row) => $row->where('processor', TrafficBatchGuard::PROCESSOR_INBOX)
+                    ->orWhereNotIn('batch_hash', (clone $applied)->select('batch_identity')))
+                    ->whereNotIn('batch_hash', $applied->whereNotNull('receipt_hash')->select('receipt_hash'));
             }
             $prune->delete();
         }

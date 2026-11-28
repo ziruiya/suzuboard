@@ -55,6 +55,7 @@ class Kernel extends ConsoleKernel
         // SB-TA-B01: re-drive durably received traffic batches whose
         // accounting jobs never completed (durable-receipt protocol).
         $schedule->command('suzu:traffic-batch-reconcile')->everyFiveMinutes()->onOneServer()->withoutOverlapping(5);
+        $schedule->command('suzu:gov-project')->everyMinute()->onOneServer()->withoutOverlapping(5);
         // AUD-035: re-push full user lists to nodes whose fire-and-forget
         // WS delta may have been missed while they were offline
         $schedule->command('suzu:node-resync')->everyMinute()->onOneServer()->withoutOverlapping(5);
