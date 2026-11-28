@@ -139,7 +139,14 @@ class EnterpriseKitBuilderService
             }
             EnterpriseInventoryRule::where('kit_id', $kit->id)
                 ->update(['status' => EnterpriseInventoryRule::STATUS_DISABLED]);
-            $this->inventory->transition($kit, EnterpriseInventoryKit::STATUS_BUILDING, 'kit.rebuild', 'admin rebuild');
+            // ENT-R1-R3 M-2-R2: this transaction already performs
+            // writes; the kit row is locked here and the state change
+            // goes through the Locked entry — the Cache-lock-taking
+            // transition() must not be called from inside a
+            // transaction (uniform order: cache lock before row locks,
+            // never the reverse).
+            $locked = EnterpriseInventoryKit::lockForUpdate()->find($kit->id) ?? $kit;
+            $this->inventory->transitionInLock($locked, EnterpriseInventoryKit::STATUS_BUILDING, 'kit.rebuild', 'admin rebuild');
         });
         $purpose = $kit->purpose;
         $pair = $this->consumeRulePair($purpose, $kit);
@@ -236,7 +243,19 @@ class EnterpriseKitBuilderService
             EnterpriseInventoryLog::record($kit->id, 'kit.dns_pending', $alias);
         }
 
-        $this->inventory->transition($kit, EnterpriseInventoryKit::STATUS_VERIFYING, 'kit.verifying', 'nodes materialized');
+        // ENT-R1 deploy-gate condition (GPT R3): materializeNodes is
+        // also called from inside open transactions that already hold
+        // the kit row lock (attachRules' confirm transaction, and
+        // buildKit nested in the replenishment transaction). In that
+        // context the state change goes through the Locked entry —
+        // the Cache-lock-taking transition() must never be reached
+        // while a kit row lock is held.
+        if (\Illuminate\Support\Facades\DB::transactionLevel() > 0) {
+            $locked = EnterpriseInventoryKit::lockForUpdate()->find($kit->id) ?? $kit;
+            $this->inventory->transitionInLock($locked, EnterpriseInventoryKit::STATUS_VERIFYING, 'kit.verifying', 'nodes materialized');
+        } else {
+            $this->inventory->transition($kit, EnterpriseInventoryKit::STATUS_VERIFYING, 'kit.verifying', 'nodes materialized');
+        }
         // READY requires three consecutive full passes (health service).
         // A failed attempt usually means the agent has not picked up the
         // brand-new nodes yet, not that the kit is bad: retry failures

@@ -65,7 +65,7 @@ class EnterpriseLifecycleService
                 }
                 $kit->grace_until = \Carbon\Carbon::createFromTimestamp($user->expired_at)->addDays(7);
                 $kit->save();
-                $this->inventory->transition($kit, EnterpriseInventoryKit::STATUS_GRACE_HELD, 'kit.grace', "user {$user->id} expired at {$user->expired_at}");
+                $this->inventory->transitionInLock($kit, EnterpriseInventoryKit::STATUS_GRACE_HELD, 'kit.grace', "user {$user->id} expired at {$user->expired_at}");
             });
             $moved++;
         }
@@ -98,7 +98,7 @@ class EnterpriseLifecycleService
                 $kit->current_order_id = null;
                 $kit->grace_until = null;
                 $kit->save();
-                $this->inventory->transition($kit, EnterpriseInventoryKit::STATUS_QUARANTINED, 'kit.quarantined', 'grace window elapsed');
+                $this->inventory->quarantineWithSourceLocked($kit, 'kit.quarantined', 'grace window elapsed', EnterpriseInventoryKit::SOURCE_UNKNOWN, EnterpriseInventoryLog::ACTOR_SYSTEM, null, 'grace window elapsed (lifecycle expiry, not a health failure)');
                 $this->inventory->refreshLevel($kit->purpose_id);
             });
             $done++;

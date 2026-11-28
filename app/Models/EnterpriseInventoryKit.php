@@ -30,7 +30,60 @@ class EnterpriseInventoryKit extends Model
         'hold_expires_at' => 'datetime',
         'assigned_at' => 'datetime',
         'grace_until' => 'datetime',
+        'recovery_cooldown_until' => 'datetime',
     ];
+
+    /**
+     * ENT-R1 quarantine sources. The assessed source lives in
+     * quarantine_source; the first recorded source is preserved in
+     * quarantine_original_source and never overwritten by re-assessment.
+     */
+    public const SOURCE_HEALTH_FAILURE = 'HEALTH_FAILURE';
+    public const SOURCE_MANUAL = 'MANUAL';
+    public const SOURCE_SECURITY = 'SECURITY';
+    public const SOURCE_UNKNOWN = 'UNKNOWN';
+
+    public const QUARANTINE_SOURCES = [
+        self::SOURCE_HEALTH_FAILURE,
+        self::SOURCE_MANUAL,
+        self::SOURCE_SECURITY,
+        self::SOURCE_UNKNOWN,
+    ];
+
+    /**
+     * Status writes are funneled through EnterpriseInventoryService
+     * (transition / transitionInLock), which lifts this guard around its
+     * own save. Any other code path that tries to persist a changed
+     * status is rejected by the updating hook below.
+     */
+    public static bool $statusGuardBypassed = false;
+
+    public static function withoutStatusGuard(callable $fn): mixed
+    {
+        $previous = self::$statusGuardBypassed;
+        self::$statusGuardBypassed = true;
+        try {
+            return $fn();
+        } finally {
+            self::$statusGuardBypassed = $previous;
+        }
+    }
+
+    protected static function booted(): void
+    {
+        static::updating(function (self $kit) {
+            if ($kit->isDirty('status') && !self::$statusGuardBypassed) {
+                throw new \RuntimeException(
+                    'Enterprise kit status may only change through EnterpriseInventoryService transitions (ENT-R1 guard)'
+                );
+            }
+        });
+    }
+
+    public function hasOpenRecoveryEpisode(): bool
+    {
+        return $this->recovery_episode_id !== null && $this->recovery_episode_id !== '';
+    }
 
     public const STATUS_BUILDING = 'BUILDING';
     public const STATUS_VERIFYING = 'VERIFYING';

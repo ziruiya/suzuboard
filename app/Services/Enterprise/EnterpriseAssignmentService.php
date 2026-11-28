@@ -67,7 +67,7 @@ class EnterpriseAssignmentService
 
             $kit = $this->pickReadyKit($purpose, lock: true);
             if ($kit) {
-                $this->inventory->transition($kit, EnterpriseInventoryKit::STATUS_HELD, 'kit.held', "order {$order->trade_no}");
+                $this->inventory->transitionInLock($kit, EnterpriseInventoryKit::STATUS_HELD, 'kit.held', "order {$order->trade_no}");
                 $kit->held_order_id = $order->id;
                 $kit->hold_expires_at = now()->addMinutes(30);
                 $kit->save();
@@ -94,7 +94,7 @@ class EnterpriseAssignmentService
                     $kit->held_order_id = null;
                     $kit->hold_expires_at = null;
                     $kit->save();
-                    $this->inventory->transition($kit, EnterpriseInventoryKit::STATUS_READY, 'kit.hold_released', $reason);
+                    $this->inventory->transitionInLock($kit, EnterpriseInventoryKit::STATUS_READY, 'kit.hold_released', $reason);
                     $this->inventory->refreshLevel($kit->purpose_id);
                 }
             }
@@ -131,7 +131,7 @@ class EnterpriseAssignmentService
                 EnterpriseInventoryKit::STATUS_GRACE_HELD,
             ], true)) {
                 if ($kit->status !== EnterpriseInventoryKit::STATUS_ASSIGNED) {
-                    $this->inventory->transition($kit, EnterpriseInventoryKit::STATUS_ASSIGNED, 'kit.renewed', "order {$order->trade_no}");
+                    $this->inventory->transitionInLock($kit, EnterpriseInventoryKit::STATUS_ASSIGNED, 'kit.renewed', "order {$order->trade_no}");
                 }
                 $kit->grace_until = null;
                 $kit->current_order_id = $order->id;
@@ -292,6 +292,17 @@ class EnterpriseAssignmentService
      */
     public function revokeAssignment(EnterpriseInventoryKit $kit, ?int $adminId = null): void
     {
+        // ENT-R1-R2 M-2-R1: uniform lock order — the kit cache lock is
+        // taken first, database row locks second (never the reverse),
+        // and the quarantine + MANUAL stamp uses the Locked variant
+        // inside the same transaction.
+        $this->inventory->withKitLock($kit, function () use ($kit, $adminId) {
+            $this->revokeAssignmentLocked($kit, $adminId);
+        });
+    }
+
+    private function revokeAssignmentLocked(EnterpriseInventoryKit $kit, ?int $adminId = null): void
+    {
         DB::transaction(function () use ($kit, $adminId) {
             $kit = EnterpriseInventoryKit::lockForUpdate()->find($kit->id);
             if (!$kit || !in_array($kit->status, [
@@ -315,7 +326,7 @@ class EnterpriseAssignmentService
             $kit->current_order_id = null;
             $kit->grace_until = null;
             $kit->save();
-            $this->inventory->transition($kit, EnterpriseInventoryKit::STATUS_QUARANTINED, 'kit.revoked', 'manual revocation by admin', EnterpriseInventoryLog::ACTOR_ADMIN, $adminId);
+            $this->inventory->quarantineWithSourceLocked($kit, 'kit.revoked', 'manual revocation by admin', EnterpriseInventoryKit::SOURCE_MANUAL, EnterpriseInventoryLog::ACTOR_ADMIN, $adminId);
         });
     }
 
@@ -395,10 +406,10 @@ class EnterpriseAssignmentService
     private function claimKit(EnterpriseInventoryKit $kit, User $user, Order $order, EnterpriseOrderIntent $intent): void
     {
         if ($kit->status === EnterpriseInventoryKit::STATUS_READY) {
-            $this->inventory->transition($kit, EnterpriseInventoryKit::STATUS_HELD, 'kit.held_paid', "order {$order->trade_no}");
+            $this->inventory->transitionInLock($kit, EnterpriseInventoryKit::STATUS_HELD, 'kit.held_paid', "order {$order->trade_no}");
             $kit->held_order_id = $order->id;
         }
-        $this->inventory->transition($kit, EnterpriseInventoryKit::STATUS_RESERVED, 'kit.reserved', "order {$order->trade_no}");
+        $this->inventory->transitionInLock($kit, EnterpriseInventoryKit::STATUS_RESERVED, 'kit.reserved', "order {$order->trade_no}");
         $kit->current_user_id = $user->id;
         $kit->current_order_id = $order->id;
         $kit->held_order_id = null;
@@ -433,7 +444,7 @@ class EnterpriseAssignmentService
         $kit->current_contract_version = 2;
         $kit->assigned_at = now();
         $kit->save();
-        $this->inventory->transition($kit, EnterpriseInventoryKit::STATUS_ASSIGNED, 'kit.assigned', "user {$user->id} order {$order->trade_no}");
+        $this->inventory->transitionInLock($kit, EnterpriseInventoryKit::STATUS_ASSIGNED, 'kit.assigned', "user {$user->id} order {$order->trade_no}");
 
         $intent->kit_id = $kit->id;
         $intent->status = EnterpriseOrderIntent::STATUS_RESERVED;

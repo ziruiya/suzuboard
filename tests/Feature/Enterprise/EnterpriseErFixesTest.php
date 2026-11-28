@@ -211,9 +211,14 @@ class EnterpriseErFixesTest extends EnterpriseTestCase
             'JP_TIKTOK'
         );
         $intent = EnterpriseOrderIntent::where('order_id', $order->id)->first();
-        $kit->status = EnterpriseInventoryKit::STATUS_ASSIGNED;
-        $kit->current_order_id = $order->id;
-        $kit->save();
+        // ENT-R1: kit status writes are guarded to the inventory
+        // service; this fixture fabrication uses the explicit escape
+        // hatch (production code must transition instead).
+        EnterpriseInventoryKit::withoutStatusGuard(function () use ($kit, $order) {
+            $kit->status = EnterpriseInventoryKit::STATUS_ASSIGNED;
+            $kit->current_order_id = $order->id;
+            $kit->save();
+        });
         $intent->status = EnterpriseOrderIntent::STATUS_RESERVED;
         $intent->save();
         $user->enterprise_kit_id = $kit->id;

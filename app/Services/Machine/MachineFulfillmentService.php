@@ -409,7 +409,7 @@ class MachineFulfillmentService
         }
         $kit->grace_until = now()->addDays(7);
         $kit->save();
-        app(EnterpriseInventoryService::class)->transition(
+        app(EnterpriseInventoryService::class)->transitionInLock(
             $kit,
             EnterpriseInventoryKit::STATUS_GRACE_HELD,
             'kit.tier_switch',

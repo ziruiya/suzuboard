@@ -12,6 +12,7 @@ use App\Models\Server;
 use App\Models\User;
 use App\Services\ServerService;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 /**
@@ -65,13 +66,31 @@ class EnterpriseInventoryHealthService
      *
      * @return array{ok: bool, checks: array<int, array{name: string, ok: bool, detail: string}>}
      */
-    public function verifyKit(EnterpriseInventoryKit $kit, string $mode = 'full'): array
+    public function verifyKit(EnterpriseInventoryKit $kit, string $mode = 'full', bool $manageTransitions = true): array
+    {
+        $result = $this->probeKit($kit, $mode);
+        return $this->recordResult($kit, $mode, $result['checks'], $manageTransitions);
+    }
+
+    /**
+     * Run the verification probes WITHOUT writing any health truth
+     * (ENT-R1-R2 M-5-R1): no probe timestamps, no fail counters, no
+     * health pass/fail logs, no transitions. The recovery state
+     * machine uses this path — a round whose result later turns out
+     * stale must not have polluted the kit's health record; the
+     * recovery service writes the health truth itself, inside its
+     * protected commit transaction, via recordRecoveryResult(), and
+     * only for results that are actually committed.
+     *
+     * @return array{ok: bool, checks: array}
+     */
+    public function probeKit(EnterpriseInventoryKit $kit, string $mode = 'full'): array
     {
         $checks = [];
         $nodes = $kit->nodes()->with('server')->get();
         if ($nodes->count() !== 2) {
             $checks[] = ['name' => 'kit_nodes', 'ok' => false, 'detail' => 'kit must have exactly 2 nodes, has ' . $nodes->count()];
-            return $this->recordResult($kit, $mode, $checks);
+            return ['ok' => false, 'checks' => $checks];
         }
 
         foreach ($nodes as $invNode) {
@@ -126,7 +145,33 @@ class EnterpriseInventoryHealthService
             $lock->release();
         }
 
-        return $this->recordResult($kit, $mode, $checks);
+        return ['ok' => collect($checks)->every(fn($c) => $c['ok']), 'checks' => $checks];
+    }
+
+    /**
+     * Persist the health truth of a COMMITTED recovery round
+     * (ENT-R1-R2 M-5-R1). Same fact fields recordResult() writes —
+     * probe timestamps, freshness window, fail counter — but under
+     * recovery-specific log events (patrol streak logic never counts
+     * recovery rounds) and with NO transitions ever: the recovery
+     * service owns every state decision for episode kits. Called by
+     * the recovery service inside its commit transaction, after the
+     * episode/status/assignment re-verification has passed.
+     */
+    public function recordRecoveryResult(EnterpriseInventoryKit $kit, array $result): void
+    {
+        $ok = (bool) ($result['ok'] ?? false);
+        $kit->last_probe_at = now();
+        if ($ok) {
+            $kit->last_probe_ok_at = now();
+            $kit->health_fail_count = 0;
+            $kit->last_full_probe_at = now();
+            $kit->verify_expires_at = now()->addHours(24);
+        } else {
+            $kit->health_fail_count = (int) $kit->health_fail_count + 1;
+        }
+        $kit->save();
+        EnterpriseInventoryLog::record($kit->id, $ok ? 'health.full.recovery_pass' : 'health.full.recovery_fail', json_encode($result['checks'] ?? []));
     }
 
     /**
@@ -289,36 +334,70 @@ class EnterpriseInventoryHealthService
         return $rule?->target_ip;
     }
 
-    private function recordResult(EnterpriseInventoryKit $kit, string $mode, array $checks): array
+    private function recordResult(EnterpriseInventoryKit $kit, string $mode, array $checks, bool $manageTransitions = true): array
     {
         $ok = collect($checks)->every(fn($c) => $c['ok']);
-        $kit->last_probe_at = now();
-        if ($ok) {
-            // SB-ER-007: only a PASS stamps the freshness clock. A
-            // failing probe updates last_probe_at (attempt) but must
-            // never refresh assignment eligibility.
-            $kit->last_probe_ok_at = now();
-            $kit->health_fail_count = 0;
-            if ($mode === 'full') {
-                $kit->last_full_probe_at = now();
-                $kit->verify_expires_at = now()->addHours(24);
-            }
-            $kit->save();
-            EnterpriseInventoryLog::record($kit->id, "health.{$mode}.pass", json_encode($checks));
-            if ($kit->status === EnterpriseInventoryKit::STATUS_VERIFYING && $mode === 'full'
-                && $this->fullPassStreak($kit) >= 3) {
-                $this->inventory->transition($kit, EnterpriseInventoryKit::STATUS_READY, 'kit.ready', 'three consecutive full verifications passed');
-                $this->inventory->refreshLevel($kit->purpose_id);
-            }
-        } else {
-            $kit->health_fail_count = (int) $kit->health_fail_count + 1;
-            $kit->save();
-            EnterpriseInventoryLog::record($kit->id, "health.{$mode}.fail", json_encode($checks));
-            if ($kit->status === EnterpriseInventoryKit::STATUS_READY && $kit->health_fail_count >= 3) {
-                $this->inventory->transition($kit, EnterpriseInventoryKit::STATUS_QUARANTINED, 'kit.quarantined', 'three consecutive health check failures');
-                EnterpriseInventoryAlert::raise($kit->purpose_id, $kit->id, EnterpriseInventoryAlert::TYPE_HEALTH_QUARANTINED, "Kit #{$kit->id} quarantined after 3 consecutive health failures");
-                $this->inventory->refreshLevel($kit->purpose_id);
-            }
+        // ENT-R1-R3 M-5-R2: the probe ran outside any lock, possibly
+        // for minutes; its result is applied ONLY against the kit row
+        // re-read under the kit cache lock + a row lock inside one
+        // short transaction. Health facts, the three-strike counter,
+        // the episode check, the ordinary promotion and the health
+        // quarantine are all (re-)decided on that locked state — a
+        // slow probe can neither promote a kit that has since entered
+        // a recovery episode nor overwrite a MANUAL quarantine (and
+        // its source) formed in the meantime.
+        $levelPurpose = null;
+        $this->inventory->withKitLock($kit, function () use ($kit, $mode, $checks, $ok, $manageTransitions, &$levelPurpose) {
+            DB::transaction(function () use ($kit, $mode, $checks, $ok, $manageTransitions, &$levelPurpose) {
+                $fresh = EnterpriseInventoryKit::lockForUpdate()->find($kit->id);
+                if (!$fresh) {
+                    return;
+                }
+                $fresh->last_probe_at = now();
+                if ($ok) {
+                    // SB-ER-007: only a PASS stamps the freshness
+                    // clock. A failing probe updates last_probe_at
+                    // (attempt) but must never refresh assignment
+                    // eligibility.
+                    $fresh->last_probe_ok_at = now();
+                    $fresh->health_fail_count = 0;
+                    if ($mode === 'full') {
+                        $fresh->last_full_probe_at = now();
+                        $fresh->verify_expires_at = now()->addHours(24);
+                    }
+                } else {
+                    $fresh->health_fail_count = (int) $fresh->health_fail_count + 1;
+                }
+                $fresh->save();
+                EnterpriseInventoryLog::record($fresh->id, "health.{$mode}." . ($ok ? 'pass' : 'fail'), json_encode($checks));
+
+                // ENT-R1-R1 M-4: while a recovery episode is open,
+                // patrol results are evidence only — they must never
+                // drive the ordinary build-flow promotion (or any
+                // other automatic transition) underneath the recovery
+                // service. Decided here, on the locked row.
+                if (!$manageTransitions || $fresh->hasOpenRecoveryEpisode()) {
+                    return;
+                }
+                if ($ok && $fresh->status === EnterpriseInventoryKit::STATUS_VERIFYING && $mode === 'full'
+                    && $this->fullPassStreak($fresh) >= 3) {
+                    $this->inventory->transitionInLock($fresh, EnterpriseInventoryKit::STATUS_READY, 'kit.ready', 'three consecutive full verifications passed');
+                    $levelPurpose = (int) $fresh->purpose_id;
+                } elseif (!$ok && $fresh->status === EnterpriseInventoryKit::STATUS_READY && $fresh->health_fail_count >= 3) {
+                    // The whole trigger condition is re-evaluated on
+                    // the locked row (status still READY, counter
+                    // still >= 3, no open episode) before the Locked
+                    // quarantine entry re-reads and stamps — a kit
+                    // quarantined manually in the meantime keeps its
+                    // MANUAL source.
+                    $this->inventory->quarantineWithSourceLocked($fresh, 'kit.quarantined', 'three consecutive health check failures', EnterpriseInventoryKit::SOURCE_HEALTH_FAILURE);
+                    EnterpriseInventoryAlert::raise($fresh->purpose_id, $fresh->id, EnterpriseInventoryAlert::TYPE_HEALTH_QUARANTINED, "Kit #{$fresh->id} quarantined after 3 consecutive health failures");
+                    $levelPurpose = (int) $fresh->purpose_id;
+                }
+            });
+        });
+        if ($levelPurpose !== null) {
+            $this->inventory->refreshLevel($levelPurpose);
         }
         return ['ok' => $ok, 'checks' => $checks];
     }

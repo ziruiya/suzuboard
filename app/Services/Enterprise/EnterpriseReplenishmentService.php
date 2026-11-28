@@ -5,6 +5,8 @@ namespace App\Services\Enterprise;
 use App\Models\EnterpriseInventoryAlert;
 use App\Models\EnterpriseInventoryKit;
 use App\Models\EnterprisePurpose;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Event-driven replenishment (D04): when a kit is claimed the stock drops
@@ -36,12 +38,51 @@ class EnterpriseReplenishmentService
         if ($purpose->entry_provider === EnterprisePurpose::PROVIDER_CSMZZMB) {
             ($this->capacity ?? app(EnterpriseCapacityService::class))->evaluate();
         }
+        // ENT-R1-R1 M-6: the gap check and the build it triggers are
+        // serialized per purpose. Without this lock two concurrent
+        // replenishers (assignment event + patrol backstop) could both
+        // read gap = 1 before either build registers its BUILDING kit,
+        // and overbuild. The lock is held across check + build; the
+        // BUILDING row the build creates at its start keeps counting
+        // as in-flight supply for any later reader, so the guarded
+        // window is exactly the check-to-create race.
+        $lock = Cache::lock("enterprise-replenish-{$purpose->id}", 300);
+        if (!$lock->acquire()) {
+            return null; // another replenishment for this purpose is in flight
+        }
+        try {
+            return $this->replenishUnderLock($purpose);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function replenishUnderLock(EnterprisePurpose $purpose): ?EnterpriseInventoryKit
+    {
+        // ENT-R1-R2 M-6-R1: the gap is re-verified one final time
+        // inside a database transaction serialized per purpose on the
+        // purpose row lock. The cache lock in replenishIfNeeded() is
+        // the fast-path mutex; this row lock is the guarantee — two
+        // executors that both observed gap = 1 cannot both build,
+        // because the second one's gap re-check runs only after the
+        // first one's BUILDING row has committed.
+        return DB::transaction(fn() => $this->replenishSerialized($purpose));
+    }
+
+    private function replenishSerialized(EnterprisePurpose $purpose): ?EnterpriseInventoryKit
+    {
+        EnterprisePurpose::whereKey($purpose->id)->lockForUpdate()->first();
         $target = $this->inventory->targetLevel($purpose->id);
         $ready = $this->inventory->refreshLevel($purpose->id);
         if ($ready >= $target) {
             return null;
         }
-        if ($this->inventory->activeStockCount($purpose->id) >= $target) {
+        // ENT-R1: the build decision uses the single-sourced gap —
+        // target minus (ready + in-flight). In-flight BUILDING/VERIFYING
+        // kits (including recovery episodes) count in full, so an
+        // in-flight kit never triggers a duplicate shell; kits sitting
+        // in failure cooldown do not count as supply.
+        if ($this->inventory->replenishmentGap($purpose->id) <= 0) {
             return null; // a replacement is already being built/verified
         }
         try {
