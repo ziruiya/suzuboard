@@ -1,0 +1,144 @@
+<?php
+
+namespace App\Services\Log1;
+
+use Carbon\CarbonImmutable;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Facades\DB;
+use RuntimeException;
+use Throwable;
+
+class Retention
+{
+    public static function cutoff(CarbonImmutable $now, int $days): CarbonImmutable
+    {
+        return $now->startOfDay()->subDays($days);
+    }
+
+    public static function provision(): void
+    {
+        if (DB::getDriverName() !== 'mysql') {
+            return;
+        }
+
+        $now = CarbonImmutable::now('UTC');
+        foreach (Schema::PARTITIONS as $table => [$column, $days]) {
+            $daily = self::definitions(self::cutoff($now, $days), $now->startOfDay()->addDays(3));
+            DB::statement("ALTER TABLE `$table` PARTITION BY RANGE COLUMNS (`$column`) ($daily, PARTITION p_future VALUES LESS THAN (MAXVALUE))");
+        }
+    }
+
+    public function clean(CarbonImmutable $now, callable $output): void
+    {
+        $mysql = DB::getDriverName() === 'mysql';
+        $lock = 'log1:retention:' . sha1(DB::getDatabaseName());
+        if ($mysql && !(int) DB::selectOne('SELECT GET_LOCK(?, 0) AS acquired', [$lock], false)->acquired) {
+            throw new RuntimeException('LOG-1 retention is already running');
+        }
+
+        $state = DB::table('log_m1_state')->where('id', 1);
+        try {
+            $state->update([
+                'cleanup_status' => 'running', 'cleanup_started_at' => $now->toDateTimeString(),
+                'cleanup_finished_at' => null,
+            ]);
+            $this->prune($now, $output);
+            $state->update([
+                'cleanup_status' => 'ok', 'cleanup_finished_at' => CarbonImmutable::now('UTC')->toDateTimeString(),
+            ]);
+        } catch (Throwable $error) {
+            $state->update([
+                'cleanup_status' => 'failed', 'cleanup_finished_at' => CarbonImmutable::now('UTC')->toDateTimeString(),
+            ]);
+            throw $error;
+        } finally {
+            if ($mysql) {
+                DB::selectOne('SELECT RELEASE_LOCK(?) AS released', [$lock], false);
+            }
+        }
+    }
+
+    public function status(callable $output): void
+    {
+        $state = DB::table('log_m1_state')->where('id', 1)->first();
+        $output("cleanup_status=$state->cleanup_status started_at=" . ($state->cleanup_started_at ?? 'none')
+            . ' finished_at=' . ($state->cleanup_finished_at ?? 'none') . ' (UTC)');
+        $output("pending=$state->pending_count refused_reports=$state->refused_reports expired_reports=$state->expired_reports");
+
+        if (DB::getDriverName() === 'mysql') {
+            foreach (array_keys(Schema::PARTITIONS) as $table) {
+                $latest = $this->inventory($table)->where('PARTITION_NAME', '!=', 'p_future')->max('PARTITION_NAME');
+                $output("$table latest_daily_partition=" . ($latest ?? 'missing'));
+            }
+        }
+    }
+
+    private function prune(CarbonImmutable $now, callable $output): void
+    {
+        // Expire queue work before retiring the corresponding storage ranges.
+        DB::transaction(function () use ($now, $output) {
+            $state = DB::table('log_m1_state')->where('id', 1)->lockForUpdate()->first();
+            $expired = DB::table('log_m1_inbox')->where('window_start_utc', '<', self::cutoff($now, 7)->toDateTimeString());
+            $dropped = (clone $expired)->where('status', 'pending')->count();
+            $removed = $expired->delete();
+            DB::table('log_m1_state')->where('id', 1)->update([
+                'pending_count' => $state->pending_count - $dropped,
+                'expired_reports' => $state->expired_reports + $dropped,
+            ]);
+            $output("log_m1_inbox expired=$removed pending_dropped=$dropped total_expired_reports=" . ($state->expired_reports + $dropped));
+        }, 3);
+
+        foreach (Schema::PARTITIONS as $table => [$column, $days]) {
+            $cutoff = self::cutoff($now, $days);
+            if (DB::getDriverName() === 'mysql') {
+                $output($this->partitions($table, $cutoff, $now->startOfDay()->addDays(3)));
+            } else {
+                $removed = DB::table($table)->where($column, '<', $cutoff->toDateTimeString())->delete();
+                $output("$table cutoff={$cutoff->toDateString()} deleted=$removed (row cleanup)");
+            }
+        }
+        $removed = DB::table('log_baseline_quantiles')
+            ->where('computed_at', '<', self::cutoff($now, 30)->toDateTimeString())->delete();
+        $output("log_baseline_quantiles deleted=$removed (snapshot key)");
+    }
+
+    private function partitions(string $table, CarbonImmutable $cutoff, CarbonImmutable $through): string
+    {
+        $names = $this->inventory($table)->orderBy('PARTITION_ORDINAL_POSITION')->pluck('PARTITION_NAME')->all();
+        if (array_pop($names) !== 'p_future' || !$names) {
+            throw new RuntimeException("Missing LOG-1 partitions for $table");
+        }
+        $latest = end($names);
+        $next = CarbonImmutable::createFromFormat('!Ymd', substr($latest, 1), 'UTC')->addDay();
+        if ($next->lte($through)) {
+            $daily = self::definitions($next, $through);
+            DB::statement("ALTER TABLE `$table` REORGANIZE PARTITION p_future INTO ($daily, PARTITION p_future VALUES LESS THAN (MAXVALUE))");
+        }
+        $keep = $cutoff->format('\\pYmd');
+        $expired = array_filter($names, fn ($name) => preg_match('/\Ap[0-9]{8}\z/', $name) && $name < $keep);
+        if ($expired) {
+            DB::statement("ALTER TABLE `$table` DROP PARTITION " . implode(', ', $expired));
+        }
+
+        return "$table cutoff={$cutoff->toDateString()} daily_through={$through->toDateString()} dropped="
+            . ($expired ? implode(',', $expired) : 'none');
+    }
+
+    private function inventory(string $table): Builder
+    {
+        return DB::table('information_schema.PARTITIONS')
+            ->whereRaw('TABLE_SCHEMA = DATABASE()')->where('TABLE_NAME', $table);
+    }
+
+    private static function definitions(CarbonImmutable $first, CarbonImmutable $last): string
+    {
+        $definitions = [];
+        for ($day = $first; $day->lte($last); $day = $day->addDay()) {
+            $name = $day->format('\\pYmd');
+            $upper = $day->addDay()->toDateTimeString();
+            $definitions[] = "PARTITION $name VALUES LESS THAN ('$upper')";
+        }
+
+        return implode(', ', $definitions);
+    }
+}

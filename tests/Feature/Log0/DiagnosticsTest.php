@@ -326,8 +326,11 @@ class DiagnosticsTest extends TestCase
 
         $tables = ['log_entries', 'log_entry_dns_history', 'log_entry_mappings',
             'log_probe_results', 'log_entry_events', 'log_entry_daily'];
-        $this->assertEqualsCanonicalizing($tables, array_values(array_filter(array_column(Schema::getTables(), 'name'),
-            fn (string $table) => str_starts_with($table, 'log_'))));
+        $log1Tables = [...array_keys(\App\Services\Log1\Schema::PARTITIONS),
+            'log_baseline_quantiles', 'log_m1_inbox', 'log_m1_generations', 'log_m1_state'];
+        $this->assertEqualsCanonicalizing([...$tables, ...$log1Tables], array_values(array_filter(
+            array_column(Schema::getTables(), 'name'), fn (string $table) => str_starts_with($table, 'log_')
+        )));
         foreach ($tables as $table) {
             $this->assertSame([], array_values(array_intersect(Schema::getColumnListing($table), [
                 'source_ip', 'src_ip', 'user_id', 'sni', 'url', 'payload', 'dns_query', 'target_domain', 'target_port',
