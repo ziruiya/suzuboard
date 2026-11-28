@@ -35,6 +35,15 @@ class AutohealH0Test extends TestCase
         $this->travelTo($this->now);
         $this->engine = JudgementEngine::fromConfig();
         $this->registry = new ObjectRegistry();
+        // Panel fixture (M-04-R3): the patrol account the probes
+        // authenticate with (config autoheal.patrol_user_id) exists and
+        // is valid, as on the real panel. Credential tests mutate it.
+        DB::table('v2_user')->insert([
+            'id' => (int) config('autoheal.patrol_user_id'), 'email' => 'patrol@example.invalid',
+            'password' => 'x', 'uuid' => '00000000-0000-0000-0000-000000000429',
+            'token' => str_repeat('p', 32), 'banned' => 0, 'expired_at' => 0,
+            'created_at' => $this->now->timestamp, 'updated_at' => $this->now->timestamp,
+        ]);
     }
 
     private function object(string $type, string $key, array $attrs = []): int
@@ -536,5 +545,256 @@ class AutohealH0Test extends TestCase
         $this->assertGreaterThan(0, $a);
         $this->assertSame(0, $b); // duplicate ignored by the unique index
         $this->assertSame(1, DB::table('autoheal_observations')->where('object_id', $id)->count());
+    }
+
+    /** Entry on a measured-healthy backend machine (PATH test fixture). */
+    private function entryOnHealthyBackend(string $entryKey, string $machineKey): int
+    {
+        $entry = $this->object('entry', $entryKey);
+        $machine = $this->object('machine', $machineKey);
+        DB::table('autoheal_objects')->where('id', $entry)->update(['parent_object_id' => $machine]);
+        $this->obs($machine, 'agent.instance', ['alive' => true]);
+        return $entry;
+    }
+
+    public function test_m02r3_applied_state_alone_never_proves_machine_healthy(): void
+    {
+        $machine = $this->object('machine', 'machine:96');
+        // APPLIED is configuration consistency only (M-02-R3): on its own
+        // the machine must stay unknown, never healthy.
+        $this->obs($machine, 'panel.relay_applied_state', ['state' => 'APPLIED']);
+        $this->assertSame('unknown', $this->engine->backendHealth(DB::table('autoheal_objects')->find($machine), $this->now));
+        // Measured evidence still proves health - the removal is surgical.
+        $this->obs($machine, 'agent.instance', ['alive' => true]);
+        $this->assertSame('healthy', $this->engine->backendHealth(DB::table('autoheal_objects')->find($machine), $this->now));
+    }
+
+    public function test_m04r3_self_failure_taints_only_that_point_that_round(): void
+    {
+        $id = $this->entryOnHealthyBackend('entry:31', 'machine:97');
+        $t = $this->now;
+        // Minutes 0-2: shanghai's own canary fails in the SAME rounds as
+        // its handshake failures (tainted); cn-alt fails cleanly;
+        // overseas reports success at minute 2.
+        for ($i = 0; $i < 3; $i++) {
+            $this->engine->recordObservation($id, 'probe', 'probe.self',
+                ['ok' => false, 'probe_point' => 'cn-shanghai'], $t->addMinutes($i));
+            $this->engine->recordObservation($id, 'probe', 'probe.handshake',
+                ['ok' => false, 'probe_point' => 'cn-shanghai'], $t->addMinutes($i));
+            $this->engine->recordObservation($id, 'probe', 'probe.handshake',
+                ['ok' => false, 'probe_point' => 'cn-alt'], $t->addMinutes($i));
+        }
+        $this->engine->recordObservation($id, 'probe', 'probe.handshake',
+            ['ok' => true, 'probe_point' => 'overseas-hk'], $t->addMinutes(2));
+        // One clean failing point is not a dual-mainland PATH verdict.
+        $this->assertSame('UNKNOWN', $this->engine->evaluate($id, $t->addMinutes(2)));
+        $this->assertNotSame('DOWN', $this->state($id)->health_state);
+        // Minutes 3-5: shanghai healthy again (canary ok) and failing for
+        // real - those rounds count, and the PATH verdict lands.
+        for ($i = 3; $i < 6; $i++) {
+            $this->engine->recordObservation($id, 'probe', 'probe.self',
+                ['ok' => true, 'probe_point' => 'cn-shanghai'], $t->addMinutes($i));
+            $this->engine->recordObservation($id, 'probe', 'probe.handshake',
+                ['ok' => false, 'probe_point' => 'cn-shanghai'], $t->addMinutes($i));
+            $this->engine->recordObservation($id, 'probe', 'probe.handshake',
+                ['ok' => false, 'probe_point' => 'cn-alt'], $t->addMinutes($i));
+        }
+        $this->engine->recordObservation($id, 'probe', 'probe.handshake',
+            ['ok' => true, 'probe_point' => 'overseas-hk'], $t->addMinutes(5));
+        $this->assertSame('DOWN', $this->engine->evaluate($id, $t->addMinutes(5)));
+        $this->assertSame('PATH', $this->state($id)->fault_domain);
+    }
+
+    public function test_m04r3_banned_patrol_account_taints_all_handshakes_and_alerts(): void
+    {
+        $id = $this->entryOnHealthyBackend('entry:32', 'machine:98');
+        DB::table('v2_user')->where('id', (int) config('autoheal.patrol_user_id'))->update(['banned' => 1]);
+        $this->probeRounds($id, 'cn-shanghai', false, 3);
+        $this->probeRounds($id, 'cn-alt', false, 3);
+        $this->engine->recordObservation($id, 'probe', 'probe.handshake',
+            ['ok' => true, 'probe_point' => 'overseas-hk'], $this->now->addMinutes(3));
+        // Every handshake failure is credential-tainted (V05): no DOWN,
+        // an evidence-insufficiency verdict and the dedicated alert.
+        $this->assertSame('UNKNOWN', $this->engine->evaluate($id, $this->now->addMinutes(3)));
+        $this->assertNotSame('DOWN', $this->state($id)->health_state);
+        $rule = DB::table('autoheal_evaluations')->where('object_id', $id)->orderByDesc('id')->value('rule');
+        $this->assertSame('probe_evidence_insufficient', $rule);
+        $this->assertGreaterThanOrEqual(1, DB::table('autoheal_alerts')
+            ->where('object_id', $id)->where('kind', 'probe_credential_invalid')->count());
+    }
+
+    public function test_m04r3_valid_patrol_account_handshake_failures_count_normally(): void
+    {
+        $id = $this->entryOnHealthyBackend('entry:33', 'machine:99');
+        // Control group: the fixture patrol account is valid, so the
+        // identical failure pattern judges normally (no exemption).
+        $this->probeRounds($id, 'cn-shanghai', false, 3);
+        $this->probeRounds($id, 'cn-alt', false, 3);
+        $this->engine->recordObservation($id, 'probe', 'probe.handshake',
+            ['ok' => true, 'probe_point' => 'overseas-hk'], $this->now->addMinutes(3));
+        $this->assertSame('DOWN', $this->engine->evaluate($id, $this->now->addMinutes(3)));
+        $this->assertSame('PATH', $this->state($id)->fault_domain);
+        $this->assertSame(0, DB::table('autoheal_alerts')->where('kind', 'probe_credential_invalid')->count());
+    }
+
+    public function test_m11r3_recovery_window_survives_evidence_expiry(): void
+    {
+        // GPT round-4 counterexample, minutes mapped onto the PATH
+        // timeline: DOWN -> RECOVERING 12:05, failure again 12:15, that
+        // evidence expired by 12:26, healthy rounds at 12:30 must NOT
+        // confirm; 12:45 is the earliest legal confirmation.
+        $id = $this->entryOnHealthyBackend('entry:34', 'machine:100');
+        $t = $this->now;
+        $okAt = function (int $m) use ($id, $t) {
+            $this->engine->recordObservation($id, 'probe', 'probe.handshake',
+                ['ok' => true, 'probe_point' => 'cn-shanghai'], $t->addMinutes($m));
+        };
+        $this->probeRounds($id, 'cn-shanghai', false, 3);
+        $this->probeRounds($id, 'cn-alt', false, 3);
+        $this->engine->recordObservation($id, 'probe', 'probe.handshake',
+            ['ok' => true, 'probe_point' => 'overseas-hk'], $t->addMinutes(2));
+        $this->assertSame('DOWN', $this->engine->evaluate($id, $t->addMinutes(3)));
+        foreach ([3, 4, 5] as $m) {
+            $okAt($m);
+        }
+        $this->assertSame('RECOVERING', $this->engine->evaluate($id, $t->addMinutes(5)));
+        // Failure again at 12:15 - persisted even though no transition fires.
+        $this->engine->recordObservation($id, 'probe', 'probe.handshake',
+            ['ok' => false, 'probe_point' => 'cn-shanghai'], $t->addMinutes(15));
+        $this->engine->recordObservation($id, 'probe', 'probe.handshake',
+            ['ok' => false, 'probe_point' => 'cn-alt'], $t->addMinutes(15));
+        $this->assertSame('RECOVERING', $this->engine->evaluate($id, $t->addMinutes(15)));
+        $this->assertSame('2026-11-29 12:15:00', $this->state($id)->last_failure_at);
+        $this->assertSame('PATH', $this->state($id)->last_fault_domain);
+        // 12:26: the 12:15 evidence is beyond the 600s TTL; the window
+        // must still run from 12:15, not from the 12:05 recovery start.
+        foreach ([24, 25, 26] as $m) {
+            $okAt($m);
+        }
+        $this->assertSame('RECOVERING', $this->engine->evaluate($id, $t->addMinutes(26)));
+        foreach ([28, 29, 30] as $m) {
+            $okAt($m);
+        }
+        $this->assertSame('RECOVERING', $this->engine->evaluate($id, $t->addMinutes(30)));
+        // 12:45 = 12:15 + 1800s: confirmation becomes legal.
+        foreach ([43, 44, 45] as $m) {
+            $okAt($m);
+        }
+        $this->assertSame('HEALTHY', $this->engine->evaluate($id, $t->addMinutes(45)));
+    }
+
+    public function test_m11r3_unknown_transit_keeps_path_window_and_domain(): void
+    {
+        $id = $this->entryOnHealthyBackend('entry:35', 'machine:101');
+        $t = $this->now;
+        $okAt = function (int $m) use ($id, $t) {
+            $this->engine->recordObservation($id, 'probe', 'probe.handshake',
+                ['ok' => true, 'probe_point' => 'cn-shanghai'], $t->addMinutes($m));
+        };
+        $this->probeRounds($id, 'cn-shanghai', false, 3);
+        $this->probeRounds($id, 'cn-alt', false, 3);
+        $this->engine->recordObservation($id, 'probe', 'probe.handshake',
+            ['ok' => true, 'probe_point' => 'overseas-hk'], $t->addMinutes(2));
+        $this->assertSame('DOWN', $this->engine->evaluate($id, $t->addMinutes(3)));
+        foreach ([3, 4, 5] as $m) {
+            $okAt($m);
+        }
+        $this->assertSame('RECOVERING', $this->engine->evaluate($id, $t->addMinutes(5)));
+        // All evidence lapses: UNKNOWN transit overwrites fault_domain
+        // but must NOT clear the persisted failure basis.
+        $this->assertSame('UNKNOWN', $this->engine->evaluate($id, $t->addMinutes(20)));
+        $this->assertSame('PATH', $this->state($id)->last_fault_domain);
+        $this->assertNotNull($this->state($id)->last_failure_at);
+        // Re-entry uses the original PATH domain, not UNKNOWN.
+        foreach ([48, 49, 50] as $m) {
+            $okAt($m);
+        }
+        $this->assertSame('RECOVERING', $this->engine->evaluate($id, $t->addMinutes(50)));
+        $this->assertSame('PATH', $this->state($id)->fault_domain);
+        // 12:56 is past a 300s default window but far inside the PATH
+        // 1800s window (from the 12:50 re-entry): still RECOVERING.
+        foreach ([54, 55, 56] as $m) {
+            $okAt($m);
+        }
+        $this->assertSame('RECOVERING', $this->engine->evaluate($id, $t->addMinutes(56)));
+        foreach ([78, 79, 80] as $m) {
+            $okAt($m);
+        }
+        $this->assertSame('HEALTHY', $this->engine->evaluate($id, $t->addMinutes(80)));
+    }
+
+    public function test_m12r3_long_outage_backfill_advances_from_watermark(): void
+    {
+        DB::table('log_entries')->insert([
+            'provider' => 'test', 'entry_key' => 'gap1', 'hostname' => 'gap.example',
+            'kind' => 'direct', 'created_at' => $this->now->toDateTimeString(),
+            'updated_at' => $this->now->toDateTimeString(),
+        ]);
+        $eid = (int) DB::table('log_entries')->value('entry_id');
+        DB::table('log_probe_results')->insert([
+            'entry_id' => $eid, 'probe_point' => 'cn-shanghai',
+            'checked_at' => $this->now->toDateTimeString(), 'target_ip' => '192.0.2.1',
+            'dns_state' => 'ok', 'tcp_state' => 'ok', 'handshake_state' => 'ok',
+            'report_digest' => str_repeat('b', 64), 'received_at' => $this->now->toDateTimeString(),
+        ]);
+        // Watermark 72h in the past (scheduler outage).
+        DB::table('autoheal_probe_runs')->insert([
+            'probe_point' => 'cn-shanghai', 'entry_id' => $eid,
+            'scheduled_at' => $this->now->subHours(72)->toDateTimeString(),
+            'status' => 'missed', 'started_at' => null, 'finished_at' => null,
+        ]);
+        $checks = new SystemChecks();
+        // Run 1 advances at most 24h FROM THE WATERMARK (to -48h), it
+        // does not jump to the last 24h before now.
+        $checks->reconcileProbeRuns($this->now);
+        $this->assertSame('2026-11-27 11:50:00', DB::table('autoheal_probe_runs')->max('scheduled_at'));
+        // Run 2 advances the next 24h - no permanent hole.
+        $checks->reconcileProbeRuns($this->now);
+        $this->assertSame('2026-11-28 11:40:00', DB::table('autoheal_probe_runs')->max('scheduled_at'));
+        $this->assertSame(0, DB::table('autoheal_probe_runs')
+            ->where('scheduled_at', '>', '2026-11-28 11:40:00')->count());
+    }
+
+    public function test_m12r3_sample_completes_exactly_one_slot(): void
+    {
+        DB::table('log_entries')->insert([
+            'provider' => 'test', 'entry_key' => 'sus1', 'hostname' => 'sus.example',
+            'kind' => 'direct', 'created_at' => $this->now->toDateTimeString(),
+            'updated_at' => $this->now->toDateTimeString(),
+        ]);
+        $eid = (int) DB::table('log_entries')->value('entry_id');
+        $oid = $this->object('entry', 'entry:' . $eid);
+        // SUSPECT since 12:01: 1-minute slots may not start earlier.
+        DB::table('autoheal_health_states')->where('object_id', $oid)
+            ->update(['health_state' => 'SUSPECT', 'state_since' => '2026-11-29 12:01:00']);
+        $sample = function (string $at) use ($eid) {
+            DB::table('log_probe_results')->insert([
+                'entry_id' => $eid, 'probe_point' => 'cn-shanghai',
+                'checked_at' => $at, 'target_ip' => '192.0.2.1',
+                'dns_state' => 'ok', 'tcp_state' => 'ok', 'handshake_state' => 'ok',
+                'report_digest' => str_repeat('c', 64), 'received_at' => $at,
+            ]);
+        };
+        $sample('2026-11-29 12:02:30'); // belongs to the 12:02 1-minute slot only
+        $sample('2026-11-29 12:00:20'); // boundary sample: the 12:00 slot only
+        $now2 = $this->now->addMinutes(5); // 12:05
+        (new SystemChecks())->reconcileProbeRuns($now2);
+        $rows = DB::table('autoheal_probe_runs')->where('probe_point', 'cn-shanghai')->where('entry_id', $eid)
+            ->get()->keyBy('scheduled_at');
+        $this->assertSame('done', $rows['2026-11-29 12:02:00']->status);
+        $this->assertSame('done', $rows['2026-11-29 12:00:00']->status);
+        // Exactly two completions: neither sample filled a second slot.
+        $this->assertSame(2, DB::table('autoheal_probe_runs')->where('entry_id', $eid)->where('status', 'done')->count());
+        foreach (['2026-11-29 12:01:00', '2026-11-29 12:03:00', '2026-11-29 12:04:00', '2026-11-29 12:05:00'] as $slot) {
+            $this->assertNotSame('done', $rows[$slot]->status);
+        }
+        // No 1-minute slot exists before the SUSPECT state took effect.
+        $this->assertSame(0, DB::table('autoheal_probe_runs')->where('entry_id', $eid)
+            ->whereIn('scheduled_at', ['2026-11-29 11:56:00', '2026-11-29 11:57:00', '2026-11-29 11:58:00', '2026-11-29 11:59:00'])
+            ->whereRaw("strftime('%M', scheduled_at) NOT IN ('00','05','10','15','20','25','30','35','40','45','50','55')")->count());
+        // Re-running the same reconciliation adds no rows and never errors.
+        $countBefore = DB::table('autoheal_probe_runs')->where('entry_id', $eid)->count();
+        (new SystemChecks())->reconcileProbeRuns($now2);
+        $this->assertSame($countBefore, DB::table('autoheal_probe_runs')->where('entry_id', $eid)->count());
     }
 }

@@ -165,10 +165,14 @@ class SystemChecks
     }
 
     /**
-     * G2 probe-plan reconciliation (M-12 / M-12-R1 / M-12-R2).
+     * G2 probe-plan reconciliation (M-12 / M-12-R1 / M-12-R2 / M-12-R3).
      * - Plan unit: the INDIVIDUAL SAMPLE (point x entry x slot); a slot
      *   is done only when LOG-0 holds a result for that entry from that
-     *   point in that slot.
+     *   point in that slot. One real sample completes exactly ONE slot
+     *   (M-12-R3): its 1-minute slot when planned, else its 5-minute
+     *   slot; slot timestamps are deduplicated (finer cadence wins) and
+     *   SUSPECT 1-minute slots start no earlier than the SUSPECT
+     *   state's state_since.
      * - Plan SOURCE: the effective sampling plan of the LOG-0 design -
      *   every LIVE probe point (one that reported within 7 days) probes
      *   EVERY published entry each cycle (the probe fetches the full
@@ -203,52 +207,88 @@ class SystemChecks
         if (!$pairs) {
             return $counts;
         }
-        $suspectEntries = [];
+        // SUSPECT entries and WHEN each became suspect (M-12-R3): the
+        // 1-minute cadence is planned from the moment the SUSPECT state
+        // actually took effect (state_since), never earlier.
+        $suspectSince = [];
         if (\Illuminate\Support\Facades\Schema::hasTable('autoheal_health_states')) {
             foreach (DB::table('autoheal_objects as o')
                 ->join('autoheal_health_states as hs', 'hs.object_id', '=', 'o.id')
                 ->where('o.object_type', 'entry')->where('hs.health_state', 'SUSPECT')
-                ->pluck('o.object_key') as $key) {
-                $suspectEntries[(int) substr($key, strlen('entry:'))] = true;
+                ->select('o.object_key', 'hs.state_since')->get() as $row) {
+                $suspectSince[(int) substr($row->object_key, strlen('entry:'))] = CarbonImmutable::parse($row->state_since, 'UTC');
             }
         }
         $slotNow = $now->startOfHour()->addMinutes(intdiv($now->minute, 5) * 5);
+        // Backfill direction (M-12-R3): start AT the watermark (minus a
+        // 10-minute overlap) and advance FORWARD at most 24h per run.
+        // Successive runs keep advancing until caught up - the window is
+        // never re-anchored to "now", so a 72h outage leaves no
+        // permanent hole in the plan denominator.
         $watermark = DB::table('autoheal_probe_runs')->max('scheduled_at');
         $windowFrom = $watermark
             ? CarbonImmutable::parse($watermark, 'UTC')->subMinutes(10)
             : $now->subHours(2);
-        if ($windowFrom->lt($now->subHours(24))) {
-            $windowFrom = $now->subHours(24); // at most 24h of catch-up per run
-        }
-        $windowTo = $slotNow->addMinutes(5)->toDateTimeString();
+        $windowToTs = min($slotNow->addMinutes(5), $windowFrom->addHours(24));
+        $windowTo = $windowToTs->toDateTimeString();
 
-        // Slot list per pair: 5-minute base cadence; SUSPECT entries add
-        // 1-minute slots inside the live window (last 2h).
+        // Slot plan per pair FIRST (M-12-R3): slots are keyed by their
+        // timestamp, so a timestamp that is both a 5-minute boundary and
+        // a 1-minute slot exists exactly once, at the finer cadence.
+        // 5-minute base cadence spans the whole window; SUSPECT entries
+        // add 1-minute slots inside the live window (last 2h) but never
+        // before the SUSPECT state took effect.
         $liveFrom = $now->subHours(2);
+        $plan = [];
+        foreach ($pairs as [$point, $entryId]) {
+            $slots = [];
+            // 5-minute slots stay on 5-minute boundaries and never pass
+            // the window cap: during backfill the cap (watermark + 24h)
+            // sits far below the current slot.
+            $cap = $slotNow->lte($windowToTs) ? $slotNow : $windowToTs;
+            $top = $cap->startOfHour()->addMinutes(intdiv($cap->minute, 5) * 5);
+            for ($s = $top; $s->gte($windowFrom); $s = $s->subMinutes(5)) {
+                $slots[$s->toDateTimeString()] = [$s, 5];
+            }
+            if (isset($suspectSince[$entryId])) {
+                $oneFrom = $liveFrom->max($windowFrom)->max($suspectSince[$entryId]->startOfMinute());
+                for ($s = $now->startOfMinute(); $s->gte($oneFrom) && $s->lte($windowToTs); $s = $s->subMinute()) {
+                    $slots[$s->toDateTimeString()] = [$s, 1]; // finer cadence wins the shared timestamp
+                }
+            }
+            ksort($slots);
+            $plan[$point . '|' . $entryId] = ['point' => $point, 'entry' => $entryId, 'slots' => $slots];
+        }
+
         $existing = [];
         foreach (DB::table('autoheal_probe_runs')->whereBetween('scheduled_at', [$windowFrom->toDateTimeString(), $windowTo])->get() as $row) {
             $existing[$row->probe_point . '|' . $row->entry_id . '|' . $row->scheduled_at] = $row;
         }
+        // One sample completes exactly ONE slot (M-12-R3): within its
+        // (point, entry) plan it belongs to the 1-minute slot containing
+        // its minute when that slot is planned, otherwise to the
+        // 5-minute slot containing it - never to both.
         $doneSet = [];
         foreach (DB::table('log_probe_results')->whereBetween('checked_at', [$windowFrom->toDateTimeString(), $windowTo])
             ->select('probe_point', 'entry_id', 'checked_at')->get() as $r) {
+            $pairKey = $r->probe_point . '|' . (int) $r->entry_id;
+            if (!isset($plan[$pairKey])) {
+                continue;
+            }
             $t = CarbonImmutable::parse($r->checked_at, 'UTC');
+            $minuteSlot = $t->startOfMinute()->toDateTimeString();
             $slot5 = $t->startOfHour()->addMinutes(intdiv($t->minute, 5) * 5)->toDateTimeString();
-            $doneSet[$r->probe_point . '|' . (int) $r->entry_id . '|' . $slot5] = true;
-            $doneSet[$r->probe_point . '|' . (int) $r->entry_id . '|' . $t->startOfMinute()->toDateTimeString()] = true;
+            if (isset($plan[$pairKey]['slots'][$minuteSlot]) && $plan[$pairKey]['slots'][$minuteSlot][1] === 1) {
+                $doneSet[$pairKey . '|' . $minuteSlot] = true;
+            } elseif (isset($plan[$pairKey]['slots'][$slot5])) {
+                $doneSet[$pairKey . '|' . $slot5] = true;
+            }
         }
-        foreach ($pairs as [$point, $entryId]) {
-            $slots = [];
-            for ($s = $slotNow; $s->gte($windowFrom); $s = $s->subMinutes(5)) {
-                $slots[] = [$s, 5];
-            }
-            if (isset($suspectEntries[$entryId])) {
-                for ($s = $now->startOfMinute(); $s->gte($liveFrom) && $s->gte($windowFrom); $s = $s->subMinute()) {
-                    $slots[] = [$s, 1];
-                }
-            }
-            foreach ($slots as [$slot, $cadenceMin]) {
-                $key = $point . '|' . $entryId . '|' . $slot->toDateTimeString();
+        foreach ($plan as $pairKey => $pairPlan) {
+            $point = $pairPlan['point'];
+            $entryId = $pairPlan['entry'];
+            foreach ($pairPlan['slots'] as [$slot, $cadenceMin]) {
+                $key = $pairKey . '|' . $slot->toDateTimeString();
                 $row = $existing[$key] ?? null;
                 if (!$row) {
                     $id = ShadowAudit::insert('autoheal_probe_runs', [
@@ -258,6 +298,10 @@ class SystemChecks
                     ], 'checks');
                     $counts['planned']++;
                     $row = (object) ['id' => $id, 'status' => 'planned'];
+                    // Backfill the map immediately (M-12-R3): a later
+                    // overlapping generation in this same run must see
+                    // the row instead of re-inserting the unique key.
+                    $existing[$key] = $row;
                 }
                 if ($row->status === 'planned' || $row->status === 'missed') {
                     if (isset($doneSet[$key])) {

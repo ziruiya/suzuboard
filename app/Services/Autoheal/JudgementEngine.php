@@ -4,6 +4,7 @@ namespace App\Services\Autoheal;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * Four-dimension judgement engine (design 2.1/2.2), reworked per GPT
@@ -119,13 +120,45 @@ class JudgementEngine
             'rule' => $rule, 'evidence' => json_encode($evidence),
             'evaluated_at' => $now->toDateTimeString(),
         ], 'engine');
-        ShadowAudit::update('autoheal_health_states', (int) $state->id, [
+        $update = [
             'health_state' => $to, 'fault_domain' => $domain,
             'root_event_id' => $rootEventId ?? $state->root_event_id,
             'last_evidence_at' => $now->toDateTimeString(),
             'state_since' => $to !== $state->health_state ? $now->toDateTimeString() : $state->state_since,
             'version' => ((int) $state->version) + 1, 'updated_at' => $now->toDateTimeString(),
-        ], 'engine');
+        ];
+        // Recovery persistence (M-11-R3): a transition INTO a fault state
+        // is itself a failure observation - pin its moment and domain on
+        // the state row so the stability window survives evidence expiry.
+        // Transitions to UNKNOWN (evidence_expired /
+        // probe_evidence_insufficient / lifecycle_gate) NEVER clear these
+        // columns: they record missing evidence, not recovery.
+        if (in_array($to, ['DOWN', 'DEGRADED'], true) && $domain !== null && Schema::hasColumn('autoheal_health_states', 'last_failure_at')) {
+            $update['last_failure_at'] = $now->toDateTimeString();
+            $update['last_fault_domain'] = $domain;
+        }
+        ShadowAudit::update('autoheal_health_states', (int) $state->id, $update, 'engine');
+    }
+
+    /**
+     * Pin a failure moment observed WITHOUT a state transition (M-11-R3):
+     * a negative sampling cycle seen while already RECOVERING restarts
+     * the stability window even though no transition fires.
+     */
+    private function noteFailure(object $state, string $at, ?string $domain): void
+    {
+        if (!Schema::hasColumn('autoheal_health_states', 'last_failure_at')) {
+            return;
+        }
+        $cur = $state->last_failure_at ?? null;
+        if ($cur !== null && strcmp((string) $cur, $at) >= 0) {
+            return;
+        }
+        $update = ['last_failure_at' => $at];
+        if ($domain !== null) {
+            $update['last_fault_domain'] = $domain;
+        }
+        ShadowAudit::update('autoheal_health_states', (int) $state->id, $update, 'engine');
     }
 
     public function alert(?int $objectId, string $kind, string $message, string $severity = 'warning', ?int $rootEventId = null): void
@@ -142,10 +175,119 @@ class JudgementEngine
         ], 'engine');
     }
 
-    /** Three-state data-plane verdict from probe evidence: ok|fail|unknown. */
+    /**
+     * Probe-evidence taint set (M-04-R3): {(probe_point, minute bucket)}
+     * in which that point's OWN self-health check failed in that sampling
+     * round. A handshake reported by a point in a round where the point
+     * itself was broken is not evidence about the target - in either
+     * direction. Self-health and handshake rows share one origin and one
+     * minute (LOG-0 bridge), so the minute bucket is the round key.
+     */
+    private function probeTaintSet(int $objectId, CarbonImmutable $now): array
+    {
+        $taint = [];
+        foreach ($this->validObservations($objectId, 'probe.self', $now) as $row) {
+            if (($row['value']['ok'] ?? true) === false) {
+                $taint[($row['value']['probe_point'] ?? '?') . '@' . substr((string) $row['observed_at'], 0, 16)] = true;
+            }
+        }
+        return $taint;
+    }
+
+    /**
+     * The ONLY handshake evidence any judgement path may consume
+     * (M-04-R3): valid observations minus the rounds tainted by the
+     * reporting point's own failure, minus ALL of them when the patrol
+     * credential is positively confirmed invalid (see below).
+     */
+    private function usableHandshakes(int $objectId, CarbonImmutable $now, ?string $expectedIdentity = null): array
+    {
+        $rows = $this->validObservations($objectId, 'probe.handshake', $now, $expectedIdentity);
+        if ($this->patrolCredentialInvalid($now)) {
+            return [];
+        }
+        $taint = $this->probeTaintSet($objectId, $now);
+        if (!$taint) {
+            return $rows;
+        }
+        return array_values(array_filter($rows, function ($r) use ($taint) {
+            $key = ($r['value']['probe_point'] ?? '?') . '@' . substr((string) $r['observed_at'], 0, 16);
+            return !isset($taint[$key]);
+        }));
+    }
+
+    /**
+     * Patrol credential check (M-04-R3 / V05), panel-side and independent
+     * of probe evidence: the probes authenticate their handshakes with
+     * the panel account config('autoheal.patrol_user_id'). Returns true
+     * ONLY on positive confirmation of invalidity - the account row is
+     * missing, banned, or expired. A valid account, an unconfigured id,
+     * or ANY check error returns false: missing evidence never exempts
+     * (safety asymmetry - only positive evidence can taint).
+     */
+    private function patrolCredentialInvalid(CarbonImmutable $now): bool
+    {
+        $uid = $this->cfg['patrol_user_id'] ?? null;
+        if (!$uid) {
+            return false;
+        }
+        try {
+            if (!Schema::hasTable('v2_user')) {
+                return false;
+            }
+            $user = DB::table('v2_user')->where('id', (int) $uid)->first();
+            if (!$user) {
+                return true; // positively confirmed: account does not exist
+            }
+            if (!empty($user->banned)) {
+                return true;
+            }
+            $exp = $user->expired_at ?? null;
+            if ($exp !== null && (int) $exp !== 0 && (int) $exp <= $now->timestamp) {
+                return true;
+            }
+            return false;
+        } catch (\Throwable) {
+            return false; // check failure is not evidence of invalidity
+        }
+    }
+
+    /**
+     * Evidence-insufficiency gate (M-04-R3, replaces the old global
+     * latest-probe.self switch): after taint filtering, an object whose
+     * reporters filed self-health failures in the CURRENT round has no
+     * usable handshake evidence for that round - the verdict is
+     * "evidence insufficient", never a target fault (V04/V05 semantics).
+     * Points/rounds without self-health failures judge normally.
+     */
+    private function probeEvidenceInsufficient(int $objectId, CarbonImmutable $now): bool
+    {
+        if ($this->patrolCredentialInvalid($now)) {
+            // The credential taints PROBE evidence only: an object with
+            // no probe evidence in play is judged on its other signals.
+            $hasProbeEvidence = $this->validObservations($objectId, 'probe.handshake', $now)
+                || $this->validObservations($objectId, 'probe.self', $now);
+            if (!$hasProbeEvidence) {
+                return false;
+            }
+            $this->alert($objectId, 'probe_credential_invalid',
+                'patrol account positively confirmed invalid (missing/banned/expired); all handshake evidence treated as credential-tainted, never as target failure', 'critical');
+            return true;
+        }
+        $headBucket = substr($now->toDateTimeString(), 0, 16);
+        foreach ($this->validObservations($objectId, 'probe.self', $now) as $row) {
+            if (($row['value']['ok'] ?? true) === false
+                && substr((string) $row['observed_at'], 0, 16) === $headBucket) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Three-state data-plane verdict from USABLE probe evidence: ok|fail|unknown. */
     private function dataPlaneStatus(int $objectId, CarbonImmutable $now): string
     {
-        $probes = $this->validObservations($objectId, 'probe.handshake', $now);
+        $probes = $this->usableHandshakes($objectId, $now);
         if (!$probes) {
             return 'unknown';
         }
@@ -221,14 +363,14 @@ class JudgementEngine
         if ($this->dataPlaneStatus($oid, $now) === 'ok') {
             return 'healthy';
         }
-        // A machine may also be proven by the panel's own relay-applied
-        // measurement, or by a measured-healthy child inbound: the agent
-        // reporting that inbound runs on this machine.
+        // A machine may also be proven by a measured-healthy child
+        // inbound: the agent reporting that inbound runs on this machine.
+        // panel.relay_applied_state = APPLIED is NOT such proof (M-02-R3):
+        // it attests configuration consistency only, never that the
+        // machine is online or serving now, so it can never independently
+        // yield 'healthy' - a machine with only APPLIED evidence stays
+        // 'unknown'.
         if ($obj && $obj->object_type === 'machine') {
-            $relay = $this->validObservations($oid, 'panel.relay_applied_state', $now);
-            if ($relay && ($relay[0]['value']['state'] ?? null) === 'APPLIED') {
-                return 'healthy';
-            }
             foreach (DB::table('autoheal_objects')->where('parent_object_id', $oid)->pluck('id') as $childId) {
                 $childInstances = $this->validObservations((int) $childId, 'agent.instance', $now);
                 if ($childInstances && ($childInstances[0]['value']['alive'] ?? null) === true) {
@@ -279,9 +421,6 @@ class JudgementEngine
             return 'UNKNOWN';
         }
 
-        $probeSelf = $this->validObservations($objectId, 'probe.self', $now);
-        $probeBroken = $probeSelf && ($probeSelf[0]['value']['ok'] ?? true) === false;
-
         $metering = $this->validObservations($objectId, 'agent.metering_age', $now);
         if ($metering && (int) ($metering[0]['value']['seconds'] ?? 0) > 600) {
             $this->alert($objectId, 'metering_ack_timeout', 'metering ACK age exceeds threshold; alert only, never a repoint basis');
@@ -327,10 +466,10 @@ class JudgementEngine
         }
 
         if ($object->object_type === 'entry') {
-            return $this->evaluateEntryPath($object, $state, $now, $probeBroken);
+            return $this->evaluateEntryPath($object, $state, $now);
         }
 
-        if ($probeBroken) {
+        if ($this->probeEvidenceInsufficient($objectId, $now)) {
             $this->transition($object, $state, 'UNKNOWN', 'UNKNOWN', 'probe_evidence_insufficient', [], $now);
             return 'UNKNOWN';
         }
@@ -353,8 +492,9 @@ class JudgementEngine
         $oid = (int) $object->id;
         $meta = json_decode($object->metadata ?? 'null', true) ?: [];
         // Recovery evidence uses the SAME identity filtering as fault
-        // judgement (M-11-R2).
-        $probes = $this->validObservations($oid, 'probe.handshake', $now, $meta['target_identity'] ?? null);
+        // judgement (M-11-R2) AND the same probe taint filtering
+        // (M-04-R3): a tainted round is neither a failure nor a success.
+        $probes = $this->usableHandshakes($oid, $now, $meta['target_identity'] ?? null);
         // Evidence grouped into SAMPLING CYCLES (M-11-R2): one cycle =
         // one minute bucket, counted ONCE no matter how many probes or
         // signals reported inside it. A cycle is negative when ANY
@@ -384,6 +524,19 @@ class JudgementEngine
             $push((string) $o['observed_at'], (($o['value']['ok'] ?? false) === true) ? 1 : -1);
         }
         krsort($cycles);
+        // Persist the newest negative cycle (M-11-R3): while RECOVERING,
+        // a fresh failure restarts the stability window - pin it on the
+        // state row NOW, because the observation itself expires (TTL
+        // 600s) long before a 1800s window can elapse.
+        if ($state->health_state === 'RECOVERING') {
+            foreach ($cycles as $key => $v) {
+                if ($v === -1) {
+                    $dom = $state->fault_domain;
+                    $this->noteFailure($state, $key . ':00', ($dom !== null && $dom !== 'UNKNOWN') ? $dom : null);
+                    break; // newest-first: first negative is the latest
+                }
+            }
+        }
         $hasAnyEvidence = count($cycles) > 0
             || count($this->validObservations($oid, 'panel.machine_seen_age', $now)) > 0;
 
@@ -411,7 +564,10 @@ class JudgementEngine
                 $this->transition($object, $state, 'HEALTHY', null, 'initial_healthy_evidence', [], $now);
                 return 'HEALTHY';
             }
-            $this->transition($object, $state, 'RECOVERING', $state->fault_domain, 'recovery_after_expiry', [], $now);
+            // Re-entry keeps the ORIGINAL fault domain (M-11-R3): the
+            // UNKNOWN transit overwrote fault_domain, so the persisted
+            // last_fault_domain is authoritative here.
+            $this->transition($object, $state, 'RECOVERING', $state->last_fault_domain ?? $state->fault_domain, 'recovery_after_expiry', [], $now);
             return 'RECOVERING';
         }
         if ($state->health_state !== 'RECOVERING') {
@@ -430,6 +586,10 @@ class JudgementEngine
         // Stability window runs from the LATER of recovery start and the
         // most recent negative cycle inside the recovery: any failure
         // during the window restarts it, even when a success follows.
+        // The failure moment is read from the PERSISTED last_failure_at
+        // (M-11-R3): the negative cycle's observation may already have
+        // expired out of the valid set, but the window it restarted must
+        // not be forgotten with it.
         $windowStart = CarbonImmutable::parse($state->state_since, 'UTC');
         foreach ($cycles as $key => $v) {
             if ($v === -1) {
@@ -440,8 +600,17 @@ class JudgementEngine
                 break; // cycles are newest-first; first negative is the latest
             }
         }
+        if (!empty($state->last_failure_at)) {
+            $persisted = CarbonImmutable::parse($state->last_failure_at, 'UTC');
+            if ($persisted->gt($windowStart)) {
+                $windowStart = $persisted;
+            }
+        }
         $rounds = (int) $this->cfg['debounce']['recovery_rounds'];
-        $domain = $state->fault_domain ?? 'BACKEND';
+        // Window length follows the ORIGINAL fault domain (M-11-R3): an
+        // UNKNOWN transit must not shrink a PATH 1800s window to the
+        // 300s default.
+        $domain = $state->last_fault_domain ?? $state->fault_domain ?? 'BACKEND';
         $window = (int) ($this->cfg['stability_window_seconds'][$domain] ?? 300);
         $sinceOk = $windowStart->addSeconds($window)->lte($now);
         if ($consecutive >= $rounds && $sinceOk) {
@@ -451,16 +620,24 @@ class JudgementEngine
         return 'RECOVERING';
     }
 
-    private function evaluateEntryPath(object $object, object $state, CarbonImmutable $now, bool $probeBroken): string
+    private function evaluateEntryPath(object $object, object $state, CarbonImmutable $now): string
     {
-        if ($probeBroken) {
-            $this->transition($object, $state, 'UNKNOWN', 'UNKNOWN', 'probe_evidence_insufficient', [], $now);
-            return 'UNKNOWN';
-        }
         $meta = json_decode($object->metadata ?? 'null', true) ?: [];
         $ambiguous = ($meta['mapping_confidence'] ?? null) === 'AMBIGUOUS';
-        $allProbes = $this->validObservations((int) $object->id, 'probe.handshake', $now, $meta['target_identity'] ?? null);
+        // Only USABLE handshake evidence judges (M-04-R3): rounds in
+        // which the reporting point's own self-health failed are
+        // excluded per (point, round); a positively-invalid patrol
+        // credential excludes everything.
+        $allProbes = $this->usableHandshakes((int) $object->id, $now, $meta['target_identity'] ?? null);
         if (!$allProbes) {
+            if ($this->probeEvidenceInsufficient((int) $object->id, $now)) {
+                // A reporting point is broken in the current round (or
+                // the patrol credential is invalid): the missing verdict
+                // is evidence insufficiency, never a target fault and
+                // never mere expiry (V04/V05).
+                $this->transition($object, $state, 'UNKNOWN', 'UNKNOWN', 'probe_evidence_insufficient', [], $now);
+                return 'UNKNOWN';
+            }
             // No current probe evidence at all: decay, never keep a stale
             // verdict alive on expired evidence (M-11-R1).
             if ($state->health_state !== 'UNKNOWN') {
@@ -521,6 +698,25 @@ class JudgementEngine
         // Recovery path stays available even for AMBIGUOUS entries.
         if ($pointOk('cn-shanghai') || $pointOk('cn-alt')) {
             return $this->recoveryStep($object, $state, $now, [], 'ok');
+        }
+        // While RECOVERING, a fresh failing round restarts the stability
+        // window (M-11-R3): persist its moment here too - this path does
+        // not reach recoveryStep(), and the observation expires long
+        // before the window it restarted.
+        if ($state->health_state === 'RECOVERING') {
+            $latestNeg = null;
+            foreach ($allProbes as $o) {
+                if (($o['value']['ok'] ?? true) === false) {
+                    $bucket = substr((string) $o['observed_at'], 0, 16) . ':00';
+                    if ($latestNeg === null || strcmp($bucket, $latestNeg) > 0) {
+                        $latestNeg = $bucket;
+                    }
+                }
+            }
+            if ($latestNeg !== null) {
+                $dom = $state->fault_domain;
+                $this->noteFailure($state, $latestNeg, ($dom !== null && $dom !== 'UNKNOWN') ? $dom : null);
+            }
         }
         return $state->health_state;
     }
