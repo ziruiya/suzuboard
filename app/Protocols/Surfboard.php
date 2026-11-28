@@ -3,12 +3,13 @@
 namespace App\Protocols;
 
 use App\Utils\Helper;
-use Illuminate\Support\Facades\File;
 use App\Support\AbstractProtocol;
 use App\Models\Server;
 
 class Surfboard extends AbstractProtocol
 {
+    use LoadsSubscriptionTemplates;
+
     public $flags = ['surfboard'];
     public $allowedProtocols = [
         Server::TYPE_SHADOWSOCKS,
@@ -66,7 +67,7 @@ class Surfboard extends AbstractProtocol
             }
         }
 
-        $config = subscribe_template('surfboard');
+        $config = $this->loadTextTemplate('surfboard');
         // Subscription link
         $subsURL = Helper::getSubscribeUrl($user['token']);
         $subsDomain = request()->header('Host');

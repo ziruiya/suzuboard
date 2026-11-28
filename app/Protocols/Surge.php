@@ -3,12 +3,13 @@
 namespace App\Protocols;
 
 use App\Utils\Helper;
-use Illuminate\Support\Facades\File;
 use App\Support\AbstractProtocol;
 use App\Models\Server;
 
 class Surge extends AbstractProtocol
 {
+    use LoadsSubscriptionTemplates;
+
     public $flags = ['surge'];
     const CUSTOM_TEMPLATE_FILE = 'resources/rules/custom.surge.conf';
     const DEFAULT_TEMPLATE_FILE = 'resources/rules/default.surge.conf';
@@ -81,7 +82,7 @@ class Surge extends AbstractProtocol
             }
         }
 
-        $config = subscribe_template('surge');
+        $config = $this->loadTextTemplate('surge');
 
         // Subscription link
         $subsDomain = request()->header('Host');
