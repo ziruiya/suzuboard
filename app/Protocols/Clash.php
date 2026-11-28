@@ -3,12 +3,13 @@
 namespace App\Protocols;
 
 use App\Models\Server;
-use Illuminate\Support\Facades\File;
 use Symfony\Component\Yaml\Yaml;
 use App\Support\AbstractProtocol;
 
 class Clash extends AbstractProtocol
 {
+    use LoadsSubscriptionTemplates;
+
     public $flags = ['clash'];
     const CUSTOM_TEMPLATE_FILE = 'resources/rules/custom.clash.yaml';
     const DEFAULT_TEMPLATE_FILE = 'resources/rules/default.clash.yaml';
@@ -27,9 +28,7 @@ class Clash extends AbstractProtocol
         $appName = admin_setting('app_name', 'XBoard');
 
         // 优先从数据库配置中获取模板
-        $template = subscribe_template('clash');
-
-        $config = Yaml::parse($template);
+        $config = $this->loadYamlTemplate('clash');
         $proxy = [];
         $proxies = [];
 

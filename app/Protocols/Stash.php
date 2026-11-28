@@ -4,12 +4,13 @@ namespace App\Protocols;
 
 use Symfony\Component\Yaml\Yaml;
 use App\Utils\Helper;
-use Illuminate\Support\Facades\File;
 use App\Support\AbstractProtocol;
 use App\Models\Server;
 
 class Stash extends AbstractProtocol
 {
+    use LoadsSubscriptionTemplates;
+
     protected const HYSTERIA2_OBFUSCATION = ['salamander'];
 
     public $flags = ['stash'];
@@ -94,9 +95,7 @@ class Stash extends AbstractProtocol
         $user = $this->user;
         $appName = admin_setting('app_name', 'XBoard');
 
-        $template = subscribe_template('stash');
-
-        $config = Yaml::parse($template);
+        $config = $this->loadYamlTemplate('stash');
         $proxy = [];
         $proxies = [];
 

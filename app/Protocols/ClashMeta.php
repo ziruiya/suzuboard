@@ -4,12 +4,13 @@ namespace App\Protocols;
 
 use App\Models\Server;
 use App\Utils\Helper;
-use Illuminate\Support\Facades\File;
 use Symfony\Component\Yaml\Yaml;
 use App\Support\AbstractProtocol;
 
 class ClashMeta extends AbstractProtocol
 {
+    use LoadsSubscriptionTemplates;
+
     protected const HYSTERIA2_OBFUSCATION = ['salamander'];
 
     public $flags = ['meta', 'verge', 'flclash', 'nekobox', 'clashmetaforandroid'];
@@ -149,9 +150,7 @@ class ClashMeta extends AbstractProtocol
         $user = $this->user;
         $appName = admin_setting('app_name', 'XBoard');
 
-        $template = subscribe_template('clashmeta');
-
-        $config = Yaml::parse($template);
+        $config = $this->loadYamlTemplate('clashmeta');
         $proxy = [];
         $proxies = [];
 
