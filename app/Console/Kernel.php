@@ -75,6 +75,14 @@ class Kernel extends ConsoleKernel
             ->onOneServer()->withoutOverlapping()->runInBackground();
         $schedule->command('log1:maintain retention')->dailyAt('00:20')->timezone('UTC')
             ->onOneServer()->withoutOverlapping()->runInBackground();
+        // SB-AUTOHEAL H0 (shadow, observe-only). P-06: staggered + capped.
+        $schedule->command('autoheal:sync')->everyFiveMinutes()->onOneServer()->withoutOverlapping(5)->runInBackground();
+        $schedule->command('autoheal:evaluate')->everyMinute()->onOneServer()->withoutOverlapping(2)->runInBackground();
+        $schedule->command('autoheal:maintain checks')->everyFifteenMinutes()->onOneServer()->withoutOverlapping(5)->runInBackground();
+        $schedule->command('autoheal:maintain cert')->dailyAt('01:10')->timezone('Asia/Shanghai')
+            ->onOneServer()->withoutOverlapping(10)->runInBackground();
+        $schedule->command('autoheal:maintain retention')->dailyAt('01:40')->timezone('Asia/Shanghai')
+            ->onOneServer()->withoutOverlapping(10)->runInBackground();
         // backup Timing
         // if (env('ENABLE_AUTO_BACKUP_AND_UPDATE', false)) {
         //     $schedule->command('backup:database', ['true'])->daily()->onOneServer();
