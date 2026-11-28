@@ -7,6 +7,7 @@ use App\Models\Server;
 use App\Protocols\General;
 use App\Services\Plugin\HookManager;
 use App\Services\ServerService;
+use App\Services\SubscribeUpdateIntervalService;
 use App\Services\UserService;
 use App\Utils\Helper;
 use Illuminate\Http\Request;
@@ -48,7 +49,24 @@ class ClientController extends Controller
             return response('', 403, ['Content-Type' => 'text/plain']);
         }
 
-        return $this->doSubscribe($request, $user);
+        $response = $this->doSubscribe($request, $user);
+
+        // SB-SUB-FRESH: a subscription response must never be served stale
+        // from a cache, and every client format must be told how often to
+        // re-check. Protocols that already advertise
+        // `profile-update-interval` (Clash family, SingBox, Stash) keep
+        // their own header; all other formats (Shadowrocket, QuantumultX,
+        // General, Loon, Surge, Surfboard) gain it here so the advertised
+        // interval is uniform across formats.
+        $response->headers->set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+        if (!$response->headers->has('profile-update-interval')) {
+            $response->headers->set(
+                'profile-update-interval',
+                (string) app(SubscribeUpdateIntervalService::class)->hours()
+            );
+        }
+
+        return $response;
     }
 
     public function doSubscribe(Request $request, $user, $servers = null)
