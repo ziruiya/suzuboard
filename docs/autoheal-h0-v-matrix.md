@@ -1,4 +1,4 @@
-# SB-AUTOHEAL H0 — V01–V18 acceptance matrix (regenerated after GPT round 3 + G4 replica run; round-5 R3 sync below)
+# SB-AUTOHEAL H0 — V01–V18 acceptance matrix (regenerated after GPT round 3 + G4 replica run; round-5 R3 sync and round-6 R4 sync below)
 
 Round-3 rulings incorporated: M-05, M-08, M-09, M-13, M-14 CLOSED by
 GPT (cumulative closed 8/16 with M-01, M-03, M-15). The remaining
@@ -11,6 +11,13 @@ items (M-02/M-04/M-11/M-12, R3 series) plus this matrix sync (M-16);
 M-06/M-07/M-10 closed, G4 SIGNED PASS. The R3 rework is recorded in
 the "GPT round-4 fix items (R3 series)" section below; nothing else
 was reopened or expanded.
+
+Round-5 ruling (2026-11-29): FAIL with the scope capped at one code
+item (M-12-R4: sample attribution must survive health-state changes
+across reconciliation cycles) plus this matrix sync (M-16);
+M-02/M-04/M-11 closed, G4 PASS stands. The R4 rework is recorded in
+the "GPT round-5 fix item (R4)" section below; nothing else was
+reopened or expanded.
 
 | Case | H0 status | Evidence |
 |---|---|---|
@@ -156,8 +163,44 @@ and re-proven on the replica (maintain checks status=ok).
   repeat reconcile adds no rows).
 - M-16 (round 5) this section + the V04/V05 row updates + the G4
   sign-off annotation above (GPT 四轮签收 PASS, 2026-11-29). G2's
-  statistical mechanism now rests on the M-12-R3 plan semantics;
-  V04/V05 conclusions rest on the M-04-R3 binding above.
+  statistical mechanism rests on the M-12-R4 plan semantics (see the
+  R4 section below; the R3 plan semantics recorded above are
+  superseded on the attribution point); V04/V05 conclusions rest on
+  the M-04-R3 binding above.
+
+## GPT round-5 fix item (R4) — where it is proven
+
+- M-12-R4 reconcileProbeRuns: the plan is no longer rebuilt from the
+  entry's CURRENT health state alone. Materialised probe_runs rows
+  inside the window are seeded back into the plan (for pairs still
+  live), so a materialised slot never leaves the plan when an entry
+  exits SUSPECT; the plan is the union of materialised rows and this
+  round's generated slots. Sample attribution is decided by this
+  plan set alone - the sample's exact-minute plan slot if one exists
+  (a 1-minute slot, or the 5-minute slot sharing that timestamp),
+  otherwise its 5-minute slot - and the set only ever grows, so a
+  sample's attribution is stable across reconciliation cycles and
+  health-state changes; a done row is never revoked. The missed
+  cutoff for a materialised-only slot infers cadence from its
+  timestamp: a non-boundary timestamp is a 1-minute slot, a boundary
+  timestamp takes this round's generated cadence (1 inside the
+  SUSPECT plan, otherwise 5).
+  test_m12r4_sample_attribution_survives_suspect_recovery_across_cycles
+  reproduces the GPT round-5 timeline (SUSPECT from 12:01, the only
+  sample at 12:02, reconciliation at 12:05 completes the 12:02
+  1-minute slot only, entry HEALTHY again at 12:10, reconciliation
+  at 12:15: 12:00 still not done, exactly one done row for the pair,
+  no duplicate rows);
+  test_m12r4_five_minute_attribution_is_not_reopened_by_later_suspect
+  proves the converse: a sample that completed the 12:00 5-minute
+  slot while the entry was healthy is not re-attributed to a
+  1-minute slot when the entry later goes SUSPECT (first-come
+  attribution is final).
+- M-16 (round 6) this section. G2's statistical mechanism now rests
+  on the M-12-R4 plan semantics: the sampling denominator is the
+  union of materialised and generated plan slots, and each sample
+  completes exactly one slot, permanently, regardless of later
+  health-state changes.
 
 ## Earlier rounds (closed items, evidence unchanged)
 

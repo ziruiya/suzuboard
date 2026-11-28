@@ -165,14 +165,17 @@ class SystemChecks
     }
 
     /**
-     * G2 probe-plan reconciliation (M-12 / M-12-R1 / M-12-R2 / M-12-R3).
+     * G2 probe-plan reconciliation (M-12 / M-12-R1 / M-12-R2 / M-12-R3 /
+     * M-12-R4).
      * - Plan unit: the INDIVIDUAL SAMPLE (point x entry x slot); a slot
      *   is done only when LOG-0 holds a result for that entry from that
      *   point in that slot. One real sample completes exactly ONE slot
      *   (M-12-R3): its 1-minute slot when planned, else its 5-minute
      *   slot; slot timestamps are deduplicated (finer cadence wins) and
      *   SUSPECT 1-minute slots start no earlier than the SUSPECT
-     *   state's state_since.
+     *   state's state_since. Materialised slots are seeded back into
+     *   the plan (M-12-R4), so attribution never changes when an
+     *   entry's health state changes between cycles.
      * - Plan SOURCE: the effective sampling plan of the LOG-0 design -
      *   every LIVE probe point (one that reported within 7 days) probes
      *   EVERY published entry each cycle (the probe fetches the full
@@ -264,10 +267,42 @@ class SystemChecks
         foreach (DB::table('autoheal_probe_runs')->whereBetween('scheduled_at', [$windowFrom->toDateTimeString(), $windowTo])->get() as $row) {
             $existing[$row->probe_point . '|' . $row->entry_id . '|' . $row->scheduled_at] = $row;
         }
-        // One sample completes exactly ONE slot (M-12-R3): within its
-        // (point, entry) plan it belongs to the 1-minute slot containing
-        // its minute when that slot is planned, otherwise to the
-        // 5-minute slot containing it - never to both.
+        // Materialised history is part of the plan (M-12-R4): a slot
+        // that already exists as a probe_runs row for a live pair stays
+        // in the plan even when the entry's CURRENT health state would
+        // no longer generate it (e.g. a 1-minute SUSPECT slot after the
+        // entry recovered). The plan set therefore only ever grows and
+        // never changes meaning, so a sample's attribution - decided by
+        // this set alone - is stable across reconciliation cycles and
+        // health-state changes. Cadence of a materialised-only slot is
+        // inferred from its timestamp (for the missed cutoff): a
+        // non-boundary timestamp can only be a 1-minute slot; a
+        // boundary timestamp takes this round's generated cadence
+        // (1 inside the SUSPECT plan, otherwise 5).
+        foreach ($existing as $row) {
+            $pairKey = $row->probe_point . '|' . (int) $row->entry_id;
+            if (!isset($plan[$pairKey])) {
+                continue;
+            }
+            $ts = (string) $row->scheduled_at;
+            if (isset($plan[$pairKey]['slots'][$ts])) {
+                continue;
+            }
+            $slot = CarbonImmutable::parse($ts, 'UTC');
+            $isBoundary = $slot->second === 0 && $slot->minute % 5 === 0;
+            $cadence = !$isBoundary ? 1 : (isset($suspectSince[(int) $row->entry_id]) ? 1 : 5);
+            $plan[$pairKey]['slots'][$ts] = [$slot, $cadence];
+        }
+        foreach ($plan as &$pairPlanRef) {
+            ksort($pairPlanRef['slots']);
+        }
+        unset($pairPlanRef);
+        // One sample completes exactly ONE slot (M-12-R3 / M-12-R4):
+        // within its (point, entry) plan it belongs to the plan slot at
+        // its exact minute timestamp when one exists (that row is a
+        // 1-minute slot, or the 5-minute slot sharing the timestamp),
+        // otherwise to the 5-minute slot containing it - never to both,
+        // and never re-attributed by a later cycle.
         $doneSet = [];
         foreach (DB::table('log_probe_results')->whereBetween('checked_at', [$windowFrom->toDateTimeString(), $windowTo])
             ->select('probe_point', 'entry_id', 'checked_at')->get() as $r) {
@@ -278,7 +313,7 @@ class SystemChecks
             $t = CarbonImmutable::parse($r->checked_at, 'UTC');
             $minuteSlot = $t->startOfMinute()->toDateTimeString();
             $slot5 = $t->startOfHour()->addMinutes(intdiv($t->minute, 5) * 5)->toDateTimeString();
-            if (isset($plan[$pairKey]['slots'][$minuteSlot]) && $plan[$pairKey]['slots'][$minuteSlot][1] === 1) {
+            if (isset($plan[$pairKey]['slots'][$minuteSlot])) {
                 $doneSet[$pairKey . '|' . $minuteSlot] = true;
             } elseif (isset($plan[$pairKey]['slots'][$slot5])) {
                 $doneSet[$pairKey . '|' . $slot5] = true;

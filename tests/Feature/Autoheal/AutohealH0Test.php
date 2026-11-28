@@ -797,4 +797,89 @@ class AutohealH0Test extends TestCase
         (new SystemChecks())->reconcileProbeRuns($now2);
         $this->assertSame($countBefore, DB::table('autoheal_probe_runs')->where('entry_id', $eid)->count());
     }
+
+    public function test_m12r4_sample_attribution_survives_suspect_recovery_across_cycles(): void
+    {
+        // GPT round-5 counterexample timeline: 12:01 entry goes
+        // SUSPECT, 12:02 the only sample arrives, 12:05 reconciliation
+        // completes the 12:02 1-minute slot, 12:10 the entry recovers,
+        // 12:15 reconciliation must NOT re-attribute the same sample
+        // to the 12:00 5-minute slot.
+        DB::table('log_entries')->insert([
+            'provider' => 'test', 'entry_key' => 'rec1', 'hostname' => 'rec.example',
+            'kind' => 'direct', 'created_at' => $this->now->toDateTimeString(),
+            'updated_at' => $this->now->toDateTimeString(),
+        ]);
+        $eid = (int) DB::table('log_entries')->value('entry_id');
+        $oid = $this->object('entry', 'entry:' . $eid);
+        DB::table('autoheal_health_states')->where('object_id', $oid)
+            ->update(['health_state' => 'SUSPECT', 'state_since' => '2026-11-29 12:01:00']);
+        DB::table('log_probe_results')->insert([
+            'entry_id' => $eid, 'probe_point' => 'cn-shanghai',
+            'checked_at' => '2026-11-29 12:02:30', 'target_ip' => '192.0.2.1',
+            'dns_state' => 'ok', 'tcp_state' => 'ok', 'handshake_state' => 'ok',
+            'report_digest' => str_repeat('d', 64), 'received_at' => '2026-11-29 12:02:30',
+        ]);
+        $checks = new SystemChecks();
+        $checks->reconcileProbeRuns($this->now->addMinutes(5)); // 12:05
+        $rows = DB::table('autoheal_probe_runs')->where('probe_point', 'cn-shanghai')->where('entry_id', $eid)
+            ->get()->keyBy('scheduled_at');
+        $this->assertSame('done', $rows['2026-11-29 12:02:00']->status);
+        $this->assertNotSame('done', $rows['2026-11-29 12:00:00']->status);
+        // 12:10 the entry recovers; the materialised 12:02 slot must
+        // stay in the plan at the 12:15 reconciliation.
+        DB::table('autoheal_health_states')->where('object_id', $oid)
+            ->update(['health_state' => 'HEALTHY', 'state_since' => '2026-11-29 12:10:00']);
+        $checks->reconcileProbeRuns($this->now->addMinutes(15)); // 12:15
+        $rows = DB::table('autoheal_probe_runs')->where('probe_point', 'cn-shanghai')->where('entry_id', $eid)
+            ->get()->keyBy('scheduled_at');
+        $this->assertSame('done', $rows['2026-11-29 12:02:00']->status);
+        $this->assertNotSame('done', $rows['2026-11-29 12:00:00']->status);
+        // The single sample still completes exactly one slot in total,
+        // and no duplicate row was materialised for any slot.
+        $this->assertSame(1, DB::table('autoheal_probe_runs')->where('entry_id', $eid)->where('status', 'done')->count());
+        $total = DB::table('autoheal_probe_runs')->where('entry_id', $eid)->count();
+        $distinct = DB::table('autoheal_probe_runs')->where('entry_id', $eid)
+            ->distinct()->count('scheduled_at');
+        $this->assertSame($total, $distinct);
+    }
+
+    public function test_m12r4_five_minute_attribution_is_not_reopened_by_later_suspect(): void
+    {
+        // First-come attribution is final: a sample that completed the
+        // 12:00 5-minute slot while the entry was healthy must not be
+        // re-attributed to a 1-minute slot when the entry later goes
+        // SUSPECT (SUSPECT 1-minute slots start at state_since, and
+        // materialised history is never re-interpreted).
+        DB::table('log_entries')->insert([
+            'provider' => 'test', 'entry_key' => 'late1', 'hostname' => 'late.example',
+            'kind' => 'direct', 'created_at' => $this->now->toDateTimeString(),
+            'updated_at' => $this->now->toDateTimeString(),
+        ]);
+        $eid = (int) DB::table('log_entries')->value('entry_id');
+        $oid = $this->object('entry', 'entry:' . $eid);
+        DB::table('log_probe_results')->insert([
+            'entry_id' => $eid, 'probe_point' => 'cn-shanghai',
+            'checked_at' => '2026-11-29 12:02:30', 'target_ip' => '192.0.2.1',
+            'dns_state' => 'ok', 'tcp_state' => 'ok', 'handshake_state' => 'ok',
+            'report_digest' => str_repeat('e', 64), 'received_at' => '2026-11-29 12:02:30',
+        ]);
+        $checks = new SystemChecks();
+        $checks->reconcileProbeRuns($this->now->addMinutes(5)); // 12:05, entry healthy
+        $rows = DB::table('autoheal_probe_runs')->where('probe_point', 'cn-shanghai')->where('entry_id', $eid)
+            ->get()->keyBy('scheduled_at');
+        $this->assertSame('done', $rows['2026-11-29 12:00:00']->status);
+        $this->assertFalse(isset($rows['2026-11-29 12:02:00']));
+        $this->assertSame(1, DB::table('autoheal_probe_runs')->where('entry_id', $eid)->where('status', 'done')->count());
+        // Entry goes SUSPECT at 12:10; the 12:15 reconciliation must
+        // leave the 12:02 sample's attribution untouched.
+        DB::table('autoheal_health_states')->where('object_id', $oid)
+            ->update(['health_state' => 'SUSPECT', 'state_since' => '2026-11-29 12:10:00']);
+        $checks->reconcileProbeRuns($this->now->addMinutes(15)); // 12:15
+        $rows = DB::table('autoheal_probe_runs')->where('probe_point', 'cn-shanghai')->where('entry_id', $eid)
+            ->get()->keyBy('scheduled_at');
+        $this->assertSame('done', $rows['2026-11-29 12:00:00']->status);
+        $this->assertFalse(isset($rows['2026-11-29 12:02:00']));
+        $this->assertSame(1, DB::table('autoheal_probe_runs')->where('entry_id', $eid)->where('status', 'done')->count());
+    }
 }
