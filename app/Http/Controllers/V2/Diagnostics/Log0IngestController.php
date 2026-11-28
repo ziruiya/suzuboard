@@ -32,7 +32,7 @@ class Log0IngestController extends Controller
 
         $data = $request->validate([
             'dropped_total' => 'required|integer|min:0|max:9007199254740991',
-            'result' => 'nullable|array:entry_id,checked_at,target_ip,dns_state,tcp_state,handshake_state,loss_pct,rtt_ms,error_class,resolutions',
+            'result' => 'nullable|array:entry_id,checked_at,target_ip,dns_state,tcp_state,handshake_state,loss_pct,rtt_ms,error_class,resolutions,sampled_at,probe_config_version,target_identity,probe_point,canary_direct_ok',
             'result.entry_id' => 'required_with:result|integer|min:1',
             'result.checked_at' => 'required_with:result|date_format:Y-m-d\TH:i:s\Z',
             'result.target_ip' => 'required_with:result|ip',
@@ -46,6 +46,12 @@ class Log0IngestController extends Controller
             'result.resolutions.*' => 'required|array:resolver,resolved_ip',
             'result.resolutions.*.resolver' => 'required|string|max:64|regex:/\A[a-zA-Z0-9_-]+\z/',
             'result.resolutions.*.resolved_ip' => 'required|ip',
+            // AUTOHEAL H0 evidence fields (additive; older probes omit them).
+            'result.sampled_at' => 'sometimes|date_format:Y-m-d\\TH:i:s\\Z',
+            'result.probe_config_version' => 'sometimes|integer|min:1',
+            'result.target_identity' => 'sometimes|string|max:255',
+            'result.probe_point' => 'sometimes|string|max:32',
+            'result.canary_direct_ok' => 'sometimes|boolean',
         ]);
 
         $result = $data['result'] ?? null;
@@ -66,6 +72,9 @@ class Log0IngestController extends Controller
             if ($result !== null && !$this->store($result, $point, $checked, $received)) {
                 return response()->json(['ack' => false, 'code' => 'INGEST_CONFLICT'], 409);
             }
+            if ($result !== null) {
+                $this->bridgeAutoheal($result, $point, $checked);
+            }
 
             $counters = Cache::build(['driver' => 'file', 'path' => config('log0.counter_path')]);
             $counters->lock('drop-counters:' . $point, 5)->block(2, function () use ($counters, $point, $data) {
@@ -82,6 +91,86 @@ class Log0IngestController extends Controller
         }
 
         return response()->json(['ack' => true]);
+    }
+
+    /**
+     * AUTOHEAL H0 evidence bridge (M-04): every accepted LOG-0 sample also
+     * becomes a probe.handshake observation on the corresponding AUTOHEAL
+     * entry object, so the judgement engine consumes the REAL probe chain.
+     * Evidence identity comes from the authenticated point + the stored
+     * sample, never from free-declared reporter fields alone: probe_point
+     * is the server-side authenticated point; sampled_at/config version
+     * are carried as attributes. Bridge failure never breaks LOG-0.
+     */
+    private function bridgeAutoheal(array $result, string $point, CarbonImmutable $checked): void
+    {
+        try {
+            if (!\Illuminate\Support\Facades\Schema::hasTable('autoheal_objects')
+                || !\Illuminate\Support\Facades\Schema::hasTable('autoheal_observations')) {
+                return;
+            }
+            $object = DB::table('autoheal_objects')->where('object_type', 'entry')
+                ->where('object_key', 'entry:' . (int) $result['entry_id'])->first();
+            if (!$object) {
+                return;
+            }
+            $observed = isset($result['sampled_at'])
+                ? CarbonImmutable::parse($result['sampled_at'], 'UTC') : $checked;
+            $engine = new \App\Services\Autoheal\JudgementEngine(config('autoheal'));
+            // Storage-level idempotency (M-04-R2): the accepted sample's
+            // identity is the LOG-0 primary key (entry_id, probe_point,
+            // checked_at) - the same key LOG-0 itself dedupes on. The
+            // bridge derives its dedupe_key from that identity and the
+            // database unique index enforces it under concurrency.
+            $sampleKey = hash('sha256', (int) $result['entry_id'] . '|' . $point . '|' . $checked->toDateTimeString());
+            $engine->recordObservation(
+                (int) $object->id, 'probe', 'probe.handshake', [
+                    'ok' => ($result['handshake_state'] ?? '') === 'ok',
+                    'probe_point' => $point,
+                    'tcp_state' => $result['tcp_state'] ?? null,
+                    'dns_state' => $result['dns_state'] ?? null,
+                    'error_class' => $result['error_class'] ?? null,
+                    'rtt_ms' => $result['rtt_ms'] ?? null,
+                ], $observed,
+                isset($result['probe_config_version']) ? (string) $result['probe_config_version'] : null,
+                $result['target_identity'] ?? null,
+                'hs|' . $sampleKey
+            );
+            // probe.self (M-04-R2): the probe's OWN health, measured by
+            // the probe itself as a DIRECT canary fetch (canary_direct_ok)
+            // - completely independent of the monitored target: an IP
+            // target, an NXDOMAIN target or a broken target cannot change
+            // it. Probes too old to report it produce NO probe.self row
+            // (unknown, never fabricated).
+            if (array_key_exists('canary_direct_ok', $result)) {
+                $engine->recordObservation(
+                    (int) $object->id, 'probe', 'probe.self', [
+                        'ok' => (bool) $result['canary_direct_ok'], 'probe_point' => $point,
+                    ], $observed,
+                    isset($result['probe_config_version']) ? (string) $result['probe_config_version'] : null,
+                    $result['target_identity'] ?? null,
+                    'self|' . $sampleKey
+                );
+            }
+        } catch (\Throwable $e) {
+            // Evidence bridge is additive; LOG-0 ingest must not fail on
+            // it - but a bridge failure is OBSERVABLE (M-04-R1), never
+            // silently swallowed: log it and raise a panel-side alert.
+            \Illuminate\Support\Facades\Log::error('autoheal evidence bridge failed', [
+                'entry_id' => $result['entry_id'] ?? null, 'error' => $e->getMessage(),
+            ]);
+            try {
+                $panelObj = DB::table('autoheal_objects')->where('object_key', 'panel:self')->first();
+                if ($panelObj) {
+                    (new \App\Services\Autoheal\JudgementEngine(config('autoheal')))->alert(
+                        (int) $panelObj->id, 'evidence_bridge_failure',
+                        'LOG-0 to AUTOHEAL evidence bridge failed: ' . $e->getMessage(), 'warning'
+                    );
+                }
+            } catch (\Throwable) {
+                // Alerting must not break ingest either.
+            }
+        }
     }
 
     private function store(array $result, string $point, CarbonImmutable $checked, CarbonImmutable $received): bool
@@ -102,6 +191,11 @@ class Log0IngestController extends Controller
         $result['loss_pct'] = isset($result['loss_pct']) ? (float) $result['loss_pct'] + 0.0 : null;
         $result['rtt_ms'] = isset($result['rtt_ms']) ? (int) $result['rtt_ms'] : null;
         $result['error_class'] ??= null;
+        // AUTOHEAL H0 evidence fields have no columns in log_probe_results
+        // and are stripped BEFORE the digest (M-15): a sample re-reported
+        // by a mixed old/new probe version must keep the same digest, so
+        // idempotency and INGEST_CONFLICT semantics do not regress.
+        unset($result['sampled_at'], $result['probe_config_version'], $result['target_identity'], $result['canary_direct_ok']);
         ksort($result, SORT_STRING);
 
         // The drop counter is a separate, mutable probe-level metric.

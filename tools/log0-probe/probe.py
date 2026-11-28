@@ -183,7 +183,7 @@ def protocol_check(entry, address, canary):
                     process.wait()
 
 
-def probe(entry, resolvers, canary, last_ip, minute):
+def probe(entry, resolvers, canary, last_ip, minute, config_version=1, point="unknown"):
     observations = []
     dns_state = "ok"
     if entry.get("hostname"):
@@ -199,6 +199,11 @@ def probe(entry, resolvers, canary, last_ip, minute):
 
     tcp, rtt = tcp_check(address, entry["port"])
     handshake = protocol_check(entry, address, canary) if tcp == "ok" else "na"
+    # AUTOHEAL probe SELF-health (M-04-R2): a DIRECT fetch of the canary
+    # URL by this probe process - no proxy, no target involvement. This
+    # is the probe's own egress/DNS/HTTP health, fully independent of
+    # whether the monitored target resolved or answered.
+    canary_direct_ok = bool(curl_canary(canary))
     loss = packet_loss(address, entry.get("icmp_echo", True))
     error = {"nxdomain": "DNS_NXDOMAIN", "error": "DNS_ERROR"}.get(dns_state)
     if tcp != "ok":
@@ -209,9 +214,18 @@ def probe(entry, resolvers, canary, last_ip, minute):
         error = "PACKET_LOSS"
 
     stamp = datetime.fromtimestamp(minute * 60, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # AUTOHEAL H0 evidence fields (additive; ingest stays wire-compatible):
+    # sampled_at = actual sampling instant, probe_config_version = config
+    # version that produced this sample, target_identity = stable identity
+    # of what was probed, probe_point = this point's name.
+    sampled = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    identity = entry.get("hostname") or address
     return {"entry_id": entry["entry_id"], "checked_at": stamp, "target_ip": address,
             "dns_state": dns_state, "tcp_state": tcp, "handshake_state": handshake,
-            "loss_pct": loss, "rtt_ms": rtt, "error_class": error, "resolutions": observations}
+            "loss_pct": loss, "rtt_ms": rtt, "error_class": error, "resolutions": observations,
+            "sampled_at": sampled, "probe_config_version": config_version,
+            "target_identity": f"{identity}:{entry['port']}", "probe_point": point,
+            "canary_direct_ok": canary_direct_ok}
 
 
 class State:
@@ -366,6 +380,13 @@ def validate_config(config):
         raise ValueError()
     if not 1 <= config.get("max_pending", 4096) <= 100000:
         raise ValueError()
+    # AUTOHEAL H0 scheduling protection (optional, bounded).
+    if not 1 <= int(config.get("probe_config_version", 1)) <= 1000000:
+        raise ValueError()
+    if not 1 <= int(config.get("max_probes_per_cycle", 8)) <= 512:
+        raise ValueError()
+    if not 0 <= int(config.get("stagger_seconds", 30)) <= 55:
+        raise ValueError()
 
 
 @contextmanager
@@ -390,6 +411,12 @@ def run(config, state_dir, once):
             state.expired(minute)
             entries = config["entries"]
             offset = (minute // 5 + minute % 5) % max(1, len(entries))
+            # AUTOHEAL H0: per-cycle concurrency cap. Entries beyond the cap
+            # are deferred untouched (cadence unchanged, retried next cycle);
+            # a deferral is NOT recorded as a probe result or a miss.
+            cap = int(config.get("max_probes_per_cycle", 8))
+            stagger = int(config.get("stagger_seconds", 30))
+            probed_this_cycle = 0
             for entry in entries[offset:] + entries[:offset]:
                 entry_id = entry["entry_id"]
                 cadence = state.schedule(entry_id)
@@ -397,11 +424,20 @@ def run(config, state_dir, once):
                     continue
                 if (not cadence or not cadence[2]) and minute % 5 != 2:
                     continue
+                if probed_this_cycle >= cap:
+                    continue
+                probed_this_cycle += 1
+                if stagger and not once:
+                    # Deterministic per-entry stagger inside the minute.
+                    delay_s = (entry_id * 37) % (stagger + 1)
+                    if delay_s:
+                        time.sleep(delay_s / max(1, len(entries)))
                 try:
                     with patrol_slot(config.get("patrol_lock")):
                         if int(time.time() // 60) != minute:
                             break
-                        result = probe(entry, resolvers, config["canary_url"], cadence[0] if cadence else None, minute)
+                        result = probe(entry, resolvers, config["canary_url"], cadence[0] if cadence else None, minute,
+                                       int(config.get("probe_config_version", 1)), config["point"])
                 except (ProbeUnavailable, subprocess.SubprocessError, OSError):
                     result = None
                 state.finish(entry_id, minute, cadence, result)

@@ -334,6 +334,14 @@ class AdminRoute
                 $router->get('/audit', [RelayController::class, 'audit']);
             });
 
+            // SB-AUTOHEAL H0: health overview (READ ONLY - no mutating routes)
+            $router->group([
+                'prefix' => 'suzu/autoheal'
+            ], function ($router) {
+                $c = \App\Http\Controllers\V2\Admin\AutohealController::class;
+                $router->get('/overview', [$c, 'overview'])->name('suzu.autoheal.overview');
+            });
+
             // Update
             // $router->group([
             //     'prefix' => 'update'
