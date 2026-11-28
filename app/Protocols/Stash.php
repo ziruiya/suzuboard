@@ -190,7 +190,7 @@ class Stash extends AbstractProtocol
         $array['port'] = $server['port'];
         $array['cipher'] = data_get($protocol_settings, 'cipher');
         $array['password'] = $uuid;
-        $array['udp'] = true;
+        $array['udp'] = data_get($server, 'suzu_udp_enabled', true);
         if (data_get($protocol_settings, 'plugin') && data_get($protocol_settings, 'plugin_opts')) {
             $plugin = data_get($protocol_settings, 'plugin');
             $pluginOpts = data_get($protocol_settings, 'plugin_opts', '');
@@ -250,7 +250,7 @@ class Stash extends AbstractProtocol
         $array['uuid'] = $uuid;
         $array['alterId'] = 0;
         $array['cipher'] = 'auto';
-        $array['udp'] = true;
+        $array['udp'] = data_get($server, 'suzu_udp_enabled', true);
 
         $array['tls'] = (bool) data_get($protocol_settings, 'tls');
         $array['skip-cert-verify'] = (bool) data_get($protocol_settings, 'tls_settings.allow_insecure', false);
@@ -513,7 +513,7 @@ class Stash extends AbstractProtocol
             'password' => $password,
             'sni' => data_get($protocol_settings, 'tls.server_name'),
             'skip-cert-verify' => (bool) data_get($protocol_settings, 'tls.allow_insecure', false),
-            'udp' => true,
+            'udp' => data_get($server, 'suzu_udp_enabled', true),
         ];
 
         return $array;
@@ -529,7 +529,7 @@ class Stash extends AbstractProtocol
             'port' => $server['port'],
             'username' => $password,
             'password' => $password,
-            'udp' => true,
+            'udp' => data_get($server, 'suzu_udp_enabled', true),
         ];
 
         if (data_get($protocol_settings, 'tls')) {

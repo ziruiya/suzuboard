@@ -1,7 +1,7 @@
 {{-- Business plans batch 3 admin page: 待处理订单 — dedicated-VPS
      fulfilment queue. Standalone Blade page (same pattern as the relay /
      enterprise pages): talks to the V2 admin API under
-     /{secure_path}/suzu/machine-fulfillment with the admin token from
+     /api/v2/{secure_path}/suzu/machine-fulfillment with the admin token from
      localStorage. --}}
 <!doctype html>
 <html lang="zh-CN">
@@ -97,13 +97,16 @@
 
 <script>
 (function () {
-  var base = '/' + @json($secure_path) + '/suzu/machine-fulfillment';
-  var token = localStorage.getItem('access_token') || '';
+  var base = @json($apiBase, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES);
+  @include('admin.partials.api-token')
   var current = null;
+  var selection = 0;
+  var detailRequest = 0;
+  var queueRequest = 0;
 
   function api(path, opts) {
     opts = opts || {};
-    opts.headers = Object.assign({ 'Authorization': token, 'Content-Type': 'application/json' }, opts.headers || {});
+    opts.headers = Object.assign({ 'Authorization': readAdminToken(), 'Content-Type': 'application/json' }, opts.headers || {});
     return fetch(base + path, opts).then(function (r) { return r.json(); }).then(function (j) {
       if (j && j.status === 'success') return j.data;
       throw new Error((j && j.message) || 'request failed');
@@ -124,7 +127,9 @@
   }
 
   function loadQueue() {
+    var request = ++queueRequest;
     return api('/queue').then(function (data) {
+      if (request !== queueRequest) return;
       var hints = data.purchase_hints || {};
       document.getElementById('hints').innerHTML =
         '<b>采购提示：</b>' + esc(hints.min_spec || '') + '<br>' + esc(hints.cost_cap || '') + '<br>' + esc(hints.flow || '');
@@ -153,12 +158,21 @@
       body.querySelectorAll('[data-open]').forEach(function (b) {
         b.addEventListener('click', function () { openDetail(Number(b.getAttribute('data-open'))); });
       });
-    }).catch(function (e) { msg(e.message, true); });
+    }).catch(function (e) { if (request === queueRequest) msg(e.message, true); });
   }
 
   function openDetail(id) {
+    ++selection;
+    return loadDetail(id);
+  }
+
+  function loadDetail(id) {
+    var generation = ++detailRequest;
+    current = null;
+    document.getElementById('detail-section').classList.add('hidden');
     return api('/' + id).then(function (d) {
-      current = d;
+      if (generation !== detailRequest) return;
+      current = id;
       document.getElementById('detail-section').classList.remove('hidden');
       document.getElementById('detail-title').textContent = '# ' + d.id + ' · ' + (d.user_email || '') + ' · ' + (d.region_name || '');
       document.getElementById('detail-summary').innerHTML =
@@ -182,27 +196,39 @@
       if (d.status === 'RECLAIM_PENDING' || d.status === 'GRACE_HELD') {
         rw.classList.remove('hidden');
         var cl = d.reclaim_checklist || {};
-        document.getElementById('reclaim-steps').innerHTML = (d.reclaim_steps || []).map(function (s) {
+        var steps = document.getElementById('reclaim-steps');
+        steps.innerHTML = (d.reclaim_steps || []).map(function (s) {
           var done = cl[s] && cl[s].done;
           return '<div>' + (done ? '☑' : '☐') + ' ' + esc(s) +
             (done ? '' : ' <button data-step="' + esc(s) + '">标记完成</button>') + '</div>';
         }).join('');
-        rw.querySelectorAll('[data-step]').forEach(function (b) {
+        steps.querySelectorAll('[data-step]').forEach(function (b) {
           b.addEventListener('click', function () {
-            post('/' + d.id + '/reclaim-step', { step: b.getAttribute('data-step') })
-              .then(function () { msg('回收步骤已记录'); openDetail(d.id); loadQueue(); })
-              .catch(function (e) { msg(e.message, true); });
+            if (generation !== detailRequest) return;
+            act('/reclaim-step', { step: b.getAttribute('data-step') }, '回收步骤已记录');
           });
         });
       } else { rw.classList.add('hidden'); }
-    }).catch(function (e) { msg(e.message, true); });
+    }).catch(function (e) {
+      if (generation === detailRequest) msg(e.message, true);
+    });
   }
 
-  function act(path, body) {
-    if (!current) return;
-    post('/' + current.id + path, body || {})
-      .then(function () { msg('已更新'); openDetail(current.id); loadQueue(); })
-      .catch(function (e) { msg(e.message, true); });
+  function act(path, body, successMessage) {
+    var id = current;
+    var generation = selection;
+    if (!id) return;
+    post('/' + id + path, body || {})
+      .then(function () {
+        if (generation === selection) {
+          msg(successMessage || '已更新');
+          loadDetail(id);
+        }
+        loadQueue();
+      })
+      .catch(function (e) {
+        if (generation === selection) msg(e.message, true);
+      });
   }
 
   document.getElementById('btn-refresh').addEventListener('click', loadQueue);

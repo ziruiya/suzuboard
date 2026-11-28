@@ -100,7 +100,7 @@ class Surfboard extends AbstractProtocol
             "encrypt-method=" . data_get($protocol_settings, 'cipher'),
             "password={$password}",
             'tfo=true',
-            'udp-relay=true'
+            'udp-relay=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false')
         ];
 
 
@@ -150,7 +150,7 @@ class Surfboard extends AbstractProtocol
             "username={$uuid}",
             "vmess-aead=true",
             'tfo=true',
-            'udp-relay=true'
+            'udp-relay=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false')
         ];
 
         if (data_get($protocol_settings, 'tls')) {
@@ -194,7 +194,7 @@ class Surfboard extends AbstractProtocol
             "password={$password}",
             data_get($protocol_settings, 'tls_settings.server_name') ? "sni=" . data_get($protocol_settings, 'tls_settings.server_name') : "",
             'tfo=true',
-            'udp-relay=true'
+            'udp-relay=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false')
         ];
         if (data_get($protocol_settings, 'tls_settings.allow_insecure', false)) {
             $config[] = 'skip-cert-verify=true';
@@ -215,7 +215,7 @@ class Surfboard extends AbstractProtocol
             "{$server['port']}",
             "password={$password}",
             "tfo=true",
-            "udp-relay=true"
+            'udp-relay=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false')
         ];
     
         // SNI

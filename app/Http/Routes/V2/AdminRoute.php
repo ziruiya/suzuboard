@@ -105,7 +105,7 @@ class AdminRoute
             ], function ($router) {
                 $router->get('/fetch', [MachineController::class, 'fetch']);
                 $router->post('/save', [MachineController::class, 'save']);
-                $router->post('/setRole', [MachineController::class, 'setRole']);
+                $router->post('/setRole', [MachineController::class, 'setRole'])->name('admin.machine.set-role');
                 $router->post('/drop', [MachineController::class, 'drop']);
                 $router->post('/resetToken', [MachineController::class, 'resetToken']);
                 $router->get('/getToken', [MachineController::class, 'getToken']);
@@ -278,7 +278,7 @@ class AdminRoute
             $router->group([
                 'prefix' => 'suzu/enterprise'
             ], function ($router) {
-                $router->get('/purposes', [EnterpriseInventoryController::class, 'purposes']);
+                $router->get('/purposes', [EnterpriseInventoryController::class, 'purposes'])->name('suzu.enterprise.purposes');
                 $router->post('/purposes/blueprint', [EnterpriseInventoryController::class, 'updateBlueprint']);
                 $router->get('/kits', [EnterpriseInventoryController::class, 'kits']);
                 $router->get('/kit', [EnterpriseInventoryController::class, 'kit']);
@@ -302,7 +302,7 @@ class AdminRoute
                 'prefix' => 'suzu/machine-fulfillment'
             ], function ($router) {
                 $c = \App\Http\Controllers\V2\Admin\MachineFulfillmentController::class;
-                $router->get('/queue', [$c, 'queue']);
+                $router->get('/queue', [$c, 'queue'])->name('suzu.machine-fulfillment.queue');
                 $router->get('/{id}', [$c, 'show'])->where('id', '[0-9]+');
                 $router->post('/{id}/start-purchase', [$c, 'startPurchase'])->where('id', '[0-9]+');
                 $router->post('/{id}/mark-blocked', [$c, 'markBlocked'])->where('id', '[0-9]+');
@@ -317,7 +317,7 @@ class AdminRoute
             $router->group([
                 'prefix' => 'suzu/relay'
             ], function ($router) {
-                $router->get('/machines', [RelayController::class, 'machines']);
+                $router->get('/machines', [RelayController::class, 'machines'])->name('suzu.relay.machines');
                 $router->post('/machines/toggle', [RelayController::class, 'toggleMachine']);
                 $router->post('/machines/tier', [RelayController::class, 'setTier']);
                 $router->get('/nodes', [RelayController::class, 'nodes']);

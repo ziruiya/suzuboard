@@ -143,6 +143,33 @@ class MachineWebSocketAuthorizationTest extends MachineTestCase
         $this->assertSame(2, $machine->auth_epoch);
     }
 
+    public function test_standalone_legacy_alias_uses_resolved_primary_key_for_runtime_state(): void
+    {
+        $node = $this->vipServer;
+        $legacyCode = 987654;
+        $node->forceFill(['code' => $legacyCode, 'show' => true])->save();
+        admin_setting(['server_token' => 'test-only-standalone-token']);
+        Cache::put("node_ws_alive:{$legacyCode}", 'untouched', 60);
+
+        $devices = Mockery::mock(DeviceStateService::class);
+        $devices->shouldReceive('clearAllNodeDevices')->once()->with($node->id)->andReturn([]);
+        $this->app->instance(DeviceStateService::class, $devices);
+
+        $worker = new NodeWorker('127.0.0.1', 0);
+        $conn = Mockery::mock(TcpConnection::class);
+        $conn->shouldReceive('getRemoteIp')->andReturn('127.0.0.1');
+        $worker->onWebSocketConnect($conn, '/?' . http_build_query([
+            'node_id' => $legacyCode,
+            'token' => 'test-only-standalone-token',
+        ]));
+
+        $this->assertSame($node->id, $conn->nodeId);
+        $this->assertSame($conn, NodeRegistry::get($node->id));
+        $this->assertTrue(Cache::get("node_ws_alive:{$node->id}"));
+        $this->assertNull(NodeRegistry::get($legacyCode));
+        $this->assertSame('untouched', Cache::get("node_ws_alive:{$legacyCode}"));
+    }
+
     private function handshake(?string $token = null, int $epoch = 0): array
     {
         $service = Mockery::mock(DeviceStateService::class);

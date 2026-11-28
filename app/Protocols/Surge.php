@@ -117,7 +117,7 @@ class Surge extends AbstractProtocol
             "encrypt-method={$protocol_settings['cipher']}",
             "password={$password}",
             'tfo=true',
-            'udp-relay=true'
+            'udp-relay=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false')
         ];
         if (data_get($protocol_settings, 'plugin') && data_get($protocol_settings, 'plugin_opts')) {
             $plugin = data_get($protocol_settings, 'plugin');
@@ -164,7 +164,7 @@ class Surge extends AbstractProtocol
             "username={$uuid}",
             "vmess-aead=true",
             'tfo=true',
-            'udp-relay=true'
+            'udp-relay=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false')
         ];
 
         if (data_get($protocol_settings, 'tls')) {
@@ -206,7 +206,7 @@ class Surge extends AbstractProtocol
             "password={$password}",
             data_get($protocol_settings, 'tls_settings.server_name') ? "sni=" . data_get($protocol_settings, 'tls_settings.server_name') : "",
             'tfo=true',
-            'udp-relay=true'
+            'udp-relay=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false')
         ];
         if (data_get($protocol_settings, 'tls_settings.allow_insecure', false)) {
             $config[] = 'skip-cert-verify=true';
@@ -253,7 +253,7 @@ class Surge extends AbstractProtocol
             "password={$password}",
             $protocol_settings['tls']['server_name'] ? "sni={$protocol_settings['tls']['server_name']}" : "",
             // 'tfo=true', 
-            'udp-relay=true'
+            'udp-relay=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false')
         ];
         if (data_get($protocol_settings, 'bandwidth.up')) {
             $config[] = "upload-bandwidth={$protocol_settings['bandwidth']['up']}";
@@ -291,7 +291,7 @@ class Surge extends AbstractProtocol
                 $config[] = 'skip-cert-verify=true';
             }
         }
-        $config[] = 'udp-relay=true';
+        $config[] = 'udp-relay=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false');
 
         $config = array_filter($config);
         $uri = implode(',', $config);

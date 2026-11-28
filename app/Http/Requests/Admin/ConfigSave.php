@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests\Admin;
 
+use App\Rules\SingBoxTemplate;
 use Illuminate\Foundation\Http\FormRequest;
 
 class ConfigSave extends FormRequest
@@ -121,7 +122,9 @@ class ConfigSave extends FormRequest
      */
     public function rules()
     {
-        return self::RULES;
+        return array_replace(self::RULES, [
+            'subscribe_template_singbox' => ['nullable', new SingBoxTemplate()],
+        ]);
     }
 
     public function messages()

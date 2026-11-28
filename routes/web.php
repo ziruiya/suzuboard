@@ -91,7 +91,7 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
 Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-enterprise', function () {
     return view('admin.enterprise-inventory', [
         'title' => admin_setting('app_name', 'XBoard'),
-        'secure_path' => admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key'))))
+        'apiBase' => dirname(route('suzu.enterprise.purposes', absolute: false)),
     ]);
 });
 
@@ -99,7 +99,8 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
 Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-relay', function () {
     return view('admin.relay-management', [
         'title' => admin_setting('app_name', 'XBoard'),
-        'secure_path' => admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key'))))
+        'apiBase' => dirname(route('suzu.relay.machines', absolute: false)),
+        'roleUrl' => route('admin.machine.set-role', absolute: false),
     ]);
 });
 
@@ -107,7 +108,7 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
 Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-machine-orders', function () {
     return view('admin.machine-fulfillment', [
         'title' => admin_setting('app_name', 'XBoard'),
-        'secure_path' => admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key'))))
+        'apiBase' => dirname(route('suzu.machine-fulfillment.queue', absolute: false)),
     ]);
 });
 

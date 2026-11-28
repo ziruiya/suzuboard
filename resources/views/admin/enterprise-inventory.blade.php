@@ -1,6 +1,6 @@
 {{-- SB-ENT-INV-01 admin page: enterprise inventory kits / rules / alerts.
      Standalone Blade page (same pattern as the admin shell): talks to the
-     V2 admin API under /{secure_path}/suzu/enterprise with the admin token
+     V2 admin API under /api/v2/{secure_path}/suzu/enterprise with the admin token
      from localStorage. --}}
 <!doctype html>
 <html lang="zh-CN">
@@ -73,13 +73,13 @@
 
 <script>
 (function () {
-  var base = '/' + @json($secure_path) + '/suzu/enterprise';
-  var token = localStorage.getItem('access_token') || '';
+  var base = @json($apiBase, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES);
+  @include('admin.partials.api-token')
   var purposes = [];
 
   function api(path, opts) {
     opts = opts || {};
-    opts.headers = Object.assign({ 'Authorization': token, 'Content-Type': 'application/json' }, opts.headers || {});
+    opts.headers = Object.assign({ 'Authorization': readAdminToken(), 'Content-Type': 'application/json' }, opts.headers || {});
     return fetch(base + path, opts).then(function (r) { return r.json(); }).then(function (j) {
       if (j && j.status === 'success') return j.data;
       throw new Error((j && j.message) || 'request failed');

@@ -1,7 +1,7 @@
 {{-- SB-RELAY-01 admin page: 中转管理 — relay machines, rules, config
      versions, audit. Standalone Blade page (same pattern as the enterprise
      inventory page): talks to the V2 admin API under
-     /{secure_path}/suzu/relay with the admin token from localStorage. --}}
+     /api/v2/{secure_path}/suzu/relay with the admin token from localStorage. --}}
 <!doctype html>
 <html lang="zh-CN">
 <head>
@@ -83,7 +83,7 @@
       <input id="f-allowlist-approved" type="checkbox">
     </label>
     <div>
-      <button id="btn-add" class="primary">添加中转</button>
+      <button id="btn-add" disabled class="primary">添加中转</button>
       <span class="muted">端口合法性在提交时由服务端复检；手动目标走公网监听必须配白名单并审批。</span>
     </div>
   </div>
@@ -107,15 +107,19 @@
 
 <script>
 (function () {
-  var base = '/' + @json($secure_path) + '/suzu/relay';
-  var token = localStorage.getItem('access_token') || '';
+  var base = @json($apiBase, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES);
+  @include('admin.partials.api-token')
+  var roleUrl = @json($roleUrl);
   var currentMachine = null;
+  var selection = 0;
+  var detailRequest = 0;
+  var machinesRequest = 0;
   var machines = [];
 
-  function api(path, opts) {
+  function api(path, opts, url) {
     opts = opts || {};
-    opts.headers = Object.assign({ 'Authorization': token, 'Content-Type': 'application/json' }, opts.headers || {});
-    return fetch(base + path, opts).then(function (r) { return r.json(); }).then(function (j) {
+    opts.headers = Object.assign({ 'Authorization': readAdminToken(), 'Content-Type': 'application/json' }, opts.headers || {});
+    return fetch(url || base + path, opts).then(function (r) { return r.json(); }).then(function (j) {
       if (j && j.status === 'success') return j.data;
       throw new Error((j && j.message) || 'request failed');
     });
@@ -132,7 +136,9 @@
   function badge(text) { return '<span class="badge ' + esc(String(text).toLowerCase()) + '">' + esc(text) + '</span>'; }
 
   function loadMachines() {
+    var request = ++machinesRequest;
     return api('/machines').then(function (list) {
+      if (request !== machinesRequest) return;
       machines = list || [];
       var body = document.getElementById('machines-body');
       if (!machines.length) { body.innerHTML = '<tr><td colspan="10" class="muted">暂无机器</td></tr>'; return; }
@@ -144,6 +150,9 @@
               : (m.role === 'relay'
                   ? '<button data-act="enable" data-id="' + m.id + '">设为中转机</button>'
                   : '<span class="muted">落地机 · 角色二选一</span>'));
+        var nextRole = m.role === 'relay' ? 'landing' : 'relay';
+        var roleButton = '<button data-role="' + nextRole + '" data-id="' + m.id + '">'
+          + (nextRole === 'relay' ? '切换为中转机' : '切换为落地机') + '</button>';
         return '<tr data-mid="' + m.id + '" style="cursor:pointer">'
           + '<td>' + esc(m.name) + ' <span class="muted">#' + m.id + '</span><br><span class="muted">'
           + (m.role === 'relay' ? '中转机' : '落地机') + ' · ' + esc(m.public_address || '未填公网地址') + '</span></td>'
@@ -155,16 +164,26 @@
           + '<td>' + fmtBytes((m.traffic_today.u || 0) + (m.traffic_today.d || 0)) + '</td>'
           + '<td>' + fmtBytes((m.traffic_month.u || 0) + (m.traffic_month.d || 0)) + '</td>'
           + '<td class="err">' + esc(m.last_error || '') + '</td>'
-          + '<td>' + op + ' <button data-act="rules" data-id="' + m.id + '">线路</button></td></tr>';
+          + '<td>' + op + ' ' + roleButton + ' <button data-act="rules" data-id="' + m.id + '">线路</button></td></tr>';
       }).join('');
       body.querySelectorAll('button').forEach(function (b) {
         b.addEventListener('click', function (ev) {
           ev.stopPropagation();
           var id = Number(b.getAttribute('data-id'));
-          if (b.getAttribute('data-act') === 'rules') { selectMachine(id); return; }
-          if (!confirm('确认' + (b.getAttribute('data-act') === 'enable' ? '设为' : '取消') + '中转机？')) return;
-          api('/machines/toggle', { method: 'POST', body: JSON.stringify({ machine_id: id, action: b.getAttribute('data-act'), confirm: true }) })
-            .then(function () { msg('已提交'); refresh(); }).catch(function (e) { msg(e.message, true); });
+          var action = b.getAttribute('data-act');
+          var role = b.getAttribute('data-role');
+          var generation = selection;
+          if (action === 'rules') { selectMachine(id); return; }
+          var write;
+          if (role) {
+            if (!confirm('确认将机器 #' + id + ' ' + b.textContent + '？')) return;
+            write = api('', { method: 'POST', body: JSON.stringify({ id: id, role: role }) }, roleUrl);
+          } else {
+            if (!confirm('确认' + (action === 'enable' ? '设为' : '取消') + '中转机？')) return;
+            write = api('/machines/toggle', { method: 'POST', body: JSON.stringify({ machine_id: id, action: action, confirm: true }) });
+          }
+          write.then(function () { msg('已提交'); return refresh(id, generation); })
+            .catch(function (e) { msg(e.message, true); });
         });
       });
       body.querySelectorAll('tr').forEach(function (tr) {
@@ -173,16 +192,37 @@
     });
   }
 
-  function selectMachine(id) {
-    currentMachine = id;
-    var m = machines.filter(function (x) { return x.id === id; })[0];
-    document.getElementById('rules-machine-name').textContent = m ? ('· ' + m.name) : '';
-    return Promise.all([loadRules(), loadOutbox(), loadAudit(), loadNodes()]);
+  function isSelected(id, selectedAt) {
+    return id === currentMachine && selectedAt === selection;
   }
 
-  function loadRules() {
-    if (!currentMachine) return Promise.resolve();
-    return api('/rules?machine_id=' + currentMachine).then(function (list) {
+  function selectMachine(id) {
+    currentMachine = id;
+    ++selection;
+    return loadMachineDetail(id);
+  }
+
+  function loadMachineDetail(id) {
+    var generation = ++detailRequest;
+    var m = machines.find(function (machine) { return Number(machine.id) === id; });
+    document.getElementById('rules-machine-name').textContent = m ? ('· ' + m.name) : '';
+    [['rules-body', 10], ['outbox-body', 5], ['audit-body', 4]].forEach(function (table) {
+      document.getElementById(table[0]).innerHTML = '<tr><td colspan="' + table[1] + '" class="muted">加载中…</td></tr>';
+    });
+    document.getElementById('f-node').innerHTML = '';
+    document.getElementById('btn-add').disabled = true;
+    return Promise.all([loadRules(id, generation), loadOutbox(id, generation), loadAudit(id, generation), loadNodes(id, generation)])
+      .then(function () {
+        if (generation === detailRequest) document.getElementById('btn-add').disabled = false;
+      })
+      .catch(function (e) {
+        if (generation === detailRequest) msg(e.message, true);
+      });
+  }
+
+  function loadRules(machineId, generation) {
+    return api('/rules?machine_id=' + machineId).then(function (list) {
+      if (generation !== detailRequest) return;
       var body = document.getElementById('rules-body');
       if (!list.length) { body.innerHTML = '<tr><td colspan="10" class="muted">暂无线路</td></tr>'; return; }
       body.innerHTML = list.map(function (r) {
@@ -200,21 +240,23 @@
       }).join('');
       body.querySelectorAll('button').forEach(function (b) {
         b.addEventListener('click', function () {
+          if (generation !== detailRequest) return;
+          var selectedAt = selection;
           var id = Number(b.getAttribute('data-id')), act = b.getAttribute('data-act');
           if (act === 'drop') {
             if (!confirm('确认删除这条中转线路？')) return;
-            api('/rules/drop', { method: 'POST', body: JSON.stringify({ id: id, confirm: true }) }).then(refresh).catch(function (e) { msg(e.message, true); });
+            api('/rules/drop', { method: 'POST', body: JSON.stringify({ id: id, confirm: true }) }).then(function () { return refresh(machineId, selectedAt); }).catch(function (e) { msg(e.message, true); });
           } else {
-            api('/rules/toggle', { method: 'POST', body: JSON.stringify({ id: id, enabled: act === 'on', confirm: true }) }).then(refresh).catch(function (e) { msg(e.message, true); });
+            api('/rules/toggle', { method: 'POST', body: JSON.stringify({ id: id, enabled: act === 'on', confirm: true }) }).then(function () { return refresh(machineId, selectedAt); }).catch(function (e) { msg(e.message, true); });
           }
         });
       });
     });
   }
 
-  function loadOutbox() {
-    if (!currentMachine) return Promise.resolve();
-    return api('/outbox?machine_id=' + currentMachine).then(function (list) {
+  function loadOutbox(machineId, generation) {
+    return api('/outbox?machine_id=' + machineId).then(function (list) {
+      if (generation !== detailRequest) return;
       var body = document.getElementById('outbox-body');
       if (!list.length) { body.innerHTML = '<tr><td colspan="5" class="muted">暂无发布</td></tr>'; return; }
       body.innerHTML = list.map(function (o) {
@@ -224,17 +266,19 @@
       }).join('');
       body.querySelectorAll('button').forEach(function (b) {
         b.addEventListener('click', function () {
+          if (generation !== detailRequest) return;
+          var selectedAt = selection;
           if (!confirm('把 v' + b.getAttribute('data-ver') + ' 的内容以新版本重新发布（回滚）？')) return;
-          api('/rollback', { method: 'POST', body: JSON.stringify({ machine_id: currentMachine, to_version: Number(b.getAttribute('data-ver')), confirm: true }) })
-            .then(refresh).catch(function (e) { msg(e.message, true); });
+          api('/rollback', { method: 'POST', body: JSON.stringify({ machine_id: machineId, to_version: Number(b.getAttribute('data-ver')), confirm: true }) })
+            .then(function () { return refresh(machineId, selectedAt); }).catch(function (e) { msg(e.message, true); });
         });
       });
     });
   }
 
-  function loadAudit() {
-    if (!currentMachine) return Promise.resolve();
-    return api('/audit?machine_id=' + currentMachine).then(function (list) {
+  function loadAudit(machineId, generation) {
+    return api('/audit?machine_id=' + machineId).then(function (list) {
+      if (generation !== detailRequest) return;
       var body = document.getElementById('audit-body');
       if (!list.length) { body.innerHTML = '<tr><td colspan="4" class="muted">暂无记录</td></tr>'; return; }
       body.innerHTML = list.map(function (l) {
@@ -244,8 +288,9 @@
     });
   }
 
-  function loadNodes() {
+  function loadNodes(machineId, generation) {
     return api('/nodes').then(function (list) {
+      if (generation !== detailRequest) return;
       var sel = document.getElementById('f-node');
       sel.innerHTML = (list || []).map(function (n) {
         return '<option value="' + n.id + '">' + esc(n.name) + ' (' + esc(n.host) + ':' + n.server_port + ')</option>';
@@ -253,9 +298,13 @@
     });
   }
 
-  function refresh() { return loadMachines().then(function () { if (currentMachine) return selectMachine(currentMachine); }); }
+  function refresh(machineId, generation) {
+    return loadMachines().then(function () {
+      if (machineId && isSelected(machineId, generation)) return loadMachineDetail(machineId);
+    }).catch(function (e) { msg(e.message, true); });
+  }
 
-  document.getElementById('btn-refresh').addEventListener('click', refresh);
+  document.getElementById('btn-refresh').addEventListener('click', function () { refresh(currentMachine, selection); });
   document.getElementById('f-target-type').addEventListener('change', function () {
     var manual = this.value === 'MANUAL';
     document.getElementById('wrap-node').style.display = manual ? 'none' : '';
@@ -265,10 +314,12 @@
     document.getElementById('wrap-allowlist-ok').style.display = manual ? '' : 'none';
   });
   document.getElementById('btn-add').addEventListener('click', function () {
-    if (!currentMachine) { msg('先选择一台机器', true); return; }
+    var machineId = currentMachine;
+    var generation = selection;
+    if (!machineId || this.disabled) return;
     var type = document.getElementById('f-target-type').value;
     var payload = {
-      machine_id: currentMachine, confirm: true,
+      machine_id: machineId, confirm: true,
       name: document.getElementById('f-name').value,
       transport: document.getElementById('f-transport').value,
       listen_ip: document.getElementById('f-listen-ip').value,
@@ -284,11 +335,11 @@
       payload.allowlist_approved = document.getElementById('f-allowlist-approved').checked;
     }
     api('/rules', { method: 'POST', body: JSON.stringify(payload) })
-      .then(function () { msg('已添加'); refresh(); })
+      .then(function () { msg('已添加'); return refresh(machineId, generation); })
       .catch(function (e) { msg(e.message, true); });
   });
 
-  refresh().then(loadNodes);
+  refresh(null, selection);
 })();
 </script>
 </body>

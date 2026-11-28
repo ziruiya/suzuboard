@@ -130,7 +130,7 @@ class Clash extends AbstractProtocol
         $array['port'] = $server['port'];
         $array['cipher'] = data_get($protocol_settings, 'cipher');
         $array['password'] = $uuid;
-        $array['udp'] = true;
+        $array['udp'] = data_get($server, 'suzu_udp_enabled', true);
         if (data_get($protocol_settings, 'plugin') && data_get($protocol_settings, 'plugin_opts')) {
             $plugin = data_get($protocol_settings, 'plugin');
             $pluginOpts = data_get($protocol_settings, 'plugin_opts', '');
@@ -187,7 +187,7 @@ class Clash extends AbstractProtocol
         $array['uuid'] = $uuid;
         $array['alterId'] = 0;
         $array['cipher'] = 'auto';
-        $array['udp'] = true;
+        $array['udp'] = data_get($server, 'suzu_udp_enabled', true);
 
         if (data_get($protocol_settings, 'tls')) {
             $array['tls'] = true;
@@ -237,7 +237,7 @@ class Clash extends AbstractProtocol
         $array['server'] = $server['host'];
         $array['port'] = $server['port'];
         $array['password'] = $password;
-        $array['udp'] = true;
+        $array['udp'] = data_get($server, 'suzu_udp_enabled', true);
         if ($serverName = data_get($protocol_settings, 'tls_settings.server_name')) {
             $array['sni'] = $serverName;
         }
@@ -274,7 +274,7 @@ class Clash extends AbstractProtocol
         $array['type'] = 'socks5';
         $array['server'] = $server['host'];
         $array['port'] = $server['port'];
-        $array['udp'] = true;
+        $array['udp'] = data_get($server, 'suzu_udp_enabled', true);
 
         $array['username'] = $password;
         $array['password'] = $password;

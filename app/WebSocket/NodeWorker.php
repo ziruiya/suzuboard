@@ -165,7 +165,7 @@ class NodeWorker
     private function authenticateNode(TcpConnection $conn, array $params): void
     {
         $token = $params['token'] ?? '';
-        $nodeId = (int) ($params['node_id'] ?? 0);
+        $requestedNodeId = (int) ($params['node_id'] ?? 0);
 
         $serverToken = admin_setting('server_token', '');
         if ($token === '' || $serverToken === '' || !hash_equals($serverToken, $token)) {
@@ -176,7 +176,7 @@ class NodeWorker
             return;
         }
 
-        $node = ServerService::getServer($nodeId, null);
+        $node = ServerService::getServer($requestedNodeId, null);
         if (!$node) {
             $conn->close(json_encode([
                 'event' => 'error',
@@ -185,6 +185,8 @@ class NodeWorker
             return;
         }
 
+        // The requested number can be a legacy code. Runtime state uses the resolved primary key.
+        $nodeId = (int) $node->id;
         $conn->nodeId = $nodeId;
         NodeRegistry::add($nodeId, $conn);
         Cache::put("node_ws_alive:{$nodeId}", true, 86400);

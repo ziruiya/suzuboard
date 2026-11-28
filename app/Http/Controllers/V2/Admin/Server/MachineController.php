@@ -11,6 +11,7 @@ use App\Services\MachineAuthEpoch;
 use App\Services\NodeSyncService;
 use App\Services\Relay\MachineRoleService;
 use App\Services\Relay\RelayValidationException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Http\Request;
 
 class MachineController extends Controller
@@ -53,6 +54,7 @@ class MachineController extends Controller
             'notes' => 'nullable|string',
             'is_active' => 'nullable|boolean',
             'public_address' => 'nullable|string|max:255',
+            'role' => 'sometimes|string|in:landing,relay',
         ]);
 
         if (!empty($params['id'])) {
@@ -63,7 +65,16 @@ class MachineController extends Controller
             if (array_key_exists('is_active', $params)) {
                 $update['is_active'] = $params['is_active'];
             }
-            $machine = MachineAuthEpoch::update((int) $params['id'], $update);
+            try {
+                $machine = isset($params['role'])
+                    ? DB::transaction(function () use ($params, $update, $request) {
+                        $machine = MachineAuthEpoch::update((int) $params['id'], $update);
+                        return $this->applyRequestedRole($request, $machine, $params['role']);
+                    })
+                    : MachineAuthEpoch::update((int) $params['id'], $update);
+            } catch (RelayValidationException $e) {
+                return $this->fail([422, $e->getMessage()]);
+            }
             if (array_key_exists('public_address', $params)) {
                 try {
                     // R11: follower republish outcomes are surfaced, not
@@ -86,19 +97,35 @@ class MachineController extends Controller
             return $this->success(true);
         }
 
-        $machine = ServerMachine::create([
+        $attributes = [
             'name' => $params['name'],
             'notes' => $params['notes'] ?? null,
             'is_active' => $params['is_active'] ?? true,
             'public_address' => $params['public_address'] ?? null,
             'token' => ServerMachine::generateToken(),
-        ]);
+        ];
+        try {
+            $machine = ($params['role'] ?? null) === ServerMachine::ROLE_RELAY
+                ? DB::transaction(fn () => $this->applyRequestedRole($request, ServerMachine::create($attributes), $params['role']))
+                : ServerMachine::create($attributes);
+        } catch (RelayValidationException $e) {
+            return $this->fail([422, $e->getMessage()]);
+        }
 
         return $this->success([
             'id' => $machine->id,
             'token' => $machine->token,
             'install_command' => $this->buildInstallCommand($request, $machine),
         ]);
+    }
+
+    private function applyRequestedRole(Request $request, ServerMachine $machine, string $role): ServerMachine
+    {
+        if ($machine->role === $role) {
+            return $machine;
+        }
+
+        return app(MachineRoleService::class)->setRole($machine, $role, 'admin', $request->user()?->id);
     }
 
     /**

@@ -72,7 +72,7 @@ class Loon extends AbstractProtocol
             "{$cipher}",
             "{$password}",
             'fast-open=false',
-            'udp=true'
+            'udp=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false')
         ];
 
         if (data_get($protocol_settings, 'plugin') && data_get($protocol_settings, 'plugin_opts')) {
@@ -117,7 +117,7 @@ class Loon extends AbstractProtocol
             'auto',
             "{$uuid}",
             'fast-open=false',
-            'udp=true',
+            'udp=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false'),
             "alterId=0"
         ];
 
@@ -259,7 +259,7 @@ class Loon extends AbstractProtocol
 			"{$server['port']}",
 			"{$password}",
 			"alterId=0",
-			"udp=true"
+			'udp=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false')
 		];
 
 		// flow
@@ -357,7 +357,7 @@ class Loon extends AbstractProtocol
         if ($down = data_get($protocol_settings, 'bandwidth.down')) {
             $config[] = "download-bandwidth={$down}";
         }
-        $config[] = "udp=true";
+        $config[] = 'udp=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false');
         if (data_get($protocol_settings, 'obfs.open')) {
             $obfsPassword = data_get($protocol_settings, 'obfs.password');
             if (data_get($protocol_settings, 'obfs.type') !== 'salamander'
@@ -381,7 +381,7 @@ class Loon extends AbstractProtocol
             "{$server['host']}",
             "{$server['port']}",
             "{$password}",
-            "udp=true"
+            'udp=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false')
         ];
     
         if ($serverName = data_get($protocol_settings, 'tls.server_name')) {

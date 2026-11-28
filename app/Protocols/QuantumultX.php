@@ -188,7 +188,7 @@ class QuantumultX extends AbstractProtocol
     {
         $config[] = 'fast-open=true';
         if ($server['type'] !== Server::TYPE_HTTP) {
-            $config[] = 'udp-relay=true';
+            $config[] = 'udp-relay=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false');
         }
         $config[] = "tag={$server['name']}";
     }
@@ -222,7 +222,7 @@ class QuantumultX extends AbstractProtocol
         $config = [
             "anytls={$addr}:{$server['port']}",
             "password={$password}",
-            'udp-relay=true',
+            'udp-relay=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false'),
             "tag={$server['name']}",
             "over-tls=true",
         ];

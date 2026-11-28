@@ -5,6 +5,7 @@ use App\Utils\Helper;
 use Illuminate\Support\Arr;
 use App\Support\AbstractProtocol;
 use App\Models\Server;
+use App\Rules\SingBoxTemplate;
 use Log;
 
 class SingBox extends AbstractProtocol
@@ -116,8 +117,10 @@ class SingBox extends AbstractProtocol
         $appName = admin_setting('app_name', 'XBoard');
         $this->config = $this->loadConfig();
         $this->buildOutbounds();
-        $this->buildRule();
         $this->adaptConfigForVersion();
+        if (($this->config['route'] ?? null) === []) {
+            $this->config['route'] = (object) [];
+        }
         $user = $this->user;
 
         return response()
@@ -129,9 +132,17 @@ class SingBox extends AbstractProtocol
 
     protected function loadConfig()
     {
-        $jsonData = subscribe_template('singbox');
+        $content = subscribe_template('singbox');
+        if ($content !== null && ($reason = SingBoxTemplate::invalidReason($content)) !== null) {
+            Log::warning('Invalid subscription template; using built-in default', [
+                'template' => 'singbox',
+                'reason' => $reason,
+            ]);
+            $content = null;
+        }
 
-        return is_array($jsonData) ? $jsonData : json_decode($jsonData, true);
+        // A saved null explicitly selects the built-in template.
+        return json_decode($content ?? file_get_contents(resource_path('rules/default.sing-box.json')), true);
     }
 
     protected function buildOutbounds()
@@ -211,9 +222,8 @@ class SingBox extends AbstractProtocol
                 $tags = $this->resolveFallback($fallback, $allTags, $outbounds, $outbound['tag'] ?? '');
             }
 
-            if (!empty($tags)) {
-                array_push($outbound['outbounds'], ...$tags);
-            }
+            $outbound['outbounds'] ??= [];
+            array_push($outbound['outbounds'], ...$tags);
         }
         unset($outbound);
 
@@ -302,15 +312,6 @@ class SingBox extends AbstractProtocol
 
         Log::warning("[SingBox] outbound group '{$groupTag}' fallback unresolved; group left empty");
         return [];
-    }
-
-    /**
-     * Build rule
-     */
-    protected function buildRule()
-    {
-        $rules = $this->config['route']['rules'];
-        $this->config['route']['rules'] = $rules;
     }
 
     /**
