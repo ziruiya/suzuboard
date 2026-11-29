@@ -6,12 +6,15 @@
  *
  * Fail-closed contract (review M-01/M-02): the 运维管理 group is
  * inserted ONLY when the native sidebar structure matches the expected
- * shape exactly — a unique #sidebar-menu, a unique direct <nav>, and a
- * unique anchor group that provably is the 节点管理 group (it contains
- * the 服务器管理 and 节点管理 links). Any absence, duplication or
- * mismatch means NO injection at all: the native menu and the four
- * pages' direct URLs keep working untouched. The extension never
- * modifies, replaces or removes native nodes, and every entry point is
+ * shape exactly — a unique <nav> inside an <aside> (the real dist DOM
+ * has no #sidebar-menu; measured structure is ASIDE > … > NAV whose
+ * children are the dashboard link plus the menu groups), and a unique
+ * anchor group that provably is the 节点管理 group, proven by href
+ * alone (it contains the #/server/manage and #/server/machine links;
+ * no locale text is consulted). Any absence, duplication or mismatch
+ * means NO injection at all: the native menu and the four pages'
+ * direct URLs keep working untouched. The extension never modifies,
+ * replaces or removes native nodes, and every entry point is
  * exception-isolated so an extension error can never surface as an
  * admin-console error.
  */
@@ -19,17 +22,6 @@
   'use strict';
 
   /* ---- pure decision helpers (unit-tested in node) ---- */
-
-  function findAnchorGroup(children) {
-    var matches = [];
-    for (var i = 0; i < children.length; i++) {
-      var t = (children[i] && children[i].textContent) || '';
-      if (t.indexOf('服务器管理') !== -1 && t.indexOf('节点管理') !== -1) {
-        matches.push(children[i]);
-      }
-    }
-    return matches.length === 1 ? matches[0] : null;
-  }
 
   function validateAnchor(anchor) {
     if (!anchor || typeof anchor.querySelectorAll !== 'function') return false;
@@ -43,8 +35,42 @@
     return hasServer && hasMachine;
   }
 
+  /* The anchor group is the unique nav child that validates by href.
+     Href-first (no text matching) keeps discovery locale-independent:
+     the same structure is found under zh-CN and en-US sidebars. */
+  function findAnchorGroup(children) {
+    var matches = [];
+    for (var i = 0; i < children.length; i++) {
+      if (validateAnchor(children[i])) matches.push(children[i]);
+    }
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  /* Structural sidebar discovery: the unique <nav> found inside any
+     <aside> whose children contain a valid anchor group. Zero or
+     multiple candidates both mean "not the expected sidebar" and the
+     caller must fail closed. */
+  function findSidebarNav(asides) {
+    var candidates = [];
+    for (var i = 0; i < asides.length; i++) {
+      var aside = asides[i];
+      if (!aside || typeof aside.querySelectorAll !== 'function') continue;
+      var navs = aside.querySelectorAll('nav');
+      for (var j = 0; j < navs.length; j++) {
+        if (navs[j] && findAnchorGroup(navs[j].children || [])) {
+          candidates.push(navs[j]);
+        }
+      }
+    }
+    return candidates.length === 1 ? candidates[0] : null;
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { findAnchorGroup: findAnchorGroup, validateAnchor: validateAnchor };
+    module.exports = {
+      findAnchorGroup: findAnchorGroup,
+      validateAnchor: validateAnchor,
+      findSidebarNav: findSidebarNav
+    };
   }
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
@@ -130,14 +156,11 @@
     }
 
     function tryInject() {
-      var menus = document.querySelectorAll('#sidebar-menu');
-      if (menus.length !== 1) return false;
-      var navs = menus[0].querySelectorAll(':scope > nav');
-      if (navs.length !== 1) return false;
-      var nav = navs[0];
+      var nav = findSidebarNav(document.querySelectorAll('aside'));
+      if (!nav) return false;
       if (nav.querySelector('[data-suzu-menu]')) return true;
       var anchor = findAnchorGroup(nav.children);
-      if (!anchor || !validateAnchor(anchor)) return false;
+      if (!anchor) return false;
       ensureStyle();
       var group = buildGroup();
       if (anchor.nextSibling) nav.insertBefore(group, anchor.nextSibling);
@@ -160,13 +183,13 @@
 
     function step() {
       tryInject();
-      var menu = document.querySelector('#sidebar-menu');
-      if (menu && mode === 'wide') {
+      var nav = findSidebarNav(document.querySelectorAll('aside'));
+      if (nav && mode === 'wide') {
         mode = 'narrow';
         observer.disconnect();
-        var aside = menu.closest ? menu.closest('aside') : null;
-        observer.observe(aside || menu, { childList: true, subtree: true });
-      } else if (!menu && mode === 'narrow') {
+        var aside = nav.closest ? nav.closest('aside') : null;
+        observer.observe(aside || nav, { childList: true, subtree: true });
+      } else if (!nav && mode === 'narrow') {
         mode = 'wide';
         observer.disconnect();
         observer.observe(document.documentElement, { childList: true, subtree: true });

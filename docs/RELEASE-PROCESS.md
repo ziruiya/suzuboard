@@ -24,6 +24,26 @@ single version truth for shipped images.
    compares the footer version against the running image tag and flags
    any drift (patrol item in the Xboard health-check procedure).
 
+## Front-end injection / hook-up batches — DOM probe rule
+
+Any batch that injects into or hooks onto an existing front end (our
+own script layer over a vendored dist, DOM anchors, bundle assumptions)
+MUST attach, at candidate stage, a **real dist DOM structure probe**:
+run the actual shipped bundle in a browser against the candidate,
+dump the measured DOM structure around every target anchor, and record
+the exact selectors the code will rely on — as measured, not inferred.
+
+- Selector/structure assumptions taken only from Blade templates,
+  bundle text search, or upstream docs are NOT evidence. (Lesson of
+  v1.4.25 gate V-03/V-05, 2026-11-29: the injection gate assumed a
+  `#sidebar-menu` container that does not exist in the real dist DOM —
+  template-side reasoning passed every static check and the fail-closed
+  script silently never injected. The measured structure was
+  `ASIDE > … > NAV`, found only by a live DOM probe.)
+- Unit tests for discovery logic must model the measured DOM
+  structure, not the assumed one.
+- A candidate without probe evidence does not pass the deploy gate.
+
 ## Display surfaces audited (2026-11-29)
 
 - Admin SPA footer — `window.settings.version` (admin blade) →

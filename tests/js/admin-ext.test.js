@@ -1,12 +1,21 @@
 /*
- * Node unit tests for the pure anchor-decision helpers of
+ * Node unit tests for the anchor/sidebar discovery helpers of
  * public/suzu-assets/admin-ext.js (review M-01 acceptance cases).
+ *
+ * The DOM mocks model the REAL dist sidebar structure, measured on the
+ * shipped bundle (replica probe, 2026-11-29): there is NO #sidebar-menu
+ * element; the sidebar is ASIDE > DIV > DIV.group > NAV whose children
+ * are [A(仪表盘), DIV(系统管理), DIV(节点管理), DIV(订阅管理),
+ * DIV(用户管理)], and the 节点管理 group's descendant UL carries the
+ * #/server/manage and #/server/machine links. Discovery must be purely
+ * structural + href-based so it works identically under zh-CN/en-US.
+ *
  * Run: node tests/js/admin-ext.test.js
  */
 'use strict';
 const assert = require('node:assert');
 const path = require('node:path');
-const { findAnchorGroup, validateAnchor } = require(path.join(__dirname, '..', '..', 'public', 'suzu-assets', 'admin-ext.js'));
+const { findAnchorGroup, validateAnchor, findSidebarNav } = require(path.join(__dirname, '..', '..', 'public', 'suzu-assets', 'admin-ext.js'));
 
 function link(href) {
   return { getAttribute: (name) => (name === 'href' ? href : null) };
@@ -17,45 +26,92 @@ function group(text, hrefs) {
     querySelectorAll: (sel) => (sel === 'a' ? hrefs.map(link) : []),
   };
 }
-const NODE_GROUP_TEXT = '节点管理服务器管理节点管理权限组管理路由管理';
+function nav(children) {
+  return { children, querySelectorAll: () => [] };
+}
+function aside(navs) {
+  return { querySelectorAll: (sel) => (sel === 'nav' ? navs : []) };
+}
+
 const NODE_HREFS = ['#/server/manage', '#/server/machine', '#/server/group', '#/server/route'];
 
-// Case 1: normal structure — exactly one anchor group, valid links.
-{
-  const children = [
+// Real measured sidebar shape (zh-CN labels).
+function realNavZh() {
+  return nav([
     group('仪表盘', ['#/']),
-    group('系统管理配置插件主题', ['#/config/system']),
-    group(NODE_GROUP_TEXT, NODE_HREFS),
-    group('订阅管理套餐订单', ['#/finance/plan']),
-  ];
-  const anchor = findAnchorGroup(children);
-  assert.strictEqual(anchor, children[2], 'normal: anchor is the node group');
-  assert.strictEqual(validateAnchor(anchor), true, 'normal: anchor validates');
+    group('系统管理系统配置插件管理主题配置公告管理支付配置知识库管理', ['#/config/system', '#/config/plugin']),
+    group('节点管理服务器管理节点管理权限组管理路由管理', NODE_HREFS),
+    group('订阅管理套餐管理订单管理优惠券管理礼品卡管理', ['#/finance/plan', '#/finance/order']),
+    group('用户管理用户管理工单管理', ['#/user/manage', '#/user/ticket']),
+  ]);
+}
+// Same structure, en-US labels — discovery must not depend on text.
+function realNavEn() {
+  return nav([
+    group('Dashboard', ['#/']),
+    group('System ManagementSystem ConfigurationPlugin Management', ['#/config/system', '#/config/plugin']),
+    group('Node ManagementServer ManagementNode ManagementPermission GroupRoute Management', NODE_HREFS),
+    group('SubscriptionPlan ManagementOrder Management', ['#/finance/plan', '#/finance/order']),
+    group('User ManagementUser ManagementTicket Management', ['#/user/manage', '#/user/ticket']),
+  ]);
 }
 
-// Case 2: anchor missing — no group carries both labels.
+// Case 1: real structure (zh) — nav found via aside, anchor is the node group.
 {
-  const children = [group('仪表盘', ['#/']), group('用户管理用户工单', ['#/user/manage'])];
-  assert.strictEqual(findAnchorGroup(children), null, 'missing anchor -> null');
+  const n = realNavZh();
+  assert.strictEqual(findSidebarNav([aside([n])]), n, 'real zh: sidebar nav found');
+  assert.strictEqual(findAnchorGroup(n.children), n.children[2], 'real zh: anchor is the node group');
+  assert.strictEqual(validateAnchor(n.children[2]), true, 'real zh: anchor validates');
 }
 
-// Case 3: duplicate anchors — ambiguous, must refuse.
+// Case 2: real structure (en) — identical discovery without any zh text.
 {
-  const children = [group(NODE_GROUP_TEXT, NODE_HREFS), group(NODE_GROUP_TEXT, NODE_HREFS)];
-  assert.strictEqual(findAnchorGroup(children), null, 'duplicate anchor -> null');
+  const n = realNavEn();
+  assert.strictEqual(findSidebarNav([aside([n])]), n, 'real en: sidebar nav found');
+  assert.strictEqual(findAnchorGroup(n.children), n.children[2], 'real en: anchor is the node group');
 }
 
-// Case 4: empty nav.
+// Case 3: impostor — zh node-group labels but foreign hrefs must NOT anchor.
 {
-  assert.strictEqual(findAnchorGroup([]), null, 'empty nav -> null');
-}
-
-// Case 5: wrong structure — label match without the real node links.
-{
-  const impostor = group(NODE_GROUP_TEXT, ['#/user/manage', '#/finance/plan']);
+  const impostor = group('节点管理服务器管理节点管理权限组管理路由管理', ['#/user/manage', '#/finance/plan']);
   assert.strictEqual(validateAnchor(impostor), false, 'impostor anchor rejected');
-  assert.strictEqual(validateAnchor(null), false, 'null anchor rejected');
-  assert.strictEqual(validateAnchor({ textContent: NODE_GROUP_TEXT }), false, 'anchor without querySelectorAll rejected');
+  const n = nav([group('仪表盘', ['#/']), impostor]);
+  assert.strictEqual(findAnchorGroup(n.children), null, 'impostor: no anchor group');
+  assert.strictEqual(findSidebarNav([aside([n])]), null, 'impostor: no sidebar nav');
 }
 
-console.log('admin-ext anchor tests: 5/5 cases PASS');
+// Case 4: anchor missing — no group carries both node links.
+{
+  const n = nav([group('仪表盘', ['#/']), group('用户管理用户工单', ['#/user/manage'])]);
+  assert.strictEqual(findAnchorGroup(n.children), null, 'missing anchor -> null');
+  assert.strictEqual(findSidebarNav([aside([n])]), null, 'missing anchor -> no nav');
+}
+
+// Case 5: duplicate valid anchor groups — ambiguous, must refuse.
+{
+  const g = () => group('节点管理服务器管理节点管理', NODE_HREFS);
+  const n = nav([g(), g()]);
+  assert.strictEqual(findAnchorGroup(n.children), null, 'duplicate anchor -> null');
+  assert.strictEqual(findSidebarNav([aside([n])]), null, 'duplicate anchor -> no nav');
+}
+
+// Case 6: two asides each with a valid nav — ambiguous, must refuse.
+{
+  assert.strictEqual(
+    findSidebarNav([aside([realNavZh()]), aside([realNavEn()])]),
+    null,
+    'two valid sidebar navs -> null'
+  );
+}
+
+// Case 7: degenerate inputs fail closed.
+{
+  assert.strictEqual(findSidebarNav([]), null, 'no asides -> null');
+  assert.strictEqual(findSidebarNav([aside([])]), null, 'aside without nav -> null');
+  assert.strictEqual(findSidebarNav([null, {}]), null, 'malformed asides -> null');
+  assert.strictEqual(findAnchorGroup([]), null, 'empty nav -> null');
+  assert.strictEqual(validateAnchor(null), false, 'null anchor rejected');
+  assert.strictEqual(validateAnchor({ textContent: '节点管理服务器管理' }), false, 'anchor without querySelectorAll rejected');
+}
+
+console.log('admin-ext anchor tests: 7/7 cases PASS');
