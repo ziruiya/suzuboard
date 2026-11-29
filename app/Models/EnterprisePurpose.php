@@ -29,6 +29,8 @@ class EnterprisePurpose extends Model
     public const PROVIDER_CSMZZMB = 'csmzzmb';
     public const PROVIDER_GOST = 'gost';
     public const PROVIDER_VX = 'vx';
+    /** ENT-R2: entry provided by our own SB-RELAY machines (relay_rule_id set). */
+    public const PROVIDER_RELAY = 'relay';
 
     public function kits(): HasMany
     {

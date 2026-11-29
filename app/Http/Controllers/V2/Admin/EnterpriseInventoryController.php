@@ -191,11 +191,12 @@ class EnterpriseInventoryController extends Controller
         }
         $params = $request->validate([
             'purpose_id' => 'required|integer',
-            'provider' => 'required|in:csmzzmb,gost,vx',
+            'provider' => 'required|in:csmzzmb,gost,vx,relay',
             'public_entry_port' => 'required|integer|min:1|max:65535',
             'target_ip' => 'required|ip',
             'target_port' => 'required|integer|min:1|max:65535',
             'provider_rule_ref' => 'nullable|string|max:255',
+            'node_role' => 'nullable|in:primary,backup',
         ]);
         // Capacity guardrail (D06 §6.3): csmzzmb registrations stop at the
         // stop threshold; the warn threshold raises its alert via evaluate().
@@ -206,11 +207,15 @@ class EnterpriseInventoryController extends Controller
                 return $this->fail([422, $e->getMessage()]);
             }
         }
+        // Uniqueness follows the DB index (provider, public_entry_port,
+        // node_role) since ENT-R2: primary and backup of one kit share an
+        // ingress port number on two different relay machines.
         $exists = EnterpriseInventoryRule::where('provider', $params['provider'])
             ->where('public_entry_port', $params['public_entry_port'])
+            ->where('node_role', $params['node_role'] ?? null)
             ->exists();
         if ($exists) {
-            return $this->fail([422, 'a rule for this provider + entry port already exists']);
+            return $this->fail([422, 'a rule for this provider + entry port + role already exists']);
         }
         $rule = EnterpriseInventoryRule::create([
             ...$params,

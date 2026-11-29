@@ -80,7 +80,7 @@ class RelayConfigService
         $port = (int) $rule->target_port;
         if ($rule->target_type === RelayRule::TARGET_NODE) {
             $node = Server::find($rule->target_node_id);
-            if (!$node || !ServerService::isAgentDeliverable($node)) {
+            if (!$node || !ServerService::isRelayTargetEligible($node)) {
                 if ($rule->status !== RelayRule::STATUS_BROKEN) {
                     $rule->forceFill([
                         'status' => RelayRule::STATUS_BROKEN,
@@ -438,7 +438,7 @@ class RelayConfigService
                 continue;
             }
             $node = Server::find($entry['target_node_id'] ?? $rule->target_node_id);
-            if (!$node || !ServerService::isAgentDeliverable($node)) {
+            if (!$node || !ServerService::isRelayTargetEligible($node)) {
                 throw new RelayValidationException(
                     'rollback refused: rule ' . $code . ' target node ' . ($entry['target_node_id'] ?? '?')
                     . ' is deleted or no longer agent-deliverable; the v' . $fromVersion . ' endpoint cannot be re-derived'

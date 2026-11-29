@@ -130,6 +130,28 @@ class ServerService
     }
 
     /**
+     * 节点是否可作为中转（SB-RELAY）NODE 型规则的目标（ENT-R2 口径）。
+     *
+     * 中转规则由面板管理员/系统创建、配置只下发给自有中转 agent，agent
+     * 拨的是落地端点（落地机公网地址＋落地端口）——不涉及向未授权方下发
+     * 库存节点的配置或用户列表，E11 的防泄漏目的（token 通道严口径
+     * isAgentDeliverable）不受影响。企业库存节点虽被 show 门挡在用户面
+     * 下发之外，却真实下发给其落地机 agent 并在落地端口监听（见
+     * isMachineDeliverable 的 2026-11-25 实证），因此以机器口径判定位
+     * 资格：enabled 与 production profile 两道门与严口径完全一致，非
+     * 库存节点仍走严口径原判。
+     */
+    public static function isRelayTargetEligible(Server $node): bool
+    {
+        if (self::isAgentDeliverable($node)) {
+            return true;
+        }
+
+        return self::isEnterpriseInventoryNode($node)
+            && self::isMachineDeliverable($node);
+    }
+
+    /**
      * 获取指定用户可用的服务器列表
      * @param User $user
      * @return array

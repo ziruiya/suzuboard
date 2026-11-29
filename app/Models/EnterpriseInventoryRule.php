@@ -20,6 +20,7 @@ class EnterpriseInventoryRule extends Model
         'rule_slot' => 'integer',
         'public_entry_port' => 'integer',
         'target_port' => 'integer',
+        'relay_rule_id' => 'integer',
     ];
 
     public const STATUS_READY = 'READY';

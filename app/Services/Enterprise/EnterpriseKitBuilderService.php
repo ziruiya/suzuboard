@@ -37,6 +37,14 @@ class EnterpriseKitBuilderService
 
     public function buildKit(EnterprisePurpose $purpose, string $reason = 'replenish'): EnterpriseInventoryKit
     {
+        // ENT-R2 M-08-R1: gate at the builder entry itself, so NO
+        // caller (replenishment today, any future direct caller) can
+        // build legacy-blueprint stock for a purpose whose inventory
+        // has been migrated to own-relay entries.
+        if (\App\Models\EnterpriseEntryBinding::whereIn('kit_id',
+            EnterpriseInventoryKit::where('purpose_id', $purpose->id)->pluck('id'))->exists()) {
+            throw new \RuntimeException("purpose {$purpose->code} has stock migrated to own-relay entries (ENT-R2); the legacy builder must not build further kits for it");
+        }
         if (!$purpose->blueprintComplete()) {
             EnterpriseInventoryAlert::raise($purpose->id, null, EnterpriseInventoryAlert::TYPE_BLUEPRINT_INCOMPLETE, "Purpose {$purpose->code} blueprint is incomplete (machine/protocol/provider/dns suffix); cannot build kits");
             throw new \RuntimeException("Blueprint incomplete for purpose {$purpose->code}");
@@ -75,6 +83,10 @@ class EnterpriseKitBuilderService
      */
     public function attachRules(EnterpriseInventoryKit $kit, array $ruleIds): EnterpriseInventoryKit
     {
+        // ENT-R2 M-08-R1: the admin confirm endpoint reaches this
+        // method directly; a relay-migrated kit must be refused here
+        // too, not only in rebuildKit.
+        self::assertKitNotRelayMigrated($kit);
         // SB-ER-009: the whole confirm runs in ONE transaction with the
         // kit and both rules row-locked. Previously the lock was taken
         // outside any transaction (released immediately), the kit's
@@ -119,11 +131,26 @@ class EnterpriseKitBuilderService
     }
 
     /**
+     * ENT-R2 M-08 temporary gate: a kit that has been migrated to
+     * own-relay entries (it has entry bindings) must never be rebuilt
+     * or re-matched by the legacy csmzzmb-blueprint builder. The
+     * binding-aware builder is a later batch; until it lands this
+     * guard keeps the legacy path from taking over migrated stock.
+     */
+    public static function assertKitNotRelayMigrated(EnterpriseInventoryKit $kit): void
+    {
+        if (\App\Models\EnterpriseEntryBinding::where('kit_id', $kit->id)->exists()) {
+            throw new \RuntimeException("kit {$kit->id} has been migrated to own-relay entries (ENT-R2); the legacy builder must not rebuild or re-match it");
+        }
+    }
+
+    /**
      * Rebuild a quarantined kit: retire its old nodes/rules and build
      * fresh nodes from a new rule pair.
      */
     public function rebuildKit(EnterpriseInventoryKit $kit): EnterpriseInventoryKit
     {
+        self::assertKitNotRelayMigrated($kit);
         if ($kit->status !== EnterpriseInventoryKit::STATUS_QUARANTINED) {
             throw new \RuntimeException('Only QUARANTINED kits can be rebuilt');
         }

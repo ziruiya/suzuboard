@@ -119,17 +119,31 @@ class RelayRuleServiceTest extends RelayTestCase
             $this->assertStringContainsString('not agent-deliverable', $e->getMessage());
         }
 
-        // Hidden enterprise stock node (show=false + inventory row): rejected.
+        // Hidden enterprise stock node (show=false + inventory row):
+        // ENT-R2 — the show gate governs the user-facing delivery path,
+        // but the node IS delivered to its landing machine's agent and
+        // listens there (isMachineDeliverable), so it is a valid relay
+        // target. The enabled gate still applies unchanged.
         $stock = $this->makeNode($landing, ['show' => false]);
         EnterpriseInventoryNode::create([
             'kit_id' => 999, 'server_id' => $stock->id, 'node_role' => 'primary', 'port' => 8443,
         ]);
+        $stockRule = $this->rules()->create($machine, [
+            'name' => '绑库存节点', 'transport' => 'tcp', 'listen_ip' => '0.0.0.0', 'listen_port' => 20022,
+            'target_type' => 'NODE', 'target_node_id' => $stock->id,
+        ]);
+        $this->assertSame($landing->fresh()->public_address, $stockRule->target_host);
+
+        $stockDisabled = $this->makeNode($landing, ['show' => false, 'enabled' => false]);
+        EnterpriseInventoryNode::create([
+            'kit_id' => 999, 'server_id' => $stockDisabled->id, 'node_role' => 'backup', 'port' => 8444,
+        ]);
         try {
             $this->rules()->create($machine, [
-                'name' => '绑库存节点', 'transport' => 'tcp', 'listen_ip' => '0.0.0.0', 'listen_port' => 20022,
-                'target_type' => 'NODE', 'target_node_id' => $stock->id,
+                'name' => '绑禁用库存节点', 'transport' => 'tcp', 'listen_ip' => '0.0.0.0', 'listen_port' => 20023,
+                'target_type' => 'NODE', 'target_node_id' => $stockDisabled->id,
             ]);
-            $this->fail('stock node target should be rejected');
+            $this->fail('disabled stock node target should be rejected');
         } catch (RelayValidationException $e) {
             $this->assertStringContainsString('not agent-deliverable', $e->getMessage());
         }

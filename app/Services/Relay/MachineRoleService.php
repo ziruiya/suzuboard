@@ -534,7 +534,13 @@ class MachineRoleService
         $ports = Server::where('machine_id', $machine->id)
             ->whereIn('id', $targetNodeIds)
             ->get()
-            ->filter(fn (Server $node) => ServerService::isAgentDeliverable($node))
+            // ENT-R2 M-03 sweep: this precheck probes the ports of every
+            // relay target a retarget would move. Enterprise stock nodes
+            // are legitimate relay targets (isRelayTargetEligible), so
+            // the strict agent-deliverable test would silently skip
+            // probing them and the precheck would pass vacuously for
+            // ENT rules.
+            ->filter(fn (Server $node) => ServerService::isRelayTargetEligible($node))
             ->map(fn (Server $node) => (int) ($node->direct_port !== null ? $node->direct_port : $node->server_port))
             ->filter(fn (int $port) => $port >= 1 && $port <= 65535)
             ->unique()

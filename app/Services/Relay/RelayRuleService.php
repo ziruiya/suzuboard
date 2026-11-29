@@ -215,7 +215,7 @@ class RelayRuleService
             if (!$node) {
                 throw new RelayValidationException('target node does not exist');
             }
-            if (!ServerService::isAgentDeliverable($node)) {
+            if (!ServerService::isRelayTargetEligible($node)) {
                 throw new RelayValidationException('target node is not agent-deliverable (disabled, hidden stock node, or non-production profile)');
             }
             if ($node->machine_id && (int) $node->machine_id === (int) $machine->id) {
