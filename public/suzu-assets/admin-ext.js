@@ -104,13 +104,169 @@
     return scanSidebar(asides).nav;
   }
 
+  /* ---- node-manage tab helpers (NODE-SPLIT, unit-tested in node) ----
+     The native node list (#/server/manage) renders ALL nodes in one
+     table with no pagination, in exactly the order the getNodes API
+     returns them (both facts measured by replica DOM probe on the
+     shipped dist, 2026-11-29). The row's visible ID badge is NOT a
+     reliable identity: on 41 of 97 production rows it shows a number
+     that is not the node's id (a rendering artifact of the shipped
+     table), so identity is established by ORDER against the getNodes
+     payload and VERIFIED per row by the node's name (4th cell), with
+     a global name-uniqueness gate. Any verification failure means the
+     tabs are not injected at all (fail-closed). These helpers are the
+     pure decision core; the browser glue below only applies their
+     verdicts to the DOM. */
+
+  /* Exact route check for the node-manage hash route (same
+     normalization discipline as hrefMatches). */
+  function routeIsNodeManage(hash) {
+    if (!hash) return false;
+    var h = String(hash);
+    var hashIdx = h.indexOf('#');
+    if (hashIdx !== -1) h = h.slice(hashIdx + 1);
+    if (h.length > 1 && h.charAt(h.length - 1) === '/') h = h.slice(0, -1);
+    return h === '/server/manage';
+  }
+
+  /* The visible name of a table row: the 4th cell (Node column),
+     trimmed. Null when the row does not have the measured shape. */
+  function extractRowName(row) {
+    if (!row || !row.children || row.children.length < 4) return null;
+    var cell = row.children[3];
+    if (!cell) return null;
+    var t = (cell.textContent || '').trim();
+    return t === '' ? null : t;
+  }
+
+  /* Verify that DOM rows (by visible name, in order) line up 1:1
+     with the getNodes payload (by name, in order) and that names
+     are globally unique, so order-based identity is sound. Returns
+     true only on a full alignment. */
+  function rowsAlignWithNodes(domNames, nodes) {
+    if (!Array.isArray(domNames) || !Array.isArray(nodes)) return false;
+    if (domNames.length !== nodes.length || domNames.length === 0) return false;
+    var seen = {};
+    for (var i = 0; i < nodes.length; i++) {
+      var name = nodes[i] && nodes[i].name != null ? String(nodes[i].name).trim() : '';
+      if (name === '' || seen[name]) return false;
+      seen[name] = true;
+      if (domNames[i] !== name) return false;
+    }
+    return true;
+  }
+
+  /* Strict validation of the lines/ids payload against the
+     getNodes id list (GPT M-04 + M-04-R1): BOTH id lists must be
+     arrays of unique POSITIVE INTEGERS (no floats, strings, zero
+     or negatives; duplicates on either side refuse), every
+     enterprise id must exist among the nodes, and the counts must
+     reconcile exactly (enterprise == set size, total == node
+     count, ordinary == total - enterprise). Returns {set, counts}
+     or null — null means classification is refused, never a
+     silent downgrade. */
+  function validateLineIds(data, nodeIds) {
+    if (!data || !Array.isArray(data.enterprise_server_ids)) return null;
+    if (!Array.isArray(nodeIds) || nodeIds.length === 0) return null;
+    var counts = data.counts || {};
+    function isPosInt(v) {
+      return typeof v === 'number' && isFinite(v) && Math.floor(v) === v && v > 0;
+    }
+    var set = {};
+    var ids = data.enterprise_server_ids;
+    for (var i = 0; i < ids.length; i++) {
+      if (!isPosInt(ids[i])) return null;
+      if (set[ids[i]]) return null;
+      set[ids[i]] = true;
+    }
+    var nodeSet = {};
+    for (var j = 0; j < nodeIds.length; j++) {
+      if (!isPosInt(nodeIds[j])) return null;
+      if (nodeSet[nodeIds[j]]) return null;
+      nodeSet[nodeIds[j]] = true;
+    }
+    for (var k = 0; k < ids.length; k++) {
+      if (!nodeSet[ids[k]]) return null;
+    }
+    if (counts.enterprise !== ids.length) return null;
+    if (counts.total !== nodeIds.length) return null;
+    if (counts.ordinary !== counts.total - counts.enterprise) return null;
+    return { set: set, counts: counts };
+  }
+
+  /* Category of a node id against the enterprise id set (a plain
+     object map id->true, as built from the lines/ids endpoint). */
+  function rowCategory(id, entSet) {
+    return entSet && entSet[id] ? 'enterprise' : 'ordinary';
+  }
+
+  /* Visibility verdict for one row under a tab mode. Modes:
+     'ordinary' (default), 'enterprise', 'all'. */
+  function rowVisible(category, mode) {
+    if (mode === 'all') return true;
+    return category === mode;
+  }
+
+  /* Request-level fetch ownership (GPT M-01-R1 residual): the
+     native-refresh hook must tell the extension's own requests from
+     the native app's, per REQUEST, not via a flag held for a whole
+     async flight. A shared boolean raised at request start and
+     cleared at settle misattributes any native request that happens
+     to settle inside the window (its refresh is swallowed) and lets
+     a stale settle clear a newer request's flag. The gate below is
+     therefore only ever held SYNCHRONOUSLY: runOwn raises it for the
+     duration of the fetch() call itself (restored in finally, even
+     on throw), and the fetch wrapper snapshots it at entry — that
+     snapshot is the request's ownership for its entire life, and no
+     completion path reads or writes the gate again. */
+  function createFetchOwnership() {
+    var flag = false;
+    return {
+      runOwn: function (fn) {
+        var prev = flag;
+        flag = true;
+        try { return fn(); } finally { flag = prev; }
+      },
+      capture: function () { return flag; }
+    };
+  }
+
+  /* The fetch wrapper installed over window.fetch: passes every
+     request through untouched and, for NATIVE requests to the
+     getNodes URL only, registers a completion callback. Ownership
+     is captured synchronously at wrapper entry (see above), so
+     interleaved native/extension requests settle in any order
+     without affecting each other's attribution. */
+  function wrapNodesFetch(origFetch, ownership, urlTest, onNative) {
+    var wrapped = function () {
+      var req = arguments[0];
+      var url = typeof req === 'string' ? req : (req && req.url);
+      var isOwn = ownership.capture();
+      var p = origFetch.apply(this, arguments);
+      if (!isOwn && urlTest(url)) {
+        try { p.then(function () { onNative(); }, function () {}); } catch (e) {}
+      }
+      return p;
+    };
+    wrapped.__suzuNodesHook = true;
+    return wrapped;
+  }
+
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       findAnchorGroup: findAnchorGroup,
       validateAnchor: validateAnchor,
       findSidebarNav: findSidebarNav,
       scanSidebar: scanSidebar,
-      hrefMatches: hrefMatches
+      hrefMatches: hrefMatches,
+      routeIsNodeManage: routeIsNodeManage,
+      extractRowName: extractRowName,
+      rowsAlignWithNodes: rowsAlignWithNodes,
+      validateLineIds: validateLineIds,
+      rowCategory: rowCategory,
+      rowVisible: rowVisible,
+      createFetchOwnership: createFetchOwnership,
+      wrapNodesFetch: wrapNodesFetch
     };
   }
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -267,6 +423,410 @@
 
     observer.observe(document.documentElement, { childList: true, subtree: true });
     reconcile();
+
+    /* ==== NODE-SPLIT: category tabs on the native node-manage page ====
+       Injects a 普通线路 / 企业线路 / 全部 tab bar above the node
+       table and filters rows by category. Category truth comes from
+       GET /api/v2/<secure>/suzu/enterprise/lines/ids (the inventory-
+       node registry). Row identity comes from the page's own data
+       channel: the table renders nodes in exactly the order
+       GET .../server/manage/getNodes returns them, and each row is
+       VERIFIED against that payload by its visible node name, under
+       a global name-uniqueness gate (the rendered ID badge is not a
+       reliable identity in this dist — measured 41/97 rows showing
+       a number that is not the node's id). Fail-closed like the
+       sidebar: any misalignment (route, counts, names, duplicates)
+       means nothing is injected and nothing is hidden. Only rows
+       this code hid itself (through its own sz-nodetab-hidden
+       class) are ever un-hidden again, and a row's inline display
+       is never written. */
+    try {
+      var HIDE_CLASS = 'sz-nodetab-hidden';
+      var nm = {
+        mode: 'ordinary',
+        idsData: null,    // raw lines/ids payload, validated before use
+        ent: null,        // validated { set: {id:true}, counts: {...} }
+        nodes: null,      // getNodes payload: [{id, name}] in render order
+        /* In-flight fetch ownership, per generation (GPT M-01-R1):
+           the value is the gen that owns the in-flight request, 0
+           when idle. A stale request settling must never clear a
+           newer generation's flag. */
+        idsFetchGen: 0,
+        nodesFetchGen: 0,
+        /* Request-level ownership gate (GPT M-01-R1 residual): held
+           only for the synchronous fetch() call itself; see
+           createFetchOwnership. */
+        ownership: createFetchOwnership(),
+        /* Data lifecycle (GPT M-01): datasets are scoped to one
+           route entry. gen is bumped on route entry, route leave
+           and the single bounded auto-refetch; a fetch response
+           carrying a stale gen is discarded, never applied. */
+        gen: 0,
+        active: false,
+        refetchSpent: false,
+        bar: null,
+        table: null
+      };
+
+      function enterRoute() {
+        nm.gen++;
+        nm.active = true;
+        nm.mode = 'ordinary';
+        nm.idsData = null;
+        nm.ent = null;
+        nm.nodes = null;
+        nm.refetchSpent = false;
+      }
+
+      function leaveRoute() {
+        nm.gen++;
+        nm.active = false;
+        nm.idsData = null;
+        nm.ent = null;
+        nm.nodes = null;
+        teardownNodeTabs();
+      }
+
+      /* One bounded auto-refetch per route entry when the rendered
+         table and the fetched datasets disagree (the native page
+         may have refreshed its own data after an edit). A second
+         disagreement leaves the tabs off until the next entry. */
+      function handleMisalignment() {
+        if (!nm.refetchSpent) {
+          nm.refetchSpent = true;
+          nm.gen++;
+          nm.idsData = null;
+          nm.ent = null;
+          nm.nodes = null;
+          teardownNodeTabs();
+          fetchLineIds();
+          fetchNodeOrder();
+          return;
+        }
+        teardownNodeTabs();
+      }
+
+      function readAdminToken() {
+        try {
+          var key = 'XBOARD_ACCESS_TOKEN';
+          var stored = localStorage.getItem(key);
+          if (stored === null) return localStorage.getItem('auth_data') || '';
+          try {
+            var entry = JSON.parse(stored);
+            if (entry.expire == null || entry.expire > Date.now()) {
+              return entry.value || localStorage.getItem('auth_data') || '';
+            }
+          } catch (e) { /* mirror the SPA's handling of invalid storage */ }
+          localStorage.removeItem(key);
+          localStorage.removeItem('auth_data');
+        } catch (e) { /* storage unavailable */ }
+        return '';
+      }
+
+      function fetchLineIds() {
+        if (nm.idsData || nm.idsFetchGen === nm.gen || !nm.active) return;
+        var token = readAdminToken();
+        if (!token) return;
+        var gen = nm.gen;
+        nm.idsFetchGen = gen;
+        nm.ownership.runOwn(function () {
+          return fetch('/api/v2/' + sp + '/suzu/enterprise/lines/ids', {
+            headers: { 'Authorization': token, 'Content-Type': 'application/json' }
+          });
+        }).then(function (r) { return r.json(); }).then(function (j) {
+          if (nm.idsFetchGen === gen) nm.idsFetchGen = 0;
+          if (gen !== nm.gen) return; // stale response: a newer generation owns the state
+          if (!j || j.status !== 'success' || !j.data) return;
+          nm.idsData = j.data;
+          applyNodeTabs();
+        }).catch(function () {
+          if (nm.idsFetchGen === gen) nm.idsFetchGen = 0;
+        });
+      }
+
+      /* The page's own node payload, in render order — the identity
+         channel for the table rows (verified per row by name). */
+      function fetchNodeOrder() {
+        if (nm.nodes || nm.nodesFetchGen === nm.gen || !nm.active) return;
+        var token = readAdminToken();
+        if (!token) return;
+        var gen = nm.gen;
+        nm.nodesFetchGen = gen;
+        nm.ownership.runOwn(function () {
+          return fetch('/api/v2/' + sp + '/server/manage/getNodes', {
+            headers: { 'Authorization': token, 'Content-Type': 'application/json' }
+          });
+        }).then(function (r) { return r.json(); }).then(function (j) {
+          if (nm.nodesFetchGen === gen) nm.nodesFetchGen = 0;
+          if (gen !== nm.gen) return; // stale response guard, as above
+          if (!j || j.status !== 'success' || !Array.isArray(j.data)) return;
+          nm.nodes = j.data.map(function (n) { return { id: n.id, name: n.name }; });
+          applyNodeTabs();
+        }).catch(function () {
+          if (nm.nodesFetchGen === gen) nm.nodesFetchGen = 0;
+        });
+      }
+
+      /* Native-data refresh hook (GPT M-01-R1): while this page is
+         open, the native app may refetch its node list after an
+         edit (or another admin's change lands in its refresh). Any
+         such refetch invalidates the extension's datasets so
+         classification is rebuilt from fresh payloads — a same-name
+         rebuild or a membership change can no longer ride on stale
+         caches. The hook only OBSERVES request URLs (fetch + XHR);
+         requests pass through untouched. Attribution is per request
+         (GPT M-01-R1 residual): the fetch wrapper snapshots the
+         ownership gate synchronously at entry and registers this
+         callback only for requests that are not the extension's
+         own, so a native completion is never swallowed by an
+         in-flight extension request, whatever the settle order.
+         (XHR needs no gate: the extension never issues XHRs, so
+         every XHR getNodes is native by construction.) */
+      var nativeRefreshTimer = null;
+      function onNativeNodesFetch() {
+        if (!nm.active) return;
+        if (nativeRefreshTimer) return;
+        nativeRefreshTimer = setTimeout(function () {
+          nativeRefreshTimer = null;
+          if (!nm.active) return;
+          nm.gen++;
+          nm.idsData = null;
+          nm.ent = null;
+          nm.nodes = null;
+          nm.refetchSpent = false;
+          teardownNodeTabs();
+          applyNodeTabs();
+        }, 250);
+      }
+
+      function isNodesUrl(u) {
+        try { return /\/server\/manage\/getNodes(\?|#|$)/.test(String(u || '')); }
+        catch (e) { return false; }
+      }
+
+      function installNativeRefreshHook() {
+        try {
+          if (typeof window.fetch === 'function' && !window.fetch.__suzuNodesHook) {
+            window.fetch = wrapNodesFetch(window.fetch, nm.ownership, isNodesUrl, onNativeNodesFetch);
+          }
+        } catch (e) { /* observation only; never break the native channel */ }
+        try {
+          var XHR = window.XMLHttpRequest;
+          if (XHR && XHR.prototype && !XHR.prototype.__suzuNodesHook) {
+            var origOpen = XHR.prototype.open;
+            var origSend = XHR.prototype.send;
+            XHR.prototype.open = function (m, u) {
+              try { this.__suzuNodesUrl = isNodesUrl(u); } catch (e) {}
+              return origOpen.apply(this, arguments);
+            };
+            XHR.prototype.send = function () {
+              try {
+                if (this.__suzuNodesUrl) {
+                  this.addEventListener('load', function () { onNativeNodesFetch(); });
+                }
+              } catch (e) {}
+              return origSend.apply(this, arguments);
+            };
+            XHR.prototype.__suzuNodesHook = true;
+          }
+        } catch (e) { /* as above */ }
+      }
+
+      function ensureTabStyle() {
+        if (document.querySelector('style[data-suzu-nodetabs-style]')) return;
+        var st = document.createElement('style');
+        st.setAttribute('data-suzu-nodetabs-style', '1');
+        st.textContent =
+          '.sz-nodetabs{display:flex;align-items:center;gap:.25rem;flex-wrap:wrap;margin-bottom:1rem}' +
+          '.sz-nodetabs button{appearance:none;border:1px solid hsl(var(--border));background:hsl(var(--card));color:hsl(var(--muted-foreground));' +
+          'border-radius:.5rem;padding:.375rem .875rem;font-size:.875rem;font-weight:500;cursor:pointer;line-height:1.25rem}' +
+          '.sz-nodetabs button:hover{color:hsl(var(--foreground))}' +
+          '.sz-nodetabs button.active{background:hsl(var(--secondary));color:hsl(var(--secondary-foreground))}' +
+          '.sz-nodetabs .sz-nodetabs-count{font-weight:400;opacity:.75;margin-left:.25rem}' +
+          '.sz-nodetabs .sz-nodetabs-note{margin-left:auto;font-size:.8125rem;color:hsl(var(--muted-foreground))}' +
+          /* Row hiding is owned exclusively through this class
+             (GPT M-02): the extension never writes a row's inline
+             display, so rows hidden by the native logic for its own
+             reasons are never restored or claimed by the tabs. */
+          '.' + HIDE_CLASS + '{display:none !important}';
+        document.head.appendChild(st);
+      }
+
+      /* Find the node table: the first table whose every row yields
+         a visible node name (4th cell). Returns
+         {table, rows:[{tr, name}]} or null. */
+      function probeNodeTable() {
+        var tables = document.querySelectorAll('table');
+        for (var ti = 0; ti < tables.length; ti++) {
+          var table = tables[ti];
+          var body = table.querySelector('tbody');
+          if (!body) continue;
+          var trs = body.querySelectorAll('tr');
+          if (!trs.length) continue;
+          var rows = [];
+          var named = 0;
+          for (var i = 0; i < trs.length; i++) {
+            var name = extractRowName(trs[i]);
+            if (name !== null) named++;
+            rows.push({ tr: trs[i], name: name });
+          }
+          if (named === trs.length) {
+            return { table: table, rows: rows };
+          }
+        }
+        return null;
+      }
+
+      function findTableCard(table) {
+        var el = table;
+        for (var i = 0; i < 6 && el; i++) {
+          var cls = (el.className || '').toString();
+          if (cls.indexOf('rounded-md') !== -1 && cls.indexOf('border') !== -1) return el;
+          el = el.parentElement;
+        }
+        return null;
+      }
+
+      function buildTabBar() {
+        var bar = document.createElement('div');
+        bar.setAttribute('data-suzu-nodetabs', '1');
+        bar.className = 'sz-nodetabs';
+        var defs = [
+          { mode: 'ordinary', label: '普通线路', count: nm.ent.counts.ordinary },
+          { mode: 'enterprise', label: '企业线路', count: nm.ent.counts.enterprise },
+          { mode: 'all', label: '全部', count: nm.ent.counts.total }
+        ];
+        defs.forEach(function (d) {
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.setAttribute('data-suzu-nodetab', d.mode);
+          b.appendChild(document.createTextNode(d.label));
+          var c = document.createElement('span');
+          c.className = 'sz-nodetabs-count';
+          c.textContent = '(' + (d.count != null ? d.count : '?') + ')';
+          b.appendChild(c);
+          if (d.mode === nm.mode) b.className = 'active';
+          b.addEventListener('click', function () {
+            nm.mode = d.mode;
+            var btns = bar.querySelectorAll('button[data-suzu-nodetab]');
+            for (var i = 0; i < btns.length; i++) {
+              btns[i].className = btns[i].getAttribute('data-suzu-nodetab') === nm.mode ? 'active' : '';
+            }
+            applyNodeTabs();
+          });
+          bar.appendChild(b);
+        });
+        var note = document.createElement('span');
+        note.className = 'sz-nodetabs-note';
+        note.setAttribute('data-suzu-nodetabs-note', '1');
+        bar.appendChild(note);
+        return bar;
+      }
+
+      function unhideMarked(scope) {
+        var marked = (scope || document).querySelectorAll('tr.' + HIDE_CLASS);
+        for (var i = 0; i < marked.length; i++) {
+          marked[i].classList.remove(HIDE_CLASS);
+        }
+      }
+
+      function teardownNodeTabs() {
+        if (nm.bar) { nm.bar.remove(); nm.bar = null; }
+        nm.table = null;
+        unhideMarked(document);
+      }
+
+      function applyNodeTabs() {
+        if (!routeIsNodeManage(location.hash)) {
+          if (nm.active) leaveRoute(); else teardownNodeTabs();
+          return;
+        }
+        if (!nm.active) enterRoute();
+        if (!nm.idsData) fetchLineIds();
+        if (!nm.nodes) fetchNodeOrder();
+        if (!nm.idsData || !nm.nodes) return;
+        if (!nm.ent) {
+          /* Strict payload validation (GPT M-04) before any row is
+             hidden: shape, uniqueness, membership and counts must
+             all reconcile against the getNodes payload. */
+          nm.ent = validateLineIds(nm.idsData, nm.nodes.map(function (n) { return n.id; }));
+          if (!nm.ent) { handleMisalignment(); return; }
+        }
+        var probe = probeNodeTable();
+        if (!probe) { teardownNodeTabs(); return; }
+        /* Integrity gates: the rendered rows, the page payload and
+           the endpoint counts must all reconcile — same total, every
+           row's visible name matching the payload node at the same
+           position under global name uniqueness, and the classified
+           enterprise row count equal to the endpoint count. Any
+           drift means: no filtering (one bounded refetch first). */
+        var domNames = probe.rows.map(function (r) { return r.name; });
+        var entRows = 0;
+        nm.nodes.forEach(function (n) { if (nm.ent.set[n.id]) entRows++; });
+        if (probe.rows.length !== nm.ent.counts.total
+            || entRows !== nm.ent.counts.enterprise
+            || !rowsAlignWithNodes(domNames, nm.nodes)) {
+          handleMisalignment();
+          return;
+        }
+        /* (Re)insert the bar above the table card when missing or
+           when React replaced the table subtree. */
+        if (!nm.bar || nm.table !== probe.table || !nm.bar.isConnected) {
+          if (nm.bar) nm.bar.remove();
+          nm.bar = buildTabBar();
+          nm.table = probe.table;
+          ensureTabStyle();
+          var card = findTableCard(probe.table);
+          var anchor = card || probe.table;
+          if (anchor.parentNode) anchor.parentNode.insertBefore(nm.bar, anchor);
+          else { teardownNodeTabs(); return; }
+        }
+        var visible = 0;
+        probe.rows.forEach(function (r, i) {
+          var show = rowVisible(rowCategory(nm.nodes[i].id, nm.ent.set), nm.mode);
+          if (show) {
+            visible++;
+            r.tr.classList.remove(HIDE_CLASS);
+          } else {
+            r.tr.classList.add(HIDE_CLASS);
+          }
+        });
+        /* Write the note only when its text actually changes
+           (GPT M-03): rewriting it on every pass re-triggers the
+           MutationObserver and the refresh never settles. */
+        var note = nm.bar.querySelector('[data-suzu-nodetabs-note]');
+        /* GPT R-02 deployment condition: the tabs are a display
+           filter only — native select-all and bulk actions still
+           cover every node, including tab-hidden ones (verified in
+           the replica). The bar must say so, next to the tabs. */
+        var noteText = '分类仅影响显示，原生全选及批量操作仍作用于全部节点 · 当前显示 ' + visible + ' 条';
+        if (note && note.textContent !== noteText) note.textContent = noteText;
+      }
+
+      var nmTimer = null;
+      function scheduleNodeTabs() {
+        if (nmTimer) return;
+        nmTimer = setTimeout(function () {
+          nmTimer = null;
+          try { applyNodeTabs(); } catch (e) { /* isolated */ }
+        }, 150);
+      }
+
+      /* Revalidation is cheap and idempotent (probe + reconcile), and
+         route content swaps land as large subtree replacements, so on
+         the manage route any structural mutation earns one debounced
+         re-check; off-route we only watch for a bar to tear down. */
+      var nmObserver = new MutationObserver(function () {
+        if (!routeIsNodeManage(location.hash) && !nm.bar) return;
+        scheduleNodeTabs();
+      });
+      nmObserver.observe(document.documentElement, { childList: true, subtree: true });
+      window.addEventListener('hashchange', scheduleNodeTabs);
+      installNativeRefreshHook();
+      scheduleNodeTabs();
+    } catch (e) {
+      /* Node tabs are an overlay; any failure leaves the native page as-is. */
+    }
   } catch (e) {
     /* Never let the extension break the native console. */
   }

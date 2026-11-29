@@ -282,6 +282,9 @@ class AdminRoute
                 $router->post('/purposes/blueprint', [EnterpriseInventoryController::class, 'updateBlueprint']);
                 $router->get('/kits', [EnterpriseInventoryController::class, 'kits']);
                 $router->get('/kit', [EnterpriseInventoryController::class, 'kit']);
+                $router->get('/lines', [EnterpriseInventoryController::class, 'lines'])->name('suzu.enterprise.lines');
+                $router->get('/lines/buyers', [EnterpriseInventoryController::class, 'lineBuyers']);
+                $router->get('/lines/ids', [EnterpriseInventoryController::class, 'lineIds']);
                 $router->post('/kits/build', [EnterpriseInventoryController::class, 'build']);
                 $router->post('/kits/confirm-rules', [EnterpriseInventoryController::class, 'confirmRules']);
                 $router->post('/kits/verify', [EnterpriseInventoryController::class, 'verify']);

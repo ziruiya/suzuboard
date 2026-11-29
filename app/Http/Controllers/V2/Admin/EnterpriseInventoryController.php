@@ -7,9 +7,11 @@ use App\Models\EnterpriseInventoryAlert;
 use App\Models\EnterpriseInventoryConfig;
 use App\Models\EnterpriseInventoryKit;
 use App\Models\EnterpriseInventoryLog;
+use App\Models\EnterpriseInventoryNode;
 use App\Models\EnterpriseInventoryRule;
 use App\Models\EnterpriseOrderIntent;
 use App\Models\EnterprisePurpose;
+use App\Models\Server;
 use App\Models\User;
 use App\Services\Enterprise\EnterpriseAssignmentService;
 use App\Services\Enterprise\EnterpriseInventoryHealthService;
@@ -114,6 +116,143 @@ class EnterpriseInventoryController extends Controller
             ->limit(100)
             ->get();
         return $this->success($data);
+    }
+
+    /**
+     * NODE-SPLIT (2026-11-29): enterprise lines as a flat, line-level
+     * view — one row per inventory node (server), with its kit, SKU and
+     * purchasing user. The classification truth is the inventory-node
+     * registry itself: a server is an enterprise line iff it has a row
+     * in suzu_enterprise_inventory_nodes. The buyer truth is the kit's
+     * current_user_id (set only by the assignment flow); kits without
+     * one are unassigned stock. Read-only; filters: buyer (user id or
+     * the literal "unassigned"), purpose_id, status (kit status).
+     */
+    public function lines(Request $request)
+    {
+        $buyer = $request->input('buyer');
+        $kits = EnterpriseInventoryKit::with(['purpose', 'nodes.server'])
+            ->whereHas('nodes')
+            ->when($request->input('purpose_id'), fn($q) => $q->where('purpose_id', $request->input('purpose_id')))
+            ->when($request->input('status'), fn($q) => $q->where('status', $request->input('status')))
+            ->when($buyer === 'unassigned', fn($q) => $q->whereNull('current_user_id'))
+            ->when(is_numeric($buyer), fn($q) => $q->where('current_user_id', (int) $buyer))
+            ->orderBy('id')
+            ->get();
+        $users = User::whereIn('id', $kits->pluck('current_user_id')->filter()->unique())
+            ->get(['id', 'email'])
+            ->keyBy('id');
+        $lines = [];
+        foreach ($kits as $kit) {
+            $nodes = $kit->nodes->sortBy(fn($n) => $n->node_role === EnterpriseInventoryNode::ROLE_PRIMARY ? 0 : 1);
+            foreach ($nodes as $node) {
+                // Orphan registry rows (server deleted) are not lines;
+                // they are excluded here and from the counts below,
+                // and lineIds() fails loudly on them (GPT M-05).
+                if (!$node->server) continue;
+                $lines[] = [
+                    'server_id' => $node->server_id,
+                    'name' => $node->server?->name,
+                    'type' => $node->server?->type,
+                    'role' => $node->node_role,
+                    'port' => $node->port,
+                    'landing_port' => $node->landing_port,
+                    'dns_alias' => $node->dns_alias,
+                    'kit_id' => $kit->id,
+                    'kit_status' => $kit->status,
+                    'kit_sequence' => $kit->sequence,
+                    'purpose_id' => $kit->purpose_id,
+                    'purpose_name' => $kit->purpose?->name,
+                    'buyer' => $kit->current_user_id ? [
+                        'id' => $kit->current_user_id,
+                        'email' => $users->get($kit->current_user_id)?->email,
+                    ] : null,
+                    'order_id' => $kit->current_order_id,
+                    'assigned_at' => $kit->assigned_at?->toDateTimeString(),
+                ];
+            }
+        }
+        $totalLines = EnterpriseInventoryNode::whereHas('server')->count();
+        $assignedLines = EnterpriseInventoryNode::whereHas('server')->whereHas(
+            'kit',
+            fn($q) => $q->whereNotNull('current_user_id')
+        )->count();
+        return $this->success([
+            'counts' => [
+                'total' => $totalLines,
+                'assigned' => $assignedLines,
+                'unassigned' => $totalLines - $assignedLines,
+                'filtered' => count($lines),
+            ],
+            'lines' => $lines,
+        ]);
+    }
+
+    /**
+     * NODE-SPLIT: distinct purchasing users for the buyer filter, with
+     * kit/line counts, plus the unassigned remainder. Derived from the
+     * same current_user_id truth as lines().
+     */
+    public function lineBuyers()
+    {
+        $kitCounts = EnterpriseInventoryKit::whereNotNull('current_user_id')
+            ->selectRaw('current_user_id, count(*) as kits')
+            ->groupBy('current_user_id')
+            ->pluck('kits', 'current_user_id');
+        $lineCounts = EnterpriseInventoryNode::query()
+            ->join('suzu_enterprise_inventory_kits as k', 'k.id', '=', 'suzu_enterprise_inventory_nodes.kit_id')
+            ->join('v2_server as s', 's.id', '=', 'suzu_enterprise_inventory_nodes.server_id')
+            ->whereNotNull('k.current_user_id')
+            ->selectRaw('k.current_user_id, count(*) as c')
+            ->groupBy('k.current_user_id')
+            ->pluck('c', 'k.current_user_id');
+        $users = User::whereIn('id', $kitCounts->keys())->get(['id', 'email'])->keyBy('id');
+        $buyers = $kitCounts->map(fn($kits, $userId) => [
+            'user_id' => (int) $userId,
+            'email' => $users->get($userId)?->email,
+            'kits' => (int) $kits,
+            'lines' => (int) ($lineCounts[$userId] ?? 0),
+        ])->values();
+        $totalLines = EnterpriseInventoryNode::whereHas('server')->count();
+        $assignedLines = (int) $lineCounts->sum();
+        return $this->success([
+            'buyers' => $buyers,
+            'unassigned_lines' => $totalLines - $assignedLines,
+            'total_lines' => $totalLines,
+        ]);
+    }
+
+    /**
+     * NODE-SPLIT: the enterprise server-id set plus the three-way
+     * count reconciliation (enterprise / ordinary / total) against the
+     * live server table. Consumed by the admin-ext tab injection on
+     * the native node-manage page; the injection cross-checks these
+     * counts against the rendered rows before it dares to filter.
+     */
+    public function lineIds()
+    {
+        $rawIds = EnterpriseInventoryNode::pluck('server_id')->map(fn($i) => (int) $i)->values();
+        $ids = $rawIds->unique()->values();
+        // GPT M-05: the registry must bind each live server at most
+        // once and must not point at deleted servers. Either anomaly
+        // makes every derived count untrustworthy, so fail loudly
+        // (the tab injection treats a failed payload as no data and
+        // stays un-injected) instead of silently mis-counting.
+        if ($ids->count() !== $rawIds->count()) {
+            return $this->fail([500, 'enterprise inventory registry has duplicate server bindings']);
+        }
+        if (Server::whereIn('id', $ids)->count() !== $ids->count()) {
+            return $this->fail([500, 'enterprise inventory registry references missing servers']);
+        }
+        $total = Server::count();
+        return $this->success([
+            'enterprise_server_ids' => $ids,
+            'counts' => [
+                'enterprise' => $ids->count(),
+                'ordinary' => $total - $ids->count(),
+                'total' => $total,
+            ],
+        ]);
     }
 
     private function presentKit(EnterpriseInventoryKit $kit): array

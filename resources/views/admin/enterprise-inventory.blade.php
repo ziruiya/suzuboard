@@ -1,4 +1,4 @@
-@extends('admin.layout', ['pageTitle' => '企业专属线路库存', 'pageDesc' => 'SB-ENT-INV-01 · 每 SKU 目标库存 3 套（主线+备线）· 分配后自动补库 · 库存节点对普通用户不可见', 'active' => 'enterprise'])
+@extends('admin.layout', ['pageTitle' => '企业专属线路库存', 'pageDesc' => 'SB-ENT-INV-01 · 每 SKU 目标库存 3 套（主线+备线）· 分配后自动补库 · 库存节点对普通用户不可见 · 企业线路可按购买用户筛选', 'active' => 'enterprise'])
 
 @section('content')
 <div class="bar">
@@ -25,6 +25,27 @@
   </tr></thead>
   <tbody id="kits-body"><tr><td colspan="10" class="muted">加载中…</td></tr></tbody>
 </table></div>
+
+<section>
+  <h2>企业线路</h2>
+  <div class="bar">
+    <label>购买用户
+      <select id="lf-buyer"><option value="">全部</option><option value="unassigned">未分配（库存）</option></select>
+    </label>
+    <label>SKU
+      <select id="lf-purpose"><option value="">全部</option></select>
+    </label>
+    <button id="btn-lines-refresh" class="primary">刷新线路</button>
+    <span id="lines-msg" class="muted"></span>
+  </div>
+  <div class="sz-tablewrap"><table>
+    <thead><tr>
+      <th>线路</th><th>套件 / SKU</th><th>主 / 备</th><th>入口别名 · 端口</th>
+      <th>落地端口</th><th>套件状态</th><th>购买用户</th><th>订单</th><th>分配时间</th>
+    </tr></thead>
+    <tbody id="lines-body"><tr><td colspan="9" class="muted">加载中…</td></tr></tbody>
+  </table></div>
+</section>
 
 <section>
   <h2>待处理告警</h2>
@@ -66,11 +87,59 @@
     return api('/purposes').then(function (list) {
       purposes = list || [];
       var sel = document.getElementById('f-purpose');
+      var lsel = document.getElementById('lf-purpose');
       purposes.forEach(function (p) {
         var o = document.createElement('option');
         o.value = p.id; o.textContent = p.name + '（库存 ' + p.current_level + '/' + p.target_level + ' · 可用规则 ' + p.ready_rules + '）';
         sel.appendChild(o);
+        var lo = document.createElement('option');
+        lo.value = p.id; lo.textContent = p.name;
+        lsel.appendChild(lo);
       });
+    });
+  }
+
+  function loadLineBuyers() {
+    return api('/lines/buyers').then(function (data) {
+      var sel = document.getElementById('lf-buyer');
+      var keep = sel.value;
+      while (sel.options.length > 2) sel.remove(2);
+      sel.options[1].textContent = '未分配（库存 ' + (data ? data.unassigned_lines : 0) + ' 条）';
+      (data && data.buyers || []).forEach(function (b) {
+        var o = document.createElement('option');
+        o.value = b.user_id;
+        o.textContent = (b.email || ('用户 ' + b.user_id)) + '（' + b.kits + ' 套 · ' + b.lines + ' 条）';
+        sel.appendChild(o);
+      });
+      sel.value = keep;
+    });
+  }
+
+  function loadLines() {
+    var q = [];
+    var buyer = document.getElementById('lf-buyer').value;
+    var pid = document.getElementById('lf-purpose').value;
+    if (buyer) q.push('buyer=' + encodeURIComponent(buyer));
+    if (pid) q.push('purpose_id=' + encodeURIComponent(pid));
+    return api('/lines' + (q.length ? '?' + q.join('&') : '')).then(function (data) {
+      var tb = document.getElementById('lines-body');
+      var lines = (data && data.lines) || [];
+      var c = (data && data.counts) || {};
+      document.getElementById('lines-msg').textContent =
+        '企业线路共 ' + (c.total != null ? c.total : lines.length) + ' 条 · 已分配 ' + (c.assigned != null ? c.assigned : 0) +
+        ' · 未分配 ' + (c.unassigned != null ? c.unassigned : 0) + (q.length ? ' · 当前筛选 ' + lines.length + ' 条' : '');
+      if (!lines.length) { tb.innerHTML = '<tr><td colspan="9" class="muted">暂无符合条件的线路</td></tr>'; return; }
+      tb.innerHTML = lines.map(function (l) {
+        return '<tr><td>' + esc(l.name || ('#' + l.server_id)) + '<br><span class="muted">#' + l.server_id + ' · ' + esc(l.type || '') + '</span></td>' +
+          '<td>套件 #' + l.kit_id + '<br><span class="muted">' + esc(l.purpose_name || '') + '</span></td>' +
+          '<td>' + (l.role === 'primary' ? '主线' : '备线') + '</td>' +
+          '<td>' + esc(l.dns_alias || '-') + '<br><span class="muted">入口 ' + esc(l.port != null ? l.port : '-') + '</span></td>' +
+          '<td>' + esc(l.landing_port != null ? l.landing_port : '-') + '</td>' +
+          '<td><span class="badge ' + esc(String(l.kit_status).toLowerCase()) + '">' + esc(l.kit_status) + '</span></td>' +
+          '<td>' + (l.buyer ? (esc(l.buyer.email || ('用户 ' + l.buyer.id)) + '<br><span class="muted">用户 ' + l.buyer.id + '</span>') : '<span class="muted">未分配</span>') + '</td>' +
+          '<td>' + (l.order_id || '<span class="muted">-</span>') + '</td>' +
+          '<td>' + esc(l.assigned_at || '-') + '</td></tr>';
+      }).join('');
     });
   }
 
@@ -123,12 +192,16 @@
 
   function refresh() {
     msg('加载中…');
-    Promise.all([loadKits(), loadAlerts(), loadIntents()]).then(function () { msg(''); }).catch(function (e) { msg(e.message, true); });
+    Promise.all([loadKits(), loadAlerts(), loadIntents(), loadLineBuyers().then(loadLines)])
+      .then(function () { msg(''); }).catch(function (e) { msg(e.message, true); });
   }
 
   document.getElementById('btn-refresh').addEventListener('click', refresh);
   document.getElementById('f-purpose').addEventListener('change', loadKits);
   document.getElementById('f-status').addEventListener('change', loadKits);
+  document.getElementById('btn-lines-refresh').addEventListener('click', function () { loadLineBuyers().then(loadLines).catch(function (e) { msg(e.message, true); }); });
+  document.getElementById('lf-buyer').addEventListener('change', loadLines);
+  document.getElementById('lf-purpose').addEventListener('change', loadLines);
   document.getElementById('btn-build').addEventListener('click', function () {
     var pid = document.getElementById('f-purpose').value;
     if (!pid) { msg('请先选择 SKU', true); return; }
