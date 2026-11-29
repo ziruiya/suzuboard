@@ -342,6 +342,15 @@ class AdminRoute
                 $router->get('/overview', [$c, 'overview'])->name('suzu.autoheal.overview');
             });
 
+            // 线路健康 page activity layer (AUTOHEAL counters/evaluations/
+            // shadow audit + LOG-0 probes) — READ ONLY, no mutating routes.
+            $router->group([
+                'prefix' => 'suzu/health'
+            ], function ($router) {
+                $c = \App\Http\Controllers\V2\Admin\SuzuHealthController::class;
+                $router->get('/activity', [$c, 'activity'])->name('suzu.health.activity');
+            });
+
             // Update
             // $router->group([
             //     'prefix' => 'update'

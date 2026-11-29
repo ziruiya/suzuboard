@@ -1,43 +1,6 @@
-{{-- Business plans batch 3 admin page: 待处理订单 — dedicated-VPS
-     fulfilment queue. Standalone Blade page (same pattern as the relay /
-     enterprise pages): talks to the V2 admin API under
-     /api/v2/{secure_path}/suzu/machine-fulfillment with the admin token from
-     localStorage. --}}
-<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>待处理订单 · {{ $title ?? 'XBoard' }}</title>
-<style>
-  body { font-family: -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; margin: 24px; color: #1f2430; background: #f6f7f9; }
-  h1 { font-size: 20px; margin: 0 0 4px; }
-  .sub { color: #6b7280; font-size: 13px; margin-bottom: 16px; }
-  .bar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; align-items: center; }
-  select, input, button, textarea { font-size: 13px; padding: 6px 10px; border: 1px solid #d1d5db; border-radius: 6px; background: #fff; }
-  button { cursor: pointer; }
-  button.primary { background: #2563eb; color: #fff; border-color: #2563eb; }
-  button.danger { background: #b91c1c; color: #fff; border-color: #b91c1c; }
-  table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 2px rgba(0,0,0,.05); margin-bottom: 24px; }
-  th, td { text-align: left; padding: 8px 10px; font-size: 13px; border-bottom: 1px solid #eef0f3; vertical-align: top; }
-  th { background: #f3f4f6; font-weight: 600; }
-  .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; background: #e5e7eb; }
-  .badge.delivered { background: #dcfce7; }
-  .badge.sla_overdue, .badge.purchase_blocked, .badge.verify_failed { background: #fee2e2; }
-  .badge.waiting_install, .badge.installing, .badge.verifying, .badge.purchasing { background: #fef9c3; }
-  .muted { color: #6b7280; } .err { color: #b91c1c; }
-  section h2 { font-size: 16px; margin: 20px 0 8px; }
-  .form { background: #fff; border-radius: 8px; padding: 14px; box-shadow: 0 1px 2px rgba(0,0,0,.05); margin-bottom: 24px; }
-  .form label { display: inline-flex; flex-direction: column; gap: 4px; font-size: 12px; color: #374151; margin: 0 10px 10px 0; }
-  .hint { background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; padding: 10px 14px; font-size: 13px; margin-bottom: 16px; }
-  code.cmd { display: block; background: #111827; color: #d1fae5; padding: 10px 12px; border-radius: 6px; font-size: 12px; white-space: pre-wrap; word-break: break-all; margin: 6px 0; }
-  .hidden { display: none; }
-</style>
-</head>
-<body>
-<h1>待处理订单（独享整机）</h1>
-<div class="sub">业务套餐-独享整机履约队列 · 付款后 3 小时交付目标 · 超时只给用户两个选择（继续等原地区 / 免费改派其他地区），本站不退款</div>
+@extends('admin.layout', ['pageTitle' => '待处理订单（独享整机）', 'pageDesc' => '业务套餐-独享整机履约队列 · 付款后 3 小时交付目标 · 超时只给用户两个选择（继续等原地区 / 免费改派其他地区），本站不退款', 'active' => 'fulfillment'])
 
+@section('content')
 <div class="hint" id="hints"></div>
 
 <div class="bar">
@@ -47,13 +10,13 @@
 
 <section>
   <h2>履约中订单</h2>
-  <table>
+  <div class="sz-tablewrap"><table>
     <thead><tr>
       <th>#</th><th>订单 / 用户</th><th>地区</th><th>状态</th><th>付款时间</th>
       <th>交付截止 / 剩余</th><th>公网 IP / 机器</th><th>租期到期</th><th>标记</th><th>操作</th>
     </tr></thead>
     <tbody id="queue-body"><tr><td colspan="10" class="muted">加载中…</td></tr></tbody>
-  </table>
+  </table></div>
 </section>
 
 <section id="detail-section" class="hidden">
@@ -88,13 +51,15 @@
       <div id="reclaim-steps"></div>
     </div>
     <h3 style="font-size:14px">履约日志</h3>
-    <table>
+    <div class="sz-tablewrap"><table>
       <thead><tr><th>时间</th><th>操作者</th><th>事件</th><th>详情</th></tr></thead>
       <tbody id="logs-body"><tr><td colspan="4" class="muted">—</td></tr></tbody>
-    </table>
+    </table></div>
   </div>
 </section>
+@endsection
 
+@section('scripts')
 <script>
 (function () {
   var base = @json($apiBase, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES);
@@ -253,5 +218,4 @@
   loadQueue();
 })();
 </script>
-</body>
-</html>
+@endsection

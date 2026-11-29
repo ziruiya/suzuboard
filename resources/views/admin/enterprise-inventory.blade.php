@@ -1,35 +1,6 @@
-{{-- SB-ENT-INV-01 admin page: enterprise inventory kits / rules / alerts.
-     Standalone Blade page (same pattern as the admin shell): talks to the
-     V2 admin API under /api/v2/{secure_path}/suzu/enterprise with the admin token
-     from localStorage. --}}
-<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>企业库存 · {{ $title ?? 'XBoard' }}</title>
-<style>
-  body { font-family: -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; margin: 24px; color: #1f2430; background: #f6f7f9; }
-  h1 { font-size: 20px; margin: 0 0 4px; }
-  .sub { color: #6b7280; font-size: 13px; margin-bottom: 16px; }
-  .bar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; align-items: center; }
-  select, input, button { font-size: 13px; padding: 6px 10px; border: 1px solid #d1d5db; border-radius: 6px; background: #fff; }
-  button { cursor: pointer; }
-  button.primary { background: #2563eb; color: #fff; border-color: #2563eb; }
-  table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 2px rgba(0,0,0,.05); margin-bottom: 24px; }
-  th, td { text-align: left; padding: 8px 10px; font-size: 13px; border-bottom: 1px solid #eef0f3; vertical-align: top; }
-  th { background: #f3f4f6; font-weight: 600; }
-  .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; background: #e5e7eb; }
-  .badge.ready { background: #dcfce7; } .badge.assigned, .badge.assigned_legacy { background: #dbeafe; }
-  .badge.quarantined { background: #fee2e2; } .badge.held, .badge.reserved, .badge.grace_held { background: #fef9c3; }
-  .muted { color: #6b7280; } .err { color: #b91c1c; }
-  section h2 { font-size: 16px; margin: 20px 0 8px; }
-</style>
-</head>
-<body>
-<h1>企业专属线路库存</h1>
-<div class="sub">SB-ENT-INV-01 · 每 SKU 目标库存 {{ 3 }} 套（主线+备线）· 分配后自动补库 · 库存节点对普通用户不可见</div>
+@extends('admin.layout', ['pageTitle' => '企业专属线路库存', 'pageDesc' => 'SB-ENT-INV-01 · 每 SKU 目标库存 3 套（主线+备线）· 分配后自动补库 · 库存节点对普通用户不可见', 'active' => 'enterprise'])
 
+@section('content')
 <div class="bar">
   <label>SKU
     <select id="f-purpose"><option value="">全部</option></select>
@@ -47,30 +18,32 @@
   <span id="msg" class="muted"></span>
 </div>
 
-<table>
+<div class="sz-tablewrap"><table>
   <thead><tr>
     <th>SKU</th><th>套件</th><th>状态</th><th>主线 / 备线</th><th>DNS 别名</th>
     <th>当前用户 / 订单</th><th>最近探测</th><th>失败次数</th><th>创建时间</th><th>操作</th>
   </tr></thead>
   <tbody id="kits-body"><tr><td colspan="10" class="muted">加载中…</td></tr></tbody>
-</table>
+</table></div>
 
 <section>
   <h2>待处理告警</h2>
-  <table>
+  <div class="sz-tablewrap"><table>
     <thead><tr><th>时间</th><th>类型</th><th>SKU</th><th>套件</th><th>内容</th><th>状态</th><th>操作</th></tr></thead>
     <tbody id="alerts-body"><tr><td colspan="7" class="muted">加载中…</td></tr></tbody>
-  </table>
+  </table></div>
 </section>
 
 <section>
   <h2>等待库存的已付订单</h2>
-  <table>
+  <div class="sz-tablewrap"><table>
     <thead><tr><th>时间</th><th>用户</th><th>订单</th><th>SKU</th><th>等待开始</th></tr></thead>
     <tbody id="intents-body"><tr><td colspan="5" class="muted">加载中…</td></tr></tbody>
-  </table>
+  </table></div>
 </section>
+@endsection
 
+@section('scripts')
 <script>
 (function () {
   var base = @json($apiBase, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES);
@@ -187,5 +160,4 @@
   loadPurposes().then(refresh).catch(function (e) { msg(e.message, true); });
 })();
 </script>
-</body>
-</html>
+@endsection

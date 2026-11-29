@@ -28,6 +28,14 @@ class UpdateService
         $hash = Cache::rememberForever(self::CACHE_VERSION, function () {
             return $this->getCurrentCommit();
         });
+        if ($hash === null || $hash === '' || $hash === 'unknown') {
+            // SuzuBoard production images ship without a .git directory, so
+            // the git-derived stamp can never resolve there (it used to pin
+            // the admin footer to a frozen "YYYYMMDD-unknown" string). The
+            // release version in config/app.php — bumped in every release
+            // commit, see docs/RELEASE-PROCESS.md — is the version truth.
+            return (string) config('app.version', $date . '-' . $hash);
+        }
         return $date . '-' . $hash;
     }
 

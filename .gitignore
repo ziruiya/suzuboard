@@ -34,3 +34,5 @@ compose.split.yaml
 .scribe
 :memory:
 :memory:-*
+/:memory:
+/:memory:-*

@@ -1,39 +1,6 @@
-{{-- SB-RELAY-01 admin page: 中转管理 — relay machines, rules, config
-     versions, audit. Standalone Blade page (same pattern as the enterprise
-     inventory page): talks to the V2 admin API under
-     /api/v2/{secure_path}/suzu/relay with the admin token from localStorage. --}}
-<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>中转管理 · {{ $title ?? 'XBoard' }}</title>
-<style>
-  body { font-family: -apple-system, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; margin: 24px; color: #1f2430; background: #f6f7f9; }
-  h1 { font-size: 20px; margin: 0 0 4px; }
-  .sub { color: #6b7280; font-size: 13px; margin-bottom: 16px; }
-  .bar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; align-items: center; }
-  select, input, button { font-size: 13px; padding: 6px 10px; border: 1px solid #d1d5db; border-radius: 6px; background: #fff; }
-  button { cursor: pointer; }
-  button.primary { background: #2563eb; color: #fff; border-color: #2563eb; }
-  button.danger { background: #b91c1c; color: #fff; border-color: #b91c1c; }
-  table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 2px rgba(0,0,0,.05); margin-bottom: 24px; }
-  th, td { text-align: left; padding: 8px 10px; font-size: 13px; border-bottom: 1px solid #eef0f3; vertical-align: top; }
-  th { background: #f3f4f6; font-weight: 600; }
-  .badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; background: #e5e7eb; }
-  .badge.applied, .badge.enabled { background: #dcfce7; }
-  .badge.broken, .badge.down, .badge.conflict { background: #fee2e2; }
-  .badge.applying, .badge.draining, .badge.suspect, .badge.unknown { background: #fef9c3; }
-  .muted { color: #6b7280; } .err { color: #b91c1c; }
-  section h2 { font-size: 16px; margin: 20px 0 8px; }
-  .form { background: #fff; border-radius: 8px; padding: 14px; box-shadow: 0 1px 2px rgba(0,0,0,.05); margin-bottom: 24px; }
-  .form label { display: inline-flex; flex-direction: column; gap: 4px; font-size: 12px; color: #374151; margin: 0 10px 10px 0; }
-</style>
-</head>
-<body>
-<h1>中转管理</h1>
-<div class="sub">SB-RELAY-01 · 站内原生中转（gost 融合）· 端口池 20000–28999 · 配置通道 relay.config.v1（Outbox + 全量拉取 + 应用回执）</div>
+@extends('admin.layout', ['pageTitle' => '中转管理', 'pageDesc' => 'SB-RELAY-01 · 站内原生中转（gost 融合）· 端口池 20000–28999 · 配置通道 relay.config.v1（Outbox + 全量拉取 + 应用回执）', 'active' => 'relay'])
 
+@section('content')
 <div class="bar">
   <button id="btn-refresh" class="primary">刷新</button>
   <span id="msg" class="muted"></span>
@@ -41,24 +8,24 @@
 
 <section>
   <h2>机器</h2>
-  <table>
+  <div class="sz-tablewrap"><table>
     <thead><tr>
       <th>机器</th><th>在线</th><th>中转状态</th><th>档位 / 上限</th><th>规则数</th>
       <th>配置版本（已发布 / 已应用）</th><th>今日流量</th><th>本月流量</th><th>最近错误</th><th>操作</th>
     </tr></thead>
     <tbody id="machines-body"><tr><td colspan="10" class="muted">加载中…</td></tr></tbody>
-  </table>
+  </table></div>
 </section>
 
 <section>
   <h2>中转线路 <span id="rules-machine-name" class="muted"></span></h2>
-  <table>
+  <div class="sz-tablewrap"><table>
     <thead><tr>
       <th>编号</th><th>名称</th><th>协议</th><th>监听</th><th>目标</th><th>状态</th>
       <th>配置版本</th><th>今日 / 本月</th><th>最近错误</th><th>操作</th>
     </tr></thead>
     <tbody id="rules-body"><tr><td colspan="10" class="muted">先在上方选择一台机器</td></tr></tbody>
-  </table>
+  </table></div>
 </section>
 
 <section>
@@ -91,20 +58,22 @@
 
 <section>
   <h2>配置版本（Outbox）</h2>
-  <table>
+  <div class="sz-tablewrap"><table>
     <thead><tr><th>版本</th><th>哈希</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
     <tbody id="outbox-body"><tr><td colspan="5" class="muted">—</td></tr></tbody>
-  </table>
+  </table></div>
 </section>
 
 <section>
   <h2>审计日志</h2>
-  <table>
+  <div class="sz-tablewrap"><table>
     <thead><tr><th>时间</th><th>操作者</th><th>动作</th><th>详情</th></tr></thead>
     <tbody id="audit-body"><tr><td colspan="4" class="muted">—</td></tr></tbody>
-  </table>
+  </table></div>
 </section>
+@endsection
 
+@section('scripts')
 <script>
 (function () {
   var base = @json($apiBase, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES);
@@ -155,7 +124,10 @@
           + (nextRole === 'relay' ? '切换为中转机' : '切换为落地机') + '</button>';
         return '<tr data-mid="' + m.id + '" style="cursor:pointer">'
           + '<td>' + esc(m.name) + ' <span class="muted">#' + m.id + '</span><br><span class="muted">'
-          + (m.role === 'relay' ? '中转机' : '落地机') + ' · ' + esc(m.public_address || '未填公网地址') + '</span></td>'
+          + (m.role === 'relay' ? '中转机' : '落地机') + ' · ' + esc(m.public_address || '未填公网地址') + '</span>'
+          + (m.role === 'relay' && !m.relay_enabled && m.notes
+              ? '<br><span class="muted">' + esc(m.notes) + '</span>' : '')
+          + '</td>'
           + '<td>' + (m.last_seen_at ? new Date(m.last_seen_at * 1000).toLocaleString() : '<span class="muted">未见</span>') + '</td>'
           + '<td>' + badge(m.relay_status) + '</td>'
           + '<td>' + esc(m.relay_tier) + ' · 规则≤' + m.limits.rules + ' TCP≤' + m.limits.tcp + ' UDP≤' + m.limits.udp + '</td>'
@@ -342,5 +314,4 @@
   refresh(null, selection);
 })();
 </script>
-</body>
-</html>
+@endsection

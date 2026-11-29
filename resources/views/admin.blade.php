@@ -81,6 +81,10 @@
 
 <body>
   <div id="root"></div>
+  {{-- SuzuBoard sidebar integration for the custom admin pages
+       (运维管理 group: 中转管理/企业库存/机器履约/线路健康).
+       Lives outside the dist bundle; see public/suzu-assets/admin-ext.js. --}}
+  <script src="/suzu-assets/admin-ext.js?v={{ $version }}"></script>
 </body>
 
 </html>

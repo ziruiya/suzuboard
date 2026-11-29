@@ -112,6 +112,16 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
     ]);
 });
 
+// 线路健康 admin page (SB-AUTOHEAL shadow overview + SB-LOG LOG-0 probes;
+// data via the V2 admin API: suzu/autoheal/overview + suzu/health/activity)
+Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-health', function () {
+    return view('admin.line-health', [
+        'title' => admin_setting('app_name', 'XBoard'),
+        'apiBase' => dirname(route('suzu.health.activity', absolute: false)),
+        'overviewBase' => dirname(route('suzu.autoheal.overview', absolute: false)),
+    ]);
+});
+
 Route::get('/' . (admin_setting('subscribe_path', 's')) . '/{token}', [\App\Http\Controllers\V1\Client\ClientController::class, 'subscribe'])
     ->middleware('client')
     ->name('client.subscribe');

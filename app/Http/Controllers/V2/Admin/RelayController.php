@@ -46,6 +46,7 @@ class RelayController extends Controller
             return [
                 'id' => $m->id,
                 'name' => $m->name,
+                'notes' => $m->notes,
                 'role' => $m->role,
                 'public_address' => $m->public_address,
                 'is_active' => $m->is_active,
