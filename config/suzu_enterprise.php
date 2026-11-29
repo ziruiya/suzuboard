@@ -25,6 +25,10 @@ return [
      * Default total window ≈ 210 s of sleeps plus probe time.
      */
     'delivery_verify_backoff_seconds' => array_map('intval', explode(',', (string) env('SUZU_ENT_DELIVERY_VERIFY_BACKOFF', '20,40,60,90'))),
+    // R4-M02: independent endpoint for probe-contention deferrals of the
+    // delivery verification job (never counted as health failures).
+    'delivery_verify_max_deferrals' => (int) env('SUZU_ENT_DELIVERY_VERIFY_MAX_DEFERRALS', 20),
+    'delivery_verify_defer_deadline_seconds' => (int) env('SUZU_ENT_DELIVERY_VERIFY_DEFER_DEADLINE', 3600),
 
     /*
      * Same doctrine for the kit builder's post-materialize verification:

@@ -24,6 +24,11 @@ class EnterpriseRecoveryAttempt extends Model
     public const OUTCOME_PENDING = 'PENDING';
     public const OUTCOME_PASS = 'PASS';
     public const OUTCOME_FAIL = 'FAIL';
+    // ENT-PROBE-01: the round never probed — probe-identity lock
+    // contention deferred it. Neither a pass nor a health failure:
+    // the episode stays open and the PASS streak skips it. (The
+    // outcome column is string(8); DEFERRED fits exactly.)
+    public const OUTCOME_DEFERRED = 'DEFERRED';
 
     public function kit(): BelongsTo
     {

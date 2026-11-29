@@ -11,6 +11,7 @@ use App\Models\EnterprisePurpose;
 use App\Models\Server;
 use App\Models\User;
 use App\Services\ServerService;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -69,7 +70,7 @@ class EnterpriseInventoryHealthService
     public function verifyKit(EnterpriseInventoryKit $kit, string $mode = 'full', bool $manageTransitions = true): array
     {
         $result = $this->probeKit($kit, $mode);
-        return $this->recordResult($kit, $mode, $result['checks'], $manageTransitions);
+        return $this->recordResult($kit, $mode, $result['checks'], $manageTransitions, (bool) ($result['deferred'] ?? false));
     }
 
     /**
@@ -82,7 +83,12 @@ class EnterpriseInventoryHealthService
      * protected commit transaction, via recordRecoveryResult(), and
      * only for results that are actually committed.
      *
-     * @return array{ok: bool, checks: array}
+     * ENT-PROBE-01: if the probe-identity lock cannot be acquired,
+     * the result carries 'deferred' => true (ok=false, but neither a
+     * pass nor a health failure) — see the LockTimeoutException
+     * branch below.
+     *
+     * @return array{ok: bool, checks: array, deferred?: bool}
      */
     public function probeKit(EnterpriseInventoryKit $kit, string $mode = 'full'): array
     {
@@ -139,6 +145,23 @@ class EnterpriseInventoryHealthService
                     EnterpriseInventoryLog::record($kit->id, 'health.probe_group_restore_failed', 'probe user group restore did not read back after verification; re-applied');
                 }
             }
+        } catch (LockTimeoutException $e) {
+            // ENT-PROBE-01: probe-identity lock contention is an
+            // infrastructure DEFERRAL, not a health result — the probe
+            // never ran, so the verification must count neither as a
+            // PASS nor as a FAIL. (In ENT-R3, concurrent recovery
+            // drivers recorded four probe_lock FAILs against kits
+            // whose checks had never executed; one real failure plus
+            // lock noise could then quarantine a healthy kit, and a
+            // recovery episode died on contention alone.) The mutex
+            // itself is unchanged; the contention is audited on the
+            // kit log and the caller decides when to retry — patrol
+            // writes no health truth for a deferred round and the
+            // recovery machine finalizes the attempt as DEFERRED
+            // with the episode left open.
+            EnterpriseInventoryLog::record($kit->id, 'health.probe_deferred', 'probe identity busy (lock contention); verification deferred: ' . $e->getMessage());
+            $checks[] = ['name' => 'probe_lock', 'ok' => false, 'classification' => 'infrastructure', 'detail' => 'probe identity lock contention; verification deferred (not a health result)'];
+            return ['ok' => false, 'deferred' => true, 'checks' => $checks];
         } catch (\Throwable $e) {
             $checks[] = ['name' => 'probe_lock', 'ok' => false, 'detail' => $e->getMessage()];
         } finally {
@@ -160,6 +183,13 @@ class EnterpriseInventoryHealthService
      */
     public function recordRecoveryResult(EnterpriseInventoryKit $kit, array $result): void
     {
+        if (($result['deferred'] ?? false) === true) {
+            // ENT-PROBE-01 (defense in depth): a deferred round
+            // carries no health truth at all. The recovery service
+            // finalizes such attempts as DEFERRED without calling
+            // this; if one ever arrives here, write nothing.
+            return;
+        }
         $ok = (bool) ($result['ok'] ?? false);
         $kit->last_probe_at = now();
         if ($ok) {
@@ -222,6 +252,7 @@ class EnterpriseInventoryHealthService
     public function verifyDelivery(EnterpriseInventoryKit $kit): array
     {
         $checks = [];
+        $deferred = false;
         $probeUser = $this->probeUser();
         $lock = Cache::lock('enterprise-probe-user', 120);
         try {
@@ -254,10 +285,22 @@ class EnterpriseInventoryHealthService
                 $probeUser->group_id = $originalGroup;
                 $probeUser->save();
             }
+        } catch (LockTimeoutException $e) {
+            // ENT-PROBE-01: same classification as probeKit — lock
+            // contention on the probe identity is an infrastructure
+            // deferral, never a delivery failure. The delivery job
+            // re-queues the same attempt without consuming its
+            // failure budget.
+            $deferred = true;
+            $checks[] = ['name' => 'probe_lock', 'ok' => false, 'classification' => 'infrastructure', 'detail' => 'probe identity lock contention; delivery verification deferred (not a delivery result)'];
         } catch (\Throwable $e) {
             $checks[] = ['name' => 'probe_lock', 'ok' => false, 'detail' => $e->getMessage()];
         } finally {
             $lock->release();
+        }
+        if ($deferred) {
+            EnterpriseInventoryLog::record($kit->id, 'delivery.probe_deferred', json_encode($checks));
+            return ['ok' => false, 'deferred' => true, 'checks' => $checks];
         }
         $ok = collect($checks)->every(fn($c) => $c['ok']);
         EnterpriseInventoryLog::record($kit->id, $ok ? 'delivery.verify.pass' : 'delivery.verify.fail', json_encode($checks));
@@ -334,7 +377,7 @@ class EnterpriseInventoryHealthService
         return $rule?->target_ip;
     }
 
-    private function recordResult(EnterpriseInventoryKit $kit, string $mode, array $checks, bool $manageTransitions = true): array
+    private function recordResult(EnterpriseInventoryKit $kit, string $mode, array $checks, bool $manageTransitions = true, bool $deferred = false): array
     {
         $ok = collect($checks)->every(fn($c) => $c['ok']);
         // ENT-R1-R3 M-5-R2: the probe ran outside any lock, possibly
@@ -347,10 +390,19 @@ class EnterpriseInventoryHealthService
         // a recovery episode nor overwrite a MANUAL quarantine (and
         // its source) formed in the meantime.
         $levelPurpose = null;
-        $this->inventory->withKitLock($kit, function () use ($kit, $mode, $checks, $ok, $manageTransitions, &$levelPurpose) {
-            DB::transaction(function () use ($kit, $mode, $checks, $ok, $manageTransitions, &$levelPurpose) {
+        $this->inventory->withKitLock($kit, function () use ($kit, $mode, $checks, $ok, $manageTransitions, $deferred, &$levelPurpose) {
+            DB::transaction(function () use ($kit, $mode, $checks, $ok, $manageTransitions, $deferred, &$levelPurpose) {
                 $fresh = EnterpriseInventoryKit::lockForUpdate()->find($kit->id);
                 if (!$fresh) {
+                    return;
+                }
+                if ($deferred) {
+                    // ENT-PROBE-01: a deferred verification writes NO
+                    // health truth — no probe timestamps, no fail
+                    // counter, no pass/fail log (the streak derivation
+                    // reads only pass/fail events), no transitions.
+                    // The probe never ran; only the audit event lands.
+                    EnterpriseInventoryLog::record($fresh->id, "health.{$mode}.deferred", json_encode($checks));
                     return;
                 }
                 $fresh->last_probe_at = now();
@@ -399,7 +451,11 @@ class EnterpriseInventoryHealthService
         if ($levelPurpose !== null) {
             $this->inventory->refreshLevel($levelPurpose);
         }
-        return ['ok' => $ok, 'checks' => $checks];
+        $out = ['ok' => $ok, 'checks' => $checks];
+        if ($deferred) {
+            $out['deferred'] = true;
+        }
+        return $out;
     }
 
     /** Consecutive full-pass streak, derived from the kit log. */

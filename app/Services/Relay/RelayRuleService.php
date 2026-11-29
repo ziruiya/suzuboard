@@ -88,7 +88,18 @@ class RelayRuleService
             $machine = ServerMachine::whereKey($machine->id)->lockForUpdate()->firstOrFail();
             $rule = RelayRule::whereKey($rule->id)->lockForUpdate()->firstOrFail();
             if ($enabled) {
-                $this->assertMachineCanTakeRules($machine);
+                // RELAY-CAP-01: re-enabling an existing rule adds ZERO
+                // rows — the rule is already inside the machine's total
+                // count, so the create-time capacity assertion (which
+                // reserves headroom for a NEW row) must not run here.
+                // The old code made a disabled rule impossible to
+                // re-enable on a machine at its limit, and production
+                // recovery had to raise the tier limit temporarily —
+                // forbidden as a standing procedure. The total capacity
+                // model itself is unchanged: creating a row still
+                // requires headroom, and disabled rows still count
+                // toward the total (see assertMachineCanTakeRules).
+                $this->assertMachineIsActiveRelay($machine);
                 // Re-validate the target: a node that lost eligibility while the
                 // rule was disabled must not come back (it goes BROKEN instead).
                 $this->validateAndNormalize($machine, $rule->only([
@@ -151,7 +162,26 @@ class RelayRuleService
         });
     }
 
+    /**
+     * Capacity gate for creating a NEW rule row: the machine must be an
+     * active relay AND hold fewer rows than its limit. The count is over
+     * ALL rows (enabled or not) — the capacity model is a total-rows
+     * model. Re-enabling an existing row must NOT use this gate
+     * (RELAY-CAP-01): its increment is zero.
+     */
     private function assertMachineCanTakeRules(ServerMachine $machine): void
+    {
+        $this->assertMachineIsActiveRelay($machine);
+        $count = RelayRule::where('machine_id', $machine->id)->count();
+        if ($count >= $machine->relayRulesLimit()) {
+            throw new RelayValidationException(
+                'machine rule limit reached (' . $machine->relayRulesLimit() . ' for tier ' . $machine->relay_tier . ')'
+            );
+        }
+    }
+
+    /** Role/status gate only — no capacity accounting. */
+    private function assertMachineIsActiveRelay(ServerMachine $machine): void
     {
         if (!$machine->isRelayRole()) {
             throw new RelayValidationException(
@@ -160,12 +190,6 @@ class RelayRuleService
         }
         if (!$machine->relay_enabled || $machine->relay_status === ServerMachine::RELAY_STATUS_DRAINING) {
             throw new RelayValidationException('machine is not an active relay machine');
-        }
-        $count = RelayRule::where('machine_id', $machine->id)->count();
-        if ($count >= $machine->relayRulesLimit()) {
-            throw new RelayValidationException(
-                'machine rule limit reached (' . $machine->relayRulesLimit() . ' for tier ' . $machine->relay_tier . ')'
-            );
         }
     }
 

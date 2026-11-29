@@ -243,7 +243,9 @@ class EnterpriseKitRecoveryService
      * minimum interval between round starts, records the round, and
      * drives the episode outcome: REQUIRED_ROUNDS consecutive persisted
      * PASSes -> READY; any FAIL / exception / interruption -> back to
-     * QUARANTINED + cooldown.
+     * QUARANTINED + cooldown. A probe deferred by probe-identity lock
+     * contention (ENT-PROBE-01) is neither: the attempt finalizes as
+     * DEFERRED and the episode stays open.
      *
      * ENT-R1-R1 M-4/M-5: promotion is decided by the persisted
      * consecutive-PASS streak of the CURRENT episode, never by the
@@ -329,7 +331,8 @@ class EnterpriseKitRecoveryService
     private function commitRoundResult(EnterpriseInventoryKit $kit, EnterpriseRecoveryAttempt $attempt, string $episodeId, ?array $result, ?\Throwable $thrown, ?int $adminId): array
     {
         $passed = $thrown === null && ($result['ok'] ?? false) === true;
-        $committed = DB::transaction(function () use ($kit, $attempt, $episodeId, $result, $thrown, $passed, $adminId) {
+        $deferred = $thrown === null && ($result['deferred'] ?? false) === true;
+        $committed = DB::transaction(function () use ($kit, $attempt, $episodeId, $result, $thrown, $passed, $deferred, $adminId) {
             $fresh = EnterpriseInventoryKit::lockForUpdate()->find($kit->id);
             if (!$fresh
                 || $fresh->status !== EnterpriseInventoryKit::STATUS_VERIFYING
@@ -349,6 +352,24 @@ class EnterpriseKitRecoveryService
                 || (int) $row->kit_id !== (int) $kit->id
                 || $row->episode_id !== $episodeId) {
                 return null;
+            }
+            if ($deferred) {
+                // ENT-PROBE-01: probe-identity lock contention — the
+                // probe never ran, so this round is neither a PASS
+                // nor a health failure. The attempt is finalized as
+                // DEFERRED (full audit: checks + kit log event), the
+                // episode stays OPEN, no health truth is written, no
+                // cooldown starts, and the consecutive-PASS streak
+                // skips DEFERRED attempts. Round spacing still
+                // applies from this attempt's started_at, so a
+                // deferred round cannot be used to accelerate the
+                // episode or sidestep any discipline.
+                $row->outcome = EnterpriseRecoveryAttempt::OUTCOME_DEFERRED;
+                $row->finished_at = now();
+                $row->checks_ref = json_encode($result['checks'] ?? []);
+                $row->save();
+                EnterpriseInventoryLog::record($kit->id, 'kit.recovery_round_deferred', "episode {$episodeId} round {$attempt->round_no}: probe deferred (probe-identity lock contention); episode stays open", EnterpriseInventoryLog::ACTOR_ADMIN, $adminId);
+                return ['outcome' => 'deferred', 'round_no' => (int) $attempt->round_no, 'kit_status' => $fresh->status, 'level_purpose' => null];
             }
             // The round is being committed: only now does its health
             // truth land on the kit (probe timestamps, freshness,
@@ -465,6 +486,9 @@ class EnterpriseKitRecoveryService
      * Consecutive persisted PASSes at the tail of the episode's round
      * history. This — and only this — is the promotion truth
      * (ENT-R1-R1 M-4): any FAIL or non-PASS breaks the streak.
+     * DEFERRED attempts are the single exception (ENT-PROBE-01): the
+     * probe never ran, so the attempt is invisible to the streak —
+     * it neither counts as a pass nor breaks one.
      */
     private function consecutivePassStreak(int $kitId, string $episodeId): int
     {
@@ -474,6 +498,9 @@ class EnterpriseKitRecoveryService
             ->pluck('outcome');
         $streak = 0;
         foreach ($outcomes as $outcome) {
+            if ($outcome === EnterpriseRecoveryAttempt::OUTCOME_DEFERRED) {
+                continue;
+            }
             if ($outcome !== EnterpriseRecoveryAttempt::OUTCOME_PASS) {
                 break;
             }

@@ -4,7 +4,9 @@ namespace App\Services\Enterprise;
 
 use App\Jobs\EnterpriseDeliveryVerifyJob;
 use App\Models\EnterpriseInventoryAlert;
+use App\Models\EnterpriseEntryBinding;
 use App\Models\EnterpriseInventoryKit;
+use App\Models\EnterpriseMigrationStep;
 use App\Models\EnterpriseInventoryLog;
 use App\Models\EnterpriseInventoryNode;
 use App\Models\EnterpriseKitContractSnapshot;
@@ -439,9 +441,9 @@ class EnterpriseAssignmentService
         // Hard constraint 2: VIP access via the row-locked merge service.
         $this->membership->addGroupToVipServers($kit->stock_group_id);
 
-        // Contract v2 binds the per-user credential (uuid) to the snapshot.
-        $this->captureAssignmentSnapshot($kit, $user);
-        $kit->current_contract_version = 2;
+        // The assignment snapshot binds the per-user credential (uuid)
+        // to the kit's CURRENT contract facts at a fresh version.
+        $kit->current_contract_version = $this->captureAssignmentSnapshot($kit, $user);
         $kit->assigned_at = now();
         $kit->save();
         $this->inventory->transitionInLock($kit, EnterpriseInventoryKit::STATUS_ASSIGNED, 'kit.assigned', "user {$user->id} order {$order->trade_no}");
@@ -451,19 +453,153 @@ class EnterpriseAssignmentService
         $intent->save();
     }
 
-    private function captureAssignmentSnapshot(EnterpriseInventoryKit $kit, User $user): void
+    /**
+     * ENT-R4-01: the snapshot source is the kit's CURRENT contract
+     * version — since the ENT-R2 relay migration those rows carry the
+     * live own-relay entry facts, while the v1 rows still describe the
+     * retired seller entry. The previous implementation blindly copied
+     * v1 -> v2: after the migration every kit already HAS v2 rows, so
+     * the insert hit the (kit, server, version) unique key and rolled
+     * the whole open() transaction back (paid order stuck in
+     * PROCESSING, nothing delivered); had it succeeded it would have
+     * bound the customer to the dead entry. Versions are monotonic:
+     * copy the current rows forward to max+1 with the customer's uuid
+     * and advance the kit's current version to it — the same discipline
+     * EnterpriseRelayMigrationService::phaseSnapshots uses.
+     */
+    private function captureAssignmentSnapshot(EnterpriseInventoryKit $kit, User $user): int
     {
-        $v1 = EnterpriseKitContractSnapshot::where('kit_id', $kit->id)
-            ->where('contract_version', 1)
+        // R4-M03 (GPT diff-review ruling): current_contract_version is
+        // the authoritative pointer to the kit's live contract facts.
+        // The source set must be EXACTLY the kit's two node snapshots
+        // (primary + backup) at that version — complete and identity-
+        // consistent with the kit's inventory nodes. Anything else
+        // (missing version, partial set, foreign server ids) means the
+        // kit's contract data is corrupt: fail closed. There is NO
+        // fallback to another version — an older/newer version is not
+        // a confirmed-valid contract, and silently binding a customer
+        // to it is worse than refusing the assignment. This runs
+        // inside open()'s transaction with the kit row already locked
+        // (pickReadyKit lockForUpdate), and the source rows are locked
+        // here as well, so version computation, snapshot insertion and
+        // the current_contract_version advance in claimKit are atomic
+        // against concurrent assignments.
+        $current = (int) $kit->current_contract_version;
+        if ($current <= 0) {
+            throw new \RuntimeException("kit {$kit->id} has no current contract version to bind");
+        }
+        // R4-M03-R1 (GPT residual ruling): two distinct server ids do
+        // NOT prove a complete primary/backup pair. Verify the raw
+        // node set precisely: exactly two inventory node rows, the
+        // role set exactly {primary, backup} (the table also carries
+        // a UNIQUE(kit_id, node_role) constraint — migration
+        // 2026_11_24_000002 — so a duplicated role cannot persist;
+        // the runtime check additionally proves both roles EXIST and
+        // are bound to valid servers), each role bound to a distinct,
+        // existing server.
+        $nodes = $kit->nodes()->get();
+        if ($nodes->count() !== 2) {
+            throw new \RuntimeException("kit {$kit->id} does not have exactly two inventory nodes; refusing assignment snapshot");
+        }
+        $roles = $nodes->pluck('node_role')->sort()->values()->all();
+        if ($roles !== [EnterpriseInventoryNode::ROLE_BACKUP, EnterpriseInventoryNode::ROLE_PRIMARY]) {
+            throw new \RuntimeException("kit {$kit->id} node roles are not exactly primary+backup; refusing assignment snapshot");
+        }
+        $nodeByServer = [];
+        foreach ($nodes as $node) {
+            $serverId = (int) ($node->server_id ?? 0);
+            if ($serverId <= 0 || isset($nodeByServer[$serverId]) || !Server::whereKey($serverId)->exists()) {
+                throw new \RuntimeException("kit {$kit->id} node {$node->id} is not bound to a distinct valid server; refusing assignment snapshot");
+            }
+            $nodeByServer[$serverId] = $node;
+        }
+        $source = EnterpriseKitContractSnapshot::where('kit_id', $kit->id)
+            ->where('contract_version', $current)
+            ->lockForUpdate()
             ->get();
-        foreach ($v1 as $row) {
+        if (count($source) !== 2) {
+            throw new \RuntimeException("kit {$kit->id} current contract version {$current} snapshot set is incomplete or inconsistent; refusing assignment snapshot");
+        }
+        // R4-M03-R2 (GPT residual ruling): a kit that went through
+        // the ENT-R2 relay migration is on the MIGRATED track — the
+        // signal is any entry-binding row (any status) or any
+        // migration-ledger row for the kit; production kits 1–24 all
+        // carry both. A migrated kit must present EXACTLY two
+        // bindings, both COMPLETE, mapped 1:1 onto its two nodes by
+        // inventory_node_id + role + server_id. A missing binding, a
+        // non-COMPLETE status or a drifted mapping can no longer fall
+        // back to the weaker node-only checks — that fallback was a
+        // bypass. Genuinely unmigrated legacy kits (no bindings, no
+        // ledger) keep the node-consistency path below.
+        $allBindings = EnterpriseEntryBinding::where('kit_id', $kit->id)->get();
+        $migrated = $allBindings->isNotEmpty()
+            || EnterpriseMigrationStep::where('subject_type', 'kit')
+                ->where('subject_id', $kit->id)
+                ->exists();
+        $bindingByNode = [];
+        if ($migrated) {
+            if ($allBindings->count() !== 2) {
+                throw new \RuntimeException("kit {$kit->id} is migrated but does not have exactly two entry bindings; refusing assignment snapshot");
+            }
+            foreach ($nodes as $node) {
+                $binding = $allBindings->firstWhere('inventory_node_id', $node->id);
+                if (!$binding
+                    || $binding->status !== EnterpriseEntryBinding::STATUS_COMPLETE
+                    || (string) $binding->node_role !== (string) $node->node_role
+                    || (int) $binding->server_id !== (int) $node->server_id) {
+                    throw new \RuntimeException("kit {$kit->id} migrated entry binding for node {$node->id} is missing, incomplete or drifted; refusing assignment snapshot");
+                }
+                $bindingByNode[$node->id] = $binding;
+            }
+        }
+        // The two snapshots must correspond 1:1 to the two role nodes
+        // and carry entry facts consistent with the node (and, on the
+        // migrated track, with the frozen entry binding), with every
+        // delivery-necessary protocol field present. Any drift means
+        // the current contract is not the confirmed-valid one.
+        foreach ($source as $row) {
+            $node = $nodeByServer[(int) $row->server_id] ?? null;
+            if (!$node) {
+                throw new \RuntimeException("kit {$kit->id} current snapshot references a server outside its node pair; refusing assignment snapshot");
+            }
+            if ((int) $row->entry_port !== (int) $node->port
+                || (string) $row->dns_alias !== (string) $node->dns_alias
+                || empty($row->entry_address)
+                || empty($row->target_ip)
+                || (int) $row->target_port <= 0) {
+                throw new \RuntimeException("kit {$kit->id} current snapshot entry facts drift from its inventory nodes; refusing assignment snapshot");
+            }
+            $binding = $bindingByNode[$node->id] ?? null;
+            if ($binding && ((int) $row->entry_port !== (int) $binding->ingress_port
+                || (string) $row->dns_alias !== (string) $binding->dns_alias
+                || (string) $row->entry_address !== (string) $binding->dns_alias)) {
+                // entry_address truth for migrated stock: the R2
+                // snapshots phase froze entry_address = binding
+                // dns_alias (EnterpriseRelayMigrationService); a
+                // non-empty but stale entry address is drift, not a
+                // pass.
+                throw new \RuntimeException("kit {$kit->id} current snapshot entry facts drift from its frozen entry binding; refusing assignment snapshot");
+            }
+            $protocolOk = match ((string) $row->protocol) {
+                'vless_reality' => !empty($row->sni) && !empty($row->public_key) && !empty($row->short_id),
+                'vless_tls_ws' => !empty($row->sni) && !empty($row->ws_path),
+                default => false,
+            };
+            if (!$protocolOk) {
+                throw new \RuntimeException("kit {$kit->id} current snapshot is missing delivery-necessary protocol fields; refusing assignment snapshot");
+            }
+        }
+        $newVersion = (int) EnterpriseKitContractSnapshot::where('kit_id', $kit->id)
+            ->max('contract_version') + 1;
+        foreach ($source as $row) {
             $copy = $row->replicate();
-            $copy->contract_version = 2;
+            $copy->contract_version = $newVersion;
             $copy->uuid = $user->uuid;
-            $copy->revision = 2;
+            $copy->revision = $newVersion;
             $copy->captured_at = now();
             $copy->save();
         }
+        return $newVersion;
     }
 
     private function pickReadyKit(EnterprisePurpose $purpose, bool $lock = false): ?EnterpriseInventoryKit
