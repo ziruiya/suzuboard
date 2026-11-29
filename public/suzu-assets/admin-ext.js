@@ -23,16 +23,38 @@
 
   /* ---- pure decision helpers (unit-tested in node) ---- */
 
+  /* Exact route match (review FIX-01): the hash route must equal the
+     target route exactly — substring matches would let lookalike
+     routes such as #/server/manage-other pass as the anchor. A single
+     trailing slash is tolerated; a leading path before '#' is not
+     part of the measured native format and is stripped. */
+  function hrefMatches(href, route) {
+    if (!href) return false;
+    var h = href;
+    var hashIdx = h.indexOf('#');
+    if (hashIdx !== -1) h = h.slice(hashIdx + 1);
+    if (h.length > 1 && h.charAt(h.length - 1) === '/') h = h.slice(0, -1);
+    return h === route;
+  }
+
   function validateAnchor(anchor) {
     if (!anchor || typeof anchor.querySelectorAll !== 'function') return false;
     var links = anchor.querySelectorAll('a');
     var hasServer = false, hasMachine = false;
     for (var i = 0; i < links.length; i++) {
       var href = links[i].getAttribute ? (links[i].getAttribute('href') || '') : '';
-      if (href.indexOf('#/server/manage') !== -1) hasServer = true;
-      if (href.indexOf('#/server/machine') !== -1) hasMachine = true;
+      if (hrefMatches(href, '/server/manage')) hasServer = true;
+      if (hrefMatches(href, '/server/machine')) hasMachine = true;
     }
     return hasServer && hasMachine;
+  }
+
+  function countValidAnchors(children) {
+    var n = 0;
+    for (var i = 0; i < children.length; i++) {
+      if (validateAnchor(children[i])) n++;
+    }
+    return n;
   }
 
   /* The anchor group is the unique nav child that validates by href.
@@ -46,30 +68,49 @@
     return matches.length === 1 ? matches[0] : null;
   }
 
-  /* Structural sidebar discovery: the unique <nav> found inside any
-     <aside> whose children contain a valid anchor group. Zero or
-     multiple candidates both mean "not the expected sidebar" and the
-     caller must fail closed. */
-  function findSidebarNav(asides) {
-    var candidates = [];
+  /* Structural sidebar discovery with GLOBAL uniqueness (review
+     FIX-01): enumerate every nav inside every aside and count every
+     valid anchor in the whole scan. The sidebar exists only when the
+     total count is exactly one — a nav carrying two valid anchors is
+     ambiguity, not absence, and must veto injection just like two
+     valid navs do. */
+  function scanSidebar(asides) {
+    var total = 0;
+    var foundNav = null;
+    var foundAnchor = null;
     for (var i = 0; i < asides.length; i++) {
       var aside = asides[i];
       if (!aside || typeof aside.querySelectorAll !== 'function') continue;
       var navs = aside.querySelectorAll('nav');
       for (var j = 0; j < navs.length; j++) {
-        if (navs[j] && findAnchorGroup(navs[j].children || [])) {
-          candidates.push(navs[j]);
+        var nav = navs[j];
+        if (!nav) continue;
+        var children = nav.children || [];
+        var n = countValidAnchors(children);
+        if (n > 0) {
+          total += n;
+          if (n === 1) {
+            foundNav = nav;
+            foundAnchor = findAnchorGroup(children);
+          }
         }
       }
     }
-    return candidates.length === 1 ? candidates[0] : null;
+    if (total !== 1) return { nav: null, anchor: null, validCount: total };
+    return { nav: foundNav, anchor: foundAnchor, validCount: 1 };
+  }
+
+  function findSidebarNav(asides) {
+    return scanSidebar(asides).nav;
   }
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       findAnchorGroup: findAnchorGroup,
       validateAnchor: validateAnchor,
-      findSidebarNav: findSidebarNav
+      findSidebarNav: findSidebarNav,
+      scanSidebar: scanSidebar,
+      hrefMatches: hrefMatches
     };
   }
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -155,49 +196,77 @@
       document.head.appendChild(st);
     }
 
-    function tryInject() {
-      var nav = findSidebarNav(document.querySelectorAll('aside'));
-      if (!nav) return false;
-      if (nav.querySelector('[data-suzu-menu]')) return true;
-      var anchor = findAnchorGroup(nav.children);
-      if (!anchor) return false;
-      ensureStyle();
-      var group = buildGroup();
-      if (anchor.nextSibling) nav.insertBefore(group, anchor.nextSibling);
-      else nav.appendChild(group);
-      return true;
-    }
-
-    /* Observer lifecycle: wide watch only until the sidebar exists;
-       then narrow to the sidebar subtree; if the sidebar is unmounted
-       or replaced, fall back to the wide watch and re-detect. */
-    var mode = 'wide';
-    var timer = null;
-    var observer = new MutationObserver(function () {
-      if (timer) return;
-      timer = setTimeout(function () {
-        timer = null;
-        try { step(); } catch (e) { /* extension errors stay isolated */ }
-      }, 120);
-    });
-
-    function step() {
-      tryInject();
-      var nav = findSidebarNav(document.querySelectorAll('aside'));
-      if (nav && mode === 'wide') {
-        mode = 'narrow';
-        observer.disconnect();
-        var aside = nav.closest ? nav.closest('aside') : null;
-        observer.observe(aside || nav, { childList: true, subtree: true });
-      } else if (!nav && mode === 'narrow') {
-        mode = 'wide';
-        observer.disconnect();
-        observer.observe(document.documentElement, { childList: true, subtree: true });
+    /* Reconcile the injected group with the current structure:
+       - exactly one valid anchor worldwide: our group must sit in
+         that nav, right after the anchor group (inject or relocate);
+       - anything else (sidebar gone, replaced, or ambiguous): our
+         group — and only our group — is withdrawn. Native nodes are
+         never touched. */
+    function reconcile() {
+      var scan = scanSidebar(document.querySelectorAll('aside'));
+      var ours = document.querySelector('[data-suzu-menu]');
+      if (scan.validCount !== 1 || !scan.nav || !scan.anchor) {
+        if (ours) ours.remove();
+        return;
+      }
+      if (ours && ours.parentNode !== scan.nav) {
+        ours.remove();
+        ours = null;
+      }
+      if (!ours) {
+        ensureStyle();
+        var group = buildGroup();
+        if (scan.anchor.nextSibling) scan.nav.insertBefore(group, scan.anchor.nextSibling);
+        else scan.nav.appendChild(group);
       }
     }
 
+    /* Observer lifecycle (review FIX-02): ONE global childList
+       observer for the whole document lifetime. A narrow observer on
+       the aside subtree cannot perceive the aside itself being
+       removed or replaced (the mutation lands on its parent), so the
+       watch never narrows; instead, mutation records are filtered for
+       relevance (anything touching an aside/nav, or a top-level
+       structural change) and reconciles are debounced at 120ms. Our
+       own injection produces relevant mutations too, but reconcile is
+       idempotent, so the follow-up pass is a no-op. */
+    function nodeRelevant(node) {
+      if (!node || node.nodeType !== 1) return false;
+      if (node.tagName === 'ASIDE' || node.tagName === 'NAV') return true;
+      return typeof node.querySelector === 'function' && !!node.querySelector('aside, nav');
+    }
+
+    function mutationRelevant(m) {
+      var t = m.target;
+      if (t && t.nodeType === 1) {
+        if (t.tagName === 'ASIDE' || t.tagName === 'NAV') return true;
+        if (t === document.documentElement || t === document.body) return true;
+        if (typeof t.closest === 'function' && t.closest('aside')) return true;
+      }
+      for (var i = 0; i < m.addedNodes.length; i++) {
+        if (nodeRelevant(m.addedNodes[i])) return true;
+      }
+      for (var j = 0; j < m.removedNodes.length; j++) {
+        if (nodeRelevant(m.removedNodes[j])) return true;
+      }
+      return false;
+    }
+
+    var timer = null;
+    var observer = new MutationObserver(function (mutations) {
+      var relevant = false;
+      for (var i = 0; i < mutations.length; i++) {
+        if (mutationRelevant(mutations[i])) { relevant = true; break; }
+      }
+      if (!relevant || timer) return;
+      timer = setTimeout(function () {
+        timer = null;
+        try { reconcile(); } catch (e) { /* extension errors stay isolated */ }
+      }, 120);
+    });
+
     observer.observe(document.documentElement, { childList: true, subtree: true });
-    step();
+    reconcile();
   } catch (e) {
     /* Never let the extension break the native console. */
   }

@@ -15,7 +15,7 @@
 'use strict';
 const assert = require('node:assert');
 const path = require('node:path');
-const { findAnchorGroup, validateAnchor, findSidebarNav } = require(path.join(__dirname, '..', '..', 'public', 'suzu-assets', 'admin-ext.js'));
+const { findAnchorGroup, validateAnchor, findSidebarNav, scanSidebar, hrefMatches } = require(path.join(__dirname, '..', '..', 'public', 'suzu-assets', 'admin-ext.js'));
 
 function link(href) {
   return { getAttribute: (name) => (name === 'href' ? href : null) };
@@ -114,4 +114,31 @@ function realNavEn() {
   assert.strictEqual(validateAnchor({ textContent: '节点管理服务器管理' }), false, 'anchor without querySelectorAll rejected');
 }
 
-console.log('admin-ext anchor tests: 7/7 cases PASS');
+// Case 8 (FIX-01 counterexample): a valid nav coexisting with an
+// ambiguous nav (two valid anchors) — the ambiguous nav is ambiguity,
+// not absence; globally there are 3 valid anchors, so NO injection.
+{
+  const good = realNavZh();
+  const ambiguous = nav([
+    group('节点管理服务器管理节点管理', NODE_HREFS),
+    group('节点管理服务器管理节点管理', NODE_HREFS),
+  ]);
+  const scan = scanSidebar([aside([good]), aside([ambiguous])]);
+  assert.strictEqual(scan.validCount, 3, 'global count includes ambiguous nav anchors');
+  assert.strictEqual(scan.nav, null, 'valid + ambiguous navs -> no sidebar');
+  assert.strictEqual(findSidebarNav([aside([good]), aside([ambiguous])]), null, 'valid + ambiguous -> null');
+}
+
+// Case 9 (FIX-01 counterexample): lookalike hrefs must not validate.
+{
+  assert.strictEqual(hrefMatches('#/server/manage', '/server/manage'), true, 'exact route matches');
+  assert.strictEqual(hrefMatches('#/server/manage/', '/server/manage'), true, 'trailing slash tolerated');
+  assert.strictEqual(hrefMatches('#/server/manage-other', '/server/manage'), false, 'lookalike route rejected');
+  assert.strictEqual(hrefMatches('#/server/machine2', '/server/machine'), false, 'suffixed route rejected');
+  const lookalike = group('节点管理服务器管理节点管理', ['#/server/manage-other', '#/server/machine']);
+  assert.strictEqual(validateAnchor(lookalike), false, 'lookalike anchor rejected');
+  const n = nav([group('仪表盘', ['#/']), lookalike]);
+  assert.strictEqual(findSidebarNav([aside([n])]), null, 'lookalike anchor -> no nav');
+}
+
+console.log('admin-ext anchor tests: 9/9 cases PASS');
