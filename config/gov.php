@@ -31,5 +31,13 @@ return [
     'projector_max_lag_seconds' => 180,
     'backlog_max_age_seconds' => 300,
 
+    // Bounded decision validity (G1-R3 P0-03-R2): a state write whose
+    // transaction runs more than this many seconds after the round's
+    // decision time is expired — the write is discarded and the next
+    // scheduled round re-decides at a fresh time point. This bounds
+    // the damage of an executor delayed by lock waits or deadlock
+    // retries: its window anchor can never be older than this.
+    'decision_validity_seconds' => 120,
+
     'rule_version' => 1,
 ];

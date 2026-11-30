@@ -361,6 +361,89 @@ class GovSpeedEnforcementTest extends TestCase
         $this->assertSame(1, DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->count());
     }
 
+    /**
+     * G1-R3 P0-03-R2 (monotonicity): an executor that reads its
+     * snapshot AFTER a newer executor committed passes the
+     * (generation, expires_at, evaluated_at) CAS, yet holds an older
+     * decision time. Its writes must be discarded — evaluated_at
+     * never moves backwards, on the refresh leg and on the
+     * re-creation leg alike.
+     */
+    public function test_decision_time_never_moves_evaluated_at_backwards(): void
+    {
+        $service = app(GovSpeedEnforcementService::class);
+
+        // Refresh leg: B refreshes at $now; A then takes a FRESH
+        // snapshot (the post-B row, so its CAS would pass) but
+        // decides with an older decision time.
+        $user = $this->user();
+        $this->override($user, $this->now - 3600, $this->now + 82800);
+        $snapshotB = DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->first();
+        $this->assertTrue($service->refreshLimited($snapshotB, 222, $this->now));
+        $snapshotA = DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->first();
+        $this->assertFalse($service->refreshLimited($snapshotA, 111, $this->now - 1800));
+        $row = DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->first();
+        $this->assertSame(222, (int) $row->observed_24h_bytes);
+        $this->assertSame($this->now, (int) $row->evaluated_at);
+
+        // Re-creation leg: the row was released by a decision at
+        // $now; an older executor whose stale window still shows
+        // the user over threshold must not re-limit carrying an
+        // older decision time.
+        $user2 = $this->user();
+        $this->usage($user2, $this->now - 1830, 10737418241);
+        $this->assertTrue($service->limitUser($user2->id, $this->now));
+        DB::table('suzu_gov_speed_overrides')->where('user_id', $user2->id)->update([
+            'status' => 'RELEASED',
+            'released_at' => $this->now,
+            'evaluated_at' => $this->now,
+        ]);
+        $this->assertFalse($service->limitUser($user2->id, $this->now - 1800));
+        $row2 = DB::table('suzu_gov_speed_overrides')->where('user_id', $user2->id)->first();
+        $this->assertSame('RELEASED', $row2->status);
+        $this->assertSame(1, (int) $row2->generation);
+        $this->assertSame($this->now, (int) $row2->evaluated_at);
+        $this->assertSame(1, DB::table('suzu_gov_speed_audit')->where('user_id', $user2->id)->where('event', 'limited')->count());
+    }
+
+    /**
+     * G1-R3 P0-03-R2 (bounded decision validity): an executor whose
+     * transaction only runs after its decision's validity window has
+     * expired is discarded — nothing is created or re-decided on an
+     * old window anchor. A fresh round at the current time decides
+     * normally.
+     */
+    public function test_expired_decision_round_is_discarded(): void
+    {
+        $service = app(GovSpeedEnforcementService::class);
+        $user = $this->user();
+        $this->usage($user, $this->now - 30, 10737418241);
+
+        // The executor decided at $now, but its transaction only
+        // runs 10000s later (injected clock): the round is expired.
+        $service->setClockResolver(fn () => $this->now + 10000);
+        $this->assertFalse($service->limitUser($user->id, $this->now));
+        $this->assertSame(0, DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->count());
+        $this->assertSame(0, DB::table('suzu_gov_speed_audit')->where('user_id', $user->id)->count());
+
+        // A fresh round deciding at the current time lands.
+        $this->assertTrue($service->limitUser($user->id, $this->now + 10000));
+        $row = DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->first();
+        $this->assertSame($this->now + 10000, (int) $row->evaluated_at);
+
+        // Expiry leg: a stale re-evaluation of an expired row is
+        // discarded the same way; a fresh one decides.
+        $user2 = $this->user();
+        $this->override($user2, $this->now - 90000, $this->now - 10);
+        $snapshot = DB::table('suzu_gov_speed_overrides')->where('user_id', $user2->id)->first();
+        $this->assertNull($service->reevaluateExpired($snapshot, $this->now));
+        $row2 = DB::table('suzu_gov_speed_overrides')->where('user_id', $user2->id)->first();
+        $this->assertSame('LIMITED', $row2->status);
+        $this->assertSame($this->now - 10, (int) $row2->expires_at);
+        $service->setClockResolver(null);
+        $this->assertSame('released', $service->reevaluateExpired($snapshot, $this->now));
+    }
+
     private function projectorFresh(int $now): void
     {
         DB::table('suzu_gov_projection_state')->insert(['id' => 1, 'last_scanned_id' => 0, 'last_run_at' => $now]);

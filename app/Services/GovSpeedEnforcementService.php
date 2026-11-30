@@ -31,12 +31,53 @@ use App\Utils\CacheKey;
  * unique-key race explicitly. A stale executor can never write into
  * a newer generation.
  *
+ * Decision time (G1-R3 P0-03-R2): evaluated_at is monotone — a write
+ * whose decision time is older than the row's evaluated_at is
+ * discarded even when its snapshot CAS passes (an executor that read
+ * the row AFTER a newer executor committed holds a fresh snapshot
+ * but an old decision time). And every decision has a bounded
+ * validity: if the transaction runs more than
+ * gov.decision_validity_seconds after the decision time, the round
+ * is discarded instead of landing anchored to an old window; the
+ * next scheduled round re-decides at a fresh time point.
+ *
  * Zero-notification red line: this service writes only the two gov
  * tables and never touches the User model, mail, Telegram, in-site
  * notices or any order/plan event.
  */
 class GovSpeedEnforcementService
 {
+    /**
+     * Injectable decision clock (G1-R3 P0-03-R2): transactional
+     * writes compare the executor's decision time against the time
+     * the transaction actually runs, so tests can simulate a delayed
+     * executor deterministically. Null = wall clock.
+     *
+     * @var null|\Closure(): int
+     */
+    private ?\Closure $clockResolver = null;
+
+    public function setClockResolver(?callable $resolver): void
+    {
+        $this->clockResolver = $resolver === null ? null : \Closure::fromCallable($resolver);
+    }
+
+    private function transactionNow(): int
+    {
+        return $this->clockResolver ? (int) ($this->clockResolver)() : now()->timestamp;
+    }
+
+    /**
+     * Bounded decision validity (G1-R3 P0-03-R2): true when the
+     * transaction is running more than decision_validity_seconds
+     * after the round's decision time — the decision is expired and
+     * its write must be discarded, never landed on an old anchor.
+     */
+    private function decisionExpired(int $now): bool
+    {
+        return $this->transactionNow() - $now > (int) config('gov.decision_validity_seconds');
+    }
+
     public function evaluate(?int $now = null): array
     {
         $now ??= now()->timestamp;
@@ -188,6 +229,18 @@ class GovSpeedEnforcementService
                 || (int) $row->expires_at <= $now) {
                 return false;
             }
+            // Decision-time monotonicity + validity (G1-R3
+            // P0-03-R2): the CAS above compares the snapshot against
+            // the row, but an executor that read its snapshot AFTER
+            // a newer executor committed passes it while holding an
+            // older decision time — writing would move evaluated_at
+            // backwards. Discard such rounds, and discard rounds
+            // whose bounded validity has expired. Same-second
+            // equality is the accepted last-writer-wins case, not a
+            // regression.
+            if ($now < (int) $row->evaluated_at || $this->decisionExpired($now)) {
+                return false;
+            }
             DB::table('suzu_gov_speed_overrides')->where('id', $row->id)->update([
                 'observed_24h_bytes' => $total,
                 'evaluated_at' => $now,
@@ -215,6 +268,13 @@ class GovSpeedEnforcementService
                 || (int) $row->generation !== (int) $snapshot->generation
                 || (int) $row->expires_at !== (int) $snapshot->expires_at
                 || (int) $row->expires_at > $now) {
+                return null;
+            }
+            // Decision-time monotonicity + validity (G1-R3
+            // P0-03-R2): an expiry decision anchored to an old or
+            // expired decision time is discarded; the next round
+            // re-decides at a fresh time point.
+            if ($now < (int) $row->evaluated_at || $this->decisionExpired($now)) {
                 return null;
             }
             $total = (int) DB::table('suzu_gov_usage_events')
@@ -300,6 +360,16 @@ class GovSpeedEnforcementService
         return DB::transaction(function () use ($userId, $now, $period, $threshold, $window) {
             $row = DB::table('suzu_gov_speed_overrides')->where('user_id', $userId)->lockForUpdate()->first();
             if ($row && $row->status === 'LIMITED') {
+                return false;
+            }
+            // Decision-time monotonicity + validity (G1-R3
+            // P0-03-R2): a stale executor must not (re)create a
+            // generation carrying a decision time older than the
+            // row's last decision, and a round whose bounded
+            // validity expired while its transaction waited (or
+            // retried after a deadlock) is discarded rather than
+            // landed on an old window anchor.
+            if (($row && $now < (int) $row->evaluated_at) || $this->decisionExpired($now)) {
                 return false;
             }
             // Re-verify the trigger against current data, inside
