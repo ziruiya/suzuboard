@@ -104,7 +104,10 @@ class GovSpeedEnforcementService
             if ($limitedByUser->has($userId)) {
                 continue;
             }
-            if ($this->limitUser((int) $userId, (int) $total, $now)) {
+            // limitUser re-verifies the trigger inside its own
+            // transaction; the discovery total above is only a
+            // candidate filter (G1-R2 P0-03-R1 residual B).
+            if ($this->limitUser((int) $userId, $now)) {
                 $summary['limited_new']++;
                 $summary['active']++;
             }
@@ -162,6 +165,17 @@ class GovSpeedEnforcementService
      * the locked row is still the exact generation and expiry the
      * decision was based on; a stale executor's snapshot is discarded,
      * never written into a newer generation.
+     *
+     * Same-generation monotonicity (G1-R2 P0-03-R1 residual A): the
+     * snapshot's evaluated_at must also still match the locked row —
+     * a compare-and-swap on (generation, expires_at, evaluated_at).
+     * If another executor already refreshed this generation, an older
+     * round's observation can no longer overwrite the newer one.
+     * Same-second semantics: when the previous refresh landed in the
+     * same second the snapshot was taken, evaluated_at is identical
+     * by construction and the two refreshes are the same decision
+     * round over the same window second — last-writer-wins inside
+     * that second is accepted and harmless.
      */
     public function refreshLimited(object $snapshot, int $total, int $now): bool
     {
@@ -170,6 +184,7 @@ class GovSpeedEnforcementService
             if (!$row || $row->status !== 'LIMITED'
                 || (int) $row->generation !== (int) $snapshot->generation
                 || (int) $row->expires_at !== (int) $snapshot->expires_at
+                || (int) $row->evaluated_at !== (int) $snapshot->evaluated_at
                 || (int) $row->expires_at <= $now) {
                 return false;
             }
@@ -236,12 +251,65 @@ class GovSpeedEnforcementService
         });
     }
 
-    private function limitUser(int $userId, int $total, int $now): bool
+    /**
+     * Create (or re-create after release) a LIMITED override.
+     *
+     * G1-R2 P0-03-R1 residual B: the trigger is RE-VERIFIED inside
+     * the transaction — the rolling-window total is recomputed
+     * against the locked state, so an executor holding a stale
+     * over-threshold conclusion from an earlier read can never
+     * (re)limit a user whose window no longer qualifies.
+     *
+     * Concurrency (P0-03 + R1 residual C): duplicate-key errors are
+     * identified precisely (MySQL 1062 / PostgreSQL 23505 / SQLite
+     * UNIQUE), not by the whole 23000 class; deadlock (1213) and
+     * lock-wait-timeout (1205) — the realistic shapes of a first-
+     * creation race on a not-yet-existing row — retry the whole
+     * attempt a bounded number of times.
+     */
+    public function limitUser(int $userId, int $now): bool
+    {
+        $attempt = 0;
+        while (true) {
+            try {
+                return $this->limitUserOnce($userId, $now);
+            } catch (\Illuminate\Database\QueryException $e) {
+                if ($this->isDeadlock($e) && ++$attempt <= 3) {
+                    usleep(50000 * $attempt);
+                    continue;
+                }
+                if ($this->isDuplicateKey($e)) {
+                    // A concurrent executor created the row first.
+                    // Their creation is the decision of record —
+                    // stand down without a duplicate audit entry.
+                    $winner = DB::table('suzu_gov_speed_overrides')->where('user_id', $userId)->first();
+                    if ($winner && $winner->status === 'LIMITED') {
+                        return false;
+                    }
+                }
+                throw $e;
+            }
+        }
+    }
+
+    private function limitUserOnce(int $userId, int $now): bool
     {
         $period = (int) config('gov.period_seconds');
-        return DB::transaction(function () use ($userId, $total, $now, $period) {
+        $threshold = (int) config('gov.threshold_bytes');
+        $window = (int) config('gov.window_seconds');
+        return DB::transaction(function () use ($userId, $now, $period, $threshold, $window) {
             $row = DB::table('suzu_gov_speed_overrides')->where('user_id', $userId)->lockForUpdate()->first();
             if ($row && $row->status === 'LIMITED') {
+                return false;
+            }
+            // Re-verify the trigger against current data, inside
+            // the transaction (residual B).
+            $total = (int) DB::table('suzu_gov_usage_events')
+                ->where('user_id', $userId)
+                ->where('collected_to', '>', $now - $window)
+                ->where('collected_to', '<=', $now)
+                ->sum(DB::raw('bytes_up + bytes_down'));
+            if ($total <= $threshold) {
                 return false;
             }
             $generation = $row ? (int) $row->generation + 1 : 1;
@@ -262,25 +330,10 @@ class GovSpeedEnforcementService
                 $overrideId = (int) $row->id;
                 $fromStatus = $row->status;
             } else {
-                try {
-                    $overrideId = (int) DB::table('suzu_gov_speed_overrides')->insertGetId($values + [
-                        'user_id' => $userId,
-                        'created_at' => now(),
-                    ]);
-                } catch (\Illuminate\Database\QueryException $e) {
-                    // G1-R1 P0-03: a concurrent executor created the
-                    // row first (unique user_id). Their creation is
-                    // the decision of record — stand down without a
-                    // duplicate 'limited' audit entry.
-                    if (!$this->isUniqueViolation($e)) {
-                        throw $e;
-                    }
-                    $winner = DB::table('suzu_gov_speed_overrides')->where('user_id', $userId)->first();
-                    if ($winner && $winner->status === 'LIMITED') {
-                        return false;
-                    }
-                    throw $e;
-                }
+                $overrideId = (int) DB::table('suzu_gov_speed_overrides')->insertGetId($values + [
+                    'user_id' => $userId,
+                    'created_at' => now(),
+                ]);
                 $fromStatus = 'NORMAL';
             }
             DB::table('suzu_gov_speed_audit')->insert([
@@ -349,15 +402,29 @@ class GovSpeedEnforcementService
         return $alerts;
     }
 
-    private function isUniqueViolation(\Illuminate\Database\QueryException $e): bool
+    /**
+     * Precise duplicate-key identification (G1-R2 P0-03-R1 residual
+     * C): MySQL duplicate entry is error 1062 specifically — the
+     * 23000 class also covers foreign-key and other integrity
+     * failures that must NOT be mistaken for a lost creation race.
+     */
+    private function isDuplicateKey(\Illuminate\Database\QueryException $e): bool
     {
-        $code = (string) $e->getCode();
-        if ($code === '23000' || $code === '23505') {
-            return true; // MySQL / PostgreSQL integrity constraint
+        $driverCode = $e->errorInfo[1] ?? null;
+        if ((int) $driverCode === 1062) {
+            return true; // MySQL duplicate entry
         }
-        $message = $e->getMessage();
-        return str_contains($message, '1062') // MySQL duplicate entry
-            || str_contains($message, 'UNIQUE constraint failed'); // SQLite
+        if ((string) $e->getCode() === '23505') {
+            return true; // PostgreSQL unique_violation
+        }
+        return str_contains($e->getMessage(), 'UNIQUE constraint failed'); // SQLite
+    }
+
+    /** MySQL deadlock (1213) / lock wait timeout (1205). */
+    private function isDeadlock(\Illuminate\Database\QueryException $e): bool
+    {
+        $driverCode = (int) ($e->errorInfo[1] ?? 0);
+        return $driverCode === 1213 || $driverCode === 1205;
     }
 
     private function audit(object $row, string $event, string $from, string $to, int $total, int $now, ?string $detail): void

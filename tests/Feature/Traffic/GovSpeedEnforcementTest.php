@@ -308,13 +308,57 @@ class GovSpeedEnforcementTest extends TestCase
     {
         $service = app(GovSpeedEnforcementService::class);
         $user = $this->user();
-        $method = new \ReflectionMethod($service, 'limitUser');
-        $method->setAccessible(true);
+        $this->usage($user, $this->now - 30, 10737418241);
 
-        $this->assertTrue($method->invoke($service, $user->id, 10737418241, $this->now));
-        $this->assertFalse($method->invoke($service, $user->id, 10737418241, $this->now));
+        $this->assertTrue($service->limitUser($user->id, $this->now));
+        $this->assertFalse($service->limitUser($user->id, $this->now));
         $this->assertSame(1, DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->count());
         $this->assertSame(1, DB::table('suzu_gov_speed_audit')->where('user_id', $user->id)->where('event', 'limited')->count());
+    }
+
+    /**
+     * G1-R2 P0-03-R1 residual A: within one generation, a refresh
+     * based on a pre-refresh snapshot (older evaluated_at) must not
+     * overwrite the newer observation — the (generation, expires_at,
+     * evaluated_at) compare-and-swap rejects it.
+     */
+    public function test_same_generation_stale_refresh_is_discarded(): void
+    {
+        $service = app(GovSpeedEnforcementService::class);
+        $user = $this->user();
+        $this->override($user, $this->now - 3600, $this->now + 82800);
+        $staleSnapshot = DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->first();
+
+        // Executor B refreshes first, advancing evaluated_at.
+        $this->assertTrue($service->refreshLimited($staleSnapshot, 222, $this->now));
+        // Executor A still holds the pre-refresh snapshot: its older
+        // observation must be discarded.
+        $this->assertFalse($service->refreshLimited($staleSnapshot, 111, $this->now));
+        $row = DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->first();
+        $this->assertSame(222, (int) $row->observed_24h_bytes);
+        $this->assertSame($this->now, (int) $row->evaluated_at);
+    }
+
+    /**
+     * G1-R2 P0-03-R1 residual B: limitUser re-verifies the trigger
+     * inside its transaction — an over-threshold conclusion that has
+     * aged out of the rolling window creates nothing.
+     */
+    public function test_limit_user_reverifies_trigger_inside_transaction(): void
+    {
+        $service = app(GovSpeedEnforcementService::class);
+        $user = $this->user();
+        $this->usage($user, $this->now - 30, 10737418241);
+
+        // At a later decision time the usage has left the window:
+        // the stale conclusion must not create a limitation.
+        $this->assertFalse($service->limitUser($user->id, $this->now + 90000));
+        $this->assertSame(0, DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->count());
+        $this->assertSame(0, DB::table('suzu_gov_speed_audit')->where('user_id', $user->id)->count());
+
+        // At the original decision time the trigger is live.
+        $this->assertTrue($service->limitUser($user->id, $this->now));
+        $this->assertSame(1, DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->count());
     }
 
     private function projectorFresh(int $now): void
