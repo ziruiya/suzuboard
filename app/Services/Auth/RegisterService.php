@@ -180,18 +180,16 @@ class RegisterService
         }
 
         // 创建用户
-        $userService = app(UserService::class);
-        $user = $userService->createUser([
-            'email' => $email,
-            'password' => $password,
-            'invite_user_id' => $inviteUserId,
-        ]);
-
+        // SG-04-R2-R1-R1: creation + INSERT run inside one rotation-guard
+        // transaction (check + assignment + persistence are atomic).
         // The unique index is the final guard against concurrent registrations.
+        $userService = app(UserService::class);
         try {
-            if (!$user->save()) {
-                return [false, [500, __('Register failed')]];
-            }
+            $user = $userService->createUserPersisted([
+                'email' => $email,
+                'password' => $password,
+                'invite_user_id' => $inviteUserId,
+            ]);
         } catch (UniqueConstraintViolationException $exception) {
             if (User::byEmail($email)->exists()) {
                 return [false, [400201, __('Email already exists')]];

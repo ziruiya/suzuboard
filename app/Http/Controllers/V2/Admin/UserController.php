@@ -32,9 +32,15 @@ class UserController extends Controller
         $user = User::find($request->input('id'));
         if (!$user)
             return $this->fail([400202, '用户不存在']);
-        $user->token = Helper::guid();
-        $user->uuid = Helper::guid(true);
-        $result = $user->save();
+        // subtoken-grace V1.0 (R-01): admin resets are always secure mode —
+        // any grace prev is cleared in the same transaction, zero grace.
+        try {
+            $user = app(\App\Services\SubscriptionTokenService::class)
+                ->resetForAdmin($user, (int) $request->user()->id);
+            $result = true;
+        } catch (\Exception $e) {
+            $result = false;
+        }
 
         if ($result) {
             HookManager::call('admin.user.secret.reset', [
@@ -449,14 +455,15 @@ class UserController extends Controller
             }
 
             $userService = app(UserService::class);
-            $user = $userService->createUser([
-                'email' => $email,
-                'password' => $request->input('password') ?? $email,
-                'plan_id' => $request->input('plan_id'),
-                'expired_at' => $request->input('expired_at'),
-            ]);
-
-            if (!$user->save()) {
+            try {
+                // SG-04-R2-R1-R1: creation + INSERT in one guard transaction.
+                $userService->createUserPersisted([
+                    'email' => $email,
+                    'password' => $request->input('password') ?? $email,
+                    'plan_id' => $request->input('plan_id'),
+                    'expired_at' => $request->input('expired_at'),
+                ]);
+            } catch (\Exception $e) {
                 return $this->fail([500, '生成失败']);
             }
             return $this->success(true);

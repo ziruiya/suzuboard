@@ -46,12 +46,14 @@ class ResetUser extends Command
             return;
         }
         ini_set('memory_limit', -1);
+        // subtoken-grace V1.0 (R-01): the ops bulk reset is always secure
+        // mode — every user's grace prev is cleared in the same transaction,
+        // zero grace, one audit event per user, no notification mail.
+        $service = app(\App\Services\SubscriptionTokenService::class);
         $users = User::all();
         foreach ($users as $user)
         {
-            $user->token = Helper::guid();
-            $user->uuid = Helper::guid(true);
-            $user->save();
+            $service->resetForBulk($user);
             $this->info("已重置用户{$user->email}的安全信息");
         }
     }

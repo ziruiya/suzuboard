@@ -299,7 +299,7 @@ class UserService
     /**
      * 创建用户
      */
-    public function createUser(array $data): User
+    public function createUser(array $data, ?callable $tokenGenerator = null): User
     {
         $user = new User();
 
@@ -307,7 +307,9 @@ class UserService
         $user->email = $data['email'];
         $user->password = Hash::make($data['password'] ?? $user->email);
         $user->uuid = Helper::guid(true);
-        $user->token = Helper::guid();
+        // SG-04-R2-R1: initial assignment goes through the same guarded
+        // cross-column uniqueness check as rotations (W-4 coverage).
+        $user->token = app(SubscriptionTokenService::class)->issueInitialToken($tokenGenerator);
 
         // 默认设置
         $user->remind_expire = admin_setting('default_remind_expire', 1);
@@ -325,6 +327,25 @@ class UserService
         }
 
         return $user;
+    }
+
+    /**
+     * SG-04-R2-R1-R1: create + INSERT inside ONE rotation-guard
+     * transaction, so the cross-column check, the token assignment and
+     * the actual persistence are atomic. createUser()'s contract is
+     * unchanged; callers without their own outer transaction (public
+     * registration, single admin create) must use this entry point.
+     * Callers that already wrap creation in an outer transaction (the
+     * admin batch generators) are equally covered: the guard lock
+     * taken by issueInitialToken() inside is held to their commit.
+     */
+    public function createUserPersisted(array $data, ?callable $tokenGenerator = null): User
+    {
+        return app(SubscriptionTokenService::class)->runGuarded(function () use ($data, $tokenGenerator) {
+            $user = $this->createUser($data, $tokenGenerator);
+            $user->save();
+            return $user;
+        });
     }
 
     /**

@@ -19,6 +19,8 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property string|null $password_algo 加密方式
  * @property string|null $password_salt 加密盐
  * @property string $token 邀请码
+ * @property string|null $prev_token 上一代订阅 token（宽限中，凭据，永不外泄）
+ * @property int|null $prev_token_expires_at 上一代 token 宽限截止（unix 秒）
  * @property string $uuid
  * @property int|null $invite_user_id 邀请人
  * @property int|null $plan_id 订阅ID
@@ -77,8 +79,11 @@ class User extends Authenticatable
         'commission_rate' => 'float',
         'next_reset_at' => 'timestamp',
         'last_reset_at' => 'timestamp',
+        'prev_token_expires_at' => 'integer',
     ];
-    protected $hidden = ['password'];
+    // prev_token (subtoken-grace) is a live credential: it must never leak
+    // into any serialized user payload (user API, admin fetch, exports).
+    protected $hidden = ['password', 'prev_token'];
 
     public const COMMISSION_TYPE_SYSTEM = 0;
     public const COMMISSION_TYPE_PERIOD = 1;

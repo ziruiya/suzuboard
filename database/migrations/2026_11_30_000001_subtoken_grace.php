@@ -1,0 +1,63 @@
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+/**
+ * 订阅链接迁移宽限 (subtoken-grace V1.0, R-02/R-16/R-17/R-18).
+ *
+ * - v2_user gains a single previous-generation token slot (prev_token +
+ *   prev_token_expires_at, unix seconds UTC). No history pool (R-03/R-09).
+ * - suzu_token_security_events: reset/revoke/expire audit trail, 180d
+ *   retention (R-18). NEVER stores plaintext tokens or subscribe URLs (R-17).
+ * - suzu_prev_token_pull_stats: per-user per-day aggregate pull counts for
+ *   prev tokens, 30d retention (R-16/R-18). No per-request rows.
+ */
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::table('v2_user', function (Blueprint $table) {
+            $table->string('prev_token', 64)->nullable()->after('token');
+            $table->unsignedInteger('prev_token_expires_at')->nullable()->after('prev_token');
+            $table->index('prev_token', 'v2_user_prev_token_idx');
+        });
+
+        Schema::create('suzu_token_security_events', function (Blueprint $table) {
+            $table->bigIncrements('id');
+            $table->unsignedBigInteger('user_id');
+            $table->string('event_type', 32);
+            $table->string('actor_type', 16);
+            $table->unsignedBigInteger('actor_id')->nullable();
+            $table->string('mode', 16)->nullable();
+            $table->unsignedInteger('prev_expires_at')->nullable();
+            $table->string('reason', 64)->nullable();
+            $table->string('result', 16);
+            $table->string('request_id', 64)->nullable();
+            $table->unsignedInteger('created_at');
+            $table->index(['user_id', 'created_at'], 'suzu_token_events_user_time_idx');
+            $table->index('created_at', 'suzu_token_events_time_idx');
+        });
+
+        Schema::create('suzu_prev_token_pull_stats', function (Blueprint $table) {
+            $table->bigIncrements('id');
+            $table->unsignedBigInteger('user_id');
+            $table->date('stat_date');
+            $table->unsignedInteger('pull_count')->default(0);
+            $table->unsignedInteger('updated_at');
+            $table->unique(['user_id', 'stat_date'], 'suzu_prev_pull_user_date_uq');
+            $table->index('stat_date', 'suzu_prev_pull_date_idx');
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('suzu_prev_token_pull_stats');
+        Schema::dropIfExists('suzu_token_security_events');
+        Schema::table('v2_user', function (Blueprint $table) {
+            $table->dropIndex('v2_user_prev_token_idx');
+            $table->dropColumn(['prev_token', 'prev_token_expires_at']);
+        });
+    }
+};

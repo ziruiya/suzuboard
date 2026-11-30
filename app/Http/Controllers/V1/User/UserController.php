@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Services\Auth\LoginService;
 use App\Services\AuthService;
 use App\Services\Plugin\HookManager;
+use App\Services\SubscriptionTokenService;
 use App\Services\UserService;
 use App\Utils\CacheKey;
 use App\Utils\Helper;
@@ -143,12 +144,27 @@ class UserController extends Controller
                 'uuid',
                 'device_limit',
                 'speed_limit',
-                'next_reset_at'
+                'next_reset_at',
+                'prev_token_expires_at'
             ])
             ->first();
         if (!$user) {
             return $this->fail([400, __('The user does not exist')]);
         }
+        // subtoken-grace V1.0 (R-11): grace state for the subscribe page —
+        // server-side expiry is the truth for the countdown. The prev token
+        // itself is never exposed (not selected here, $hidden on the model).
+        $prevExpiresAt = $user->prev_token_expires_at ? (int) $user->prev_token_expires_at : null;
+        $graceActive = $prevExpiresAt !== null && $prevExpiresAt > time();
+        $user['token_grace'] = [
+            'active' => $graceActive,
+            'expires_at' => $graceActive ? $prevExpiresAt : null,
+            'seconds_left' => $graceActive ? $prevExpiresAt - time() : 0,
+        ];
+        // SG-05-R1 (R-13 admin row): an admin-executed reset must be
+        // visible to the user at next login, not only via email. (The
+        // authenticated user carries the id; the select() above does not.)
+        $user['token_notice'] = app(SubscriptionTokenService::class)->adminResetNotice($request->user());
         if ($user->plan_id) {
             $user['plan'] = Plan::find($user->plan_id);
             if (!$user['plan']) {
@@ -164,13 +180,30 @@ class UserController extends Controller
 
     public function resetSecurity(Request $request)
     {
-        $user = $request->user();
-        $user->uuid = Helper::guid(true);
-        $user->token = Helper::guid();
-        if (!$user->save()) {
+        // subtoken-grace V1.0 (R-01): dual mode. `mode=grace` is the explicit
+        // opt-in 平滑迁移 (old token keeps pulling for 7 days); anything else
+        // — including no parameter, which is what the stock SPA sends — is
+        // 安全重置, the default, with the old token dying immediately.
+        $mode = $request->query('mode') === SubscriptionTokenService::MODE_GRACE
+            ? SubscriptionTokenService::MODE_GRACE
+            : SubscriptionTokenService::MODE_SECURE;
+        try {
+            $user = app(SubscriptionTokenService::class)->resetForUser($request->user(), $mode);
+        } catch (\Exception $e) {
             return $this->fail([400, __('Reset failed')]);
         }
         return $this->success(Helper::getSubscribeUrl($user->token));
+    }
+
+    /**
+     * subtoken-grace V1.0 (R-10): 「立即停用旧链接」 — clears only the prev
+     * slot; the current token and UUID stay untouched. Idempotent.
+     */
+    public function revokePrevToken(Request $request)
+    {
+        $cleared = app(SubscriptionTokenService::class)
+            ->revokePrev($request->user(), 'user', $request->user()->id);
+        return $this->success(['revoked' => $cleared]);
     }
 
     public function update(UserUpdate $request)

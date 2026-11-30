@@ -1,0 +1,402 @@
+<?php
+
+namespace Tests\Feature\Subscribe;
+
+use App\Jobs\SendEmailJob;
+use App\Models\TokenSecurityEvent;
+use App\Models\User;
+use App\Services\SubscriptionTokenService;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\DB;
+use Laravel\Sanctum\Sanctum;
+use Tests\TestCase;
+
+/**
+ * subtoken-grace V1.0 (frozen spec 2026-11-29, R-01~R-21 / M-01~M-04).
+ * Covers: dual-mode reset semantics, one-generation prev (R-09), the C-1
+ * only prev match (R-05), strict expiry boundary (R-19), indistinguishable
+ * invalid responses (R-21), self-service revocation (R-10), admin/bulk
+ * zero-grace (R-01), audit + aggregate retention mechanics (R-16~R-20),
+ * credential-free mail notification (R-13), and R-15 item 1 (prev pulls
+ * render the CURRENT credentials, never a historical snapshot, R-07).
+ */
+class SubtokenGraceTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private string $tokenA = '11111111222222223333333344444444';
+    private string $uuidA = '11111111-2222-4333-8444-555555555555';
+    private User $user;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Bus::fake();
+        // One visible VMESS node so subscription documents actually render
+        // per-user credentials (a nodeless document contains no uuid at all,
+        // which would make the R-07 assertions below vacuous; VMESS because
+        // the Clash builder does not render VLESS nodes).
+        $plan = \App\Models\Plan::create([
+            'name' => 'Grace test plan', 'group_id' => 1, 'transfer_enable' => 1024,
+            'reset_traffic_method' => \App\Models\Plan::RESET_TRAFFIC_MONTHLY,
+        ]);
+        \App\Models\Server::withoutEvents(fn () => \App\Models\Server::create([
+            'name' => 'grace-node',
+            'type' => \App\Models\Server::TYPE_VMESS,
+            'host' => 'node.example.test',
+            'port' => '443',
+            'server_port' => 443,
+            'group_ids' => ['1'],
+            'enabled' => true,
+            'show' => true,
+            'rate' => 1,
+        ]));
+        $this->user = User::create([
+            'email' => 'grace@example.test',
+            'password' => 'password',
+            'uuid' => $this->uuidA,
+            'token' => $this->tokenA,
+            'plan_id' => $plan->id,
+            'group_id' => 1,
+            'balance' => 0, 'commission_balance' => 0,
+            'transfer_enable' => 1024 * 1024 * 1024,
+            'u' => 0, 'd' => 0, 'banned' => 0, 'is_admin' => 0, 'is_staff' => 0,
+            'expired_at' => time() + 30 * 86400,
+            'remind_expire' => 1, 'remind_traffic' => 1,
+            'created_at' => time(), 'updated_at' => time(),
+        ]);
+    }
+
+    private function subscribeWith(string $token)
+    {
+        return $this->get(route('client.subscribe', ['token' => $token]) . '?flag=clash');
+    }
+
+    private function service(): SubscriptionTokenService
+    {
+        return app(SubscriptionTokenService::class);
+    }
+
+    public function test_secure_reset_is_the_default_and_kills_old_token_immediately(): void
+    {
+        Sanctum::actingAs($this->user);
+        $response = $this->getJson('/api/v1/user/resetSecurity');
+        $response->assertOk();
+
+        $fresh = $this->user->fresh();
+        $this->assertNotSame($this->tokenA, $fresh->token);
+        $this->assertNotSame($this->uuidA, $fresh->uuid);
+        $this->assertNull($fresh->prev_token);
+        $this->assertNull($fresh->prev_token_expires_at);
+
+        $this->subscribeWith($this->tokenA)->assertStatus(403);
+        $this->subscribeWith($fresh->token)->assertOk();
+
+        $event = TokenSecurityEvent::where('user_id', $this->user->id)->latest('id')->first();
+        $this->assertSame('reset_secure', $event->event_type);
+        $this->assertSame('secure', $event->mode);
+        Bus::assertDispatched(SendEmailJob::class);
+    }
+
+    public function test_grace_reset_keeps_old_token_pulling_current_config_for_seven_days(): void
+    {
+        Sanctum::actingAs($this->user);
+        $this->getJson('/api/v1/user/resetSecurity?mode=grace')->assertOk();
+
+        $fresh = $this->user->fresh();
+        $this->assertSame($this->tokenA, $fresh->prev_token);
+        $this->assertGreaterThan(time() + SubscriptionTokenService::GRACE_SECONDS - 120, $fresh->prev_token_expires_at);
+        $this->assertLessThanOrEqual(time() + SubscriptionTokenService::GRACE_SECONDS, $fresh->prev_token_expires_at);
+
+        // R-07/R-15(1): the prev pull renders the CURRENT uuid, never the old one.
+        $viaPrev = $this->subscribeWith($this->tokenA);
+        $viaPrev->assertOk();
+        $this->assertStringContainsString($fresh->uuid, $viaPrev->getContent());
+        $this->assertStringNotContainsString($this->uuidA, $viaPrev->getContent());
+
+        // Identical document to a current-token pull (same current state).
+        $viaCurrent = $this->subscribeWith($fresh->token);
+        $viaCurrent->assertOk();
+        $this->assertSame($viaCurrent->getContent(), $viaPrev->getContent());
+
+        // R-16: the successful prev pull landed in the daily aggregate.
+        $stat = DB::table('suzu_prev_token_pull_stats')
+            ->where('user_id', $this->user->id)->where('stat_date', gmdate('Y-m-d'))->first();
+        $this->assertNotNull($stat);
+        $this->assertGreaterThanOrEqual(1, (int) $stat->pull_count);
+
+        $event = TokenSecurityEvent::where('user_id', $this->user->id)->latest('id')->first();
+        $this->assertSame('reset_grace', $event->event_type);
+        $this->assertSame($fresh->prev_token_expires_at, $event->prev_expires_at);
+    }
+
+    public function test_second_grace_migration_kills_the_older_generation_immediately(): void
+    {
+        $first = $this->service()->resetForUser($this->user, 'grace');
+        $tokenB = $first->token;
+        $second = $this->service()->resetForUser($first, 'grace');
+
+        $this->assertSame($tokenB, $second->prev_token);
+        // Generation A died the instant B->C happened (R-09).
+        $this->subscribeWith($this->tokenA)->assertStatus(403);
+        $this->subscribeWith($tokenB)->assertOk();
+        $this->subscribeWith($second->token)->assertOk();
+    }
+
+    public function test_secure_reset_after_grace_clears_prev(): void
+    {
+        $first = $this->service()->resetForUser($this->user, 'grace');
+        $this->service()->resetForUser($first, 'secure');
+
+        $fresh = $this->user->fresh();
+        $this->assertNull($fresh->prev_token);
+        $this->subscribeWith($this->tokenA)->assertStatus(403);
+    }
+
+    public function test_prev_expiry_boundary_is_exclusive_and_response_indistinguishable(): void
+    {
+        $first = $this->service()->resetForUser($this->user, 'grace');
+
+        // Exactly at the deadline the prev is already dead (R-19).
+        $first->prev_token_expires_at = time();
+        $first->save();
+        $expired = $this->subscribeWith($this->tokenA);
+        $expired->assertStatus(403);
+
+        // An expired prev and a never-existing token answer identically (R-21).
+        $unknown = $this->subscribeWith('99999999888888887777777766666666');
+        $unknown->assertStatus(403);
+        $this->assertSame($unknown->getContent(), $expired->getContent());
+
+        // One minute of grace left: alive again.
+        $first->prev_token_expires_at = time() + 60;
+        $first->save();
+        $this->subscribeWith($this->tokenA)->assertOk();
+    }
+
+    public function test_revoke_prev_token_endpoint_is_idempotent_and_keeps_current(): void
+    {
+        $first = $this->service()->resetForUser($this->user, 'grace');
+        Sanctum::actingAs($first);
+
+        $this->postJson('/api/v1/user/revokePrevToken')
+            ->assertOk()->assertJsonPath('data.revoked', true);
+        $this->subscribeWith($this->tokenA)->assertStatus(403);
+        $this->subscribeWith($first->token)->assertOk();
+        $this->assertSame($first->uuid, $this->user->fresh()->uuid);
+
+        $this->postJson('/api/v1/user/revokePrevToken')
+            ->assertOk()->assertJsonPath('data.revoked', false);
+
+        $this->assertSame(1, TokenSecurityEvent::where('user_id', $this->user->id)
+            ->where('event_type', 'prev_revoked')->count());
+    }
+
+    public function test_admin_and_bulk_resets_grant_zero_grace(): void
+    {
+        $first = $this->service()->resetForUser($this->user, 'grace');
+        $this->assertNotNull($first->prev_token);
+
+        $admin = $this->service()->resetForAdmin($first, 1);
+        $this->assertNull($admin->prev_token);
+        $this->subscribeWith($this->tokenA)->assertStatus(403);
+        $this->assertSame('reset_admin', TokenSecurityEvent::where('user_id', $this->user->id)
+            ->latest('id')->first()->event_type);
+
+        $graceAgain = $this->service()->resetForUser($admin, 'grace');
+        $prevOfBulk = $graceAgain->prev_token;
+        $this->service()->resetForBulk($graceAgain);
+        $this->assertNull($this->user->fresh()->prev_token);
+        $this->subscribeWith($prevOfBulk)->assertStatus(403);
+        $this->assertSame('reset_bulk', TokenSecurityEvent::where('user_id', $this->user->id)
+            ->latest('id')->first()->event_type);
+    }
+
+    public function test_get_subscribe_exposes_grace_state_but_never_the_prev_token(): void
+    {
+        $first = $this->service()->resetForUser($this->user, 'grace');
+        Sanctum::actingAs($first);
+
+        $response = $this->getJson('/api/v1/user/getSubscribe');
+        $response->assertOk();
+        $response->assertJsonPath('data.token_grace.active', true);
+        $this->assertSame($first->prev_token_expires_at, $response->json('data.token_grace.expires_at'));
+        $this->assertGreaterThan(0, $response->json('data.token_grace.seconds_left'));
+        // The prev credential appears nowhere in the payload (R-11/C-3).
+        $this->assertStringNotContainsString($this->tokenA, $response->getContent());
+    }
+
+    public function test_prev_token_never_matches_the_telegram_bind_lookup(): void
+    {
+        // C-2 (plugins-core/Telegram handleBindCommand) resolves users with
+        // User::where('token', ...) — the prev slot must stay invisible to
+        // that lookup (ratified handling: current token only, zero changes).
+        $this->service()->resetForUser($this->user, 'grace');
+        $this->assertNull(User::where('token', $this->tokenA)->first());
+        $this->assertNotNull(User::where('token', $this->user->fresh()->token)->first());
+    }
+
+    public function test_prev_pulls_have_no_private_rate_bucket_and_anomaly_is_observation_only(): void
+    {
+        // SG-02 (GPT review round 1): prev pulls must receive exactly the
+        // current token's treatment — no private per-minute bucket, no
+        // extra 403. High-frequency prev pulls all succeed; the anomaly
+        // hook only audits (at most one event per user per day).
+        Sanctum::actingAs($this->user);
+        $this->getJson('/api/v1/user/resetSecurity?mode=grace')->assertOk();
+        for ($i = 0; $i < 130; $i++) {
+            $this->subscribeWith($this->tokenA)->assertOk();
+        }
+        $this->assertSame(130, (int) DB::table('suzu_prev_token_pull_stats')
+            ->where('user_id', $this->user->id)->sum('pull_count'));
+        $this->assertSame(1, TokenSecurityEvent::where('user_id', $this->user->id)
+            ->where('event_type', 'prev_pull_anomaly')->count());
+    }
+
+    public function test_cleanup_rolls_back_the_clear_when_the_audit_write_fails(): void
+    {
+        // SG-04-R1: clear + audit event commit in one transaction. If the
+        // event write fails, the expired prev must NOT be silently cleared.
+        $first = $this->service()->resetForUser($this->user, 'grace');
+        $first->prev_token_expires_at = time() - 10;
+        $first->save();
+
+        \Illuminate\Support\Facades\Schema::drop('suzu_token_security_events');
+        try {
+            $this->service()->cleanupExpired();
+            $this->fail('cleanupExpired must surface the audit write failure');
+        } catch (\Illuminate\Database\QueryException $e) {
+            // expected: the event insert fails inside the transaction.
+            // (Narrowed per GPT R3 note: a broad Throwable catch could
+            // swallow PHPUnit's own failure signal from fail() above.)
+        }
+        $this->assertSame($this->tokenA, $this->user->fresh()->prev_token);
+    }
+
+    public function test_rotation_guard_and_initial_assignment(): void
+    {
+        // SG-04-R2-R1: the singleton guard row exists, and initial token
+        // assignment (W-4, via UserService::createUser) produces tokens
+        // that collide with neither the token nor the prev_token column.
+        $this->assertSame(1, \Illuminate\Support\Facades\DB::table('suzu_token_rotation_guard')->count());
+
+        $this->service()->resetForUser($this->user, 'grace'); // user now holds a live prev_token
+        $taken = \App\Models\User::query()
+            ->select(['token', 'prev_token'])
+            ->get()
+            ->flatMap(fn ($u) => [$u->token, $u->prev_token])
+            ->filter()
+            ->all();
+
+        $userService = app(\App\Services\UserService::class);
+        for ($i = 0; $i < 10; $i++) {
+            $created = $userService->createUserPersisted([
+                'email' => "guard{$i}@example.test",
+                'password' => 'x',
+            ]);
+            $this->assertNotContains($created->token, $taken);
+            $this->assertDatabaseHas('v2_user', ['email' => "guard{$i}@example.test", 'token' => $created->token]);
+            $taken[] = $created->token;
+        }
+    }
+
+    public function test_initial_assignment_skips_a_deterministic_prev_token_collision(): void
+    {
+        // SG-04-R2-R1-R1: deterministic cross-column conflict. The first
+        // candidate offered to the guarded creation IS the fixture
+        // user's live prev_token; creation must skip it inside the same
+        // guard transaction and persist the row with the next candidate.
+        $this->service()->resetForUser($this->user, 'grace');
+        $livePrev = $this->user->fresh()->prev_token;
+        $this->assertSame($this->tokenA, $livePrev);
+
+        $candidates = [$livePrev, 'deterministic-fresh-token-0001'];
+        $calls = 0;
+        $generator = function () use (&$candidates, &$calls) {
+            $calls++;
+            return array_shift($candidates);
+        };
+
+        $created = app(\App\Services\UserService::class)->createUserPersisted([
+            'email' => 'deterministic@example.test',
+            'password' => 'x',
+        ], $generator);
+
+        $this->assertSame(2, $calls);
+        $this->assertSame('deterministic-fresh-token-0001', $created->token);
+        $this->assertDatabaseHas('v2_user', [
+            'email' => 'deterministic@example.test',
+            'token' => 'deterministic-fresh-token-0001',
+        ]);
+    }
+
+    public function test_admin_reset_surfaces_a_notice_until_the_user_resets_again(): void
+    {
+        // SG-05-R1 (R-13 admin row): after an admin reset, getSubscribe
+        // carries a visible notice; the user's own next reset clears it.
+        $this->service()->resetForAdmin($this->user, 1);
+        Sanctum::actingAs($this->user->fresh());
+        $response = $this->getJson('/api/v1/user/getSubscribe');
+        $response->assertOk();
+        $response->assertJsonPath('data.token_notice.type', 'admin_reset');
+        $this->assertGreaterThan(0, (int) $response->json('data.token_notice.at'));
+
+        $this->service()->resetForUser($this->user->fresh(), 'secure');
+        $response = $this->getJson('/api/v1/user/getSubscribe');
+        $response->assertOk();
+        $this->assertNull($response->json('data.token_notice'));
+    }
+
+    public function test_cleanup_clears_expired_prev_and_prunes_retention(): void
+    {
+        $first = $this->service()->resetForUser($this->user, 'grace');
+        $first->prev_token_expires_at = time() - 10;
+        $first->save();
+
+        TokenSecurityEvent::create([
+            'user_id' => $this->user->id, 'event_type' => 'reset_secure',
+            'actor_type' => 'user', 'actor_id' => $this->user->id, 'mode' => 'secure',
+            'prev_expires_at' => null, 'reason' => null, 'result' => 'success',
+            'request_id' => 'old', 'created_at' => time() - 181 * 86400,
+        ]);
+        DB::table('suzu_prev_token_pull_stats')->insert([
+            'user_id' => $this->user->id, 'stat_date' => gmdate('Y-m-d', time() - 31 * 86400),
+            'pull_count' => 5, 'updated_at' => time() - 31 * 86400,
+        ]);
+
+        $summary = $this->service()->cleanupExpired();
+        $this->assertSame(1, $summary['expired_cleared']);
+        $this->assertSame(1, $summary['events_deleted']);
+        $this->assertSame(1, $summary['stats_deleted']);
+        $this->assertNull($this->user->fresh()->prev_token);
+        $this->assertSame('prev_expired', TokenSecurityEvent::where('user_id', $this->user->id)
+            ->latest('id')->first()->event_type);
+    }
+
+    public function test_reset_mail_contains_no_credential_material(): void
+    {
+        $this->service()->resetForUser($this->user, 'grace');
+        Bus::assertDispatched(SendEmailJob::class, function ($job) {
+            $params = $this->jobParams($job);
+            $blob = json_encode($params);
+            $this->assertSame('notify', $params['template_name']);
+            $this->assertStringNotContainsString($this->tokenA, $blob);
+            $this->assertStringNotContainsString($this->user->fresh()->token, $blob);
+            $this->assertStringNotContainsString($this->user->fresh()->uuid, $blob);
+            $this->assertStringNotContainsString('/s/', $blob);
+            return true;
+        });
+
+        Bus::fake(); // reset the fake: bulk reset must not mail anyone (R-13)
+        $this->service()->resetForBulk($this->user->fresh());
+        Bus::assertNotDispatched(SendEmailJob::class);
+    }
+
+    private function jobParams(SendEmailJob $job): array
+    {
+        $property = new \ReflectionProperty($job, 'params');
+        $property->setAccessible(true);
+        return $property->getValue($job);
+    }
+}

@@ -27,6 +27,7 @@ class UserRoute
         ], function ($router) {
             // User
             $router->get('/resetSecurity', [UserController::class, 'resetSecurity']);
+            $router->post('/revokePrevToken', [UserController::class, 'revokePrevToken']);
             $router->get('/info', [UserController::class, 'info']);
             $router->post('/changePassword', [UserController::class, 'changePassword']);
             $router->post('/update', [UserController::class, 'update']);

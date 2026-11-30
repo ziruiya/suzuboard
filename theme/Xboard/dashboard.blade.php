@@ -39,6 +39,7 @@
   {!! $theme_config['custom_html'] !!}
   <script src="/theme/{{$theme}}/assets/suzu-login.js?v=20261121a" defer></script>
   <script src="/theme/{{$theme}}/assets/suzu-enterprise.js?v=20261126a" defer></script>
+  <script src="/theme/{{$theme}}/assets/suzu-subgrace.js?v=20261130c" defer></script>
 </body>
 
 </html>

@@ -87,29 +87,19 @@ class RegisterServiceTest extends TestCase
         $email = 'race@example.com';
         Cache::put(CacheKey::get('EMAIL_VERIFY_CODE', $email), 123456, 300);
 
-        $this->mock(UserService::class)
-            ->shouldReceive('createUser')
-            ->once()
-            ->andReturnUsing(function (array $data) use ($email) {
-                User::query()->create([
-                    'email' => $email,
-                    'password' => password_hash('password123', PASSWORD_DEFAULT),
-                    'uuid' => Helper::guid(true),
-                    'token' => Helper::guid(true),
-                    'created_at' => time(),
-                    'updated_at' => time(),
-                ]);
-
-                $user = new User();
-                $user->email = $data['email'];
-                $user->password = password_hash($data['password'], PASSWORD_DEFAULT);
-                $user->uuid = Helper::guid(true);
-                $user->token = Helper::guid(true);
-                $user->created_at = time();
-                $user->updated_at = time();
-
-                return $user;
-            });
+        // SG-04-R2-R1-R1 re-seam: creation now persists inside
+        // UserService::createUserPersisted(), so the race is simulated
+        // by committing the competing registration first; the guarded
+        // creation then hits the email unique index at INSERT and the
+        // service must surface the duplicate-email outcome, not a 500.
+        User::query()->create([
+            'email' => $email,
+            'password' => password_hash('password123', PASSWORD_DEFAULT),
+            'uuid' => Helper::guid(true),
+            'token' => Helper::guid(true),
+            'created_at' => time(),
+            'updated_at' => time(),
+        ]);
 
         [$success, $result] = $this->service->register($this->makeRequest([
             'email' => $email,
