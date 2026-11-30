@@ -229,7 +229,44 @@ class ServerService
                 'device_limit'
             ])
             ->get();
+        self::attachGovernanceSpeedLimits($users);
         return HookManager::filter('server.users.get', $users, $node);
+    }
+
+    /**
+     * SB-GOV G1: for users under an active governance override, attach
+     * speed_limit_bps (bytes/sec) = min(governance limit, plan limit).
+     * The plan conversion matches the agent's existing Mbps semantics
+     * (Mbps * 1,000,000 / 8). User.speed_limit itself is never written.
+     * The governance master switch gates this too, so disabling
+     * enforcement also stops dispatching governance limits.
+     */
+    private static function attachGovernanceSpeedLimits($users): void
+    {
+        if ($users->isEmpty() || !config('gov.enforcement_enabled')) {
+            return;
+        }
+        if (!\Illuminate\Support\Facades\Schema::hasTable('suzu_gov_speed_overrides')) {
+            return;
+        }
+        $overrides = \Illuminate\Support\Facades\DB::table('suzu_gov_speed_overrides')
+            ->whereIn('user_id', $users->pluck('id'))
+            ->where('status', 'LIMITED')
+            ->where('expires_at', '>', time())
+            ->pluck('limit_bps', 'user_id');
+        if ($overrides->isEmpty()) {
+            return;
+        }
+        foreach ($users as $user) {
+            if (!isset($overrides[$user->id])) {
+                continue;
+            }
+            $effective = (int) $overrides[$user->id];
+            if ($user->speed_limit !== null && (int) $user->speed_limit > 0) {
+                $effective = min($effective, intdiv((int) $user->speed_limit * 1000000, 8));
+            }
+            $user->speed_limit_bps = $effective;
+        }
     }
 
     // 获取路由规则

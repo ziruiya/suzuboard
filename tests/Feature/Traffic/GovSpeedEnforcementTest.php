@@ -1,0 +1,293 @@
+<?php
+
+namespace Tests\Feature\Traffic;
+
+use App\Models\Server;
+use App\Models\User;
+use App\Services\GovSpeedEnforcementService;
+use App\Services\ServerService;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Redis;
+use Tests\Support\NodeRedisFake;
+use Tests\TestCase;
+
+/**
+ * SB-GOV G1 acceptance: Q5 items G1-G9 plus the Q2 freshness budget
+ * and the old-agent downgrade alert. All fixtures are isolated test
+ * accounts and synthetic usage events; no production user is ever
+ * pushed over the threshold (red line).
+ */
+class GovSpeedEnforcementTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private int $now;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        Redis::swap(new NodeRedisFake());
+        config()->set('app.key', 'base64:' . base64_encode(str_repeat('a', 32)));
+        config()->set('cache.stores.redis', ['driver' => 'array']);
+        Cache::forgetDriver('redis');
+        app()->forgetInstance(\App\Support\Setting::class);
+        admin_setting(['server_token' => 'server-token', 'server_ws_enable' => 0]);
+
+        config()->set('gov.enforcement_enabled', true);
+        $this->now = now()->timestamp;
+        $this->projectorFresh($this->now);
+    }
+
+    public function test_master_switch_off_is_inert(): void
+    {
+        config()->set('gov.enforcement_enabled', false);
+        $user = $this->user();
+        $this->usage($user, $this->now - 60, 10737418241);
+
+        $this->artisan('suzu:gov-enforce')->expectsOutput('{"status":"disabled"}')->assertSuccessful();
+        $this->assertSame(0, DB::table('suzu_gov_speed_overrides')->count());
+        $users = ServerService::getAvailableUsers($this->node([$user->group_id ?? 2]));
+        $this->assertFalse(isset($users->first()->speed_limit_bps));
+    }
+
+    /** G1 + G3: rolling window edges, strict-greater threshold, cross-node sums. */
+    public function test_over_threshold_creates_limited_override(): void
+    {
+        $user = $this->user(['speed_limit' => 10]);
+        // Inside the window edge (now-86399) counts; outside (now-86401) does not.
+        $this->usage($user, $this->now - 86399, 6000000000, nodeId: 11);
+        $this->usage($user, $this->now - 30, 4737418241, nodeId: 12);
+        $this->usage($user, $this->now - 86401, 999999999999, nodeId: 11);
+        // Exactly at the threshold must not trigger (strictly greater only).
+        $exact = $this->user();
+        $this->usage($exact, $this->now - 30, 10737418240);
+
+        $summary = app(GovSpeedEnforcementService::class)->evaluate($this->now);
+        $this->assertSame(1, $summary['limited_new']);
+
+        $row = DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->first();
+        $this->assertNotNull($row);
+        $this->assertSame('LIMITED', $row->status);
+        $this->assertSame(102400, (int) $row->limit_bps);
+        $this->assertSame($this->now, (int) $row->started_at);
+        $this->assertSame($this->now + 86400, (int) $row->expires_at);
+        $this->assertSame(10737418241, (int) $row->observed_24h_bytes);
+        $this->assertSame(1, (int) $row->generation);
+        $this->assertSame(0, DB::table('suzu_gov_speed_overrides')->where('user_id', $exact->id)->count());
+        $this->assertSame('limited', DB::table('suzu_gov_speed_audit')->where('user_id', $user->id)->value('event'));
+        // G5 first half: the plan speed on the user row is never written.
+        $this->assertSame(10, (int) DB::table('v2_user')->where('id', $user->id)->value('speed_limit'));
+
+        // Re-evaluation is idempotent: no duplicate limit, no generation bump.
+        $again = app(GovSpeedEnforcementService::class)->evaluate($this->now);
+        $this->assertSame(0, $again['limited_new']);
+        $this->assertSame(1, (int) DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->value('generation'));
+        $this->assertSame(1, DB::table('suzu_gov_speed_audit')->where('user_id', $user->id)->where('event', 'limited')->count());
+    }
+
+    /** G4 + G5: assembly attaches min(governance, plan) as speed_limit_bps. */
+    public function test_sync_assembly_attaches_effective_bps(): void
+    {
+        $user = $this->user(['speed_limit' => 1]); // 1 Mbps = 125000 B/s > 102400
+        $this->usage($user, $this->now - 30, 10737418241);
+        app(GovSpeedEnforcementService::class)->evaluate($this->now);
+
+        $users = ServerService::getAvailableUsers($this->node([2]));
+        $entry = $users->firstWhere('id', $user->id);
+        $this->assertNotNull($entry);
+        $this->assertSame(102400, $entry->speed_limit_bps);
+        $this->assertSame(1, (int) $entry->speed_limit);
+
+        $plain = $this->user();
+        $users = ServerService::getAvailableUsers($this->node([2]));
+        $this->assertFalse(isset($users->firstWhere('id', $plain->id)->speed_limit_bps));
+    }
+
+    /** G6: expiry with the window back under the threshold releases. */
+    public function test_expiry_releases_when_window_under_threshold(): void
+    {
+        $user = $this->user();
+        $this->usage($user, $this->now - 90000, 10737418241);
+        $this->override($user, $this->now - 86400, $this->now - 10);
+
+        $summary = app(GovSpeedEnforcementService::class)->evaluate($this->now);
+        $this->assertSame(1, $summary['released']);
+        $row = DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->first();
+        $this->assertSame('RELEASED', $row->status);
+        $this->assertSame($this->now, (int) $row->released_at);
+        $this->assertSame('released', DB::table('suzu_gov_speed_audit')->where('user_id', $user->id)->value('event'));
+
+        $users = ServerService::getAvailableUsers($this->node([2]));
+        $this->assertFalse(isset($users->firstWhere('id', $user->id)->speed_limit_bps));
+    }
+
+    /** G7: expiry while still over extends seamlessly by whole periods. */
+    public function test_expiry_extends_without_recovery_gap(): void
+    {
+        $user = $this->user();
+        $this->usage($user, $this->now - 30, 20737418241);
+        $oldExpiry = $this->now - 90000; // 2.5 periods stale: missed rounds converge
+        $this->override($user, $oldExpiry - 86400, $oldExpiry);
+
+        $summary = app(GovSpeedEnforcementService::class)->evaluate($this->now);
+        $this->assertSame(1, $summary['extended']);
+        $row = DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->first();
+        $this->assertSame('LIMITED', $row->status);
+        $this->assertGreaterThan($this->now, (int) $row->expires_at);
+        $this->assertSame(0, ((int) $row->expires_at - $oldExpiry) % 86400);
+        $this->assertSame('extended', DB::table('suzu_gov_speed_audit')->where('user_id', $user->id)->value('event'));
+    }
+
+    /** During LIMITED, rechecks never move the expiry. */
+    public function test_recheck_during_limited_never_extends(): void
+    {
+        $user = $this->user();
+        $this->usage($user, $this->now - 30, 20737418241);
+        $this->override($user, $this->now - 3600, $this->now + 82800);
+
+        app(GovSpeedEnforcementService::class)->evaluate($this->now);
+        $this->assertSame($this->now + 82800, (int) DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->value('expires_at'));
+        $this->assertSame(0, DB::table('suzu_gov_speed_audit')->where('user_id', $user->id)->where('event', 'extended')->count());
+    }
+
+    /** Q2: stale projection -> fail-open skip, audited once per dedupe window. */
+    public function test_stale_projection_skips_evaluation_fail_open(): void
+    {
+        DB::table('suzu_gov_projection_state')->where('id', 1)->update(['last_run_at' => $this->now - 1000]);
+        $user = $this->user();
+        $this->usage($user, $this->now - 30, 10737418241);
+
+        $service = app(GovSpeedEnforcementService::class);
+        $summary = $service->evaluate($this->now);
+        $this->assertSame('skipped', $summary['status']);
+        $this->assertSame('projector_stale', $summary['reason']);
+        $this->assertSame(0, DB::table('suzu_gov_speed_overrides')->count());
+        $service->evaluate($this->now);
+        $this->assertSame(1, DB::table('suzu_gov_speed_audit')->where('event', 'evaluation_skipped')->count());
+    }
+
+    /** Q2: old unprojected backlog -> fail-open skip. */
+    public function test_old_backlog_skips_evaluation_fail_open(): void
+    {
+        DB::table('suzu_gov_applied_batches')->insert([
+            'batch_identity' => hash('sha256', 'backlog-fixture'),
+            'node_id' => 11,
+            'collected_from' => $this->now - 20000,
+            'collected_to' => $this->now - 10000,
+            'accounted_at' => $this->now - 10000,
+            'applied_deltas' => '{}',
+        ]);
+        $user = $this->user();
+        $this->usage($user, $this->now - 30, 10737418241);
+
+        $summary = app(GovSpeedEnforcementService::class)->evaluate($this->now);
+        $this->assertSame('skipped', $summary['status']);
+        $this->assertSame('projector_backlog', $summary['reason']);
+        $this->assertSame(0, DB::table('suzu_gov_speed_overrides')->count());
+    }
+
+    /** G9: enforcement emits no user-facing notification of any kind. */
+    public function test_enforcement_sends_no_notifications(): void
+    {
+        Notification::fake();
+        Mail::fake();
+        $user = $this->user();
+        $this->usage($user, $this->now - 30, 10737418241);
+
+        app(GovSpeedEnforcementService::class)->evaluate($this->now);
+
+        Notification::assertNothingSent();
+        Mail::assertNothingSent();
+        $this->assertSame(0, DB::table('v2_notice')->count());
+        $this->assertSame(0, DB::table('v2_mail_log')->count());
+    }
+
+    /** Downgrade alert: online node without the bps capability marker. */
+    public function test_downgrade_alert_for_old_agent_node(): void
+    {
+        config()->set('cache.default', 'array');
+        $user = $this->user();
+        $this->usage($user, $this->now - 30, 10737418241);
+        $node = $this->node([2]);
+
+        Cache::put(\App\Utils\CacheKey::get('SERVER_VLESS_METRICS', $node->id), ['speed_limiter' => ['has_limits' => false]], 600);
+        app(GovSpeedEnforcementService::class)->evaluate($this->now);
+        $this->assertSame(1, DB::table('suzu_gov_speed_audit')->where('event', 'bps_downgrade_alert')->count());
+
+        // A capable agent reporting the marker raises no alert.
+        Cache::put(\App\Utils\CacheKey::get('SERVER_VLESS_METRICS', $node->id), ['speed_limiter' => ['bps_supported' => true]], 600);
+        DB::table('suzu_gov_speed_audit')->where('event', 'bps_downgrade_alert')->delete();
+        app(GovSpeedEnforcementService::class)->evaluate($this->now);
+        $this->assertSame(0, DB::table('suzu_gov_speed_audit')->where('event', 'bps_downgrade_alert')->count());
+    }
+
+    private function projectorFresh(int $now): void
+    {
+        DB::table('suzu_gov_projection_state')->insert(['id' => 1, 'last_scanned_id' => 0, 'last_run_at' => $now]);
+    }
+
+    private function usage(User $user, int $collectedTo, int $bytes, int $nodeId = 11): void
+    {
+        DB::table('suzu_gov_usage_events')->insert([
+            'user_id' => $user->id,
+            'node_id' => $nodeId,
+            'batch_identity' => hash('sha256', uniqid('g1-', true)),
+            'collected_from' => $collectedTo - 300,
+            'collected_to' => $collectedTo,
+            'bytes_up' => 0,
+            'bytes_down' => $bytes,
+            'accounted_at' => $collectedTo,
+            'projected_at' => $collectedTo,
+        ]);
+    }
+
+    private function override(User $user, int $startedAt, int $expiresAt): void
+    {
+        DB::table('suzu_gov_speed_overrides')->insert([
+            'user_id' => $user->id,
+            'status' => 'LIMITED',
+            'limit_bps' => 102400,
+            'started_at' => $startedAt,
+            'expires_at' => $expiresAt,
+            'evaluated_at' => $startedAt,
+            'observed_24h_bytes' => 10737418241,
+            'generation' => 1,
+            'rule_version' => 1,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+
+    private function user(array $overrides = []): User
+    {
+        return User::create(array_merge([
+            'email' => uniqid('g1-') . '@example.com',
+            'password' => 'fixture',
+            'uuid' => fake()->uuid(),
+            'token' => bin2hex(random_bytes(16)),
+            'group_id' => 2,
+            'transfer_enable' => 1000000000000,
+            'expired_at' => $this->now + 86400,
+            'banned' => 0,
+        ], $overrides));
+    }
+
+    private function node(array $groupIds): Server
+    {
+        return Server::create([
+            'name' => 'G1 fixture node',
+            'type' => 'vless',
+            'host' => 'g1.example.test',
+            'port' => '443',
+            'server_port' => 443,
+            'group_ids' => $groupIds,
+            'show' => 1,
+            'enabled' => true,
+            'rate' => 1,
+        ]);
+    }
+}

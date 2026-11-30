@@ -56,6 +56,9 @@ class Kernel extends ConsoleKernel
         // accounting jobs never completed (durable-receipt protocol).
         $schedule->command('suzu:traffic-batch-reconcile')->everyFiveMinutes()->onOneServer()->withoutOverlapping(5);
         $schedule->command('suzu:gov-project')->everyMinute()->onOneServer()->withoutOverlapping(5);
+        // SB-GOV G1: enforcement state machine; inert unless
+        // gov.enforcement_enabled is turned on by an operator decision.
+        $schedule->command('suzu:gov-enforce')->everyMinute()->onOneServer()->withoutOverlapping(5);
         // AUD-035: re-push full user lists to nodes whose fire-and-forget
         // WS delta may have been missed while they were offline
         $schedule->command('suzu:node-resync')->everyMinute()->onOneServer()->withoutOverlapping(5);

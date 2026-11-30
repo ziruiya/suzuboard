@@ -1,0 +1,301 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\Server;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use App\Utils\CacheKey;
+
+/**
+ * SB-GOV G1: automatic speed-limit enforcement state machine.
+ *
+ * Truth lives in suzu_gov_speed_overrides; User.speed_limit is never
+ * written. NORMAL -> LIMITED is created inside a transaction when the
+ * rolling 24h usage is strictly greater than the threshold. During
+ * LIMITED, rechecks never extend the expiry. At expiry the row is
+ * re-evaluated under its row lock: still over -> expires_at += 24h
+ * (repeated until in the future, so there is no recovery gap); under
+ * -> released, and the effective speed falls back to the plan's
+ * current limit at sync assembly time.
+ *
+ * Q2 freshness budget: if the G0 projection is stale or accounted
+ * batches are waiting beyond budget, the round is skipped fail-open
+ * (no governance decision on incomplete data) and the skip is
+ * audited internally.
+ *
+ * Zero-notification red line: this service writes only the two gov
+ * tables and never touches the User model, mail, Telegram, in-site
+ * notices or any order/plan event.
+ */
+class GovSpeedEnforcementService
+{
+    public function evaluate(?int $now = null): array
+    {
+        $now ??= now()->timestamp;
+        $summary = [
+            'status' => 'ok',
+            'limited_new' => 0,
+            'extended' => 0,
+            'released' => 0,
+            'active' => 0,
+            'downgrade_alerts' => 0,
+        ];
+
+        if ($skipReason = $this->freshnessGate($now)) {
+            $this->auditSkip($now, $skipReason);
+            $summary['status'] = 'skipped';
+            $summary['reason'] = $skipReason;
+            return $summary;
+        }
+
+        $threshold = (int) config('gov.threshold_bytes');
+        $window = (int) config('gov.window_seconds');
+
+        $limitedRows = DB::table('suzu_gov_speed_overrides')
+            ->where('status', 'LIMITED')->orderBy('user_id')->get();
+        $limitedByUser = $limitedRows->keyBy('user_id');
+
+        $overThreshold = DB::table('suzu_gov_usage_events')
+            ->where('collected_to', '>', $now - $window)
+            ->where('collected_to', '<=', $now)
+            ->groupBy('user_id')
+            ->havingRaw('SUM(bytes_up + bytes_down) > ?', [$threshold])
+            ->selectRaw('user_id, SUM(bytes_up + bytes_down) AS total')
+            ->pluck('total', 'user_id');
+
+        $relevantIds = $overThreshold->keys()->merge($limitedRows->pluck('user_id'))->unique()->values();
+        $totals = $relevantIds->isEmpty() ? collect() : DB::table('suzu_gov_usage_events')
+            ->whereIn('user_id', $relevantIds)
+            ->where('collected_to', '>', $now - $window)
+            ->where('collected_to', '<=', $now)
+            ->groupBy('user_id')
+            ->selectRaw('user_id, SUM(bytes_up + bytes_down) AS total')
+            ->pluck('total', 'user_id');
+
+        foreach ($limitedRows as $row) {
+            $total = (int) ($totals[$row->user_id] ?? 0);
+            if ((int) $row->expires_at > $now) {
+                DB::table('suzu_gov_speed_overrides')->where('id', $row->id)->update([
+                    'observed_24h_bytes' => $total,
+                    'evaluated_at' => $now,
+                    'updated_at' => now(),
+                ]);
+                $summary['active']++;
+                continue;
+            }
+            $outcome = $this->reevaluateExpired((int) $row->id, $total, $now);
+            if ($outcome === 'extended') {
+                $summary['extended']++;
+                $summary['active']++;
+            } elseif ($outcome === 'released') {
+                $summary['released']++;
+            }
+        }
+
+        foreach ($overThreshold as $userId => $total) {
+            if ($limitedByUser->has($userId)) {
+                continue;
+            }
+            if ($this->limitUser((int) $userId, (int) $total, $now)) {
+                $summary['limited_new']++;
+                $summary['active']++;
+            }
+        }
+
+        $summary['downgrade_alerts'] = $this->downgradeAlerts($now);
+
+        return $summary;
+    }
+
+    private function freshnessGate(int $now): ?string
+    {
+        $state = DB::table('suzu_gov_projection_state')->where('id', 1)->first();
+        if (!$state || $state->last_run_at === null) {
+            return 'projector_never_ran';
+        }
+        if ($now - (int) $state->last_run_at > (int) config('gov.projector_max_lag_seconds')) {
+            return 'projector_stale';
+        }
+        $backlogCutoff = $now - (int) config('gov.backlog_max_age_seconds');
+        $hasOldBacklog = DB::table('suzu_gov_applied_batches')
+            ->whereNotNull('accounted_at')
+            ->where('accounted_at', '<', $backlogCutoff)
+            ->whereNotExists(function ($query) {
+                $query->select('source_id')->from('suzu_gov_projected_batches')
+                    ->whereColumn('source_id', 'suzu_gov_applied_batches.id');
+            })
+            ->exists();
+        if ($hasOldBacklog) {
+            return 'projector_backlog';
+        }
+        return null;
+    }
+
+    private function auditSkip(int $now, string $reason): void
+    {
+        $recent = DB::table('suzu_gov_speed_audit')
+            ->where('event', 'evaluation_skipped')
+            ->where('detail', $reason)
+            ->where('created_at', '>', $now - 600)
+            ->exists();
+        if ($recent) {
+            return;
+        }
+        DB::table('suzu_gov_speed_audit')->insert([
+            'event' => 'evaluation_skipped',
+            'detail' => $reason,
+            'created_at' => $now,
+        ]);
+    }
+
+    private function reevaluateExpired(int $overrideId, int $total, int $now): ?string
+    {
+        $threshold = (int) config('gov.threshold_bytes');
+        $period = (int) config('gov.period_seconds');
+        return DB::transaction(function () use ($overrideId, $total, $now, $threshold, $period) {
+            $row = DB::table('suzu_gov_speed_overrides')->where('id', $overrideId)->lockForUpdate()->first();
+            if (!$row || $row->status !== 'LIMITED' || (int) $row->expires_at > $now) {
+                return null;
+            }
+            if ($total > $threshold) {
+                $expiresAt = (int) $row->expires_at;
+                $periods = 0;
+                while ($expiresAt <= $now) {
+                    $expiresAt += $period;
+                    $periods++;
+                }
+                DB::table('suzu_gov_speed_overrides')->where('id', $overrideId)->update([
+                    'expires_at' => $expiresAt,
+                    'observed_24h_bytes' => $total,
+                    'evaluated_at' => $now,
+                    'updated_at' => now(),
+                ]);
+                $this->audit($row, 'extended', 'LIMITED', 'LIMITED', $total, $now, json_encode(['periods' => $periods]));
+                return 'extended';
+            }
+            DB::table('suzu_gov_speed_overrides')->where('id', $overrideId)->update([
+                'status' => 'RELEASED',
+                'released_at' => $now,
+                'observed_24h_bytes' => $total,
+                'evaluated_at' => $now,
+                'updated_at' => now(),
+            ]);
+            $this->audit($row, 'released', 'LIMITED', 'RELEASED', $total, $now, null);
+            return 'released';
+        });
+    }
+
+    private function limitUser(int $userId, int $total, int $now): bool
+    {
+        $period = (int) config('gov.period_seconds');
+        return DB::transaction(function () use ($userId, $total, $now, $period) {
+            $row = DB::table('suzu_gov_speed_overrides')->where('user_id', $userId)->lockForUpdate()->first();
+            if ($row && $row->status === 'LIMITED') {
+                return false;
+            }
+            $generation = $row ? (int) $row->generation + 1 : 1;
+            $values = [
+                'status' => 'LIMITED',
+                'limit_bps' => (int) config('gov.limit_bps'),
+                'started_at' => $now,
+                'expires_at' => $now + $period,
+                'released_at' => null,
+                'evaluated_at' => $now,
+                'observed_24h_bytes' => $total,
+                'generation' => $generation,
+                'rule_version' => (int) config('gov.rule_version'),
+                'updated_at' => now(),
+            ];
+            if ($row) {
+                DB::table('suzu_gov_speed_overrides')->where('id', $row->id)->update($values);
+                $overrideId = (int) $row->id;
+                $fromStatus = $row->status;
+            } else {
+                $overrideId = (int) DB::table('suzu_gov_speed_overrides')->insertGetId($values + [
+                    'user_id' => $userId,
+                    'created_at' => now(),
+                ]);
+                $fromStatus = 'NORMAL';
+            }
+            DB::table('suzu_gov_speed_audit')->insert([
+                'user_id' => $userId,
+                'override_id' => $overrideId,
+                'event' => 'limited',
+                'from_status' => $fromStatus,
+                'to_status' => 'LIMITED',
+                'observed_24h_bytes' => $total,
+                'generation' => $generation,
+                'created_at' => $now,
+            ]);
+            return true;
+        });
+    }
+
+    /**
+     * Old agents silently ignore the unknown speed_limit_bps field and
+     * keep enforcing only the Mbps limit, so a governance limit would
+     * not take effect on them. New agents report
+     * speed_limiter.bps_supported=true in their node metrics; any
+     * online node serving a LIMITED user without that marker raises
+     * an internal audit alert (once per node per 24h). Internal only.
+     */
+    private function downgradeAlerts(int $now): int
+    {
+        $limitedUsers = DB::table('suzu_gov_speed_overrides')
+            ->where('status', 'LIMITED')
+            ->join('v2_user', 'v2_user.id', '=', 'suzu_gov_speed_overrides.user_id')
+            ->select('suzu_gov_speed_overrides.user_id', 'v2_user.group_id')
+            ->get();
+        if ($limitedUsers->isEmpty()) {
+            return 0;
+        }
+        $groupIds = $limitedUsers->pluck('group_id')->unique();
+        $alerts = 0;
+        $nodes = Server::query()->where('enabled', true)->get();
+        foreach ($nodes as $node) {
+            $nodeGroups = collect($node->group_ids ?? []);
+            if ($nodeGroups->intersect($groupIds)->isEmpty()) {
+                continue;
+            }
+            $metrics = Cache::get(CacheKey::get('SERVER_' . strtoupper($node->type) . '_METRICS', $node->id));
+            if (!is_array($metrics)) {
+                continue; // node not reporting; liveness is patrolled elsewhere
+            }
+            if (($metrics['speed_limiter']['bps_supported'] ?? false) === true) {
+                continue;
+            }
+            $detail = json_encode(['node_id' => (int) $node->id, 'machine_id' => $node->machine_id ? (int) $node->machine_id : null]);
+            $recent = DB::table('suzu_gov_speed_audit')
+                ->where('event', 'bps_downgrade_alert')
+                ->where('detail', $detail)
+                ->where('created_at', '>', $now - 86400)
+                ->exists();
+            if ($recent) {
+                continue;
+            }
+            DB::table('suzu_gov_speed_audit')->insert([
+                'event' => 'bps_downgrade_alert',
+                'detail' => $detail,
+                'created_at' => $now,
+            ]);
+            $alerts++;
+        }
+        return $alerts;
+    }
+
+    private function audit(object $row, string $event, string $from, string $to, int $total, int $now, ?string $detail): void
+    {
+        DB::table('suzu_gov_speed_audit')->insert([
+            'user_id' => (int) $row->user_id,
+            'override_id' => (int) $row->id,
+            'event' => $event,
+            'from_status' => $from,
+            'to_status' => $to,
+            'observed_24h_bytes' => $total,
+            'generation' => (int) $row->generation,
+            'detail' => $detail,
+            'created_at' => $now,
+        ]);
+    }
+}
