@@ -24,6 +24,13 @@ use App\Utils\CacheKey;
  * (no governance decision on incomplete data) and the skip is
  * audited internally.
  *
+ * Concurrency (G1-R1 P0-03): every state write is generation-gated —
+ * the decision's snapshot (generation + expires_at) is re-verified
+ * against the row under its lock, the expiry decision recomputes
+ * usage inside the transaction, and first-creation handles the
+ * unique-key race explicitly. A stale executor can never write into
+ * a newer generation.
+ *
  * Zero-notification red line: this service writes only the two gov
  * tables and never touches the User model, mail, Telegram, in-site
  * notices or any order/plan event.
@@ -76,15 +83,15 @@ class GovSpeedEnforcementService
         foreach ($limitedRows as $row) {
             $total = (int) ($totals[$row->user_id] ?? 0);
             if ((int) $row->expires_at > $now) {
-                DB::table('suzu_gov_speed_overrides')->where('id', $row->id)->update([
-                    'observed_24h_bytes' => $total,
-                    'evaluated_at' => $now,
-                    'updated_at' => now(),
-                ]);
-                $summary['active']++;
+                // Refresh is generation-gated like every other
+                // write (G1-R1 P0-03): a stale snapshot must never
+                // overwrite a newer generation's state.
+                if ($this->refreshLimited($row, $total, $now)) {
+                    $summary['active']++;
+                }
                 continue;
             }
-            $outcome = $this->reevaluateExpired((int) $row->id, $total, $now);
+            $outcome = $this->reevaluateExpired($row, $now);
             if ($outcome === 'extended') {
                 $summary['extended']++;
                 $summary['active']++;
@@ -149,15 +156,58 @@ class GovSpeedEnforcementService
         ]);
     }
 
-    private function reevaluateExpired(int $overrideId, int $total, int $now): ?string
+    /**
+     * Refresh the observed usage of a LIMITED row that has not yet
+     * expired. Generation-gated (G1-R1 P0-03): the write lands only if
+     * the locked row is still the exact generation and expiry the
+     * decision was based on; a stale executor's snapshot is discarded,
+     * never written into a newer generation.
+     */
+    public function refreshLimited(object $snapshot, int $total, int $now): bool
+    {
+        return DB::transaction(function () use ($snapshot, $total, $now) {
+            $row = DB::table('suzu_gov_speed_overrides')->where('id', $snapshot->id)->lockForUpdate()->first();
+            if (!$row || $row->status !== 'LIMITED'
+                || (int) $row->generation !== (int) $snapshot->generation
+                || (int) $row->expires_at !== (int) $snapshot->expires_at
+                || (int) $row->expires_at <= $now) {
+                return false;
+            }
+            DB::table('suzu_gov_speed_overrides')->where('id', $row->id)->update([
+                'observed_24h_bytes' => $total,
+                'evaluated_at' => $now,
+                'updated_at' => now(),
+            ]);
+            return true;
+        });
+    }
+
+    /**
+     * Re-evaluate an expired LIMITED row. Generation-gated (G1-R1
+     * P0-03): the locked row must still be the snapshot's generation
+     * with the snapshot's expiry, and the usage total is recomputed
+     * INSIDE the transaction so the extend/release decision is bound
+     * to the locked state, not to a stale outside read.
+     */
+    public function reevaluateExpired(object $snapshot, int $now): ?string
     {
         $threshold = (int) config('gov.threshold_bytes');
         $period = (int) config('gov.period_seconds');
-        return DB::transaction(function () use ($overrideId, $total, $now, $threshold, $period) {
-            $row = DB::table('suzu_gov_speed_overrides')->where('id', $overrideId)->lockForUpdate()->first();
-            if (!$row || $row->status !== 'LIMITED' || (int) $row->expires_at > $now) {
+        $window = (int) config('gov.window_seconds');
+        return DB::transaction(function () use ($snapshot, $now, $threshold, $period, $window) {
+            $row = DB::table('suzu_gov_speed_overrides')->where('id', $snapshot->id)->lockForUpdate()->first();
+            if (!$row || $row->status !== 'LIMITED'
+                || (int) $row->generation !== (int) $snapshot->generation
+                || (int) $row->expires_at !== (int) $snapshot->expires_at
+                || (int) $row->expires_at > $now) {
                 return null;
             }
+            $total = (int) DB::table('suzu_gov_usage_events')
+                ->where('user_id', $row->user_id)
+                ->where('collected_to', '>', $now - $window)
+                ->where('collected_to', '<=', $now)
+                ->sum(DB::raw('bytes_up + bytes_down'));
+            $overrideId = (int) $row->id;
             if ($total > $threshold) {
                 $expiresAt = (int) $row->expires_at;
                 $periods = 0;
@@ -212,10 +262,25 @@ class GovSpeedEnforcementService
                 $overrideId = (int) $row->id;
                 $fromStatus = $row->status;
             } else {
-                $overrideId = (int) DB::table('suzu_gov_speed_overrides')->insertGetId($values + [
-                    'user_id' => $userId,
-                    'created_at' => now(),
-                ]);
+                try {
+                    $overrideId = (int) DB::table('suzu_gov_speed_overrides')->insertGetId($values + [
+                        'user_id' => $userId,
+                        'created_at' => now(),
+                    ]);
+                } catch (\Illuminate\Database\QueryException $e) {
+                    // G1-R1 P0-03: a concurrent executor created the
+                    // row first (unique user_id). Their creation is
+                    // the decision of record — stand down without a
+                    // duplicate 'limited' audit entry.
+                    if (!$this->isUniqueViolation($e)) {
+                        throw $e;
+                    }
+                    $winner = DB::table('suzu_gov_speed_overrides')->where('user_id', $userId)->first();
+                    if ($winner && $winner->status === 'LIMITED') {
+                        return false;
+                    }
+                    throw $e;
+                }
                 $fromStatus = 'NORMAL';
             }
             DB::table('suzu_gov_speed_audit')->insert([
@@ -282,6 +347,17 @@ class GovSpeedEnforcementService
             $alerts++;
         }
         return $alerts;
+    }
+
+    private function isUniqueViolation(\Illuminate\Database\QueryException $e): bool
+    {
+        $code = (string) $e->getCode();
+        if ($code === '23000' || $code === '23505') {
+            return true; // MySQL / PostgreSQL integrity constraint
+        }
+        $message = $e->getMessage();
+        return str_contains($message, '1062') // MySQL duplicate entry
+            || str_contains($message, 'UNIQUE constraint failed'); // SQLite
     }
 
     private function audit(object $row, string $event, string $from, string $to, int $total, int $now, ?string $detail): void

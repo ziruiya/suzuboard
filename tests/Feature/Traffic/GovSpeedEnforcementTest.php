@@ -225,6 +225,98 @@ class GovSpeedEnforcementTest extends TestCase
         $this->assertSame(0, DB::table('suzu_gov_speed_audit')->where('event', 'bps_downgrade_alert')->count());
     }
 
+    /**
+     * G1-R1 P0-02: an expired override whose re-evaluation has not run
+     * yet (or was Q2-skipped) must keep governing at assembly — the
+     * only exit from LIMITED is the state machine's own decision.
+     */
+    public function test_expired_undecided_override_still_governs_assembly(): void
+    {
+        $user = $this->user(['speed_limit' => 1]);
+        $this->usage($user, $this->now - 90000, 10737418241); // outside the window by decision time
+        $this->override($user, $this->now - 86410, $this->now - 10); // expired 10s ago, undecided
+
+        // No evaluate() has run since expiry: assembly must NOT fall
+        // back to the plan speed.
+        $users = ServerService::getAvailableUsers($this->node([2]));
+        $this->assertSame(102400, $users->firstWhere('id', $user->id)->speed_limit_bps);
+
+        // A Q2-skipped round leaves the decision — and the limit —
+        // in place.
+        DB::table('suzu_gov_projection_state')->where('id', 1)->update(['last_run_at' => $this->now - 1000]);
+        $summary = app(GovSpeedEnforcementService::class)->evaluate($this->now);
+        $this->assertSame('skipped', $summary['status']);
+        $users = ServerService::getAvailableUsers($this->node([2]));
+        $this->assertSame(102400, $users->firstWhere('id', $user->id)->speed_limit_bps);
+
+        // Once a trusted round actually decides release, assembly
+        // stops attaching.
+        DB::table('suzu_gov_projection_state')->where('id', 1)->update(['last_run_at' => $this->now]);
+        $summary = app(GovSpeedEnforcementService::class)->evaluate($this->now);
+        $this->assertSame(1, $summary['released']);
+        $users = ServerService::getAvailableUsers($this->node([2]));
+        $this->assertFalse(isset($users->firstWhere('id', $user->id)->speed_limit_bps));
+    }
+
+    /**
+     * G1-R1 P0-03: writes based on a stale generation snapshot are
+     * discarded — an old executor must never refresh or re-decide a
+     * row that a newer generation has taken over.
+     */
+    public function test_stale_generation_writes_are_discarded(): void
+    {
+        $service = app(GovSpeedEnforcementService::class);
+
+        // Refresh leg: snapshot gen 1, then executor B moves the row
+        // to generation 2.
+        $user = $this->user();
+        $this->override($user, $this->now - 3600, $this->now + 82800);
+        $snapshot = DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->first();
+        DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->update([
+            'generation' => 2,
+            'expires_at' => $this->now + 80000,
+            'observed_24h_bytes' => 555,
+        ]);
+        $this->assertFalse($service->refreshLimited($snapshot, 999999999, $this->now));
+        $row = DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->first();
+        $this->assertSame(555, (int) $row->observed_24h_bytes);
+        $this->assertSame(2, (int) $row->generation);
+
+        // Expiry leg: snapshot of an expired gen-1 row; B has already
+        // released and re-limited the user as generation 2 with a
+        // fresh expiry. The stale expiry decision must not touch it.
+        $user2 = $this->user();
+        $this->override($user2, $this->now - 90000, $this->now - 10);
+        $snapshot2 = DB::table('suzu_gov_speed_overrides')->where('user_id', $user2->id)->first();
+        DB::table('suzu_gov_speed_overrides')->where('user_id', $user2->id)->update([
+            'generation' => 2,
+            'started_at' => $this->now - 100,
+            'expires_at' => $this->now + 86300,
+        ]);
+        $this->assertNull($service->reevaluateExpired($snapshot2, $this->now));
+        $row2 = DB::table('suzu_gov_speed_overrides')->where('user_id', $user2->id)->first();
+        $this->assertSame('LIMITED', $row2->status);
+        $this->assertSame($this->now + 86300, (int) $row2->expires_at);
+        $this->assertSame(0, DB::table('suzu_gov_speed_audit')->where('user_id', $user2->id)->count());
+    }
+
+    /**
+     * G1-R1 P0-03: creating a limitation twice for the same user
+     * yields exactly one row and one 'limited' audit entry.
+     */
+    public function test_duplicate_creation_yields_single_limited_audit(): void
+    {
+        $service = app(GovSpeedEnforcementService::class);
+        $user = $this->user();
+        $method = new \ReflectionMethod($service, 'limitUser');
+        $method->setAccessible(true);
+
+        $this->assertTrue($method->invoke($service, $user->id, 10737418241, $this->now));
+        $this->assertFalse($method->invoke($service, $user->id, 10737418241, $this->now));
+        $this->assertSame(1, DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->count());
+        $this->assertSame(1, DB::table('suzu_gov_speed_audit')->where('user_id', $user->id)->where('event', 'limited')->count());
+    }
+
     private function projectorFresh(int $now): void
     {
         DB::table('suzu_gov_projection_state')->insert(['id' => 1, 'last_scanned_id' => 0, 'last_run_at' => $now]);

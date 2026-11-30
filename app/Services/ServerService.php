@@ -240,6 +240,15 @@ class ServerService
      * (Mbps * 1,000,000 / 8). User.speed_limit itself is never written.
      * The governance master switch gates this too, so disabling
      * enforcement also stops dispatching governance limits.
+     *
+     * G1-R1 P0-02: assembly keys off status = LIMITED alone, NOT
+     * expires_at. The only exits from LIMITED are the state machine's
+     * own decisions (extend with a new expiry, or release). An
+     * expired-but-not-yet-reevaluated row therefore keeps governing
+     * at sync time — there is no window in which the node falls back
+     * to the plan speed merely because the re-evaluation round has
+     * not run yet, and a Q2-skipped round simply leaves the decision
+     * (and the limit) in place rather than silently releasing.
      */
     private static function attachGovernanceSpeedLimits($users): void
     {
@@ -252,7 +261,6 @@ class ServerService
         $overrides = \Illuminate\Support\Facades\DB::table('suzu_gov_speed_overrides')
             ->whereIn('user_id', $users->pluck('id'))
             ->where('status', 'LIMITED')
-            ->where('expires_at', '>', time())
             ->pluck('limit_bps', 'user_id');
         if ($overrides->isEmpty()) {
             return;
