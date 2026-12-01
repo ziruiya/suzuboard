@@ -29,12 +29,8 @@ return new class extends Migration {
                 $table->unsignedBigInteger($field);
             }
             $table->unsignedBigInteger('entry_mapping_id')->nullable();
-            $table->unsignedInteger('entry_mapping_version')->nullable();
+            $table->string('entry_mapping_version', 96)->nullable();
             $table->enum('mapping_confidence', Log2::MAPPING_CONFIDENCE);
-            $table->integer('clock_offset_ms')->nullable();
-            $table->enum('clock_sync_state', Log2::CLOCK_SYNC_STATES)->nullable();
-            $table->unsignedBigInteger('observed_connections');
-            $table->unsignedBigInteger('dropped_events_ref')->nullable();
             $table->decimal('coverage_ratio', 8, 6)->nullable();
             $table->enum('coverage_state', Log2::COVERAGE_STATES);
             $table->enum('evidence_quality', Log2::EVIDENCE_QUALITIES);
@@ -49,15 +45,43 @@ return new class extends Migration {
             $table->integer('node_id');
             $table->integer('agent_generation');
             $table->dateTime('window_start_utc')->index();
+            $table->unsignedInteger('shard_index');
             $table->dateTime('received_at');
             $table->char('digest', 64);
-            $table->unsignedBigInteger('dropped_total');
-            $table->unsignedBigInteger('observed_connections');
             $table->mediumText('report_rows')->nullable();
             $table->enum('status', ['pending', 'applied', 'superseded', 'expired'])->default('pending');
-            $table->unique(['node_id', 'agent_generation', 'window_start_utc'], 'log2_forensic_report_identity');
+            $table->unique(['node_id', 'agent_generation', 'window_start_utc', 'shard_index'], 'log2_forensic_report_identity');
             $table->index(['status', 'id']);
             $table->index(['machine_id', 'window_start_utc']);
+        });
+
+        Schema::create('log_forensic_windows', function (Blueprint $table) {
+            $table->integer('node_id');
+            $table->integer('agent_generation');
+            $table->dateTime('window_start_utc');
+            $table->dateTime('window_end_utc');
+            $table->integer('machine_id');
+            $table->char('header_digest', 64);
+            $table->unsignedInteger('declared_shard_total');
+            $table->unsignedInteger('received_shard_count')->default(0);
+            $table->unsignedInteger('applied_shard_count')->default(0);
+            $table->decimal('coverage_ratio', 8, 6)->nullable();
+            $table->enum('coverage_state', Log2::COVERAGE_STATES)->default('measured');
+            $table->unsignedBigInteger('observed_connections');
+            $table->unsignedBigInteger('carried_domain_unattributed_sessions')->default(0);
+            $table->unsignedBigInteger('dropped_total');
+            $table->unsignedBigInteger('dropped_events_ref')->nullable();
+            $table->unsignedInteger('sketch_overflow_users');
+            $table->integer('clock_offset_ms')->nullable();
+            $table->enum('clock_sync_state', Log2::CLOCK_SYNC_STATES)->nullable();
+            $table->unsignedBigInteger('entry_mapping_id')->nullable();
+            $table->string('entry_mapping_version', 96)->nullable();
+            $table->enum('mapping_confidence', Log2::MAPPING_CONFIDENCE);
+            $table->boolean('late_corrected')->default(false);
+            $table->integer('superseded_by_generation')->nullable();
+            $table->dateTime('superseded_at')->nullable();
+            $table->primary(['node_id', 'window_start_utc', 'agent_generation'], 'log2_forensic_window_pk');
+            $table->index(['window_start_utc', 'superseded_by_generation'], 'log2_forensic_window_active');
         });
 
         Schema::create('log_forensic_generations', function (Blueprint $table) {
@@ -80,7 +104,7 @@ return new class extends Migration {
 
     public function down(): void
     {
-        foreach ([...array_keys(Log2::PARTITIONS), 'log_forensic_inbox', 'log_forensic_generations',
+        foreach ([...array_keys(Log2::PARTITIONS), 'log_forensic_inbox', 'log_forensic_windows', 'log_forensic_generations',
             'log_forensic_state'] as $table) {
             Schema::dropIfExists($table);
         }

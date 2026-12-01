@@ -7,10 +7,13 @@ use App\Models\Server;
 use App\Models\ServerMachine;
 use App\Services\Log1\Retention;
 use App\Services\Log2\ForensicInbox;
+use App\Services\Log2\ForensicReport;
+use App\Services\Log2\Schema as ForensicSchema;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Validation\ValidationException;
 use Tests\TestCase;
 
 class ForensicDiagnosticsTest extends TestCase
@@ -29,172 +32,568 @@ class ForensicDiagnosticsTest extends TestCase
         $this->machine = ServerMachine::query()->create([
             'name' => 'LOG-2 fixture', 'token' => self::TOKEN, 'is_active' => true,
         ]);
-        $this->node = Server::query()->create([
-            'name' => 'LOG-2 fixture node', 'type' => 'vless', 'host' => 'fixture.example.test',
-            'port' => '443', 'server_port' => 443, 'group_ids' => [], 'show' => 1, 'enabled' => true, 'rate' => 1,
-            'sort' => 901, 'protocol_settings' => [], 'machine_id' => $this->machine->id,
+        $this->node = $this->newNode('LOG-2 fixture node', 901);
+    }
+
+    public function test_cv_01_single_shard_is_a_measured_complete_window(): void
+    {
+        $this->postJson(self::ROUTE, $this->report())->assertAccepted();
+        $this->artisan('log2:drain')->assertSuccessful();
+
+        $this->assertWindow(1, 1, '1.000000');
+        $this->assertDatabaseHas('log_user_node_forensic_5m', [
+            'window_start_utc' => '2026-12-01 11:00:00',
+            'node_id' => $this->node->id, 'user_id' => 10,
+            'coverage_state' => 'measured', 'coverage_ratio' => '1.000000',
         ]);
     }
 
-    public function test_migration_creates_and_drops_forensic_tables_with_scalar_fields(): void
+    public function test_cv_02_two_of_three_applied_shards_remain_incomplete(): void
     {
-        $migration = require base_path('database/migrations/2026_12_01_000003_create_log2_forensic_tables.php');
-        $columns = Schema::getColumnListing('log_user_node_forensic_5m');
-        $this->assertContains('port_udp_other', $columns);
-        $this->assertContains('taxonomy_established_close_undifferentiated', $columns);
-        $this->assertNotContains('histogram', $columns);
+        $this->queueShards(3, [1, 3]);
+        $this->artisan('log2:drain')->assertSuccessful();
 
-        $migration->down();
-        $this->assertFalse(Schema::hasTable('log_user_node_forensic_5m'));
-        $this->assertFalse(Schema::hasTable('log_forensic_inbox'));
-        $migration->up();
-        $this->assertTrue(Schema::hasTable('log_user_node_forensic_5m'));
-        $this->assertTrue(Schema::hasTable('log_forensic_inbox'));
+        $this->assertWindow(3, 2, '0.666667');
+        $this->assertSame(2, DB::table('log_forensic_inbox')->where('status', 'applied')->count());
+        $this->assertSame(2, DB::table('log_user_node_forensic_5m')
+            ->where('window_start_utc', '2026-12-01 11:00:00')->count());
+        $this->assertNotSame('HIGH', DB::table('log_user_node_forensic_5m')
+            ->where('window_start_utc', '2026-12-01 11:00:00')->value('evidence_quality'));
     }
 
-    public function test_ingest_is_idempotent_handles_out_of_order_and_late_reports_and_rejects_unknown_versions(): void
+    public function test_cv_03_duplicate_shard_does_not_increase_any_count(): void
     {
-        $later = $this->report('11:05', dropped: 4);
-        $earlier = $this->report('11:00', dropped: 2);
-        $this->postJson(self::ROUTE, $later)->assertAccepted();
-        $this->postJson(self::ROUTE, $later)->assertOk()->assertJsonPath('code', 'ALREADY_RECEIVED');
-        $this->postJson(self::ROUTE, [...$later, 'observed_connections' => 8])->assertConflict();
-        $this->postJson(self::ROUTE, [...$later, 'dropped_total' => 5])->assertOk()->assertJsonPath('code', 'ALREADY_RECEIVED');
-        $this->postJson(self::ROUTE, $earlier)->assertAccepted();
+        $shard = $this->report(shardIndex: 1, shardTotal: 2);
+        $this->postJson(self::ROUTE, $shard)->assertAccepted();
+        $this->postJson(self::ROUTE, $shard)->assertOk()->assertJsonPath('code', 'ALREADY_RECEIVED');
+        $this->assertSame(1, (int) DB::table('log_forensic_windows')->value('received_shard_count'));
 
         $this->artisan('log2:drain')->assertSuccessful();
-        $this->assertDatabaseHas('log_forensic_inbox', [
-            'window_start_utc' => '2026-12-01 11:00:00', 'status' => 'applied',
-        ]);
-        $this->assertDatabaseHas('log_forensic_inbox', [
-            'window_start_utc' => '2026-12-01 11:05:00', 'status' => 'applied',
-        ]);
-        $this->assertDatabaseHas('log_user_node_forensic_5m', [
-            'window_start_utc' => '2026-12-01 11:00:00', 'coverage_state' => 'unknown_first',
-        ]);
-        $this->assertDatabaseHas('log_user_node_forensic_5m', [
-            'window_start_utc' => '2026-12-01 11:05:00', 'coverage_state' => 'measured',
-            'dropped_events_ref' => 3,
-        ]);
+        $this->postJson(self::ROUTE, $shard)->assertOk()->assertJsonPath('code', 'ALREADY_RECEIVED');
+        $this->assertWindow(2, 1, '0.500000');
+    }
 
-        $this->postJson(self::ROUTE, $this->report('11:10', day: '2026-12-01'))->assertAccepted();
+    public function test_cv_04_late_valid_shard_recomputes_all_window_rows(): void
+    {
+        $this->queueShards(3, [1, 2]);
         $this->artisan('log2:drain')->assertSuccessful();
-        $this->assertDatabaseHas('log_forensic_inbox', [
-            'window_start_utc' => '2026-12-01 11:10:00', 'status' => 'applied',
+        $this->assertWindow(3, 2, '0.666667');
+
+        $this->postJson(self::ROUTE, $this->report(shardIndex: 3, shardTotal: 3))->assertAccepted();
+        $this->artisan('log2:drain')->assertSuccessful();
+
+        $this->assertWindow(3, 3, '1.000000');
+        $facts = DB::table('log_user_node_forensic_5m')->where('window_start_utc', '2026-12-01 11:00:00')->get();
+        $this->assertCount(3, $facts);
+        foreach ($facts as $fact) {
+            $this->assertSame('1.000000', $fact->coverage_ratio);
+            $this->assertSame('measured', $fact->coverage_state);
+        }
+        $this->assertDatabaseHas('log_forensic_windows', [
+            'node_id' => $this->node->id, 'window_start_utc' => '2026-12-01 11:00:00',
+            'late_corrected' => 1,
         ]);
-        $this->postJson(self::ROUTE, [...$this->report('11:15'), 'type' => 'diag.forensic.v2'])->assertUnprocessable();
+    }
+
+    public function test_cv_05_entirely_missing_window_does_not_fabricate_zero_coverage(): void
+    {
+        $this->assertDatabaseCount('log_forensic_windows', 0);
+        $this->assertDatabaseCount('log_user_node_forensic_5m', 0);
+        $this->artisan('log2:mapping-coverage')
+            ->expectsOutputToContain("node_id={$this->node->id} log2_capability=not_observed")
+            ->assertSuccessful();
+        $this->assertDatabaseCount('log_forensic_windows', 0);
+    }
+
+    public function test_cv_06_empty_window_receipt_is_applied_and_measured_complete(): void
+    {
+        $empty = $this->report(shardIndex: 1, shardTotal: 1, rows: []);
+        $this->postJson(self::ROUTE, $empty)->assertAccepted();
+        $this->artisan('log2:drain')->assertSuccessful();
+
+        $this->assertWindow(1, 1, '1.000000');
+        $this->assertDatabaseCount('log_user_node_forensic_5m', 0);
+        $this->artisan('log2:mapping-coverage')
+            ->expectsOutputToContain("node_id={$this->node->id} log2_capability=supported forensic_windows=1")
+            ->assertSuccessful();
+    }
+
+    public function test_x04_missing_window_gaps_come_from_receipt_timeline_not_user_rows(): void
+    {
+        $this->postJson(self::ROUTE, $this->report(time: '11:00', rows: []))->assertAccepted();
+        $this->postJson(self::ROUTE, $this->report(time: '11:10', rows: []))->assertAccepted();
+        $this->artisan('log2:drain')->assertSuccessful();
+
+        $this->assertDatabaseCount('log_user_node_forensic_5m', 0);
+        $this->artisan('log2:mapping-coverage')
+            ->expectsOutputToContain("node_id={$this->node->id} log2_capability=supported forensic_windows=2 missing_windows=1")
+            ->assertSuccessful();
+    }
+
+    public function test_cv_07_new_generation_replaces_the_whole_window_without_splicing(): void
+    {
+        $this->postJson(self::ROUTE, $this->report(generation: 7))->assertAccepted();
+        $this->artisan('log2:drain')->assertSuccessful();
+        $newGeneration = $this->report(generation: 8, userId: 20);
+        $newGeneration['carried_domain_unattributed_sessions'] = 9;
+        $this->postJson(self::ROUTE, $newGeneration)->assertAccepted();
+        $this->artisan('log2:drain')->assertSuccessful();
+
+        $this->assertDatabaseHas('log_forensic_windows', [
+            'node_id' => $this->node->id, 'agent_generation' => 7,
+            'window_start_utc' => '2026-12-01 11:00:00', 'superseded_by_generation' => 8,
+            'carried_domain_unattributed_sessions' => 7,
+        ]);
+        $this->assertDatabaseHas('log_forensic_windows', [
+            'node_id' => $this->node->id, 'agent_generation' => 8,
+            'window_start_utc' => '2026-12-01 11:00:00', 'carried_domain_unattributed_sessions' => 9,
+        ]);
+        $this->assertDatabaseMissing('log_user_node_forensic_5m', [
+            'node_id' => $this->node->id, 'agent_generation' => 7, 'user_id' => 10,
+        ]);
+        $this->assertDatabaseHas('log_user_node_forensic_5m', [
+            'node_id' => $this->node->id, 'agent_generation' => 8, 'user_id' => 20,
+            'coverage_ratio' => '1.000000',
+        ]);
+        $this->assertSame(1, DB::table('log_forensic_windows')->where('agent_generation', 8)
+            ->whereNull('superseded_by_generation')->value('applied_shard_count'));
+    }
+
+    public function test_cv_08_conflicting_shard_total_is_rejected_without_mutating_the_window(): void
+    {
+        $this->postJson(self::ROUTE, $this->report(shardIndex: 1, shardTotal: 2))->assertAccepted();
+        $this->postJson(self::ROUTE, $this->report(shardIndex: 2, shardTotal: 3))->assertConflict();
+
+        $this->assertDatabaseHas('log_forensic_windows', [
+            'node_id' => $this->node->id, 'declared_shard_total' => 2, 'received_shard_count' => 1,
+        ]);
+        $this->assertDatabaseCount('log_forensic_inbox', 1);
         $this->assertDatabaseHas('log_forensic_state', ['refused_reports' => 1]);
-        $this->assertDatabaseCount('log_m1_inbox', 0);
-
-        $tooLate = $this->report('11:00', day: '2026-11-20');
-        $this->postJson(self::ROUTE, $tooLate)->assertUnprocessable();
-        $this->assertDatabaseCount('log_m1_inbox', 0);
     }
 
-    public function test_mapping_four_state_join_is_frozen_at_ingest(): void
+    public function test_carried_domain_unattributed_sessions_is_persisted_as_window_metadata(): void
+    {
+        $this->postJson(self::ROUTE, $this->report())->assertAccepted();
+
+        $this->assertDatabaseHas('log_forensic_windows', [
+            'node_id' => $this->node->id,
+            'window_start_utc' => '2026-12-01 11:00:00',
+            'carried_domain_unattributed_sessions' => 7,
+        ]);
+    }
+
+    public function test_carried_domain_unattributed_sessions_mismatch_conflicts_across_shards(): void
+    {
+        $this->postJson(self::ROUTE, $this->report(shardIndex: 1, shardTotal: 2))->assertAccepted();
+        $second = $this->report(shardIndex: 2, shardTotal: 2);
+        $second['carried_domain_unattributed_sessions'] = 8;
+        $this->postJson(self::ROUTE, $second)->assertConflict();
+
+        $this->assertDatabaseHas('log_forensic_windows', [
+            'node_id' => $this->node->id,
+            'carried_domain_unattributed_sessions' => 7,
+            'received_shard_count' => 1,
+        ]);
+        $this->assertDatabaseCount('log_forensic_inbox', 1);
+        $this->assertDatabaseHas('log_forensic_state', ['refused_reports' => 1]);
+    }
+
+    public function test_carried_domain_unattributed_sessions_defaults_to_zero_when_absent(): void
+    {
+        $report = $this->report();
+        unset($report['carried_domain_unattributed_sessions']);
+        $this->postJson(self::ROUTE, $report)->assertAccepted();
+
+        $this->assertDatabaseHas('log_forensic_windows', [
+            'node_id' => $this->node->id,
+            'window_start_utc' => '2026-12-01 11:00:00',
+            'carried_domain_unattributed_sessions' => 0,
+        ]);
+    }
+
+    public function test_x02_out_of_order_shards_incrementally_merge_all_user_facts(): void
+    {
+        foreach ([3, 1, 2] as $index) {
+            $this->postJson(self::ROUTE, $this->report(
+                shardIndex: $index, shardTotal: 3, userId: 20 + $index,
+            ))->assertAccepted();
+        }
+        $this->artisan('log2:drain')->assertSuccessful();
+
+        $this->assertWindow(3, 3, '1.000000');
+        $this->assertSame(
+            [21, 22, 23],
+            DB::table('log_user_node_forensic_5m')->where('window_start_utc', '2026-12-01 11:00:00')
+                ->orderBy('user_id')->pluck('user_id')->map(fn ($id) => (int) $id)->all(),
+        );
+    }
+
+    public function test_x02_same_shard_index_with_a_different_digest_is_counted_and_refused(): void
+    {
+        $this->postJson(self::ROUTE, $this->report(shardIndex: 1, shardTotal: 2))->assertAccepted();
+        $this->postJson(self::ROUTE, $this->report(shardIndex: 1, shardTotal: 2, userId: 99))->assertConflict();
+
+        $this->assertSame(1, (int) DB::table('log_forensic_windows')->value('received_shard_count'));
+        $this->assertDatabaseHas('log_forensic_state', ['refused_reports' => 1]);
+    }
+
+    public function test_cv_09_each_node_window_uses_its_own_shard_denominator(): void
+    {
+        $other = $this->newNode('second forensic node', 902);
+        $this->postJson(self::ROUTE, $this->report(shardIndex: 1, shardTotal: 2))->assertAccepted();
+        $this->postJson(self::ROUTE, $this->report(node: $other, shardIndex: 1, shardTotal: 1))->assertAccepted();
+        $this->artisan('log2:drain')->assertSuccessful();
+
+        $this->assertDatabaseHas('log_forensic_windows', [
+            'node_id' => $this->node->id, 'declared_shard_total' => 2, 'applied_shard_count' => 1,
+            'coverage_ratio' => '0.500000',
+        ]);
+        $this->assertDatabaseHas('log_forensic_windows', [
+            'node_id' => $other->id, 'declared_shard_total' => 1, 'applied_shard_count' => 1,
+            'coverage_ratio' => '1.000000',
+        ]);
+    }
+
+    public function test_cv_10_dropped_counter_changes_are_audit_only_not_coverage_inputs(): void
+    {
+        $first = $this->report(time: '11:00', dropped: 10);
+        $this->postJson(self::ROUTE, $first)->assertAccepted();
+        $this->artisan('log2:drain')->assertSuccessful();
+        $this->postJson(self::ROUTE, $this->report(time: '11:05', dropped: 12))->assertAccepted();
+        $this->artisan('log2:drain')->assertSuccessful();
+        $before = DB::table('log_forensic_windows')->where('window_start_utc', '2026-12-01 11:05:00')
+            ->value('coverage_ratio');
+
+        $this->postJson(self::ROUTE, $this->report(time: '11:05', dropped: 20))->assertOk()
+            ->assertJsonPath('code', 'ALREADY_RECEIVED');
+
+        $this->assertSame($before, DB::table('log_forensic_windows')
+            ->where('window_start_utc', '2026-12-01 11:05:00')->value('coverage_ratio'));
+        $this->assertDatabaseHas('log_forensic_windows', [
+            'window_start_utc' => '2026-12-01 11:05:00', 'dropped_events_ref' => 10,
+        ]);
+        $this->assertDatabaseHas('log_user_node_forensic_5m', [
+            'window_start_utc' => '2026-12-01 11:05:00', 'coverage_ratio' => $before,
+        ]);
+    }
+
+    public function test_cv_11_received_but_not_applied_shards_do_not_enter_the_numerator(): void
+    {
+        $this->postJson(self::ROUTE, $this->report(shardIndex: 1, shardTotal: 2))->assertAccepted();
+        $this->assertDatabaseHas('log_forensic_windows', [
+            'received_shard_count' => 1, 'applied_shard_count' => 0,
+            'coverage_state' => 'measured', 'coverage_ratio' => '0.000000',
+        ]);
+        $this->assertDatabaseCount('log_user_node_forensic_5m', 0);
+    }
+
+    public function test_cv_12_retention_expires_windows_receipts_and_generation_state_after_three_days(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-11-30T12:00:00Z'));
+        $this->postJson(self::ROUTE, $this->report(time: '11:00', day: '2026-11-27'))->assertAccepted();
+        $this->postJson(self::ROUTE, $this->report(time: '11:00', day: '2026-11-29'))->assertAccepted();
+        DB::table('log_forensic_generations')->insert([
+            'node_id' => $this->node->id, 'agent_generation' => 8, 'first_window_utc' => '2026-11-27 11:00:00',
+        ]);
+        app(\App\Services\Log1\Retention::class)->clean(
+            CarbonImmutable::parse('2026-12-01T12:00:00Z'),
+            fn () => null,
+        );
+
+        $this->assertSame(1, DB::table('log_forensic_inbox')->count());
+        $this->assertSame(1, DB::table('log_forensic_windows')->count());
+        $this->assertDatabaseHas('log_forensic_state', [
+            'pending_count' => DB::table('log_forensic_inbox')->where('status', 'pending')->count(),
+            'expired_reports' => 1,
+        ]);
+        $this->assertDatabaseMissing('log_forensic_generations', [
+            'node_id' => $this->node->id, 'agent_generation' => 8,
+        ]);
+    }
+
+    public function test_cv_13_complete_delivery_does_not_hide_independent_evidence_defects(): void
+    {
+        $this->assertNotSame('HIGH', ForensicInbox::evidenceQuality(
+            1.0, 'measured', 300, 'synced', 'VERIFIED_DIRECT',
+            countsOnly: true, appliedShards: 1, declaredShards: 1,
+        ));
+        $this->assertSame('LOW', ForensicInbox::evidenceQuality(
+            1.0, 'measured', 300, 'synced', 'VERIFIED_DIRECT',
+            targetIpMissing: true, lateCorrected: true, m1Missing: true, sketchOverflow: true,
+            appliedShards: 1, declaredShards: 1,
+        ));
+        $this->assertSame('LOW', ForensicInbox::evidenceQuality(
+            0.999999, 'measured', 300, 'synced', 'VERIFIED_DIRECT',
+            appliedShards: 2, declaredShards: 3,
+        ));
+        $this->assertSame('LOW', ForensicInbox::evidenceQuality(
+            1.0, 'measured', 300, 'synced', 'VERIFIED_DIRECT',
+            appliedShards: 1999999, declaredShards: 2000000,
+        ), 'Integer shard equality, not the rounded ratio, determines completeness.');
+    }
+
+    public function test_cv_14_failed_apply_rolls_back_counts_and_retry_converges(): void
+    {
+        $this->postJson(self::ROUTE, $this->report())->assertAccepted();
+        DB::statement("CREATE TRIGGER forensic_test_abort BEFORE INSERT ON log_user_node_forensic_5m
+            BEGIN SELECT RAISE(ABORT, 'injected apply failure'); END");
+        try {
+            try {
+                app(ForensicInbox::class)->drain(CarbonImmutable::parse('2026-12-01T12:00:00Z'), 10);
+                $this->fail('The injected apply failure must abort the drain transaction.');
+            } catch (\Illuminate\Database\QueryException) {
+            }
+        } finally {
+            DB::statement('DROP TRIGGER forensic_test_abort');
+        }
+        $this->assertDatabaseHas('log_forensic_inbox', ['status' => 'pending']);
+        $this->assertDatabaseHas('log_forensic_state', ['pending_count' => 1]);
+        $this->assertDatabaseHas('log_forensic_windows', ['received_shard_count' => 1, 'applied_shard_count' => 0]);
+
+        app(ForensicInbox::class)->drain(CarbonImmutable::parse('2026-12-01T12:00:00Z'), 10);
+        $this->assertWindow(1, 1, '1.000000');
+        $this->assertDatabaseHas('log_forensic_state', ['pending_count' => 0]);
+    }
+
+    public function test_x01_flat_histogram_is_required_and_nested_wire_form_is_rejected(): void
+    {
+        // R1-E supplies the actual Go payload fixture. This rejection assertion is not that fixture and does not close X-01.
+        $report = $this->report();
+        $row = $report['forensic_rows'][0];
+        foreach (['port_web', 'port_dns', 'port_mail', 'port_other_low', 'port_high', 'port_udp_other'] as $field) {
+            unset($row[$field]);
+        }
+        $row['port_category_histogram'] = [
+            'web' => 4, 'dns' => 1, 'mail' => 0, 'other_low' => 0, 'high' => 5, 'udp_other' => 0,
+        ];
+        $report['forensic_rows'] = [$row];
+
+        $this->expectException(ValidationException::class);
+        ForensicReport::parse((object) json_decode(json_encode($report), false), CarbonImmutable::parse('2026-12-01T12:00:00Z'));
+    }
+
+    public function test_p01_mapping_version_uses_the_effective_mapping_row_and_uncertain_windows_are_ambiguous(): void
     {
         $entryA = $this->entry('mapping-a');
         $entryB = $this->entry('mapping-b');
-        $mapA = $this->mapping($entryA, '2026-12-01 11:05:00', '2026-12-01 11:10:00', 'VERIFIED_RELAY');
-        $this->mapping($entryA, '2026-12-01 11:10:00', '2026-12-01 11:15:00', 'VERIFIED_DIRECT');
-        $this->mapping($entryB, '2026-12-01 11:10:00', '2026-12-01 11:15:00', 'MAPPED_UNIQUE');
-        $this->mapping($entryA, '2026-12-01 11:15:00', '2026-12-01 11:15:00', 'VERIFIED_DIRECT');
+        $mapA = $this->mapping($entryA, '2026-12-01 10:00:00', null, 'VERIFIED_RELAY');
+        $this->mapping($entryA, '2026-12-01 11:05:00', '2026-12-01 11:10:00', 'VERIFIED_DIRECT');
+        $this->mapping($entryB, '2026-12-01 11:05:00', '2026-12-01 11:10:00', 'VERIFIED_DIRECT');
 
-        foreach (['11:00', '11:05', '11:10', '11:15'] as $minute) {
-            $this->postJson(self::ROUTE, $this->report($minute))->assertAccepted();
-        }
-        DB::table('log_entry_mappings')->where('mapping_id', $mapA)->update(['mapping_confidence' => 'MAPPED_UNIQUE']);
+        $this->postJson(self::ROUTE, $this->report())->assertAccepted();
+        $this->postJson(self::ROUTE, $this->report(time: '11:05'))->assertAccepted();
         DB::table('log_entries')->where('entry_id', $entryA->entry_id)->update(['config_version' => 99]);
         $this->artisan('log2:drain')->assertSuccessful();
 
         $this->assertDatabaseHas('log_user_node_forensic_5m', [
-            'window_start_utc' => '2026-12-01 11:00:00', 'entry_mapping_id' => null,
-            'entry_mapping_version' => null, 'mapping_confidence' => 'AMBIGUOUS',
+            'window_start_utc' => '2026-12-01 11:00:00',
+            'entry_mapping_id' => $mapA,
+            'entry_mapping_version' => $mapA . '@2026-12-01 10:00:00',
+            'mapping_confidence' => 'VERIFIED_RELAY',
         ]);
         $this->assertDatabaseHas('log_user_node_forensic_5m', [
-            'window_start_utc' => '2026-12-01 11:05:00', 'entry_mapping_id' => $mapA,
-            'entry_mapping_version' => 1, 'mapping_confidence' => 'VERIFIED_RELAY',
-        ]);
-        $this->assertDatabaseHas('log_user_node_forensic_5m', [
-            'window_start_utc' => '2026-12-01 11:10:00', 'entry_mapping_id' => null,
-            'mapping_confidence' => 'AMBIGUOUS',
-        ]);
-        $this->assertDatabaseHas('log_user_node_forensic_5m', [
-            'window_start_utc' => '2026-12-01 11:15:00', 'entry_mapping_id' => null,
+            'window_start_utc' => '2026-12-01 11:05:00',
+            'entry_mapping_id' => null, 'entry_mapping_version' => null,
             'mapping_confidence' => 'AMBIGUOUS',
         ]);
     }
 
-    public function test_coverage_four_states_include_known_zero_partial_and_empty_denominator(): void
-    {
-        $cases = [
-            ['11:00', 1, 10],
-            ['11:05', 1, 10],
-            ['11:10', 3, 7],
-            ['11:15', 4, 0],
-            ['11:20', 4, 0],
-            ['11:30', 5, 0],
-        ];
-        foreach ($cases as [$minute, $dropped, $observed]) {
-            $this->postJson(self::ROUTE, $this->report($minute, dropped: $dropped, observed: $observed))->assertAccepted();
-        }
-        $this->artisan('log2:drain')->assertSuccessful();
-
-        foreach ([
-            ['11:00', 'unknown_first', null, null],
-            ['11:05', 'measured', 0, '1.000000'],
-            ['11:10', 'measured', 2, '0.777778'],
-            ['11:15', 'measured', 1, '0.000000'],
-            ['11:20', 'undefined_empty', 0, null],
-            ['11:30', 'unknown_reset', null, null],
-        ] as [$minute, $state, $drops, $ratio]) {
-            $this->assertDatabaseHas('log_user_node_forensic_5m', [
-                'window_start_utc' => "2026-12-01 {$minute}:00",
-                'coverage_state' => $state,
-                'dropped_events_ref' => $drops,
-                'coverage_ratio' => $ratio,
-            ]);
-        }
-    }
-
-    public function test_evidence_quality_rules_and_retention_registry_readback(): void
+    public function test_p02_quality_matrix_only_downgrades_and_null_estimates_are_never_high(): void
     {
         $quality = ForensicInbox::class;
-        $this->assertSame('HIGH', $quality::evidenceQuality(0.99, 'measured', 300, 'synced', 'VERIFIED_DIRECT'));
-        $this->assertSame('MED', $quality::evidenceQuality(0.98, 'measured', 300, 'synced', 'VERIFIED_DIRECT'));
-        $this->assertSame('LOW', $quality::evidenceQuality(0.94, 'measured', 300, 'synced', 'VERIFIED_DIRECT'));
-        $this->assertSame('LOW', $quality::evidenceQuality(null, 'unknown_first', 150, 'degraded', 'AMBIGUOUS', true));
-        $this->assertSame('LOW', $quality::evidenceQuality(1.0, 'measured', 300, 'uncertain', 'MAPPED_UNIQUE'));
-
-        $this->assertSame(['window_start_utc', 3], Retention::partitionsRegistry()['log_user_node_forensic_5m']);
-        $this->postJson(self::ROUTE, $this->report('11:00'))->assertAccepted();
-        $this->artisan('log2:drain')->assertSuccessful();
-        $unobservedNode = Server::query()->create([
-            'name' => 'LOG-2 fixture node without traffic', 'type' => 'vless', 'host' => 'no-traffic.example.test',
-            'port' => '443', 'server_port' => 443, 'group_ids' => [], 'show' => 1, 'enabled' => true, 'rate' => 1,
-            'sort' => 902, 'protocol_settings' => [], 'machine_id' => $this->machine->id,
-        ]);
-        $before = DB::table('log_forensic_inbox')->count();
-        $this->artisan('log2:mapping-coverage')
-            ->expectsOutputToContain("node_id={$this->node->id} log2_capability=supported")
-            ->expectsOutputToContain("node_id={$unobservedNode->id} log2_capability=not_observed")
-            ->assertSuccessful();
-        $this->assertSame($before, DB::table('log_forensic_inbox')->count());
+        $this->assertSame('HIGH', $quality::evidenceQuality(
+            1.0, 'measured', 300, 'synced', 'VERIFIED_DIRECT', appliedShards: 1, declaredShards: 1,
+        ));
+        $this->assertSame('LOW', $quality::evidenceQuality(
+            0.0, 'measured', 300, 'synced', 'VERIFIED_DIRECT', appliedShards: 1, declaredShards: 3,
+        ));
+        $this->assertSame('MED', $quality::evidenceQuality(
+            null, 'unknown_no_basis', 300, 'synced', 'VERIFIED_DIRECT', appliedShards: 1, declaredShards: 1,
+        ));
+        $this->assertSame('MED', $quality::evidenceQuality(
+            1.0, 'measured', 300, 'synced', 'VERIFIED_DIRECT',
+            targetIpMissing: true, appliedShards: 1, declaredShards: 1,
+        ));
+        $this->assertSame('MED', $quality::evidenceQuality(
+            1.0, 'measured', 300, 'synced', 'VERIFIED_DIRECT',
+            lateCorrected: true, appliedShards: 1, declaredShards: 1,
+        ));
+        $this->assertSame('MED', $quality::evidenceQuality(
+            1.0, 'measured', 300, 'synced', 'VERIFIED_DIRECT',
+            m1Missing: true, appliedShards: 1, declaredShards: 1,
+        ));
+        $this->assertSame('MED', $quality::evidenceQuality(
+            1.0, 'measured', 300, 'synced', 'VERIFIED_DIRECT',
+            sketchOverflow: true, appliedShards: 1, declaredShards: 1,
+        ));
+        $this->assertNotSame('HIGH', $quality::evidenceQuality(
+            1.0, 'measured', 300, 'synced', 'VERIFIED_DIRECT',
+            countsOnly: true, targetIpMissing: true, appliedShards: 1, declaredShards: 1,
+        ), 'All estimates and shares NULL must never be HIGH.');
     }
 
-    private function report(string $time, int $dropped = 1, int $observed = 10, string $day = '2026-12-01'): array
+    public function test_p02_m1_activity_from_a_different_generation_is_not_joined(): void
     {
+        $entry = $this->entry('generation-guard');
+        $this->mapping($entry, '2026-12-01 10:00:00', null, 'VERIFIED_DIRECT');
+        DB::table('log_user_node_activity_5m')->insert($this->activityRow('2026-12-01 11:00:00', 8));
+
+        $this->postJson(self::ROUTE, $this->report(generation: 7))->assertAccepted();
+        $this->artisan('log2:drain')->assertSuccessful();
+
+        $this->assertDatabaseHas('log_user_node_activity_5m', [
+            'node_id' => $this->node->id, 'user_id' => 10, 'agent_generation' => 8,
+            'window_start_utc' => '2026-12-01 11:00:00',
+        ]);
+        $this->assertDatabaseHas('log_user_node_forensic_5m', [
+            'node_id' => $this->node->id, 'user_id' => 10, 'agent_generation' => 7,
+            'window_start_utc' => '2026-12-01 11:00:00', 'evidence_quality' => 'LOW',
+        ]);
+    }
+
+    public function test_p02_sketch_overflow_header_downgrades_affected_fact_rows(): void
+    {
+        $entry = $this->entry('overflow-window');
+        $this->mapping($entry, '2026-12-01 10:00:00', null, 'VERIFIED_DIRECT');
+        foreach (['2026-12-01 11:00:00', '2026-12-01 11:05:00', '2026-12-01 11:10:00'] as $start) {
+            DB::table('log_user_node_activity_5m')->insert($this->activityRow($start, 7));
+        }
+        $normal = $this->report(time: '11:00');
+        $overflow = $this->report(time: '11:05');
+        $overflow['sketch_overflow_users'] = 1;
+        $countsOnly = $this->report(time: '11:10');
+        foreach ([...ForensicSchema::ESTIMATES, ...ForensicSchema::SHARES] as $field) {
+            $countsOnly['forensic_rows'][0][$field] = null;
+        }
+        $this->postJson(self::ROUTE, $normal)->assertAccepted();
+        $this->postJson(self::ROUTE, $overflow)->assertAccepted();
+        $this->postJson(self::ROUTE, $countsOnly)->assertAccepted();
+        $this->artisan('log2:drain')->assertSuccessful();
+
+        $this->assertDatabaseHas('log_user_node_forensic_5m', [
+            'window_start_utc' => '2026-12-01 11:00:00', 'evidence_quality' => 'HIGH',
+        ]);
+        $this->assertDatabaseHas('log_user_node_forensic_5m', [
+            'window_start_utc' => '2026-12-01 11:05:00', 'evidence_quality' => 'MED',
+        ]);
+        $this->assertDatabaseHas('log_user_node_forensic_5m', [
+            'window_start_utc' => '2026-12-01 11:10:00', 'evidence_quality' => 'LOW',
+        ]);
+    }
+
+    public function test_p03_sqlite_receive_drain_retention_preserves_pending_receipt_invariant(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-11-30T12:00:00Z'));
+        $this->postJson(self::ROUTE, $this->report(time: '11:00', day: '2026-11-27'))->assertAccepted();
+        $this->postJson(self::ROUTE, $this->report(time: '11:05', day: '2026-11-29'))->assertAccepted();
+        $this->assertSame(
+            (int) DB::table('log_forensic_inbox')->where('status', 'pending')->count(),
+            (int) DB::table('log_forensic_state')->where('id', 1)->value('pending_count'),
+        );
+        $this->artisan('log2:drain')->assertSuccessful();
+        app(Retention::class)->clean(CarbonImmutable::parse('2026-12-01T12:00:00Z'), fn () => null);
+        $this->assertSame(
+            (int) DB::table('log_forensic_inbox')->where('status', 'pending')->count(),
+            (int) DB::table('log_forensic_state')->where('id', 1)->value('pending_count'),
+        );
+    }
+
+    public function test_p04_late_counter_update_recomputes_audit_lineage_and_quality_atomically(): void
+    {
+        $this->postJson(self::ROUTE, $this->report(time: '11:00', dropped: 4))->assertAccepted();
+        $this->postJson(self::ROUTE, $this->report(time: '11:05', dropped: 8))->assertAccepted();
+        $this->artisan('log2:drain')->assertSuccessful();
+        $beforeRatio = DB::table('log_forensic_windows')->where('window_start_utc', '2026-12-01 11:05:00')
+            ->value('coverage_ratio');
+        $this->postJson(self::ROUTE, $this->report(time: '11:00', dropped: 10))->assertOk();
+
+        $this->assertSame($beforeRatio, DB::table('log_forensic_windows')
+            ->where('window_start_utc', '2026-12-01 11:05:00')->value('coverage_ratio'));
+        $this->assertDatabaseHas('log_forensic_windows', [
+            'window_start_utc' => '2026-12-01 11:05:00', 'dropped_events_ref' => null,
+        ]);
+        $this->assertDatabaseHas('log_user_node_forensic_5m', [
+            'window_start_utc' => '2026-12-01 11:00:00', 'evidence_quality' => 'LOW',
+        ]);
+    }
+
+    public function test_p05_refusal_counts_require_auth_and_legacy_m1_survives_forensic_rollback(): void
+    {
+        $unknown = ['type' => 'diag.unknown.v1', 'machine_id' => $this->machine->id, 'token' => self::TOKEN];
+        $this->postJson(self::ROUTE, [...$unknown, 'token' => 'wrong'])->assertUnprocessable();
+        $this->postJson(self::ROUTE, ['type' => 'diag.unknown.v1'])->assertUnprocessable();
+        $this->assertDatabaseHas('log_forensic_state', ['refused_reports' => 0]);
+
+        $this->postJson(self::ROUTE, $unknown)->assertUnprocessable();
+        $this->assertDatabaseHas('log_forensic_state', ['refused_reports' => 1]);
+
+        $migration = require base_path('database/migrations/2026_12_01_000003_create_log2_forensic_tables.php');
+        $migration->down();
+        $this->postJson(self::ROUTE, $unknown)->assertUnprocessable();
+        $this->postJson(self::ROUTE, $this->report())->assertStatus(503)
+            ->assertJsonPath('code', 'DIAGNOSTIC_STORAGE_UNAVAILABLE');
+        $this->assertFalse(Schema::hasTable('log_forensic_state'));
+        $this->postJson(self::ROUTE, $this->m1Report())->assertAccepted();
+        $migration->up();
+        $this->postJson(self::ROUTE, $unknown)->assertUnprocessable();
+        $this->assertDatabaseHas('log_forensic_state', ['refused_reports' => 1]);
+    }
+
+    public function test_p05_authenticated_unknown_forensic_type_does_not_change_m1_response_semantics(): void
+    {
+        $this->postJson(self::ROUTE, ['type' => 'diag.unknown.v1'])->assertUnprocessable()
+            ->assertExactJson(['ack' => false, 'code' => 'INVALID_REPORT']);
+        $this->postJson(self::ROUTE, [
+            'type' => 'diag.unknown.v1', 'machine_id' => $this->machine->id, 'token' => self::TOKEN,
+        ])->assertUnprocessable()->assertExactJson(['ack' => false, 'code' => 'INVALID_REPORT']);
+        $this->assertDatabaseHas('log_forensic_state', ['refused_reports' => 1]);
+    }
+
+    public function test_p05_invalid_forensic_refusal_is_counted_only_after_machine_authentication(): void
+    {
+        $invalid = $this->report();
+        unset($invalid['shard_total']);
+        $this->postJson(self::ROUTE, [...$invalid, 'token' => 'wrong'])->assertUnauthorized();
+        $this->assertDatabaseHas('log_forensic_state', ['refused_reports' => 0]);
+
+        $this->postJson(self::ROUTE, $invalid)->assertUnprocessable();
+        $this->assertDatabaseHas('log_forensic_state', ['refused_reports' => 1]);
+    }
+
+    private function report(
+        string $time = '11:00',
+        int $dropped = 1,
+        int $observed = 10,
+        string $day = '2026-12-01',
+        int $generation = 7,
+        int $shardIndex = 1,
+        int $shardTotal = 1,
+        ?array $rows = null,
+        ?Server $node = null,
+        int $userId = 10,
+    ): array {
         $start = CarbonImmutable::parse("{$day}T{$time}:00Z");
 
         return [
             'type' => 'diag.forensic.v1', 'machine_id' => $this->machine->id, 'token' => self::TOKEN,
-            'node_id' => $this->node->id, 'agent_generation' => 7,
+            'node_id' => ($node ?? $this->node)->id, 'agent_generation' => $generation,
             'window_start_utc' => $start->format('Y-m-d\TH:i:s\Z'),
             'window_end_utc' => $start->addMinutes(5)->format('Y-m-d\TH:i:s\Z'),
+            'shard_index' => $shardIndex, 'shard_total' => $shardTotal,
             'dropped_total' => $dropped, 'observed_connections' => $observed,
             'clock_offset_ms' => 25, 'clock_sync_state' => 'synced', 'sketch_overflow_users' => 0,
-            'forensic_rows' => [$this->row()],
+            'carried_domain_unattributed_sessions' => 7,
+            'forensic_rows' => $rows ?? [$this->row($userId)],
         ];
+    }
+
+    private function queueShards(int $total, array $indices): void
+    {
+        foreach ($indices as $index) {
+            $this->postJson(self::ROUTE, $this->report(
+                shardIndex: $index, shardTotal: $total, userId: 10 + $index,
+            ))->assertAccepted();
+        }
     }
 
     private function row(int $userId = 10): array
@@ -211,6 +610,55 @@ class ForensicDiagnosticsTest extends TestCase
         ];
     }
 
+    private function m1Report(): array
+    {
+        $start = CarbonImmutable::parse('2026-12-01T11:00:00Z');
+
+        return [
+            'type' => 'diag.m1.v1', 'machine_id' => $this->machine->id, 'token' => self::TOKEN,
+            'node_id' => $this->node->id, 'agent_generation' => 7,
+            'window_start_utc' => $start->format('Y-m-d\TH:i:s\Z'),
+            'window_end_utc' => $start->addMinutes(5)->format('Y-m-d\TH:i:s\Z'),
+            'dropped_total' => 1, 'observed_connections' => 0,
+            'user_node_rows' => [], 'node_auth_rows' => [], 'category_rows' => [],
+        ];
+    }
+
+    private function activityRow(string $windowStart, int $generation): array
+    {
+        return [
+            'window_start_utc' => $windowStart,
+            'window_end_utc' => CarbonImmutable::parse($windowStart, 'UTC')->addMinutes(5)->toDateTimeString(),
+            'node_id' => $this->node->id, 'user_id' => 10, 'agent_generation' => $generation,
+            'connections_opened' => 1, 'connections_closed' => 1, 'active_peak' => 1,
+            'active_average' => '1.00', 'bytes_up' => 1, 'bytes_down' => 1,
+            'short_connection_count' => 0, 'connect_error_count' => 0, 'observed_seconds' => 300,
+            'sample_quality' => 'full', 'concurrent_source_count' => 1,
+            'distinct_client_ip_count' => 1, 'client_ip_churn_count' => 0,
+        ];
+    }
+
+    private function assertWindow(int $declared, int $applied, string $ratio): void
+    {
+        $this->assertDatabaseHas('log_forensic_windows', [
+            'node_id' => $this->node->id,
+            'window_start_utc' => '2026-12-01 11:00:00',
+            'declared_shard_total' => $declared,
+            'applied_shard_count' => $applied,
+            'coverage_state' => 'measured',
+            'coverage_ratio' => $ratio,
+        ]);
+    }
+
+    private function newNode(string $name, int $sort): Server
+    {
+        return Server::query()->create([
+            'name' => $name, 'type' => 'vless', 'host' => 'fixture.example.test',
+            'port' => '443', 'server_port' => 443, 'group_ids' => [], 'show' => 1, 'enabled' => true, 'rate' => 1,
+            'sort' => $sort, 'protocol_settings' => [], 'machine_id' => $this->machine->id,
+        ]);
+    }
+
     private function entry(string $key): LogEntry
     {
         return LogEntry::query()->create([
@@ -219,7 +667,7 @@ class ForensicDiagnosticsTest extends TestCase
         ]);
     }
 
-    private function mapping(LogEntry $entry, string $from, string $to, string $confidence): int
+    private function mapping(LogEntry $entry, string $from, ?string $to, string $confidence): int
     {
         return DB::table('log_entry_mappings')->insertGetId([
             'entry_id' => $entry->entry_id, 'entry_ip' => '192.0.2.1', 'ingress_port' => null,

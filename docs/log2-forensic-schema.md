@@ -1,69 +1,177 @@
 # LOG-2 forensic schema (diag.forensic.v1)
 
-This document is the panel-side field and interpretation contract. Five-minute windows use UTC and are keyed by `(window_start_utc, node_id, user_id)`; a report is identified by `(node_id, agent_generation, window_start_utc)`.
+This is the panel-side contract for the R1 protocol. All timestamps are UTC. A
+user fact is keyed by `(window_start_utc, node_id, user_id)`. A forensic shard
+receipt is keyed by `(node_id, agent_generation, window_start_utc, shard_index)`.
+The authoritative window metadata is keyed by
+`(node_id, window_start_utc, agent_generation)` in `log_forensic_windows`.
 
-## Fields
+## Wire and shard model
 
-`log_user_node_forensic_5m` stores one row per user with forensic activity in a report:
+The JSON header carries `shard_index` (one-based) and `shard_total` (at least
+one). All shards for a node/window/generation must declare the same total and
+the same window-level header facts. A different total, conflicting header, or
+different digest for an already-used shard index is rejected and counted; it
+does not alter accepted window facts. A retry with the same digest is
+`ALREADY_RECEIVED`.
 
-| Field(s) | Meaning |
+`ForensicReport::fields()` accepts only the six flat histogram fields
+`port_web`, `port_dns`, `port_mail`, `port_other_low`, `port_high`, and
+`port_udp_other`. The nested `port_category_histogram` representation is
+invalid. `ForensicReport::fields()` intentionally remains the panel parser.
+The R1-E real Go-payload fixture is still required to close X-01; the panel
+shape-rejection test is not a substitute for that joint fixture.
+
+Each accepted shard is first stored as a staged receipt. Applying a shard
+upserts its user facts by `(window_start_utc, node_id, user_id)` and increments
+the applied-shard count in the same transaction. It never deletes and
+reconstructs the window's user rows. The window row holds header statistics
+once; they are not summed across shards. The six port histogram scalars and
+three supported taxonomy counters are exact counts; the sketch estimates and
+shares are nullable estimates.
+
+A valid empty window is represented by at least one accepted shard with an
+empty `forensic_rows` list. Once its declared shards are applied, that window
+has measured coverage of `1.000000` even though it has no user fact rows.
+Capability reporting uses valid active window receipts, not user-row
+existence. The mapping-coverage command counts missing five-minute slots only
+between active valid receipt windows; it does not invent a start/end range
+before the first or after the last receipt. With no valid window receipt,
+capability is `not_observed`; the panel does not infer `unsupported`.
+
+## Window metadata and generations
+
+`log_forensic_windows` is the single-truth store for
+`declared_shard_total`, `received_shard_count`, and `applied_shard_count`.
+Received and applied are separate counters. User facts carry a synchronized
+copy of the window's coverage values, not independent per-shard coverage.
+Header statistics such as `observed_connections`, `dropped_total`,
+`dropped_events_ref`, `sketch_overflow_users`, `clock_offset_ms`, and
+`clock_sync_state` live only on the window row;
+they are never repeated or summed per shard or user.
+
+Generations do not mix. When a later generation becomes effective, its
+window data replaces the old generation's affected windows atomically:
+old fact rows are removed, the previous window metadata records
+`superseded_by_generation`, and the new generation's facts and evidence
+quality are rebuilt. Shards that arrive late within the three-day retention
+period are applied as window increments and trigger recomputation of coverage
+and quality for the affected and subsequent windows. Retention removes
+receipts, window metadata, and generation records after the same three-day
+period; it does not extend retention for incomplete windows.
+
+Receive, drain, and retention acquire the forensic state lock before the
+window and receipt rows and commit receipt deletion/application and
+`pending_count` changes atomically. The invariant is
+`log_forensic_state.pending_count = COUNT(log_forensic_inbox WHERE status =
+'pending')`.
+
+## Coverage and dropped counter lineage (IF-05)
+
+Coverage is **applied report-shard completeness for one node window and one
+generation**, not connection, user, event, or collection coverage:
+
+```
+coverage_ratio = applied_shard_count / declared_shard_total
+```
+
+The denominator is the validated `shard_total` (at least one). The numerator
+counts unique successfully applied shards only; received-but-pending, duplicate,
+conflicting, and superseded-generation shards do not count. All rows in one
+window share this value. Completeness is decided by integer equality
+`applied_shard_count == declared_shard_total`, never by a rounded decimal.
+A measured ratio of `1.0` proves only that every declared shard was applied; it
+does not prove that the agent observed every connection or event.
+
+The only `coverage_state` values are:
+
+| State | Meaning | `coverage_ratio` |
+|---|---|---|
+| `measured` | A valid declared shard set exists, including known zero applied shards. | Applied/declared ratio |
+| `unknown_no_basis` | No valid declaration is available. | `NULL` |
+| `unknown_generation` | The window cannot be assigned to one valid generation. | `NULL` |
+
+Unknown is always `NULL`, never zero. A received one-of-three window begins at
+measured `0.000000`; two applied shards are measured `0.666667`. An entirely
+unreported window does not produce a fabricated forensic user row or a
+zero-over-zero ratio. Empty windows use `shard_total >= 1`, never a zero
+denominator.
+
+`dropped_total` retains its existing cumulative diagnostic counter meaning and
+does not enter coverage. `dropped_events_ref` is an audit-only raw delta. It is
+stored only when a preceding applied window is exactly five minutes earlier and
+has the same node, machine, generation, and counter lineage, with a
+non-decreasing counter. It is `NULL` if there is no such predecessor, a gap,
+counter rollback, changed machine/generation, or otherwise unverifiable
+continuity. A later counter correction recomputes this field for affected
+subsequent windows, but never changes coverage. Machine-level drops are not
+assigned to a particular user's connection loss.
+
+## Mapping attribution (P-01)
+
+`entry_mapping_id` identifies the mapping row effective for the full five
+minutes. This schema has no mapping-row version field, so
+`entry_mapping_version` is the stable string `<mapping_id>@<valid_from>`; it is
+not the parent `log_entries.config_version`. A mapping must be the only row
+overlapping the window, begin no later than its start, and remain valid through
+its exclusive end. Multi-entry overlap, an in-window change, a gap, or
+incomplete coverage yields `AMBIGUOUS` with no asserted mapping id/version.
+Only a stable single mapping row with `VERIFIED_DIRECT` or `VERIFIED_RELAY`
+confidence receives a verified confidence; `MAPPED_UNIQUE` remains
+non-verified.
+
+LOG-2A has no agent-side multi-entry attribution tag. Stable single-mapping
+windows can use the mapping registry evidence, but multi-entry attribution
+remains degraded to `AMBIGUOUS`. IF-03 is therefore not fully implemented by
+this panel schema or by the 2A agent protocol; no full IF-03 capability claim
+is made.
+
+## Evidence quality (P-02)
+
+Evidence quality starts at three points and subtracts missing or degraded
+dimensions, clamping the result to `HIGH`, `MED`, or `LOW`. Missing dimensions
+only downgrade. There are no additional disposition categories.
+
+| Dimension | Deduction |
 |---|---|
-| `window_start_utc`, `window_end_utc` | Start and exclusive end of the five-minute window. |
-| `node_id`, `user_id`, `agent_generation` | Node, user and collector generation. |
-| `dest_ip_est_v4`, `dest_ip_est_v6` | HLL p=9 estimates of distinct destination identities in each address family. |
-| `dest_prefix_est_v4`, `dest_prefix_est_v6` | HLL p=9 estimates of distinct IPv4 /24 and IPv6 /64 prefixes. Domain identities have no prefix semantics and are not counted in these estimates. |
-| `dest_port_est` | HLL p=9 estimate of distinct destination ports. |
-| `dest_top1_share`, `dest_top5_share` | SpaceSaving top-1/top-5 estimated target frequency divided by exact observed sessions for the user/window. Estimates use 64 counters; every target above 1/64 of the stream is retained. Shares are estimates and carry sketch error. |
-| `port_web`, `port_dns`, `port_mail`, `port_other_low`, `port_high`, `port_udp_other` | Exact session counts in the six port categories below. |
-| `taxonomy_dial_fail`, `taxonomy_policy_close`, `taxonomy_established_close_undifferentiated` | Exact close counts attributed to the window in which each close occurred. |
-| `entry_mapping_id`, `entry_mapping_version`, `mapping_confidence` | Mapping snapshot frozen at ingest; version is the parent `log_entries.config_version`. A zero/multiple-row match has null mapping id/version and `AMBIGUOUS`. |
-| `clock_offset_ms`, `clock_sync_state` | Optional panel-Date-derived offset and state. No successful panel contact means both are absent/null, never zero. |
-| `observed_connections` | Report-header observed connections, with the same meaning as M1. |
-| `dropped_events_ref`, `coverage_ratio`, `coverage_state` | Machine-window drop delta selected for coverage, its optional ratio, and the explicit measured/unknown state. |
-| `evidence_quality` | Ingest-time `HIGH`, `MED`, or `LOW` synthesis. |
-| `sampled` | Reserved sampling indicator; 2A reports are full-count (`false`). |
+| Coverage | Complete integer shard set: 0; known incomplete set: 2; unknown coverage/generation: 1. |
+| M1 activity | Missing M1 row or generation mismatch for `(window_start_utc, node_id, user_id)`: 1. The M1 join is guarded by `agent_generation`; facts are never spliced across generations. |
+| Counts-only row | All estimate and share values are `NULL`: 1. |
+| Target IP evidence | Both destination-IP estimates are `NULL`: 1. |
+| Late correction | A previously applied window is changed by a late shard or post-apply counter correction: 1. |
+| Sketch overflow | `sketch_overflow_users > 0`: 1 on each row in the window. The header has no user attribution, so all rows are conservatively downgraded. |
+| Observation | M1 `observed_seconds < 300` or absent: 1. |
+| Clock | `synced`: 0; `uncertain` or absent: 1; `degraded`: 2. |
+| Mapping | Verified direct/relay: 0; mapped-unique, ambiguous, or absent: 1. |
+| Sampling | `sampled=true`: 1; 2A writes full-count rows and sets false. |
 
-Five estimate columns and both share columns are nullable because an absent estimate is not a measured zero. Histogram and taxonomy values are fixed scalar columns, not JSON.
+Counts-only, missing target-IP, overflow, missing M1, incomplete coverage, and
+late correction remain independent limitations: a full report-shard set
+cannot hide them. Coverage does not compensate estimates for unobserved data.
 
-## Taxonomy and port categories
+## Taxonomy, ports, and sketch scope
 
-The only supported taxonomy classes are `dial_fail`, `policy_close`, and `established_close_undifferentiated`. The following classes are explicitly **UNSUPPORTED**: `normal_close`, `client_abort`, `idle_timeout`, and `upstream_reset`; they are not emitted, inferred, or represented as zero.
-
-The close is assigned to the five-minute window in which it occurs, which may differ from the window in which its session opened.
+The supported taxonomy classes are `dial_fail`, `policy_close`, and
+`established_close_undifferentiated`. `normal_close`, `client_abort`,
+`idle_timeout`, and `upstream_reset` are unsupported and are not inferred or
+represented as zero. A close belongs to the five-minute window in which it
+occurred, even when its session opened earlier.
 
 | Category | Rule |
 |---|---|
 | `web` | TCP or UDP destination port 80 or 443 |
 | `dns` | TCP or UDP destination port 53 |
 | `mail` | TCP or UDP destination port 25, 465, 587, 993, or 995 |
-| `udp_other` | UDP port not in web, dns, or mail, including otherwise low and high ports |
-| `other_low` | Non-UDP port below 1024 not in web, dns, or mail |
+| `udp_other` | UDP port outside web, dns, and mail |
+| `other_low` | Non-UDP port below 1024 outside web, dns, and mail |
 | `high` | Non-UDP port 1024 or higher |
 
-`udp_other` is the implemented transport override: special ports remain in their named category; every other UDP session is counted only in `udp_other`. Every observed session contributes exactly once.
-
-## Coverage (IF-05)
-
-Coverage scope is **machine_window**, because event loss occurs in the machine's diagnostic queue. A per-user stored copy is repeated context only; it is not node-level or user-level measured coverage.
-
-Forensic `dropped_in_window` is the difference between the current cumulative `dropped_total` and the preceding accepted forensic report for that machine stream. The same-window M1 stream is an independent cross-check; when both deltas are known and differ, coverage uses the larger (more conservative) drop count and records the discrepancy in the ingest log.
-
-`coverage_ratio = observed_connections / (observed_connections + dropped_in_window)`. No prior report, generation reset, counter rollback, or non-adjacent window yields null with `unknown_first` (no previous report) or `unknown_reset` (reset/gap). A zero denominator yields null with `undefined_empty`; it is not full coverage. A known zero drop delta with positive observations is measured `1.0`; positive drops with zero observations is measured `0.0`. Incomplete observation windows still receive a ratio when the drop delta is known, but lose one evidence-quality point when `observed_seconds < 300`. Coverage and delta calculations compare reports in chronological window order; reports arriving out of order are drained in that order.
-
-## Evidence quality
-
-Start at 3 points (`HIGH`), subtract defects, clamp to [1,3], then map 3→`HIGH`, 2→`MED`, 1→`LOW`. Missing dimensions only subtract points and never add points:
-
-| Dimension | Deduction |
-|---|---|
-| Coverage | measured ≥0.99: 0; measured [0.95,0.99): 1; measured <0.95: 2; absent: 1 |
-| Observation window | `observed_seconds < 300`: 1 |
-| Clock | `synced`: 0; `uncertain`: 1; `degraded`: 2; absent: 1 |
-| Mapping | `VERIFIED_DIRECT`/`VERIFIED_RELAY`: 0; `MAPPED_UNIQUE`: 1; `AMBIGUOUS`: 1 |
-| Sampling | `sampled=true`: 1; 2A is always full-count and sets false |
-
-The panel freezes the mapping and synthesized quality when applying the report; later mapping-registry edits do not rewrite historical rows.
-
-## Precision and privacy limits
-
-All distinct-count sketches are HLL p=9 (512 registers) with small-cardinality LinearCounting correction; expected relative standard error is about 4.6%. SpaceSaving has capacity 64 and shares are approximate. IP and domain identity material is salted and hashed in the agent process; no raw target address, port identity, domain, source IP, or sketch is stored or sent. Domain identities contribute as salted identities to their reported address-family cardinality; they do not have a prefix estimate. These estimates are not exact target inventories.
+All distinct-count sketches are HLL p=9 (512 registers) with
+small-cardinality correction. `dest_ip_est_v4` and `dest_ip_est_v6` describe
+known destination IPs only; unresolved domain identities are absent from IP
+and prefix estimates. Prefix estimates are IPv4 /24 and IPv6 /64. Destination
+port cardinality is estimated separately. `dest_top1_share` and
+`dest_top5_share` use SpaceSaving capacity 64 and are estimates, not exact
+frequencies. Hashed target identity material is produced in the agent process;
+raw destination addresses, ports, domains, source IPs, and sketches are not
+stored or sent.

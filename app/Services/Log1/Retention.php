@@ -98,11 +98,29 @@ class Retention
 
         if (DatabaseSchema::hasTable('log_forensic_inbox')) {
             $forensicCutoff = self::cutoff($now, 3)->toDateTimeString();
-            $forensicExpired = DB::table('log_forensic_inbox')->where('window_start_utc', '<', $forensicCutoff);
-            $forensicPending = (clone $forensicExpired)->where('status', 'pending')->count();
-            $forensicRemoved = $forensicExpired->delete();
-            DB::table('log_forensic_state')->where('id', 1)->decrement('pending_count', $forensicPending);
-            DB::table('log_forensic_state')->where('id', 1)->increment('expired_reports', $forensicPending);
+            [$forensicRemoved, $forensicPending] = DB::transaction(function () use ($forensicCutoff) {
+                $state = DB::table('log_forensic_state')->where('id', 1)->lockForUpdate()->first();
+                DB::table('log_forensic_windows')->where('window_start_utc', '<', $forensicCutoff)
+                    ->orderBy('node_id')->orderBy('window_start_utc')->orderBy('agent_generation')
+                    ->lockForUpdate()->get();
+                $expired = DB::table('log_forensic_inbox')->where('window_start_utc', '<', $forensicCutoff);
+                $pending = (clone $expired)->where('status', 'pending')->count();
+                $removed = $expired->delete();
+                DB::table('log_forensic_windows')->where('window_start_utc', '<', $forensicCutoff)->delete();
+                DB::table('log_forensic_generations')->whereNotExists(function ($query) use ($forensicCutoff) {
+                    $query->selectRaw('1')->from('log_forensic_windows as retained_windows')
+                        ->whereColumn('retained_windows.node_id', 'log_forensic_generations.node_id')
+                        ->whereColumn('retained_windows.agent_generation', 'log_forensic_generations.agent_generation')
+                        ->where('retained_windows.window_start_utc', '>=', $forensicCutoff);
+                })->delete();
+                $pendingNow = DB::table('log_forensic_inbox')->where('status', 'pending')->count();
+                DB::table('log_forensic_state')->where('id', 1)->update([
+                    'pending_count' => $pendingNow,
+                    'expired_reports' => (int) $state->expired_reports + $pending,
+                ]);
+
+                return [$removed, $pending];
+            }, 3);
             $output("log_forensic_inbox expired=$forensicRemoved pending_dropped=$forensicPending");
         }
 

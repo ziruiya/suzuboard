@@ -17,7 +17,7 @@ final class Schema
     ];
     public const MAPPING_CONFIDENCE = ['VERIFIED_DIRECT', 'VERIFIED_RELAY', 'MAPPED_UNIQUE', 'AMBIGUOUS'];
     public const CLOCK_SYNC_STATES = ['synced', 'uncertain', 'degraded'];
-    public const COVERAGE_STATES = ['measured', 'unknown_first', 'unknown_reset', 'undefined_empty'];
+    public const COVERAGE_STATES = ['measured', 'unknown_no_basis', 'unknown_generation'];
     public const EVIDENCE_QUALITIES = ['HIGH', 'MED', 'LOW'];
     public const ROW_FIELDS = [
         'user_id', ...self::ESTIMATES, ...self::SHARES, ...self::HISTOGRAM, ...self::TAXONOMY,

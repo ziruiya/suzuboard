@@ -5,51 +5,160 @@ namespace App\Services\Log2;
 use App\Services\Log1\Retention as Log1Retention;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema as DatabaseSchema;
 
 class ForensicInbox
 {
     public function refuse(): void
     {
-        DB::table('log_forensic_state')->where('id', 1)->increment('refused_reports');
+        if (!DatabaseSchema::hasTable('log_forensic_state')) {
+            return;
+        }
+
+        DB::transaction(function () {
+            DB::table('log_forensic_state')->where('id', 1)->lockForUpdate()->first();
+            DB::table('log_forensic_state')->where('id', 1)->increment('refused_reports');
+        }, 3);
     }
 
     public function receive(array $report, CarbonImmutable $received, int $machineId): string
     {
-        $identity = array_intersect_key($report, array_flip(['node_id', 'agent_generation', 'window_start_utc']));
+        $identity = array_intersect_key($report, array_flip([
+            'node_id', 'agent_generation', 'window_start_utc', 'shard_index',
+        ]));
         $digestPayload = array_diff_key($report, $identity, ['dropped_total' => true]);
         $digest = hash('sha256', json_encode($digestPayload, JSON_THROW_ON_ERROR));
+        $mapping = $this->mappingAtIngest(
+            (int) $report['node_id'],
+            $report['window_start_utc'],
+            $report['window_end_utc'],
+        );
+        $header = [
+            'window_end_utc' => $report['window_end_utc'],
+            'machine_id' => $machineId,
+            'shard_total' => $report['shard_total'],
+            'observed_connections' => $report['observed_connections'],
+            'carried_domain_unattributed_sessions' => $report['carried_domain_unattributed_sessions'],
+            'sketch_overflow_users' => $report['sketch_overflow_users'],
+            'clock_offset_ms' => $report['clock_offset_ms'],
+            'clock_sync_state' => $report['clock_sync_state'],
+        ];
+        $headerDigest = hash('sha256', json_encode($header, JSON_THROW_ON_ERROR));
 
-        return DB::transaction(function () use ($report, $received, $identity, $digestPayload, $digest, $machineId) {
+        return DB::transaction(function () use (
+            $report, $received, $identity, $digest, $machineId, $header, $headerDigest, $mapping
+        ) {
             $state = DB::table('log_forensic_state')->where('id', 1)->lockForUpdate()->first();
+            $windowQuery = DB::table('log_forensic_windows')->where([
+                'node_id' => $report['node_id'],
+                'window_start_utc' => $report['window_start_utc'],
+                'agent_generation' => $report['agent_generation'],
+            ]);
+            $window = (clone $windowQuery)->lockForUpdate()->first();
+
+            if ($window && ((int) $window->declared_shard_total !== $report['shard_total']
+                || !hash_equals($window->header_digest, $headerDigest))) {
+                DB::table('log_forensic_state')->where('id', 1)->increment('refused_reports');
+
+                return 'conflict';
+            }
+
             $inbox = DB::table('log_forensic_inbox');
-            $existing = (clone $inbox)->where($identity)->first();
+            $existing = (clone $inbox)->where($identity)->lockForUpdate()->first();
             if ($existing) {
-                if (!hash_equals($existing->digest, $digest)) {
+                if (!$window) {
+                    DB::table('log_forensic_state')->where('id', 1)->increment('refused_reports');
+
                     return 'conflict';
                 }
-                $inbox->where('id', $existing->id)->where('dropped_total', '<', $report['dropped_total'])
-                    ->update(['dropped_total' => $report['dropped_total']]);
+                if (!hash_equals($existing->digest, $digest)) {
+                    DB::table('log_forensic_state')->where('id', 1)->increment('refused_reports');
+
+                    return 'conflict';
+                }
+                if ($window->superseded_by_generation !== null) {
+                    return 'repeat';
+                }
+
+                $windowDropChanged = $report['dropped_total'] > (int) $window->dropped_total;
+                if ($windowDropChanged) {
+                    $windowQuery->update([
+                        'dropped_total' => $report['dropped_total'],
+                        'late_corrected' => (bool) $window->applied_shard_count || $window->late_corrected,
+                    ]);
+                    $updatedWindow = $windowQuery->first();
+                    if ((int) $updatedWindow->applied_shard_count > 0) {
+                        $this->recomputeAffectedWindows(
+                            (int) $updatedWindow->node_id,
+                            (int) $updatedWindow->agent_generation,
+                            $updatedWindow->window_start_utc,
+                        );
+                    }
+                }
 
                 return 'repeat';
             }
+
+            $supersededGeneration = DB::table('log_forensic_generations')->where('node_id', $report['node_id'])
+                ->where('agent_generation', '>', $report['agent_generation'])
+                ->where('first_window_utc', '<=', $report['window_start_utc'])->exists();
+            if (($window && $window->superseded_by_generation !== null) || $supersededGeneration) {
+                DB::table('log_forensic_state')->where('id', 1)->increment('refused_reports');
+
+                return 'conflict';
+            }
+
             if ($state->pending_count >= config('log1.max_pending')) {
                 DB::table('log_forensic_state')->where('id', 1)->increment('refused_reports');
 
                 return 'full';
             }
 
-            $stored = $digestPayload;
-            $mapping = $this->mappingAtIngest($report['node_id'], $report['window_start_utc']);
-            $stored['forensic_rows'] = array_map(fn (array $row) => $row + $mapping, $report['forensic_rows']);
+            if (!$window) {
+                $windowQuery->insert([
+                    'node_id' => $report['node_id'],
+                    'agent_generation' => $report['agent_generation'],
+                    'window_start_utc' => $report['window_start_utc'],
+                    'window_end_utc' => $header['window_end_utc'],
+                    'machine_id' => $machineId,
+                    'header_digest' => $headerDigest,
+                    'declared_shard_total' => $report['shard_total'],
+                    'received_shard_count' => 0,
+                    'applied_shard_count' => 0,
+                    'coverage_ratio' => '0.000000',
+                    'coverage_state' => 'measured',
+                    'observed_connections' => $report['observed_connections'],
+                    'carried_domain_unattributed_sessions' => $report['carried_domain_unattributed_sessions'],
+                    'dropped_total' => $report['dropped_total'],
+                    'sketch_overflow_users' => $report['sketch_overflow_users'],
+                    'clock_offset_ms' => $report['clock_offset_ms'],
+                    'clock_sync_state' => $report['clock_sync_state'],
+                    'entry_mapping_id' => $mapping['entry_mapping_id'],
+                    'entry_mapping_version' => $mapping['entry_mapping_version'],
+                    'mapping_confidence' => $mapping['mapping_confidence'],
+                ]);
+            } elseif ($report['dropped_total'] > (int) $window->dropped_total) {
+                $windowQuery->update(['dropped_total' => $report['dropped_total']]);
+                $window = $windowQuery->first();
+            }
+
+            $stored = ['forensic_rows' => $report['forensic_rows']];
             $inbox->insert($identity + [
                 'machine_id' => $machineId,
                 'received_at' => $received->toDateTimeString(),
-                'dropped_total' => $report['dropped_total'],
-                'observed_connections' => $report['observed_connections'],
                 'digest' => $digest,
                 'report_rows' => json_encode($stored, JSON_THROW_ON_ERROR),
             ]);
+            $windowQuery->increment('received_shard_count');
+            $window = $windowQuery->first();
+            if ((int) $window->applied_shard_count > 0) {
+                $windowQuery->update(['late_corrected' => true]);
+                $this->recomputeAffectedWindows(
+                    (int) $window->node_id,
+                    (int) $window->agent_generation,
+                    $window->window_start_utc,
+                );
+            }
             DB::table('log_forensic_state')->where('id', 1)->increment('pending_count');
 
             return 'accepted';
@@ -62,12 +171,20 @@ class ForensicInbox
         for ($i = 0; $i < $limit; $i++) {
             $status = DB::transaction(function () use ($now) {
                 DB::table('log_forensic_state')->where('id', 1)->lockForUpdate()->first();
-                $receipt = DB::table('log_forensic_inbox')->where('status', 'pending')
+                $candidate = DB::table('log_forensic_inbox')->where('status', 'pending')
                     ->where('window_start_utc', '<=', $now->subMinutes(5)->toDateTimeString())
-                    ->orderBy('window_start_utc')->orderBy('id')->first();
-                if (!$receipt) {
+                    ->orderBy('window_start_utc')->orderBy('node_id')->orderBy('agent_generation')
+                    ->orderBy('shard_index')->first();
+                if (!$candidate) {
                     return null;
                 }
+                DB::table('log_forensic_windows')->where([
+                    'node_id' => $candidate->node_id,
+                    'window_start_utc' => $candidate->window_start_utc,
+                    'agent_generation' => $candidate->agent_generation,
+                ])->lockForUpdate()->first();
+                $receipt = DB::table('log_forensic_inbox')->where('id', $candidate->id)
+                    ->lockForUpdate()->first();
 
                 $status = $this->apply($receipt, $now);
                 DB::table('log_forensic_inbox')->where('id', $receipt->id)->update([
@@ -90,40 +207,30 @@ class ForensicInbox
         return $counts;
     }
 
-    public static function coverageState(
-        ?int $previousDroppedTotal,
-        ?int $droppedTotal,
-        int $observed,
-        bool $hasPrevious,
-        bool $consecutive,
-        bool $sameGeneration,
-    ): array {
-        if (!$hasPrevious) {
-            return ['dropped' => null, 'ratio' => null, 'state' => 'unknown_first'];
-        }
-        if (!$consecutive || !$sameGeneration || $previousDroppedTotal === null || $droppedTotal === null
-            || $droppedTotal < $previousDroppedTotal) {
-            return ['dropped' => null, 'ratio' => null, 'state' => 'unknown_reset'];
-        }
-        $dropped = $droppedTotal - $previousDroppedTotal;
-        $denominator = $observed + $dropped;
-        if ($denominator === 0) {
-            return ['dropped' => $dropped, 'ratio' => null, 'state' => 'undefined_empty'];
-        }
-
-        return ['dropped' => $dropped, 'ratio' => round($observed / $denominator, 6), 'state' => 'measured'];
-    }
-
-    public static function evidenceQuality(?float $coverage, string $coverageState, int $observedSeconds,
-        ?string $clockState, string $mappingConfidence, bool $sampled = false): string
-    {
+    public static function evidenceQuality(
+        ?float $coverage,
+        string $coverageState,
+        int $observedSeconds,
+        ?string $clockState,
+        string $mappingConfidence,
+        bool $sampled = false,
+        bool $countsOnly = false,
+        bool $targetIpMissing = false,
+        bool $lateCorrected = false,
+        bool $m1Missing = false,
+        bool $sketchOverflow = false,
+        ?int $appliedShards = null,
+        ?int $declaredShards = null,
+    ): string {
         $deductions = 0;
         if ($coverageState !== 'measured' || $coverage === null) {
             $deductions++;
-        } elseif ($coverage < 0.95) {
-            $deductions += 2;
-        } elseif ($coverage < 0.99) {
-            $deductions++;
+        } elseif ($appliedShards !== null && $declaredShards !== null) {
+            if ($appliedShards < $declaredShards) {
+                $deductions += 2;
+            }
+        } else {
+            $deductions += $coverage < 1.0 ? 2 : 0;
         }
         if ($observedSeconds < 300) {
             $deductions++;
@@ -136,11 +243,12 @@ class ForensicInbox
         };
         $deductions += match ($mappingConfidence) {
             'VERIFIED_DIRECT', 'VERIFIED_RELAY' => 0,
-            'MAPPED_UNIQUE', 'AMBIGUOUS' => 1,
             default => 1,
         };
-        if ($sampled) {
-            $deductions++;
+        foreach ([$sampled, $countsOnly, $targetIpMissing, $lateCorrected, $m1Missing, $sketchOverflow] as $missing) {
+            if ($missing) {
+                $deductions++;
+            }
         }
         $score = max(1, min(3, 3 - $deductions));
 
@@ -149,179 +257,249 @@ class ForensicInbox
 
     private function apply(object $receipt, CarbonImmutable $now): string
     {
-        $window = $receipt->window_start_utc;
+        $windowStart = $receipt->window_start_utc;
         $node = (int) $receipt->node_id;
         $generation = (int) $receipt->agent_generation;
-        if ($window < Log1Retention::cutoff($now, 3)->toDateTimeString()) {
+        if ($windowStart < Log1Retention::cutoff($now, 3)->toDateTimeString()) {
             return 'expired';
         }
 
         $generations = DB::table('log_forensic_generations')->where('node_id', $node);
         $newer = (clone $generations)->where('agent_generation', '>', $generation);
-        if ((clone $newer)->where('first_window_utc', '<=', $window)->exists()) {
+        if ((clone $newer)->where('first_window_utc', '<=', $windowStart)->exists()) {
             return 'superseded';
         }
         $upper = $newer->min('first_window_utc');
         $current = (clone $generations)->where('agent_generation', $generation)->value('first_window_utc');
-        if ($current === null || $window < $current) {
+        if ($current === null || $windowStart < $current) {
             DB::table('log_forensic_generations')->updateOrInsert(
                 ['node_id' => $node, 'agent_generation' => $generation],
-                ['first_window_utc' => $window]
+                ['first_window_utc' => $windowStart]
             );
-            $old = DB::table('log_forensic_inbox')->where('node_id', $node)->where('status', 'applied')
-                ->where('agent_generation', '<', $generation)->where('window_start_utc', '>=', $window);
+            $oldWindowsQuery = DB::table('log_forensic_windows')->where('node_id', $node)
+                ->where('agent_generation', '<', $generation)->where('window_start_utc', '>=', $windowStart)
+                ->whereNull('superseded_by_generation');
             if ($upper !== null) {
-                $old->where('window_start_utc', '<', $upper);
+                $oldWindowsQuery->where('window_start_utc', '<', $upper);
             }
-            $oldWindows = (clone $old)->pluck('window_start_utc');
-            $old->update(['status' => 'superseded']);
+            $oldWindows = (clone $oldWindowsQuery)->pluck('window_start_utc')->unique();
+            $oldWindowsQuery->update([
+                'superseded_by_generation' => $generation,
+                'superseded_at' => $now->toDateTimeString(),
+            ]);
             if ($oldWindows->isNotEmpty()) {
-                $rows = DB::table('log_user_node_forensic_5m')->where('node_id', $node)
-                    ->whereIn('window_start_utc', $oldWindows);
-                if ($upper !== null) {
-                    $rows->where('window_start_utc', '<', $upper);
-                }
-                $rows->delete();
+                // Generation replacement is whole-window; normal shard application only upserts.
+                DB::table('log_user_node_forensic_5m')->where('node_id', $node)
+                    ->where('agent_generation', '<', $generation)
+                    ->whereIn('window_start_utc', $oldWindows)->delete();
+                DB::table('log_forensic_inbox')->where('node_id', $node)->where('status', 'applied')
+                    ->where('agent_generation', '<', $generation)->whereIn('window_start_utc', $oldWindows)
+                    ->update(['status' => 'superseded']);
             }
         }
 
+        $windowQuery = DB::table('log_forensic_windows')->where([
+            'node_id' => $node, 'window_start_utc' => $windowStart, 'agent_generation' => $generation,
+        ]);
+        $window = (clone $windowQuery)->lockForUpdate()->first();
+        if (!$window || $window->superseded_by_generation !== null) {
+            return 'superseded';
+        }
+
         $payload = json_decode($receipt->report_rows, true, 16, JSON_THROW_ON_ERROR);
-        $coverage = $this->coverage($receipt);
-        $slot = ['window_start_utc' => $window, 'node_id' => $node];
-        DB::table('log_user_node_forensic_5m')->where($slot)->delete();
+        $windowQuery->increment('applied_shard_count');
+        $window = $windowQuery->first();
+        $coverage = $this->coverageForWindow($window);
+
         $rows = [];
         foreach ($payload['forensic_rows'] as $row) {
-            $observedSeconds = $this->observedSeconds($slot, $generation, $row['user_id']);
-            $confidence = $row['mapping_confidence'];
-            $quality = self::evidenceQuality(
-                $coverage['ratio'],
-                $coverage['state'],
-                $observedSeconds,
-                $payload['clock_sync_state'],
-                $confidence
-            );
-            $rows[] = $slot + [
-                'window_end_utc' => $payload['window_end_utc'],
-                'user_id' => $row['user_id'],
-                'agent_generation' => $generation,
-                ...array_intersect_key($row, array_flip([
-                    ...Schema::ESTIMATES, ...Schema::SHARES, ...Schema::HISTOGRAM, ...Schema::TAXONOMY,
-                ])),
-                'entry_mapping_id' => $row['entry_mapping_id'],
-                'entry_mapping_version' => $row['entry_mapping_version'],
-                'mapping_confidence' => $confidence,
-                'clock_offset_ms' => $payload['clock_offset_ms'],
-                'clock_sync_state' => $payload['clock_sync_state'],
-                'observed_connections' => $receipt->observed_connections,
-                'dropped_events_ref' => $coverage['dropped'],
-                'coverage_ratio' => $coverage['ratio'] === null ? null : number_format($coverage['ratio'], 6, '.', ''),
-                'coverage_state' => $coverage['state'],
-                'evidence_quality' => $quality,
-                'sampled' => false,
-            ];
+            $rows[] = $this->factRow($row, $window, $coverage);
         }
         foreach (array_chunk($rows, 50) as $chunk) {
-            DB::table('log_user_node_forensic_5m')->insert($chunk);
+            DB::table('log_user_node_forensic_5m')->upsert(
+                $chunk,
+                ['window_start_utc', 'node_id', 'user_id'],
+                [
+                    'window_end_utc', 'agent_generation', ...Schema::ESTIMATES, ...Schema::SHARES,
+                    ...Schema::HISTOGRAM, ...Schema::TAXONOMY, 'entry_mapping_id', 'entry_mapping_version',
+                    'mapping_confidence', 'coverage_ratio', 'coverage_state', 'evidence_quality', 'sampled',
+                ]
+            );
         }
+        $this->recomputeAffectedWindows($node, $generation, $windowStart);
 
         return 'applied';
     }
 
-    private function mappingAtIngest(int $nodeId, string $window): array
+    private function factRow(array $row, object $window, array $coverage): array
     {
-        $matches = DB::table('log_entry_mappings as mappings')
-            ->join('log_entries as entries', 'entries.entry_id', '=', 'mappings.entry_id')
-            ->where('mappings.backend_node_id', $nodeId)
-            ->where('mappings.valid_from', '<=', $window)
-            ->where(fn ($query) => $query->whereNull('mappings.valid_to')->orWhere('mappings.valid_to', '>', $window))
-            ->get(['mappings.mapping_id', 'mappings.mapping_confidence', 'entries.config_version']);
+        $slot = [
+            'window_start_utc' => $window->window_start_utc,
+            'node_id' => (int) $window->node_id,
+        ];
+        [$observedSeconds, $m1Missing] = $this->m1Evidence(
+            $slot, (int) $window->agent_generation, (int) $row['user_id']
+        );
+        $estimates = array_intersect_key($row, array_flip([...Schema::ESTIMATES, ...Schema::SHARES]));
+        $countsOnly = count(array_filter($estimates, fn ($value) => $value !== null)) === 0;
+        $targetIpMissing = $row['dest_ip_est_v4'] === null && $row['dest_ip_est_v6'] === null;
+        $quality = self::evidenceQuality(
+            $coverage['ratio'],
+            $coverage['state'],
+            $observedSeconds,
+            $window->clock_sync_state,
+            $window->mapping_confidence,
+            false,
+            $countsOnly,
+            $targetIpMissing,
+            (bool) $window->late_corrected,
+            $m1Missing,
+            (int) $window->sketch_overflow_users > 0,
+            (int) $window->applied_shard_count,
+            $window->declared_shard_total === null ? null : (int) $window->declared_shard_total,
+        );
+
+        return $slot + [
+            'window_end_utc' => $window->window_end_utc,
+            'user_id' => $row['user_id'],
+            'agent_generation' => (int) $window->agent_generation,
+        ] + array_intersect_key($row, array_flip([
+            ...Schema::ESTIMATES, ...Schema::SHARES, ...Schema::HISTOGRAM, ...Schema::TAXONOMY,
+        ])) + [
+            'entry_mapping_id' => $window->entry_mapping_id,
+            'entry_mapping_version' => $window->entry_mapping_version,
+            'mapping_confidence' => $window->mapping_confidence,
+            'coverage_ratio' => $coverage['ratio'] === null ? null : number_format($coverage['ratio'], 6, '.', ''),
+            'coverage_state' => $coverage['state'],
+            'evidence_quality' => $quality,
+            'sampled' => false,
+        ];
+    }
+
+    private function recomputeAffectedWindows(int $node, int $generation, string $from): void
+    {
+        $windows = DB::table('log_forensic_windows')->where('node_id', $node)
+            ->where('agent_generation', $generation)->where('window_start_utc', '>=', $from)
+            ->whereNull('superseded_by_generation')->orderBy('window_start_utc')->get();
+        foreach ($windows as $window) {
+            $coverage = $this->coverageForWindow($window);
+            $dropped = $this->droppedReference($window);
+            DB::table('log_forensic_windows')->where([
+                'node_id' => $node,
+                'window_start_utc' => $window->window_start_utc,
+                'agent_generation' => $generation,
+            ])->update([
+                'coverage_ratio' => $coverage['ratio'] === null ? null : number_format($coverage['ratio'], 6, '.', ''),
+                'coverage_state' => $coverage['state'],
+                'dropped_events_ref' => $dropped,
+            ]);
+            $fresh = DB::table('log_forensic_windows')->where([
+                'node_id' => $node,
+                'window_start_utc' => $window->window_start_utc,
+                'agent_generation' => $generation,
+            ])->first();
+            $slot = ['window_start_utc' => $fresh->window_start_utc, 'node_id' => $node];
+            foreach (DB::table('log_user_node_forensic_5m')->where($slot)
+                ->where('agent_generation', $generation)->get() as $fact) {
+                $row = (array) $fact;
+                unset($row['window_start_utc'], $row['node_id'], $row['window_end_utc'], $row['user_id'],
+                    $row['agent_generation'], $row['entry_mapping_id'], $row['entry_mapping_version'],
+                    $row['mapping_confidence'], $row['coverage_ratio'],
+                    $row['coverage_state'], $row['evidence_quality'], $row['sampled']);
+                $updated = $this->factRow($row + ['user_id' => (int) $fact->user_id], $fresh, $coverage);
+                DB::table('log_user_node_forensic_5m')->where($slot)->where('user_id', $fact->user_id)
+                    ->where('agent_generation', $generation)->update([
+                        'coverage_ratio' => $updated['coverage_ratio'],
+                        'coverage_state' => $updated['coverage_state'],
+                        'evidence_quality' => $updated['evidence_quality'],
+                    ]);
+            }
+        }
+    }
+
+    private function coverageForWindow(object $window): array
+    {
+        if ($window->declared_shard_total === null || (int) $window->declared_shard_total < 1) {
+            return ['ratio' => null, 'state' => 'unknown_no_basis'];
+        }
+        if ($window->agent_generation === null) {
+            return ['ratio' => null, 'state' => 'unknown_generation'];
+        }
+        $declared = (int) $window->declared_shard_total;
+        $applied = min($declared, (int) $window->applied_shard_count);
+
+        return [
+            'ratio' => $applied / $declared,
+            'state' => 'measured',
+        ];
+    }
+
+    private function droppedReference(object $window): ?int
+    {
+        if ((int) $window->applied_shard_count === 0) {
+            return null;
+        }
+        $previousStart = CarbonImmutable::parse($window->window_start_utc, 'UTC')->subMinutes(5)->toDateTimeString();
+        $previous = DB::table('log_forensic_windows')->where([
+            'node_id' => $window->node_id,
+            'window_start_utc' => $previousStart,
+            'agent_generation' => $window->agent_generation,
+            'machine_id' => $window->machine_id,
+        ])->whereNull('superseded_by_generation')->first();
+        if (!$previous || (int) $previous->applied_shard_count === 0
+            || (int) $window->dropped_total < (int) $previous->dropped_total) {
+            return null;
+        }
+
+        return (int) $window->dropped_total - (int) $previous->dropped_total;
+    }
+
+    private function mappingAtIngest(int $nodeId, string $windowStart, string $windowEnd): array
+    {
+        $matches = DB::table('log_entry_mappings')
+            ->where('backend_node_id', $nodeId)
+            ->where('valid_from', '<', $windowEnd)
+            ->where(fn ($query) => $query->whereNull('valid_to')->orWhere('valid_to', '>', $windowStart))
+            ->orderBy('valid_from')->get([
+                'mapping_id', 'mapping_confidence', 'valid_from', 'valid_to',
+            ]);
         if ($matches->count() !== 1) {
             return ['entry_mapping_id' => null, 'entry_mapping_version' => null, 'mapping_confidence' => 'AMBIGUOUS'];
         }
-
         $mapping = $matches->first();
+        if ($mapping->valid_from > $windowStart
+            || ($mapping->valid_to !== null && $mapping->valid_to < $windowEnd)) {
+            return ['entry_mapping_id' => null, 'entry_mapping_version' => null, 'mapping_confidence' => 'AMBIGUOUS'];
+        }
 
         return [
             'entry_mapping_id' => $mapping->mapping_id,
-            'entry_mapping_version' => $mapping->config_version,
+            'entry_mapping_version' => $mapping->mapping_id . '@' . $mapping->valid_from,
             'mapping_confidence' => $mapping->mapping_confidence,
         ];
     }
 
-    private function observedSeconds(array $slot, int $generation, int $userId): int
+    private function m1Evidence(array $slot, int $generation, int $userId): array
     {
         $activity = DB::table('log_user_node_activity_5m')->where($slot)
             ->where('user_id', $userId)->where('agent_generation', $generation)->first();
         if ($activity) {
-            return (int) $activity->observed_seconds;
+            return [(int) $activity->observed_seconds, false];
         }
 
         $receipt = DB::table('log_m1_inbox')->where('node_id', $slot['node_id'])
-            ->where('window_start_utc', $slot['window_start_utc'])
-            ->where('agent_generation', $generation)->whereNotNull('report_rows')->first();
+            ->where('window_start_utc', $slot['window_start_utc'])->where('agent_generation', $generation)
+            ->whereNotNull('report_rows')->first();
         if (!$receipt) {
-            return 0;
+            return [0, true];
         }
         $payload = json_decode($receipt->report_rows, true, 16, JSON_THROW_ON_ERROR);
         foreach ($payload['user_node_rows'] ?? [] as $row) {
             if ((int) $row['user_id'] === $userId) {
-                return (int) $row['observed_seconds'];
+                return [(int) $row['observed_seconds'], false];
             }
         }
 
-        return 0;
-    }
-
-    private function coverage(object $receipt): array
-    {
-        $previous = DB::table('log_forensic_inbox')->where('machine_id', $receipt->machine_id)
-            ->where('window_start_utc', '<', $receipt->window_start_utc)->where('status', '!=', 'expired')
-            ->orderByDesc('window_start_utc')->first();
-        $hasPrevious = $previous !== null;
-        $consecutive = $hasPrevious && CarbonImmutable::parse($previous->window_start_utc, 'UTC')
-            ->addMinutes(5)->toDateTimeString() === $receipt->window_start_utc;
-        $sameGeneration = $hasPrevious && (int) $previous->agent_generation === (int) $receipt->agent_generation;
-        $coverage = self::coverageState(
-            $previous ? (int) $previous->dropped_total : null,
-            (int) $receipt->dropped_total,
-            (int) $receipt->observed_connections,
-            $hasPrevious,
-            $consecutive,
-            $sameGeneration
-        );
-
-        if ($coverage['state'] !== 'measured') {
-            return $coverage;
-        }
-
-        $m1 = DB::table('log_m1_inbox')->where('node_id', $receipt->node_id)
-            ->where('window_start_utc', $receipt->window_start_utc)->first();
-        if (!$m1 || (int) $m1->agent_generation !== (int) $receipt->agent_generation) {
-            return $coverage;
-        }
-        $m1Previous = DB::table('log_m1_inbox')->where('node_id', $receipt->node_id)
-            ->where('window_start_utc', '<', $receipt->window_start_utc)
-            ->where('agent_generation', $receipt->agent_generation)->orderByDesc('window_start_utc')->first();
-        if (!$m1Previous || CarbonImmutable::parse($m1Previous->window_start_utc, 'UTC')
-            ->addMinutes(5)->toDateTimeString() !== $receipt->window_start_utc
-            || (int) $m1->dropped_total < (int) $m1Previous->dropped_total) {
-            return $coverage;
-        }
-        $m1Dropped = (int) $m1->dropped_total - (int) $m1Previous->dropped_total;
-        if ($m1Dropped !== $coverage['dropped']) {
-            Log::warning('LOG-2 forensic/M1 dropped counter discrepancy; using conservative delta', [
-                'node_id' => (int) $receipt->node_id,
-                'window_start_utc' => $receipt->window_start_utc,
-                'forensic_dropped' => $coverage['dropped'],
-                'm1_dropped' => $m1Dropped,
-            ]);
-            $coverage['dropped'] = max($coverage['dropped'], $m1Dropped);
-            $denominator = (int) $receipt->observed_connections + $coverage['dropped'];
-            $coverage['ratio'] = $denominator === 0 ? null
-                : round((int) $receipt->observed_connections / $denominator, 6);
-            $coverage['state'] = $denominator === 0 ? 'undefined_empty' : 'measured';
-        }
-
-        return $coverage;
+        return [0, true];
     }
 }

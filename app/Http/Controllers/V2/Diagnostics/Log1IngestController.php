@@ -33,6 +33,7 @@ class Log1IngestController extends Controller
         }
 
         $type = null;
+        $machine = null;
         try {
             $decoded = json_decode($body, false, 8, JSON_THROW_ON_ERROR);
             if (!$decoded instanceof stdClass) {
@@ -42,24 +43,52 @@ class Log1IngestController extends Controller
             if ($type === 'diag.m1.v1') {
                 $report = Report::parse($decoded, $received);
             } elseif ($type === Log2Schema::TYPE) {
-                $report = ForensicReport::parse($decoded, $received);
+                try {
+                    $machine = $this->authenticatedMachine($decoded);
+                } catch (Throwable) {
+                    return $this->ack(503, 'DIAGNOSTIC_STORAGE_UNAVAILABLE');
+                }
+                if (!$machine) {
+                    return $this->ack(401, 'INVALID_MACHINE');
+                }
+                try {
+                    $report = ForensicReport::parse($decoded, $received);
+                } catch (ValidationException $exception) {
+                    try {
+                        $forensicInbox->refuse();
+                    } catch (Throwable) {
+                        return $this->ack(503, 'DIAGNOSTIC_STORAGE_UNAVAILABLE');
+                    }
+
+                    return response()->json([
+                        'ack' => false, 'code' => 'INVALID_REPORT', 'errors' => $exception->errors(),
+                    ], 422);
+                }
             } else {
-                $forensicInbox->refuse();
+                try {
+                    if ($this->authenticatedMachine($decoded)) {
+                        $forensicInbox->refuse();
+                    }
+                } catch (Throwable) {
+                    return $this->ack(503, 'DIAGNOSTIC_STORAGE_UNAVAILABLE');
+                }
 
                 return $this->ack(422, 'INVALID_REPORT');
             }
         } catch (JsonException) {
             return $this->ack(422, 'INVALID_REPORT');
         } catch (ValidationException $exception) {
-            if ($type === Log2Schema::TYPE) {
-                $forensicInbox->refuse();
-            }
             return response()->json(['ack' => false, 'code' => 'INVALID_REPORT', 'errors' => $exception->errors()], 422);
         }
 
         try {
-            $machine = ServerMachine::query()->find($report['machine_id']);
-            if (!$machine || !$machine->token || !hash_equals($machine->token, $report['token'])) {
+            if ($type === 'diag.m1.v1') {
+                $machine = ServerMachine::query()->find($report['machine_id']);
+                if (!$machine || !$machine->token || !hash_equals($machine->token, $report['token'])) {
+                    return $this->ack(401, 'INVALID_MACHINE');
+                }
+            }
+            if (!$machine) {
                 return $this->ack(401, 'INVALID_MACHINE');
             }
             if (!$machine->is_active) {
@@ -87,6 +116,17 @@ class Log1IngestController extends Controller
             // Query errors may include bound data. Return a fixed diagnostic status.
             return $this->ack(503, 'DIAGNOSTIC_STORAGE_UNAVAILABLE');
         }
+    }
+
+    private function authenticatedMachine(stdClass $body): ?ServerMachine
+    {
+        if (!isset($body->machine_id, $body->token) || !is_int($body->machine_id)
+            || !is_string($body->token) || $body->token === '') {
+            return null;
+        }
+        $machine = ServerMachine::query()->find($body->machine_id);
+
+        return $machine && $machine->token && hash_equals($machine->token, $body->token) ? $machine : null;
     }
 
     private function ack(int $status, string $code): JsonResponse
