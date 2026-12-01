@@ -175,15 +175,166 @@ class ForensicDiagnosticsTest extends TestCase
         $this->assertSame(5.0, (float) DB::table('log_user_node_forensic_5m')->value('dest_ip_est_v4'));
     }
 
+    public function test_r3b_mixed_domain_targets_degrade_independently_of_ports(): void
+    {
+        $entry = $this->entry('r3b-domain-ip');
+        $this->mapping($entry, '2026-12-01 10:00:00', null, 'VERIFIED_DIRECT');
+        foreach (['2026-12-01 11:00:00', '2026-12-01 11:05:00', '2026-12-01 11:10:00'] as $start) {
+            DB::table('log_user_node_activity_5m')->insert($this->activityRow($start, 7));
+        }
+        $mixed = $this->report(time: '11:00');
+        $mixed['carried_domain_unattributed_sessions'] = 0;
+        $mixed['forensic_rows'][0]['dest_ip_est_v4'] = 10.0;
+        $mixed['forensic_rows'][0]['dest_port_est'] = 443.0;
+        $mixed['forensic_rows'][0]['domain_target_sessions'] = 100;
+        $this->postJson(self::ROUTE, $mixed)->assertAccepted();
+
+        $ipv4 = $this->report(time: '11:05');
+        $ipv4['carried_domain_unattributed_sessions'] = 0;
+        $ipv4['forensic_rows'][0]['dest_ip_est_v4'] = 10.0;
+        $ipv4['forensic_rows'][0]['dest_ip_est_v6'] = null;
+        $ipv4['forensic_rows'][0]['domain_target_sessions'] = 0;
+        $this->postJson(self::ROUTE, $ipv4)->assertAccepted();
+
+        $ipv6 = $this->report(time: '11:10');
+        $ipv6['carried_domain_unattributed_sessions'] = 0;
+        $ipv6['forensic_rows'][0]['dest_ip_est_v4'] = null;
+        $ipv6['forensic_rows'][0]['dest_ip_est_v6'] = 10.0;
+        $ipv6['forensic_rows'][0]['domain_target_sessions'] = 0;
+        $this->postJson(self::ROUTE, $ipv6)->assertAccepted();
+        $this->artisan('log2:drain')->assertSuccessful();
+
+        $this->assertDatabaseHas('log_user_node_forensic_5m', [
+            'window_start_utc' => '2026-12-01 11:00:00',
+            'domain_target_sessions' => 100,
+        ]);
+        $this->assertSame('MED', DB::table('log_user_node_forensic_5m')
+            ->where('window_start_utc', '2026-12-01 11:00:00')->value('evidence_quality'));
+        $this->assertSame('HIGH', DB::table('log_user_node_forensic_5m')
+            ->where('window_start_utc', '2026-12-01 11:05:00')->value('evidence_quality'));
+        $this->assertSame('HIGH', DB::table('log_user_node_forensic_5m')
+            ->where('window_start_utc', '2026-12-01 11:10:00')->value('evidence_quality'));
+    }
+
+    public function test_r3b_recompute_preserves_domain_target_downgrade(): void
+    {
+        $entry = $this->entry('r3b-domain-recompute');
+        $this->mapping($entry, '2026-12-01 10:00:00', null, 'VERIFIED_DIRECT');
+        $mixed = $this->report(time: '11:00');
+        $mixed['carried_domain_unattributed_sessions'] = 0;
+        $mixed['forensic_rows'][0]['dest_ip_est_v4'] = 10.0;
+        $mixed['forensic_rows'][0]['dest_port_est'] = 443.0;
+        $mixed['forensic_rows'][0]['domain_target_sessions'] = 100;
+        $this->postJson(self::ROUTE, $mixed)->assertAccepted();
+        $this->artisan('log2:drain')->assertSuccessful();
+
+        DB::table('log_user_node_activity_5m')->insert($this->activityRow('2026-12-01 11:00:00', 7));
+        $this->artisan('log2:reconcile')->assertSuccessful();
+
+        $fact = DB::table('log_user_node_forensic_5m')
+            ->where('window_start_utc', '2026-12-01 11:00:00')->first();
+        $this->assertSame(100, (int) $fact->domain_target_sessions);
+        $this->assertSame('MED', $fact->evidence_quality);
+    }
+
+    public function test_r3b_double_staged_generations_are_both_not_authoritative(): void
+    {
+        foreach ([7, 8] as $generation) {
+            DB::table('log_forensic_windows')->insert([
+                'node_id' => $this->node->id,
+                'agent_generation' => $generation,
+                'window_start_utc' => '2026-12-01 11:00:00',
+                'window_end_utc' => '2026-12-01 11:05:00',
+                'machine_id' => $this->machine->id,
+                'header_digest' => str_repeat('a', 64),
+                'declared_shard_total' => 1,
+                'received_shard_count' => 1,
+                'applied_shard_count' => 0,
+                'observed_connections' => 10,
+                'dropped_total' => 0,
+                'sketch_overflow_users' => 0,
+                'mapping_confidence' => 'VERIFIED_DIRECT',
+            ]);
+        }
+        $windows = DB::table('log_forensic_windows')->orderBy('agent_generation')->get();
+        foreach ($windows as $window) {
+            $this->assertFalse(ForensicInbox::isAuthoritativeWindow($window));
+        }
+    }
+
+    public function test_r3b_reconcile_cursor_wraps_and_advances(): void
+    {
+        $base = CarbonImmutable::parse('2026-12-01T11:00:00Z');
+        $rows = [];
+        for ($i = 0; $i < 600; $i++) {
+            $start = $base->addMinutes(5 * $i)->format('Y-m-d H:i:s');
+            $rows[] = [
+                'node_id' => $this->node->id,
+                'agent_generation' => 7,
+                'window_start_utc' => $start,
+                'window_end_utc' => CarbonImmutable::parse($start)->addMinutes(5)->format('Y-m-d H:i:s'),
+                'machine_id' => $this->machine->id,
+                'header_digest' => str_repeat('c', 64),
+                'declared_shard_total' => 1,
+                'received_shard_count' => 1,
+                'applied_shard_count' => 1,
+                'observed_connections' => 10,
+                'dropped_total' => 0,
+                'sketch_overflow_users' => 0,
+                'mapping_confidence' => 'VERIFIED_DIRECT',
+            ];
+        }
+        foreach (array_chunk($rows, 100) as $chunk) {
+            DB::table('log_forensic_windows')->insert($chunk);
+        }
+
+        $limit = 512;
+        $this->artisan('log2:reconcile', ['--limit' => $limit])->assertSuccessful();
+        $this->artisan('log2:reconcile', ['--limit' => $limit])->assertSuccessful();
+
+        $cursor = DB::table('log_forensic_state')->where('id', 1)->first();
+        $this->assertNotNull($cursor->reconcile_cursor_window_start_utc);
+        $this->assertSame(
+            600,
+            (int) DB::table('log_forensic_windows')->where('applied_shard_count', '>', 0)->count(),
+        );
+    }
+
+    public function test_r3b_m1_fingerprint_changes_when_activity_identity_or_seconds_change(): void
+    {
+        $entry = $this->entry('r3b-fingerprint');
+        $this->mapping($entry, '2026-12-01 10:00:00', null, 'VERIFIED_DIRECT');
+        $this->postJson(self::ROUTE, $this->report(time: '11:00'))->assertAccepted();
+        $this->artisan('log2:drain')->assertSuccessful();
+        $inbox = app(ForensicInbox::class);
+
+        DB::table('log_user_node_activity_5m')->insert($this->activityRow('2026-12-01 11:00:00', 7));
+        $first = $inbox->m1Fingerprint($this->node->id, 7, '2026-12-01 11:00:00');
+        DB::table('log_user_node_activity_5m')
+            ->where('window_start_utc', '2026-12-01 11:00:00')
+            ->update(['observed_seconds' => 299]);
+        $second = $inbox->m1Fingerprint($this->node->id, 7, '2026-12-01 11:00:00');
+        $this->assertNotSame($first, $second);
+
+        DB::table('log_user_node_activity_5m')
+            ->where('window_start_utc', '2026-12-01 11:00:00')
+            ->update(['user_id' => 99]);
+        $third = $inbox->m1Fingerprint($this->node->id, 7, '2026-12-01 11:00:00');
+        $this->assertNotSame($second, $third);
+    }
+
     public function test_r2b_saturated_and_partial_ip_rows_degrade_quality_through_fact_row(): void
     {
         $entry = $this->entry('r2b-quality');
         $this->mapping($entry, '2026-12-01 10:00:00', null, 'VERIFIED_DIRECT');
         DB::table('log_user_node_activity_5m')->insert($this->activityRow('2026-12-01 11:00:00', 7));
+        DB::table('log_user_node_activity_5m')->insert($this->activityRow('2026-12-01 11:05:00', 7));
 
         $saturated = $this->report(time: '11:00');
+        $saturated['carried_domain_unattributed_sessions'] = 0;
         $saturated['sketch_overflow_saturated'] = true;
         $partial = $this->report(time: '11:05');
+        $partial['carried_domain_unattributed_sessions'] = 0;
         $partial['forensic_rows'][0]['dest_ip_est_v6'] = null;
         $partial['forensic_rows'][0]['dest_ip_est_v4'] = 5.0;
         $partial['forensic_rows'][0]['dest_port_est'] = null;
@@ -194,9 +345,9 @@ class ForensicDiagnosticsTest extends TestCase
         $this->assertDatabaseHas('log_forensic_windows', [
             'window_start_utc' => '2026-12-01 11:00:00', 'sketch_overflow_saturated' => 1,
         ]);
-        $this->assertNotSame('HIGH', DB::table('log_user_node_forensic_5m')
+        $this->assertSame('MED', DB::table('log_user_node_forensic_5m')
             ->where('window_start_utc', '2026-12-01 11:00:00')->value('evidence_quality'));
-        $this->assertNotSame('HIGH', DB::table('log_user_node_forensic_5m')
+        $this->assertSame('MED', DB::table('log_user_node_forensic_5m')
             ->where('window_start_utc', '2026-12-01 11:05:00')->value('evidence_quality'));
     }
 
@@ -789,6 +940,7 @@ class ForensicDiagnosticsTest extends TestCase
     {
         return [
             'user_id' => $userId,
+            'domain_target_sessions' => 0,
             'dest_ip_est_v4' => 5.0, 'dest_ip_est_v6' => null,
             'dest_prefix_est_v4' => 3.0, 'dest_prefix_est_v6' => null, 'dest_port_est' => 2.0,
             'dest_top1_share' => 0.5, 'dest_top5_share' => 0.9,

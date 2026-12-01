@@ -16,39 +16,94 @@ class Log2Reconcile extends Command
     public function handle(ForensicInbox $inbox): int
     {
         $cutoff = Retention::cutoff(CarbonImmutable::now('UTC'), 3)->toDateTimeString();
-        $windows = DB::table('log_forensic_windows')
-            ->where('window_start_utc', '>=', $cutoff)
-            ->where('applied_shard_count', '>', 0)
-            ->whereNull('superseded_by_generation')
-            ->orderBy('window_start_utc')->orderBy('node_id')->orderBy('agent_generation')
-            ->limit(max(1, (int) $this->option('limit')))->get();
+        $limit = max(1, (int) $this->option('limit'));
+        $changed = DB::transaction(function () use ($cutoff, $limit, $inbox) {
+            $state = DB::table('log_forensic_state')->where('id', 1)->lockForUpdate()->first();
+            $candidate = static function (int $wanted) use ($cutoff) {
+                return DB::table('log_forensic_windows')
+                    ->where('window_start_utc', '>=', $cutoff)
+                    ->where('applied_shard_count', '>', 0)
+                    ->whereNull('superseded_by_generation')
+                    ->orderBy('window_start_utc')->orderBy('node_id')->orderBy('agent_generation')
+                    ->limit($wanted);
+            };
 
-        $changed = 0;
-        foreach ($windows as $window) {
-            if (!ForensicInbox::isAuthoritativeWindow($window)) {
-                continue;
+            $after = null;
+            if ($state->reconcile_cursor_window_start_utc !== null
+                && $state->reconcile_cursor_node_id !== null
+                && $state->reconcile_cursor_agent_generation !== null) {
+                $after = [
+                    'window_start_utc' => $state->reconcile_cursor_window_start_utc,
+                    'node_id' => (int) $state->reconcile_cursor_node_id,
+                    'agent_generation' => (int) $state->reconcile_cursor_agent_generation,
+                ];
             }
-            $fingerprint = $inbox->m1Fingerprint(
-                (int) $window->node_id,
-                (int) $window->agent_generation,
-                $window->window_start_utc,
-            );
-            if (hash_equals((string) ($window->m1_fingerprint ?? ''), $fingerprint)) {
-                continue;
+
+            $windows = collect();
+            if ($after !== null) {
+                $tail = $candidate($limit)->where(function ($query) use ($after) {
+                    $query->where('window_start_utc', '>', $after['window_start_utc'])
+                        ->orWhere(function ($query) use ($after) {
+                            $query->where('window_start_utc', $after['window_start_utc'])
+                                ->where(function ($query) use ($after) {
+                                    $query->where('node_id', '>', $after['node_id'])
+                                        ->orWhere(function ($query) use ($after) {
+                                            $query->where('node_id', $after['node_id'])
+                                                ->where('agent_generation', '>', $after['agent_generation']);
+                                        });
+                                });
+                        });
+                })->get();
+                $windows = $windows->concat($tail);
+                if ($windows->count() < $limit) {
+                    $wrap = $candidate($limit - $windows->count())->get();
+                    $windows = $windows->concat($wrap);
+                }
+            } else {
+                $windows = $candidate($limit)->get();
             }
-            $inbox->recomputeAffectedWindows(
-                (int) $window->node_id,
-                (int) $window->agent_generation,
-                $window->window_start_utc,
-                true,
-            );
-            DB::table('log_forensic_windows')->where([
-                'node_id' => $window->node_id,
-                'window_start_utc' => $window->window_start_utc,
-                'agent_generation' => $window->agent_generation,
-            ])->update(['m1_fingerprint' => $fingerprint]);
-            $changed++;
-        }
+
+            $changed = 0;
+            foreach ($windows as $scanned) {
+                $window = DB::table('log_forensic_windows')->where([
+                    'node_id' => $scanned->node_id,
+                    'window_start_utc' => $scanned->window_start_utc,
+                    'agent_generation' => $scanned->agent_generation,
+                ])->lockForUpdate()->first();
+                if (!$window || (int) $window->applied_shard_count < 1
+                    || $window->superseded_by_generation !== null
+                    || $window->window_start_utc < $cutoff) {
+                    continue;
+                }
+                if (!ForensicInbox::isAuthoritativeWindow($window)) {
+                    continue;
+                }
+                $fingerprint = $inbox->m1Fingerprint(
+                    (int) $window->node_id,
+                    (int) $window->agent_generation,
+                    $window->window_start_utc,
+                );
+                if (!hash_equals((string) ($window->m1_fingerprint ?? ''), $fingerprint)) {
+                    $inbox->recomputeAffectedWindows(
+                        (int) $window->node_id,
+                        (int) $window->agent_generation,
+                        $window->window_start_utc,
+                        true,
+                    );
+                    $changed++;
+                }
+            }
+
+            if ($windows->isNotEmpty()) {
+                $last = $windows->last();
+                DB::table('log_forensic_state')->where('id', 1)->update([
+                    'reconcile_cursor_window_start_utc' => $last->window_start_utc,
+                    'reconcile_cursor_node_id' => $last->node_id,
+                    'reconcile_cursor_agent_generation' => $last->agent_generation,
+                ]);
+            }
+            return $changed;
+        }, 3);
 
         $this->info("log2 reconcile status=ok changed=$changed");
         return self::SUCCESS;

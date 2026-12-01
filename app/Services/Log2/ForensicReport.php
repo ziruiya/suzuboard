@@ -74,11 +74,15 @@ final class ForensicReport
         $rows = [];
         foreach ($report['forensic_rows'] as $row) {
             $row = self::fields($row, ['user_id', ...Schema::HISTOGRAM, ...Schema::TAXONOMY],
-                [...Schema::ESTIMATES, ...Schema::SHARES]);
+                ['domain_target_sessions', ...Schema::ESTIMATES, ...Schema::SHARES]);
+            if (!array_key_exists('domain_target_sessions', $row)) {
+                $row['domain_target_sessions'] = 0;
+            }
             foreach ([...Schema::ESTIMATES, ...Schema::SHARES] as $field) {
                 $row[$field] ??= null;
             }
             self::integer($row['user_id'], 'user_id', 1, self::MAX_INTEGER);
+            self::integer($row['domain_target_sessions'], 'domain_target_sessions', 0, self::MAX_INTEGER);
             foreach (Schema::ESTIMATES as $field) {
                 self::nullableNumber($row[$field], $field, 0, self::MAX_INTEGER);
                 if ($row[$field] !== null) {

@@ -28,6 +28,7 @@ return new class extends Migration {
             foreach (Log2::TAXONOMY as $field) {
                 $table->unsignedBigInteger($field);
             }
+            $table->unsignedBigInteger('domain_target_sessions')->default(0);
             $table->unsignedBigInteger('entry_mapping_id')->nullable();
             $table->string('entry_mapping_version', 96)->nullable();
             $table->enum('mapping_confidence', Log2::MAPPING_CONFIDENCE);
@@ -98,6 +99,9 @@ return new class extends Migration {
             $table->unsignedInteger('pending_count')->default(0);
             $table->unsignedBigInteger('refused_reports')->default(0);
             $table->unsignedBigInteger('expired_reports')->default(0);
+            $table->dateTime('reconcile_cursor_window_start_utc')->nullable();
+            $table->integer('reconcile_cursor_node_id')->nullable();
+            $table->integer('reconcile_cursor_agent_generation')->nullable();
         });
         DB::table('log_forensic_state')->insert(['id' => 1]);
 

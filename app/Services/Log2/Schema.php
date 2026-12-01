@@ -20,7 +20,7 @@ final class Schema
     public const COVERAGE_STATES = ['measured', 'unknown_no_basis', 'unknown_generation'];
     public const EVIDENCE_QUALITIES = ['HIGH', 'MED', 'LOW'];
     public const ROW_FIELDS = [
-        'user_id', ...self::ESTIMATES, ...self::SHARES, ...self::HISTOGRAM, ...self::TAXONOMY,
+        'user_id', 'domain_target_sessions', ...self::ESTIMATES, ...self::SHARES, ...self::HISTOGRAM, ...self::TAXONOMY,
     ];
     public const PARTITIONS = [
         'log_user_node_forensic_5m' => ['window_start_utc', 3],

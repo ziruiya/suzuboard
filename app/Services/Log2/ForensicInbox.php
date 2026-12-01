@@ -252,11 +252,16 @@ class ForensicInbox
         };
         foreach ([
             $sampled, $countsOnly, $targetIpMissing, $lateCorrected, $m1Missing,
-            $sketchOverflow, $carriedDomainMissing, $partialIpMissing, $sketchOverflowSaturated,
+            $sketchOverflow, $carriedDomainMissing, $sketchOverflowSaturated,
         ] as $missing) {
             if ($missing) {
                 $deductions++;
             }
+        }
+        // IP-unavailability signals use one partial-IP dimension; do not stack
+        // target-IP missing and domain-target attribution for the same deduction.
+        if ($partialIpMissing && !$targetIpMissing) {
+            $deductions++;
         }
         $score = max(1, min(3, 3 - $deductions));
 
@@ -341,7 +346,8 @@ class ForensicInbox
                 ['window_start_utc', 'node_id', 'user_id'],
                 [
                     'window_end_utc', 'agent_generation', ...Schema::ESTIMATES, ...Schema::SHARES,
-                    ...Schema::HISTOGRAM, ...Schema::TAXONOMY, 'entry_mapping_id', 'entry_mapping_version',
+                    ...Schema::HISTOGRAM, ...Schema::TAXONOMY, 'domain_target_sessions',
+                    'entry_mapping_id', 'entry_mapping_version',
                     'mapping_confidence', 'coverage_ratio', 'coverage_state', 'evidence_quality', 'sampled',
                 ]
             );
@@ -363,12 +369,19 @@ class ForensicInbox
         $estimates = array_intersect_key($row, array_flip([...Schema::ESTIMATES, ...Schema::SHARES]));
         $countsOnly = count(array_filter($estimates, fn ($value) => $value !== null)) === 0;
         $targetIpMissing = $row['dest_ip_est_v4'] === null && $row['dest_ip_est_v6'] === null;
-        $partialIpMissing = (
-            ($row['dest_ip_est_v4'] === null) xor ($row['dest_ip_est_v6'] === null)
-        ) && $row['dest_port_est'] === null && (
-            ($row['dest_ip_est_v4'] !== null || $row['dest_ip_est_v6'] !== null)
-            || $row['dest_top1_share'] !== null || $row['dest_top5_share'] !== null
-        );
+        $domainTargetSessions = (int) ($row['domain_target_sessions'] ?? 0);
+        $familyXor = (($row['dest_ip_est_v4'] === null) XOR ($row['dest_ip_est_v6'] === null));
+        $partialIpMissing = $domainTargetSessions > 0
+            || (
+                $familyXor
+                && $row['dest_port_est'] === null
+                && (
+                    $row['dest_ip_est_v4'] !== null
+                    || $row['dest_ip_est_v6'] !== null
+                    || $row['dest_top1_share'] !== null
+                    || $row['dest_top5_share'] !== null
+                )
+            );
         $quality = self::evidenceQuality(
             $coverage['ratio'],
             $coverage['state'],
@@ -394,6 +407,7 @@ class ForensicInbox
         ] + array_intersect_key($row, array_flip([
             ...Schema::ESTIMATES, ...Schema::SHARES, ...Schema::HISTOGRAM, ...Schema::TAXONOMY,
         ])) + [
+            'domain_target_sessions' => $domainTargetSessions,
             'entry_mapping_id' => $window->entry_mapping_id,
             'entry_mapping_version' => $window->entry_mapping_version,
             'mapping_confidence' => $window->mapping_confidence,
@@ -411,6 +425,14 @@ class ForensicInbox
             ->when($windowOnly, fn ($query) => $query->where('window_start_utc', $from))
             ->whereNull('superseded_by_generation')->orderBy('window_start_utc')->get();
         foreach ($windows as $window) {
+            $window = DB::table('log_forensic_windows')->where([
+                'node_id' => $node,
+                'window_start_utc' => $window->window_start_utc,
+                'agent_generation' => $generation,
+            ])->lockForUpdate()->first();
+            if (!$window) {
+                continue;
+            }
             $coverage = $this->coverageForWindow($window);
             $dropped = $this->droppedReference($window);
             DB::table('log_forensic_windows')->where([
@@ -505,12 +527,14 @@ class ForensicInbox
             ->where('window_start_utc', $window->window_start_utc)
             ->whereNull('superseded_by_generation')
             ->where('agent_generation', '!=', $window->agent_generation)
-            ->where('applied_shard_count', '>', 0)
             ->get(['agent_generation', 'applied_shard_count']);
         if ((int) $window->applied_shard_count === 0) {
             return $siblings->isEmpty();
         }
         foreach ($siblings as $sibling) {
+            if ((int) $sibling->applied_shard_count === 0) {
+                continue;
+            }
             if ((int) $sibling->agent_generation > (int) $window->agent_generation) {
                 return false;
             }
@@ -521,19 +545,30 @@ class ForensicInbox
     public function m1Fingerprint(int $node, int $generation, string $windowStart): string
     {
         $slot = ['node_id' => $node, 'window_start_utc' => $windowStart];
-        $activityCount = (int) DB::table('log_user_node_activity_5m')
-            ->where($slot)->where('agent_generation', $generation)->count();
+        $activity = DB::table('log_user_node_activity_5m')
+            ->where($slot)->where('agent_generation', $generation)
+            ->orderBy('user_id')->get(['user_id', 'observed_seconds'])
+            ->map(static fn ($row) => [
+                'user_id' => (int) $row->user_id,
+                'observed_seconds' => (int) $row->observed_seconds,
+            ])
+            ->values()->all();
         $generations = DB::table('log_user_node_activity_5m')->where($slot)
             ->pluck('agent_generation')->merge(
                 DB::table('log_m1_inbox')->where($slot)->whereNotNull('report_rows')
                     ->pluck('agent_generation')
             )->map(fn ($value) => (int) $value)->unique()->sort()->values()->all();
-        $appliedReceipts = (int) DB::table('log_m1_inbox')->where($slot)
-            ->where('status', 'applied')->count();
+        $receipts = DB::table('log_m1_inbox')->where($slot)
+            ->orderBy('id')->get(['id', 'status'])
+            ->map(static fn ($row) => [
+                'id' => (int) $row->id,
+                'status' => (string) $row->status,
+            ])
+            ->values()->all();
         return hash('sha256', json_encode([
-            'activity_count' => $activityCount,
+            'm1_activity' => $activity,
             'm1_generations' => $generations,
-            'applied_receipts' => $appliedReceipts,
+            'receipts' => $receipts,
         ], JSON_THROW_ON_ERROR));
     }
 
