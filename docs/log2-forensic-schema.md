@@ -98,14 +98,12 @@ zero-over-zero ratio. Empty windows use `shard_total >= 1`, never a zero
 denominator.
 
 `dropped_total` retains its existing cumulative diagnostic counter meaning and
-does not enter coverage. `dropped_events_ref` is an audit-only raw delta. It is
-stored only when a preceding applied window is exactly five minutes earlier and
-has the same node, machine, generation, and counter lineage, with a
-non-decreasing counter. It is `NULL` if there is no such predecessor, a gap,
-counter rollback, changed machine/generation, or otherwise unverifiable
-continuity. A later counter correction recomputes this field for affected
-subsequent windows, but never changes coverage. Machine-level drops are not
-assigned to a particular user's connection loss.
+does not enter coverage. `dropped_events_ref` is always `NULL` in LOG-2 Panel 2A R2-B. The wire and
+persisted state have no boot/instance identity or persistent counter-lineage
+token. Monotonicity and five-minute adjacency cannot prove that the counter was
+not reinitialised or restored from an older backup, so no delta is claimed.
+`dropped_total` remains recorded audit-only data and never enters coverage.
+Machine-level drops are not assigned to a particular user's connection loss.
 
 ## Mapping attribution (P-01)
 
@@ -138,8 +136,10 @@ only downgrade. There are no additional disposition categories.
 | M1 activity | Missing M1 row or generation mismatch for `(window_start_utc, node_id, user_id)`: 1. The M1 join is guarded by `agent_generation`; facts are never spliced across generations. |
 | Counts-only row | All estimate and share values are `NULL`: 1. |
 | Target IP evidence | Both destination-IP estimates are `NULL`: 1. |
+| Partial IP evidence | Exactly one IP family is present but destination-port estimate is missing and other target evidence exists: 1. |
+| Carried-domain loss | `carried_domain_unattributed_sessions > 0`: 1 on every fact row in the window. |
 | Late correction | A previously applied window is changed by a late shard or post-apply counter correction: 1. |
-| Sketch overflow | `sketch_overflow_users > 0`: 1 on each row in the window. The header has no user attribution, so all rows are conservatively downgraded. |
+| Sketch overflow | `sketch_overflow_users > 0` or `sketch_overflow_saturated=true`: 1 on each row in the window. The header has no user attribution, so all rows are conservatively downgraded. |
 | Observation | M1 `observed_seconds < 300` or absent: 1. |
 | Clock | `synced`: 0; `uncertain` or absent: 1; `degraded`: 2. |
 | Mapping | Verified direct/relay: 0; mapped-unique, ambiguous, or absent: 1. |
@@ -166,8 +166,10 @@ occurred, even when its session opened earlier.
 | `other_low` | Non-UDP port below 1024 outside web, dns, and mail |
 | `high` | Non-UDP port 1024 or higher |
 
-All distinct-count sketches are HLL p=9 (512 registers) with
-small-cardinality correction. `dest_ip_est_v4` and `dest_ip_est_v6` describe
+All distinct-count sketches are HLL p=10 (1024 registers) with
+small-cardinality correction. The estimates describe a statistical population
+of per-user, per-window target identities, with identity material salted per
+window; they are not cross-window persistent identities. `dest_ip_est_v4` and `dest_ip_est_v6` describe
 known destination IPs only; unresolved domain identities are absent from IP
 and prefix estimates. Prefix estimates are IPv4 /24 and IPv6 /64. Destination
 port cardinality is estimated separately. `dest_top1_share` and

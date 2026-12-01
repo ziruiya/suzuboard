@@ -49,7 +49,7 @@ return new class extends Migration {
             $table->dateTime('received_at');
             $table->char('digest', 64);
             $table->mediumText('report_rows')->nullable();
-            $table->enum('status', ['pending', 'applied', 'superseded', 'expired'])->default('pending');
+            $table->enum('status', ['pending', 'applied', 'superseded', 'expired', 'conflict'])->default('pending');
             $table->unique(['node_id', 'agent_generation', 'window_start_utc', 'shard_index'], 'log2_forensic_report_identity');
             $table->index(['status', 'id']);
             $table->index(['machine_id', 'window_start_utc']);
@@ -72,6 +72,8 @@ return new class extends Migration {
             $table->unsignedBigInteger('dropped_total');
             $table->unsignedBigInteger('dropped_events_ref')->nullable();
             $table->unsignedInteger('sketch_overflow_users');
+            $table->boolean('sketch_overflow_saturated')->default(false);
+            $table->char('m1_fingerprint', 64)->nullable();
             $table->integer('clock_offset_ms')->nullable();
             $table->enum('clock_sync_state', Log2::CLOCK_SYNC_STATES)->nullable();
             $table->unsignedBigInteger('entry_mapping_id')->nullable();

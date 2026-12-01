@@ -7,6 +7,7 @@ use App\Services\Log1\Retention;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
+use App\Services\Log2\ForensicInbox;
 
 class Log2MappingCoverage extends Command
 {
@@ -17,14 +18,18 @@ class Log2MappingCoverage extends Command
     {
         $cutoff = Retention::cutoff(CarbonImmutable::now('UTC'), 3)->toDateTimeString();
         $rows = DB::table('log_forensic_windows')->where('window_start_utc', '>=', $cutoff)
-            ->whereNull('superseded_by_generation')->where('received_shard_count', '>', 0);
-        $byNode = (clone $rows)->select('node_id')
-            ->selectRaw('COUNT(DISTINCT CASE WHEN mapping_confidence = ? THEN window_start_utc END) AS unmapped_windows',
-                ['AMBIGUOUS'])
-            ->selectRaw('COUNT(DISTINCT CASE WHEN coverage_state != ? OR applied_shard_count < declared_shard_total THEN window_start_utc END) AS absent_windows',
-                ['measured'])
-            ->selectRaw('COUNT(DISTINCT window_start_utc) AS forensic_windows')
-            ->groupBy('node_id')->get()->keyBy('node_id');
+            ->whereNull('superseded_by_generation')->where('received_shard_count', '>', 0)->get()
+            ->filter(fn ($window) => ForensicInbox::isAuthoritativeWindow($window));
+        $byNode = $rows->groupBy('node_id')->map(function ($windows) {
+            return (object) [
+                'unmapped_windows' => $windows->where('mapping_confidence', 'AMBIGUOUS')->pluck('window_start_utc')->unique()->count(),
+                'absent_windows' => $windows->filter(fn ($window) =>
+                    $window->coverage_state !== 'measured'
+                    || (int) $window->applied_shard_count < (int) $window->declared_shard_total
+                )->pluck('window_start_utc')->unique()->count(),
+                'forensic_windows' => $windows->pluck('window_start_utc')->unique()->count(),
+            ];
+        });
 
         foreach (Server::query()->orderBy('id')->get() as $node) {
             $metrics = $byNode->get($node->id);
@@ -33,8 +38,9 @@ class Log2MappingCoverage extends Command
             $forensicWindows = $metrics ? (int) $metrics->forensic_windows : 0;
             $starts = DB::table('log_forensic_windows')->where('node_id', $node->id)
                 ->where('window_start_utc', '>=', $cutoff)->whereNull('superseded_by_generation')
-                ->where('received_shard_count', '>', 0)->distinct()->orderBy('window_start_utc')
-                ->pluck('window_start_utc');
+                ->where('received_shard_count', '>', 0)->orderBy('window_start_utc')->get()
+                ->filter(fn ($window) => ForensicInbox::isAuthoritativeWindow($window))
+                ->pluck('window_start_utc')->unique();
             $missingWindows = 0;
             $previous = null;
             foreach ($starts as $start) {
@@ -60,7 +66,9 @@ class Log2MappingCoverage extends Command
                 $windows = DB::table('log_forensic_windows')->where('node_id', $node->id)
                     ->where('window_start_utc', '>=', $cutoff)->whereNull('superseded_by_generation')
                     ->where('received_shard_count', '>', 0)->where('mapping_confidence', 'AMBIGUOUS')
-                    ->distinct()->orderBy('window_start_utc')->pluck('window_start_utc');
+                    ->orderBy('window_start_utc')->get()
+                    ->filter(fn ($window) => ForensicInbox::isAuthoritativeWindow($window))
+                    ->pluck('window_start_utc')->unique();
                 $this->line('  unmapped=' . $windows->implode(','));
             }
         }
