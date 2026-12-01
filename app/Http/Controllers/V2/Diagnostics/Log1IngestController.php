@@ -7,6 +7,9 @@ use App\Models\Server;
 use App\Models\ServerMachine;
 use App\Services\Log1\Inbox;
 use App\Services\Log1\Report;
+use App\Services\Log2\ForensicInbox;
+use App\Services\Log2\ForensicReport;
+use App\Services\Log2\Schema as Log2Schema;
 use App\Services\ServerService;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\JsonResponse;
@@ -18,7 +21,7 @@ use Throwable;
 
 class Log1IngestController extends Controller
 {
-    public function __invoke(Request $request, Inbox $inbox): JsonResponse
+    public function __invoke(Request $request, Inbox $inbox, ForensicInbox $forensicInbox): JsonResponse
     {
         $received = CarbonImmutable::now('UTC');
         if (!$request->isJson() || $request->query()) {
@@ -29,15 +32,28 @@ class Log1IngestController extends Controller
             return $this->ack(413, 'REPORT_TOO_LARGE');
         }
 
+        $type = null;
         try {
             $decoded = json_decode($body, false, 8, JSON_THROW_ON_ERROR);
             if (!$decoded instanceof stdClass) {
                 return $this->ack(422, 'INVALID_REPORT');
             }
-            $report = Report::parse($decoded, $received);
+            $type = $decoded->type ?? null;
+            if ($type === 'diag.m1.v1') {
+                $report = Report::parse($decoded, $received);
+            } elseif ($type === Log2Schema::TYPE) {
+                $report = ForensicReport::parse($decoded, $received);
+            } else {
+                $forensicInbox->refuse();
+
+                return $this->ack(422, 'INVALID_REPORT');
+            }
         } catch (JsonException) {
             return $this->ack(422, 'INVALID_REPORT');
         } catch (ValidationException $exception) {
+            if ($type === Log2Schema::TYPE) {
+                $forensicInbox->refuse();
+            }
             return response()->json(['ack' => false, 'code' => 'INVALID_REPORT', 'errors' => $exception->errors()], 422);
         }
 
@@ -54,9 +70,14 @@ class Log1IngestController extends Controller
                 return $this->ack(403, 'NODE_NOT_DELIVERABLE');
             }
 
+            $machineId = (int) $report['machine_id'];
             unset($report['machine_id'], $report['token'], $report['type']);
 
-            return match ($inbox->receive($report, $received)) {
+            $result = $type === 'diag.m1.v1'
+                ? $inbox->receive($report, $received)
+                : $forensicInbox->receive($report, $received, $machineId);
+
+            return match ($result) {
                 'accepted' => $this->ack(202, 'QUEUED'),
                 'repeat' => $this->ack(200, 'ALREADY_RECEIVED'),
                 'conflict' => $this->ack(409, 'REPORT_CONFLICT'),
