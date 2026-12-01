@@ -326,9 +326,12 @@ class DiagnosticsTest extends TestCase
 
         $tables = ['log_entries', 'log_entry_dns_history', 'log_entry_mappings',
             'log_probe_results', 'log_entry_events', 'log_entry_daily'];
+        $forensicTables = ['log_forensic_generations', 'log_forensic_inbox', 'log_forensic_state'];
         $log1Tables = [...array_keys(\App\Services\Log1\Schema::PARTITIONS),
             'log_baseline_quantiles', 'log_m1_inbox', 'log_m1_generations', 'log_m1_state'];
-        $this->assertEqualsCanonicalizing([...$tables, ...$log1Tables], array_values(array_filter(
+        array_splice($log1Tables, array_search('log_user_node_hourly', $log1Tables, true), 0,
+            ['log_user_node_forensic_5m']);
+        $this->assertEqualsCanonicalizing([...$tables, ...$forensicTables, ...$log1Tables], array_values(array_filter(
             array_column(Schema::getTables(), 'name'), fn (string $table) => str_starts_with($table, 'log_')
         )));
         foreach ($tables as $table) {
