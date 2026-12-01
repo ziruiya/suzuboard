@@ -1,4 +1,4 @@
-@extends('admin.layout', ['pageTitle' => '待处理订单（独享整机）', 'pageDesc' => '业务套餐-独享整机履约队列 · 付款后 3 小时交付目标 · 超时只给用户两个选择（继续等原地区 / 免费改派其他地区），本站不退款', 'active' => 'fulfillment'])
+@extends('admin.layout', ['pageTitle' => '待处理订单（独享整机）', 'pageDesc' => '业务套餐-独享整机履约队列 · 付款确认后 72 小时合同交付期限 · 3 小时仅为内部目标 · 超时只给用户两个选择（继续等原地区 / 免费改派其他地区），本站不退款', 'active' => 'fulfillment'])
 
 @section('content')
 <div class="hint" id="hints"></div>
@@ -13,7 +13,7 @@
   <div class="sz-tablewrap"><table>
     <thead><tr>
       <th>#</th><th>订单 / 用户</th><th>地区</th><th>状态</th><th>付款时间</th>
-      <th>交付截止 / 剩余</th><th>公网 IP / 机器</th><th>租期到期</th><th>标记</th><th>操作</th>
+      <th>3h 内部目标 / 72h 合同期限</th><th>公网 IP / 机器</th><th>租期到期</th><th>标记</th><th>操作</th>
     </tr></thead>
     <tbody id="queue-body"><tr><td colspan="10" class="muted">加载中…</td></tr></tbody>
   </table></div>
@@ -104,6 +104,7 @@
       body.innerHTML = items.map(function (f) {
         var flags = [];
         if (f.sla_overdue) flags.push('<span class="badge sla_overdue">SLA 超时</span>');
+        if (f.contract_overdue) flags.push('<span class="badge sla_overdue">合同逾期</span>');
         if (f.termination_review) flags.push('<span class="badge sla_overdue">终止审查</span>');
         if (f.lease_expiring_soon) flags.push('<span class="badge waiting_install">租期将到期</span>');
         if (f.user_choice) flags.push(esc(f.user_choice));
@@ -113,7 +114,7 @@
           '<td>' + esc(f.region_name || '') + '</td>' +
           '<td>' + badge(f.status) + '</td>' +
           '<td>' + esc(f.paid_at || '—') + '</td>' +
-          '<td>' + esc(f.delivery_deadline_at || '—') + '<br><span class="muted">' + fmtRemain(f.sla_remaining_seconds) + '</span></td>' +
+          '<td>内部目标：' + esc(f.delivery_deadline_at || '—') + '<br><span class="muted">' + fmtRemain(f.sla_remaining_seconds) + '</span><br>合同期限：' + esc(f.contract_deadline_at || '—') + '</td>' +
           '<td>' + esc(f.public_ip || '—') + '<br><span class="muted">' + esc(f.machine_name || '') + '</span></td>' +
           '<td>' + esc(f.resource_expires_at || '—') + '</td>' +
           '<td>' + flags.join(' ') + '</td>' +
@@ -141,7 +142,7 @@
       document.getElementById('detail-section').classList.remove('hidden');
       document.getElementById('detail-title').textContent = '# ' + d.id + ' · ' + (d.user_email || '') + ' · ' + (d.region_name || '');
       document.getElementById('detail-summary').innerHTML =
-        '状态 ' + badge(d.status) + ' · 付款 ' + esc(d.paid_at || '—') + ' · 截止 ' + esc(d.delivery_deadline_at || '—') +
+        '状态 ' + badge(d.status) + ' · 付款 ' + esc(d.paid_at || '—') + ' · 3h 内部目标 ' + esc(d.delivery_deadline_at || '—') + ' · 72h 合同期限 ' + esc(d.contract_deadline_at || '—') +
         (d.verify_report ? '<br>验收报告：' + esc(JSON.stringify(d.verify_report)) : '');
       var wrap = document.getElementById('install-wrap');
       if (d.install_command) {
@@ -162,15 +163,77 @@
         rw.classList.remove('hidden');
         var cl = d.reclaim_checklist || {};
         var steps = document.getElementById('reclaim-steps');
-        steps.innerHTML = (d.reclaim_steps || []).map(function (s) {
-          var done = cl[s] && cl[s].done;
-          return '<div>' + (done ? '☑' : '☐') + ' ' + esc(s) +
-            (done ? '' : ' <button data-step="' + esc(s) + '">标记完成</button>') + '</div>';
-        }).join('');
+        var evidence = (cl._evidence || {});
+        var verificationDone = evidence.f02b_legacy_access_revoked;
+        if (d.status === 'RECLAIM_PENDING') {
+          steps.innerHTML = '<div>' + (verificationDone ? '☑' : '☐') + ' legacy access verification ' +
+            (!verificationDone ? '<button id="btn-record-verification">Record legacy access verification</button>' : '') +
+            '</div>' + (d.reclaim_steps || []).map(function (s) {
+              var done = cl[s] && cl[s].done;
+              return '<div>' + (done ? '☑' : '☐') + ' ' + esc(s) +
+                (done ? '' : ' <button data-step="' + esc(s) + '">标记完成</button>') + '</div>';
+            }).join('');
+          var verificationButton = document.getElementById('btn-record-verification');
+          if (verificationButton) {
+            verificationButton.addEventListener('click', function () {
+              var method = prompt('旧订阅 / 权限核验方法');
+              if (method === null) return;
+              var checkedAt = prompt('核验时间（日期时间）');
+              if (checkedAt === null) return;
+              var accessRef = prompt('访问证据引用（非空）');
+              if (accessRef === null) return;
+              var results = {};
+              var confirmed = true;
+              var nodeIds = d.node_ids || [];
+              for (var i = 0; i < nodeIds.length; i++) {
+                if (!confirm('确认节点 ' + nodeIds[i] + ' 已拒绝旧订阅和旧 grant？')) { confirmed = false; break; }
+                results[nodeIds[i]] = 'denied';
+              }
+              if (!confirmed) return;
+              act('/record-legacy-access-verification', {
+                checked_at: checkedAt,
+                method: method,
+                access_evidence_ref: accessRef,
+                results: results
+              }, '旧订阅访问核验已记录');
+            });
+          }
+        } else {
+          steps.innerHTML = (d.reclaim_steps || []).map(function (s) {
+            var done = cl[s] && cl[s].done;
+            return '<div>' + (done ? '☑' : '☐') + ' ' + esc(s) +
+              (done ? '' : ' <button data-step="' + esc(s) + '">标记完成</button>') + '</div>';
+          }).join('');
+        }
         steps.querySelectorAll('[data-step]').forEach(function (b) {
           b.addEventListener('click', function () {
             if (generation !== detailRequest) return;
-            act('/reclaim-step', { step: b.getAttribute('data-step') }, '回收步骤已记录');
+            var step = b.getAttribute('data-step');
+            var body = { step: step };
+            if (step === 'vps_confirmed_stopped') {
+              var vendorName = prompt('供应商名称');
+              if (vendorName === null) return;
+              var instanceId = prompt('供应商实例 ID');
+              if (instanceId === null) return;
+              var disposalAction = prompt('处置动作（stopped 或 destroyed）');
+              if (disposalAction === null) return;
+              var confirmedAt = prompt('处置确认时间（日期时间）');
+              if (confirmedAt === null) return;
+              var feeAction = prompt('费用终止方式（auto_renew_cancelled / contract_terminated / prepaid_no_renewal）');
+              if (feeAction === null) return;
+              var feeNote = prompt('费用备注（可空）');
+              if (feeNote === null) return;
+              var disposalEvidenceRef = prompt('处置证据引用（非空）');
+              if (disposalEvidenceRef === null) return;
+              body.vendor_name = vendorName;
+              body.vendor_instance_id = instanceId;
+              body.disposal_action = disposalAction;
+              body.disposal_confirmed_at = confirmedAt;
+              body.fee_action = feeAction;
+              body.fee_note = feeNote;
+              body.disposal_evidence_ref = disposalEvidenceRef;
+            }
+            act('/reclaim-step', body, '回收步骤已记录');
           });
         });
       } else { rw.classList.add('hidden'); }

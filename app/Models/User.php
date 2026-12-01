@@ -145,6 +145,12 @@ class User extends Authenticatable
         return $this->belongsTo(Plan::class, 'plan_id', 'id');
     }
 
+    public function hasUnlimitedTraffic(): bool
+    {
+        $plan = $this->relationLoaded('plan') ? $this->getRelation('plan') : $this->plan()->first();
+        return $plan !== null && (bool) $plan->machine_region_required;
+    }
+
     public function group(): BelongsTo
     {
         return $this->belongsTo(ServerGroup::class, 'group_id', 'id');

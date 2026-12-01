@@ -50,7 +50,8 @@ class UserService
 
     public function isAvailable(User $user)
     {
-        if (!$user->banned && $user->transfer_enable && ($user->expired_at > time() || $user->expired_at === NULL)) {
+        $trafficAvailable = $user->hasUnlimitedTraffic() || (bool) $user->transfer_enable;
+        if (!$user->banned && $trafficAvailable && ($user->expired_at > time() || $user->expired_at === NULL)) {
             return true;
         }
         return false;
@@ -58,12 +59,18 @@ class UserService
 
     public function getAvailableUsers()
     {
-        return User::whereRaw('u + d < transfer_enable')
+        return User::query()
+            ->leftJoin('v2_plan', 'v2_plan.id', '=', 'v2_user.plan_id')
             ->where(function ($query) {
-                $query->where('expired_at', '>=', time())
-                    ->orWhere('expired_at', NULL);
+                $query->whereRaw('v2_plan.machine_region_required = 1')
+                    ->orWhereRaw('v2_user.u + v2_user.d < v2_user.transfer_enable');
             })
-            ->where('banned', 0)
+            ->where(function ($query) {
+                $query->where('v2_user.expired_at', '>=', time())
+                    ->orWhereNull('v2_user.expired_at');
+            })
+            ->where('v2_user.banned', 0)
+            ->select('v2_user.*')
             ->get();
     }
 

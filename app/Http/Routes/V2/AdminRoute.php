@@ -314,6 +314,8 @@ class AdminRoute
                 $router->post('/{id}/suspend', [$c, 'suspend'])->where('id', '[0-9]+');
                 $router->post('/{id}/resume', [$c, 'resume'])->where('id', '[0-9]+');
                 $router->post('/{id}/reclaim-step', [$c, 'reclaimStep'])->where('id', '[0-9]+');
+                $router->post('/{id}/record-legacy-access-verification', [$c, 'recordLegacyAccessVerification'])->where('id', '[0-9]+');
+                $router->post('/{id}/confirm-region-retirement', [$c, 'confirmRegionRetirement'])->where('id', '[0-9]+');
             });
 
             // Suzu Relay (SB-RELAY-01): native relay machines, rules, config outbox

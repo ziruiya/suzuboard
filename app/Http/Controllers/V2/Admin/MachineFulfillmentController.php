@@ -54,8 +54,9 @@ class MachineFulfillmentController extends Controller
         $data['purchase_note'] = $f->purchase_note;
         $data['admin_note'] = $f->admin_note;
         $data['verify_report'] = $f->verify_report ? json_decode($f->verify_report, true) : null;
-        $data['reclaim_checklist'] = $f->reclaim_checklist;
+        $data['reclaim_checklist'] = $this->reclaimChecklistForAdmin($f);
         $data['reclaim_steps'] = MachineFulfillment::RECLAIM_STEPS;
+        $data['node_ids'] = $f->nodeIds();
         $data['machine'] = $f->machine ? [
             'id' => $f->machine->id,
             'name' => $f->machine->name,
@@ -109,7 +110,54 @@ class MachineFulfillmentController extends Controller
 
     public function reclaimStep(Request $request, int $id)
     {
-        return $this->mutate($request, $id, fn(MachineFulfillmentService $s, MachineFulfillment $f) => $s->reclaimStep($f, (string) $request->input('step'), $this->adminId($request), $request->input('note')));
+        $evidence = $request->only([
+            'vendor_name',
+            'vendor_instance_id',
+            'disposal_action',
+            'disposal_confirmed_at',
+            'fee_action',
+            'fee_note',
+            'disposal_evidence_ref',
+        ]);
+        return $this->mutate($request, $id, fn(MachineFulfillmentService $s, MachineFulfillment $f) => $s->reclaimStep(
+            $f,
+            (string) $request->input('step'),
+            $this->adminId($request),
+            $request->input('note'),
+            $evidence
+        ));
+    }
+
+    public function recordLegacyAccessVerification(Request $request, int $id)
+    {
+        $verification = $request->only([
+            'checked_at',
+            'method',
+            'access_evidence_ref',
+            'results',
+        ]);
+        return $this->mutate($request, $id, fn(MachineFulfillmentService $s, MachineFulfillment $f) => $s->recordLegacyAccessVerification(
+            $f,
+            $verification,
+            $this->adminId($request)
+        ));
+    }
+
+    public function confirmRegionRetirement(Request $request, int $id)
+    {
+        $evidence = $request->only([
+            'vendor_name',
+            'vendor_instance_id',
+            'disposal_action',
+            'disposal_confirmed_at',
+            'fee_action',
+            'disposal_evidence_ref',
+        ]);
+        return $this->mutate($request, $id, fn(MachineFulfillmentService $s, MachineFulfillment $f) => $s->confirmRegionRetirement(
+            $f,
+            $evidence,
+            $this->adminId($request)
+        ));
     }
 
     private function row(MachineFulfillment $f): array
@@ -130,6 +178,8 @@ class MachineFulfillmentController extends Controller
             'status' => $f->status,
             'paid_at' => $f->paid_at?->toDateTimeString(),
             'delivery_deadline_at' => $f->delivery_deadline_at?->toDateTimeString(),
+            'contract_deadline_at' => $f->contract_deadline_at?->toDateTimeString(),
+            'contract_overdue' => (bool) $f->contract_overdue,
             'sla_remaining_seconds' => $remaining,
             'sla_overdue' => (bool) $f->sla_overdue,
             'termination_review' => (bool) $f->termination_review,
@@ -143,6 +193,24 @@ class MachineFulfillmentController extends Controller
             'delivered_at' => $f->delivered_at?->toDateTimeString(),
             'grace_until' => $f->grace_until?->toDateTimeString(),
         ];
+    }
+
+    private function reclaimChecklistForAdmin(MachineFulfillment $f): array
+    {
+        $checklist = (array) ($f->reclaim_checklist ?? []);
+        $evidence = (array) ($checklist['_evidence'] ?? []);
+        $revocation = $evidence['_revocation'] ?? null;
+        if (is_array($revocation) && array_key_exists('pre_revocation_token', $revocation)) {
+            $token = $revocation['pre_revocation_token'];
+            if (is_string($token)) {
+                $revocation['pre_revocation_token_hash'] = $revocation['pre_revocation_token_hash']
+                    ?? hash('sha256', $token);
+            }
+            unset($revocation['pre_revocation_token']);
+            $evidence['_revocation'] = $revocation;
+            $checklist['_evidence'] = $evidence;
+        }
+        return $checklist;
     }
 
     private function mutate(Request $request, int $id, callable $fn)

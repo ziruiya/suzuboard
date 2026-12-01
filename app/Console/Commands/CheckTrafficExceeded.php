@@ -78,11 +78,16 @@ class CheckTrafficExceeded extends Command
     private function checkUsers(array $pendingUserIds): array
     {
         $exceededUsers = User::toBase()
-            ->whereIn('id', $pendingUserIds)
-            ->whereRaw('u + d >= transfer_enable')
-            ->where('transfer_enable', '>', 0)
-            ->where('banned', 0)
-            ->select(['id', 'group_id'])
+            ->whereIn('v2_user.id', $pendingUserIds)
+            ->leftJoin('v2_plan', 'v2_plan.id', '=', 'v2_user.plan_id')
+            ->whereRaw('v2_user.u + v2_user.d >= v2_user.transfer_enable')
+            ->where('v2_user.transfer_enable', '>', 0)
+            ->where('v2_user.banned', 0)
+            ->where(function ($query) {
+                $query->whereNull('v2_plan.machine_region_required')
+                    ->orWhere('v2_plan.machine_region_required', '!=', 1);
+            })
+            ->select(['v2_user.id', 'v2_user.group_id'])
             ->get();
 
         if ($exceededUsers->isEmpty()) {

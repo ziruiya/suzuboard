@@ -28,13 +28,13 @@ use Illuminate\Support\Facades\DB;
  *   VERIFY_FAILED for the verify leg / SUSPENDED / GRACE_HELD /
  *   RECLAIM_PENDING / RECLAIMED / CANCELLED (unpaid orders only).
  *
- * SLA: deadline = paid_at + 3h; T+90 (not yet installing) reminds the
- * admin, T+150 raises a high-priority alert, T+180 marks SLA_OVERDUE and
- * notifies the customer with exactly two choices (wait for the original
- * region / free switch to another region). 24h past the notice (or past
- * the extended deadline after a "wait" choice) without delivery sends
- * the fulfilment to termination review — an admin decision, never an
- * automatic refund: this flow has no refund branch at all (D08).
+ * SLA uses two clocks: the 3h internal target triggers T+90/T+150/T+180
+ * internal escalation and a customer progress notice; the 72h contractual
+ * deadline starts at payment confirmation and is never reset by internal
+ * status, region switches, or a customer wait choice. 24h past the notice
+ * (or past the extended deadline after a "wait" choice) without delivery
+ * sends the fulfilment to termination review — an admin decision, never
+ * an automatic refund: this flow has no refund branch at all (D08).
  *
  * Tier exclusivity (D06/D07): one account holds one business tier. The
  * old tier is only released once the new tier is actually delivered —
@@ -45,7 +45,9 @@ use Illuminate\Support\Facades\DB;
 class MachineFulfillmentService
 {
     public const DELIVERY_SLA_MINUTES = 180;
+    public const CONTRACT_DELIVERY_HOURS = 72;
     public const GRACE_HOURS = 48;
+    public const LAUNCH_CAP_SETTING = 'machine_fulfillment_launch_cap';
 
     public function __construct(
         private MachineNodeProvisioner $provisioner,
@@ -81,16 +83,29 @@ class MachineFulfillmentService
         if (!$code) {
             throw new \InvalidArgumentException('Please select a region for the dedicated-VPS plan');
         }
-        $fulfillment = MachineFulfillment::create([
-            'order_id' => $order->id,
-            'user_id' => $user->id,
-            'plan_id' => $plan->id,
-            'region_code' => $code,
-            'region_name' => MachineRegionCatalog::name($code),
-            'status' => MachineFulfillment::STATUS_WAITING_PAYMENT,
-        ]);
-        MachineFulfillmentLog::record($fulfillment->id, 'fulfillment.created', 'region ' . $code, MachineFulfillmentLog::ACTOR_USER, (int) $user->id);
-        return $fulfillment;
+        return DB::transaction(function () use ($order, $plan, $user, $code) {
+            $lockedPlan = Plan::where('id', $plan->id)->lockForUpdate()->first();
+            if (!$lockedPlan) {
+                throw new \App\Exceptions\ApiException('Subscription plan does not exist');
+            }
+            $this->assertLaunchSlotAvailable((int) $lockedPlan->id, (int) $order->id, null);
+
+            $fulfillment = MachineFulfillment::create([
+                'order_id' => $order->id,
+                'user_id' => $user->id,
+                'plan_id' => $lockedPlan->id,
+                'region_code' => $code,
+                'region_name' => MachineRegionCatalog::name($code),
+                'status' => MachineFulfillment::STATUS_WAITING_PAYMENT,
+            ]);
+            MachineFulfillmentLog::record($fulfillment->id, 'fulfillment.created', 'region ' . $code, MachineFulfillmentLog::ACTOR_USER, (int) $user->id);
+            return $fulfillment;
+        });
+    }
+
+    public function launchCap(): int
+    {
+        return (int) admin_setting(self::LAUNCH_CAP_SETTING, 1);
     }
 
     public function activeForUser(int $userId, ?int $planId = null): ?MachineFulfillment
@@ -131,6 +146,20 @@ class MachineFulfillmentService
         if (!$fulfillment) {
             return null;
         }
+        if ($fulfillment->region_switch_pending) {
+            throw new \InvalidArgumentException('region switch retirement is pending');
+        }
+        $seedMachineId = $fulfillment->machine_id ? (int) $fulfillment->machine_id : null;
+        if ($seedMachineId) {
+            ServerMachine::whereKey($seedMachineId)->lockForUpdate()->first();
+        }
+        $fulfillment = MachineFulfillment::whereKey($fulfillment->id)->lockForUpdate()->firstOrFail();
+        if ($seedMachineId !== ($fulfillment->machine_id ? (int) $fulfillment->machine_id : null)) {
+            throw new \RuntimeException('fulfilment machine binding changed under lock; retry');
+        }
+        if ($fulfillment->region_switch_pending) {
+            throw new \InvalidArgumentException('region switch retirement is pending');
+        }
 
         if ($fulfillment->status === MachineFulfillment::STATUS_WAITING_PAYMENT) {
             $this->markPaid($fulfillment, $order);
@@ -164,14 +193,58 @@ class MachineFulfillmentService
         }
     }
 
-    private function markPaid(MachineFulfillment $fulfillment, Order $order): void
+    private function markPaid(MachineFulfillment $fulfillment, Order $order): bool
     {
-        $paidAt = $order->paid_at ? Carbon::createFromTimestamp((int) $order->paid_at) : now();
-        $fulfillment->paid_at = $paidAt;
-        $fulfillment->delivery_deadline_at = $paidAt->copy()->addMinutes(self::DELIVERY_SLA_MINUTES);
-        $fulfillment->status = MachineFulfillment::STATUS_PAID_PENDING_PURCHASE;
-        $fulfillment->save();
-        MachineFulfillmentLog::record($fulfillment->id, 'fulfillment.paid', 'deadline ' . $fulfillment->delivery_deadline_at);
+        return DB::transaction(function () use ($fulfillment, $order) {
+            $plan = Plan::where('id', $fulfillment->plan_id)->lockForUpdate()->first();
+            if (!$plan) {
+                throw new \App\Exceptions\ApiException('Subscription plan does not exist');
+            }
+            $fulfillment = MachineFulfillment::whereKey($fulfillment->id)->lockForUpdate()->firstOrFail();
+            if ($fulfillment->status !== MachineFulfillment::STATUS_WAITING_PAYMENT) {
+                return false;
+            }
+            if (!$this->assertLaunchSlotAvailable((int) $plan->id, null, (int) $fulfillment->id)) {
+                $message = "fulfilment #{$fulfillment->id} remained WAITING_PAYMENT because the machine launch cap is occupied";
+                MachineFulfillmentLog::record($fulfillment->id, 'fulfillment.launch_cap_blocked', $message);
+                $this->adminAlert('machine_launch_cap_blocked', $message);
+                return false;
+            }
+            $paidAt = $order->paid_at ? Carbon::createFromTimestamp((int) $order->paid_at) : now();
+            $fulfillment->paid_at = $paidAt;
+            $fulfillment->delivery_deadline_at = $paidAt->copy()->addMinutes(self::DELIVERY_SLA_MINUTES);
+            $fulfillment->contract_deadline_at = $paidAt->copy()->addHours(self::CONTRACT_DELIVERY_HOURS);
+            $fulfillment->contract_overdue = false;
+            $fulfillment->contract_notice_at = null;
+            $fulfillment->status = MachineFulfillment::STATUS_PAID_PENDING_PURCHASE;
+            $fulfillment->save();
+            MachineFulfillmentLog::record($fulfillment->id, 'fulfillment.paid', 'internal target ' . $fulfillment->delivery_deadline_at . '; contract deadline ' . $fulfillment->contract_deadline_at);
+            return true;
+        });
+    }
+
+    /**
+     * Caller holds the plan row lock, serializing checkouts and paid transitions.
+     * Returns false only when a positive cap is occupied.
+     */
+    private function assertLaunchSlotAvailable(int $planId, ?int $orderId, ?int $fulfillmentId): bool
+    {
+        $cap = $this->launchCap();
+        if ($cap <= 0) {
+            return true;
+        }
+        $occupied = MachineFulfillment::where('plan_id', $planId)
+            ->whereIn('status', MachineFulfillment::LAUNCH_SLOT_STATUSES)
+            ->when($orderId !== null, fn($query) => $query->where('order_id', '!=', $orderId))
+            ->when($fulfillmentId !== null, fn($query) => $query->where('id', '!=', $fulfillmentId))
+            ->count();
+        if ($occupied >= $cap) {
+            if ($orderId !== null) {
+                throw new \App\Exceptions\ApiException('专属整机套餐首发期间同时仅接受一笔订单，请稍后再试');
+            }
+            return false;
+        }
+        return true;
     }
 
     // ------------------------------------------------------------ admin flow
@@ -179,7 +252,24 @@ class MachineFulfillmentService
     public function startPurchase(MachineFulfillment $f, ?int $adminId = null): MachineFulfillment
     {
         $this->assertStatus($f, [MachineFulfillment::STATUS_PAID_PENDING_PURCHASE, MachineFulfillment::STATUS_PURCHASE_BLOCKED]);
-        return $this->transition($f, MachineFulfillment::STATUS_PURCHASING, 'fulfillment.purchasing', null, $adminId);
+        if ($f->region_switch_pending) {
+            throw new \InvalidArgumentException('region switch retirement is pending');
+        }
+        return DB::transaction(function () use ($f, $adminId) {
+            $seed = MachineFulfillment::whereKey($f->id)->firstOrFail();
+            if ($seed->machine_id) {
+                ServerMachine::whereKey($seed->machine_id)->lockForUpdate()->first();
+            }
+            $locked = MachineFulfillment::whereKey($seed->id)->lockForUpdate()->firstOrFail();
+            if ((int) ($seed->machine_id ?? 0) !== (int) ($locked->machine_id ?? 0)) {
+                throw new \RuntimeException('fulfilment machine binding changed under lock; retry');
+            }
+            if ($locked->region_switch_pending) {
+                throw new \InvalidArgumentException('region switch retirement is pending');
+            }
+            $this->assertStatus($locked, [MachineFulfillment::STATUS_PAID_PENDING_PURCHASE, MachineFulfillment::STATUS_PURCHASE_BLOCKED]);
+            return $this->transition($locked, MachineFulfillment::STATUS_PURCHASING, 'fulfillment.purchasing', null, $adminId);
+        });
     }
 
     public function markBlocked(MachineFulfillment $f, ?string $note, ?int $adminId = null): MachineFulfillment
@@ -205,38 +295,88 @@ class MachineFulfillmentService
             MachineFulfillment::STATUS_PURCHASE_BLOCKED,
             MachineFulfillment::STATUS_WAITING_IP,
         ]);
+        if ($f->region_switch_pending) {
+            throw new \InvalidArgumentException('region switch retirement is pending');
+        }
         $ip = trim((string) ($data['public_ip'] ?? ''));
         if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
             throw new \InvalidArgumentException('public_ip must be a valid IP address');
         }
-        $f->public_ip = $ip;
-        $f->vendor_instance_id = $data['vendor_instance_id'] ?? null;
-        $f->vendor_name = $data['vendor_name'] ?? null;
-        $f->purchase_note = $data['purchase_note'] ?? null;
-        $f->resource_expires_at = $data['resource_expires_at'] ?? null;
-        $f->save();
-        $this->transition($f, MachineFulfillment::STATUS_WAITING_IP, 'fulfillment.ip_backfilled', $ip, $adminId);
-
-        $this->provisioner->provision($f);
-        return $this->transition($f->fresh(), MachineFulfillment::STATUS_WAITING_INSTALL, 'fulfillment.provisioned', 'machine + group + 3 nodes created', $adminId);
+        return DB::transaction(function () use ($f, $data, $ip, $adminId) {
+            $seed = MachineFulfillment::whereKey($f->id)->firstOrFail();
+            if ($seed->machine_id) {
+                ServerMachine::whereKey($seed->machine_id)->lockForUpdate()->first();
+            }
+            $locked = MachineFulfillment::whereKey($seed->id)->lockForUpdate()->firstOrFail();
+            if ((int) ($seed->machine_id ?? 0) !== (int) ($locked->machine_id ?? 0)) {
+                throw new \RuntimeException('fulfilment machine binding changed under lock; retry');
+            }
+            if ($locked->region_switch_pending) {
+                throw new \InvalidArgumentException('region switch retirement is pending');
+            }
+            $this->assertStatus($locked, [
+                MachineFulfillment::STATUS_PAID_PENDING_PURCHASE,
+                MachineFulfillment::STATUS_PURCHASING,
+                MachineFulfillment::STATUS_PURCHASE_BLOCKED,
+                MachineFulfillment::STATUS_WAITING_IP,
+            ]);
+            $locked->public_ip = $ip;
+            $locked->vendor_instance_id = $data['vendor_instance_id'] ?? null;
+            $locked->vendor_name = $data['vendor_name'] ?? null;
+            $locked->purchase_note = $data['purchase_note'] ?? null;
+            $locked->resource_expires_at = $data['resource_expires_at'] ?? null;
+            $locked->save();
+            $this->transition($locked, MachineFulfillment::STATUS_WAITING_IP, 'fulfillment.ip_backfilled', $ip, $adminId);
+            $this->provisioner->provision($locked);
+            return $this->transition($locked->fresh(), MachineFulfillment::STATUS_WAITING_INSTALL, 'fulfillment.provisioned', 'machine + group + 3 nodes created', $adminId);
+        });
     }
 
     /** Admin-triggered verification retry (also used by the tick). */
     public function retryVerify(MachineFulfillment $f, ?int $adminId = null): MachineFulfillment
     {
         $this->assertStatus($f, [MachineFulfillment::STATUS_VERIFY_FAILED, MachineFulfillment::STATUS_WAITING_INSTALL, MachineFulfillment::STATUS_INSTALLING]);
-        return $this->runVerification($f->fresh());
+        if ($f->region_switch_pending) {
+            throw new \InvalidArgumentException('region switch retirement is pending');
+        }
+        return DB::transaction(function () use ($f, $adminId) {
+            $seed = MachineFulfillment::whereKey($f->id)->firstOrFail();
+            if ($seed->machine_id) {
+                ServerMachine::whereKey($seed->machine_id)->lockForUpdate()->first();
+            }
+            $locked = MachineFulfillment::whereKey($seed->id)->lockForUpdate()->firstOrFail();
+            if ((int) ($seed->machine_id ?? 0) !== (int) ($locked->machine_id ?? 0)) {
+                throw new \RuntimeException('fulfilment machine binding changed under lock; retry');
+            }
+            if ($locked->region_switch_pending) {
+                throw new \InvalidArgumentException('region switch retirement is pending');
+            }
+            $this->assertStatus($locked, [MachineFulfillment::STATUS_VERIFY_FAILED, MachineFulfillment::STATUS_WAITING_INSTALL, MachineFulfillment::STATUS_INSTALLING]);
+            return $this->runVerification($locked);
+        });
     }
 
     public function suspend(MachineFulfillment $f, ?int $adminId = null): MachineFulfillment
     {
         $this->assertStatus($f, [MachineFulfillment::STATUS_DELIVERED]);
-        // Incidental fix on the ER-002 path: $adminId was used inside
-        // the closure without being captured (undefined-variable
-        // warning in production, exception under strict handlers).
+        if ($f->region_switch_pending) {
+            throw new \InvalidArgumentException('region switch retirement is pending');
+        }
         DB::transaction(function () use ($f, $adminId) {
-            $this->stopEntitlement($f);
-            $this->transition($f, MachineFulfillment::STATUS_SUSPENDED, 'fulfillment.suspended', null, $adminId);
+            $seed = MachineFulfillment::whereKey($f->id)->firstOrFail();
+            if ($seed->machine_id) {
+                ServerMachine::whereKey($seed->machine_id)->lockForUpdate()->first();
+            }
+            $locked = MachineFulfillment::whereKey($seed->id)->lockForUpdate()->firstOrFail();
+            if ((int) ($seed->machine_id ?? 0) !== (int) ($locked->machine_id ?? 0)) {
+                throw new \RuntimeException('fulfilment machine binding changed under lock; retry');
+            }
+            if ($locked->region_switch_pending) {
+                throw new \InvalidArgumentException('region switch retirement is pending');
+            }
+            $this->assertStatus($locked, [MachineFulfillment::STATUS_DELIVERED]);
+            $this->stopEntitlement($locked);
+            $this->transition($locked, MachineFulfillment::STATUS_SUSPENDED, 'fulfillment.suspended', null, $adminId);
         });
         return $f->fresh();
     }
@@ -244,17 +384,32 @@ class MachineFulfillmentService
     public function resume(MachineFulfillment $f, ?int $adminId = null): MachineFulfillment
     {
         $this->assertStatus($f, [MachineFulfillment::STATUS_SUSPENDED]);
-        $user = User::findOrFail($f->user_id);
-        if ($user->expired_at !== null && $user->expired_at < time()) {
-            throw new \InvalidArgumentException('user subscription has expired; cannot resume');
+        if ($f->region_switch_pending) {
+            throw new \InvalidArgumentException('region switch retirement is pending');
         }
-        DB::transaction(function () use ($f, $user, $adminId) {
-            $user->group_id = $f->group_id;
-            $user->machine_fulfillment_id = $f->id;
+        DB::transaction(function () use ($f, $adminId) {
+            $seed = MachineFulfillment::whereKey($f->id)->firstOrFail();
+            if ($seed->machine_id) {
+                ServerMachine::whereKey($seed->machine_id)->lockForUpdate()->first();
+            }
+            $locked = MachineFulfillment::whereKey($seed->id)->lockForUpdate()->firstOrFail();
+            if ((int) ($seed->machine_id ?? 0) !== (int) ($locked->machine_id ?? 0)) {
+                throw new \RuntimeException('fulfilment machine binding changed under lock; retry');
+            }
+            if ($locked->region_switch_pending) {
+                throw new \InvalidArgumentException('region switch retirement is pending');
+            }
+            $this->assertStatus($locked, [MachineFulfillment::STATUS_SUSPENDED]);
+            $user = User::whereKey($locked->user_id)->lockForUpdate()->firstOrFail();
+            if ($user->expired_at !== null && $user->expired_at < time()) {
+                throw new \InvalidArgumentException('user subscription has expired; cannot resume');
+            }
+            $user->group_id = $locked->group_id;
+            $user->machine_fulfillment_id = $locked->id;
             $user->save();
-            $this->membership->addGroupToVipServers((int) $f->group_id);
-            $this->restoreDedicatedNodeGrants($f);
-            $this->transition($f, MachineFulfillment::STATUS_DELIVERED, 'fulfillment.resumed', null, $adminId);
+            $this->membership->addGroupToVipServers((int) $locked->group_id);
+            $this->restoreDedicatedNodeGrants($locked);
+            $this->transition($locked, MachineFulfillment::STATUS_DELIVERED, 'fulfillment.resumed', null, $adminId);
         });
         return $f->fresh();
     }
@@ -380,7 +535,17 @@ class MachineFulfillmentService
     public function deliver(MachineFulfillment $f): MachineFulfillment
     {
         DB::transaction(function () use ($f) {
-            $f = MachineFulfillment::lockForUpdate()->find($f->id);
+            $seed = MachineFulfillment::whereKey($f->id)->firstOrFail();
+            if ($seed->machine_id) {
+                ServerMachine::whereKey($seed->machine_id)->lockForUpdate()->first();
+            }
+            $f = MachineFulfillment::whereKey($seed->id)->lockForUpdate()->firstOrFail();
+            if ((int) ($seed->machine_id ?? 0) !== (int) ($f->machine_id ?? 0)) {
+                throw new \RuntimeException('fulfilment machine binding changed under lock; retry');
+            }
+            if ($f->region_switch_pending) {
+                throw new \InvalidArgumentException('region switch retirement is pending');
+            }
             $user = User::lockForUpdate()->find($f->user_id);
             if (!$user) {
                 throw new \RuntimeException('fulfilment user missing');
@@ -468,8 +633,94 @@ class MachineFulfillmentService
     }
 
     /** One reclaim checklist step (admin-driven, strictly in order). */
-    public function reclaimStep(MachineFulfillment $f, string $step, ?int $adminId = null, ?string $note = null): MachineFulfillment
+    public function missingReclaimEvidence(MachineFulfillment $f): array
     {
+        $evidence = (array) (($f->reclaim_checklist ?? [])['_evidence'] ?? []);
+
+        return array_values(array_filter(
+            MachineFulfillment::RECLAIM_EVIDENCE_KEYS,
+            fn(string $key) => empty($evidence[$key])
+        ));
+    }
+
+    public function invalidReclaimEvidence(MachineFulfillment $f): array
+    {
+        $checklist = (array) ($f->reclaim_checklist ?? []);
+        $evidence = (array) ($checklist['_evidence'] ?? []);
+        $invalid = [];
+        $revocation = $evidence['_revocation'] ?? null;
+
+        if (!isset($evidence['f02b_legacy_access_revoked']) || !is_array($evidence['f02b_legacy_access_revoked'])) {
+            $invalid[] = 'f02b';
+        } else {
+            $record = $evidence['f02b_legacy_access_revoked'];
+            if (!is_array($revocation)
+                || !array_key_exists('by', $record)
+                || $record['by'] === null
+                || $record['by'] === ''
+                || $this->legacyAccessVerificationProblems($f, $record, $revocation)) {
+                $invalid[] = 'f02b';
+            }
+        }
+
+        foreach ([
+            'f02e_vendor_disposal' => ['disposal_evidence_ref'],
+            'f02f_fee_termination' => ['fee_action'],
+            'f02g_vendor_record' => ['disposal_evidence_ref'],
+        ] as $key => $fields) {
+            $record = $evidence[$key] ?? null;
+            $valid = is_array($record);
+            if ($key === 'f02e_vendor_disposal') {
+                $valid = $valid
+                    && (
+                        (is_string($record['disposal_evidence_ref'] ?? null) && trim((string) $record['disposal_evidence_ref']) !== '')
+                        || (is_string($record['fee_evidence_ref'] ?? null) && trim((string) $record['fee_evidence_ref']) !== '')
+                    )
+                    && in_array($record['disposal_action'] ?? null, ['stopped', 'destroyed'], true);
+            } elseif ($key === 'f02f_fee_termination') {
+                $valid = $valid
+                    && in_array($record['fee_action'] ?? null, ['auto_renew_cancelled', 'contract_terminated', 'prepaid_no_renewal'], true)
+                    && is_string($record['fee_evidence_ref'] ?? null)
+                    && trim((string) $record['fee_evidence_ref']) !== '';
+            } elseif ($key === 'f02g_vendor_record') {
+                $valid = $valid
+                    && is_string($record['disposal_evidence_ref'] ?? null)
+                    && trim((string) $record['disposal_evidence_ref']) !== '';
+            }
+            if (!$valid) {
+                $invalid[] = $key;
+            }
+        }
+        return array_values(array_unique($invalid));
+    }
+
+    public function reclaimStep(
+        MachineFulfillment $f,
+        string $step,
+        ?int $adminId = null,
+        ?string $note = null,
+        ?array $evidence = null
+    ): MachineFulfillment
+    {
+        return DB::transaction(fn() => $this->reclaimStepInTransaction($f, $step, $adminId, $note, $evidence));
+    }
+
+    private function reclaimStepInTransaction(
+        MachineFulfillment $f,
+        string $step,
+        ?int $adminId,
+        ?string $note,
+        ?array $evidence
+    ): MachineFulfillment
+    {
+        $seed = MachineFulfillment::whereKey($f->id)->firstOrFail();
+        if ($seed->machine_id) {
+            ServerMachine::whereKey($seed->machine_id)->lockForUpdate()->first();
+        }
+        $f = MachineFulfillment::whereKey($seed->id)->lockForUpdate()->firstOrFail();
+        if ((int) ($seed->machine_id ?? 0) !== (int) ($f->machine_id ?? 0)) {
+            throw new \RuntimeException('fulfilment machine binding changed under lock; retry');
+        }
         $this->assertStatus($f, [MachineFulfillment::STATUS_RECLAIM_PENDING, MachineFulfillment::STATUS_GRACE_HELD]);
         if ($f->status === MachineFulfillment::STATUS_GRACE_HELD) {
             $this->moveToReclaimPending($f);
@@ -481,14 +732,30 @@ class MachineFulfillmentService
         if ($idx === false) {
             throw new \InvalidArgumentException('unknown reclaim step: ' . $step);
         }
+        if ($step === 'reclaim_recorded') {
+            $missing = $this->missingReclaimEvidence($f);
+            $invalid = $this->invalidReclaimEvidence($f);
+            if ($missing || $invalid) {
+                $parts = [];
+                if ($missing) {
+                    $parts[] = 'missing reclaim evidence: ' . implode(', ', $missing);
+                }
+                if ($invalid) {
+                    $parts[] = 'invalid reclaim evidence: ' . implode(', ', $invalid);
+                }
+                throw new \InvalidArgumentException(implode('; ', $parts));
+            }
+        }
         foreach (array_slice($steps, 0, $idx) as $prior) {
             if (empty($checklist[$prior]['done'])) {
                 throw new \InvalidArgumentException('reclaim step out of order: ' . $prior . ' is not done');
             }
         }
 
+        $evidenceRecords = (array) ($checklist['_evidence'] ?? []);
         if ($step === 'token_and_grants_revoked') {
             $machine = $f->machine_id ? ServerMachine::find($f->machine_id) : null;
+            $oldToken = $machine?->token;
             if ($machine) {
                 MachineAuthEpoch::update($machine->id, [
                     'token' => ServerMachine::generateToken(),
@@ -499,9 +766,136 @@ class MachineFulfillmentService
             if ($f->group_id) {
                 $this->membership->removeGroupFromVipServers((int) $f->group_id);
             }
+            $groupCleaned = !$f->group_id
+                || !Server::whereJsonContains('group_ids', (string) $f->group_id)->exists();
+            if (!$groupCleaned) {
+                throw new \InvalidArgumentException('reclaim verification failed: fulfilment group grant remains');
+            }
+            $user = User::find($f->user_id);
+            $availableIds = $user
+                ? collect(ServerService::getAvailableServers($user))
+                    ->map(fn($server) => (int) (is_array($server) ? $server['id'] : $server->id))
+                    ->all()
+                : [];
+            $nodeIds = $f->nodeIds();
+            $subscriptionExcluded = !array_intersect($nodeIds, $availableIds);
+            if (!$subscriptionExcluded) {
+                throw new \InvalidArgumentException('reclaim verification failed: fulfilment nodes remain in the user subscription');
+            }
+            $machine = $machine?->fresh();
+            $nodeFacts = Server::whereIn('id', $nodeIds)->get(['id', 'enabled', 'show'])
+                ->mapWithKeys(fn(Server $node) => [(int) $node->id => [
+                    'enabled' => (bool) $node->enabled,
+                    'show' => (bool) $node->show,
+                ]])->all();
+            $accessRevoked = count($nodeFacts) === count($nodeIds)
+                && collect($nodeFacts)->every(fn(array $facts) => !$facts['enabled'] && !$facts['show'])
+                && $machine !== null
+                && !(bool) $machine->is_active
+                && $oldToken !== null
+                && $machine->token !== $oldToken;
+            if (!$accessRevoked) {
+                throw new \InvalidArgumentException('reclaim verification failed: legacy node access, machine activity, or token rotation remains incomplete');
+            }
+            $at = now()->toDateTimeString();
+            $evidenceRecords['f02c_token_rotated'] = [
+                'at' => $at,
+                'by' => $adminId,
+                'machine_id' => $machine->id,
+                'token_rotated' => true,
+            ];
+            $evidenceRecords['f02d_grants_cleaned'] = [
+                'at' => $at,
+                'by' => $adminId,
+                'group_id' => $f->group_id ? (int) $f->group_id : null,
+                'removed' => $groupCleaned,
+            ];
+            $evidenceRecords['f02a_subscription_excluded'] = [
+                'at' => $at,
+                'by' => $adminId,
+                'node_ids' => $nodeIds,
+                'available_node_ids' => array_values(array_intersect($nodeIds, $availableIds)),
+                'verified' => true,
+            ];
+            $evidenceRecords['_revocation'] = [
+                'revoked_at' => $at,
+                'machine_id' => (int) $machine->id,
+                'token_rotated_at' => $at,
+                'pre_revocation_token_hash' => hash('sha256', $oldToken),
+            ];
+            unset($evidenceRecords['f02b_legacy_access_revoked']);
+        }
+
+        if ($step === 'vps_confirmed_stopped') {
+            $data = $evidence ?? [];
+            $sharedRef = isset($data['fee_evidence_ref'])
+                ? $data['fee_evidence_ref']
+                : ($data['disposal_evidence_ref'] ?? null);
+            $required = [
+                'vendor_name' => is_string($data['vendor_name'] ?? null) && trim($data['vendor_name']) !== '',
+                'vendor_instance_id' => is_string($data['vendor_instance_id'] ?? null) && trim($data['vendor_instance_id']) !== '',
+                'disposal_action' => in_array($data['disposal_action'] ?? null, ['stopped', 'destroyed'], true),
+                'disposal_confirmed_at' => is_string($data['disposal_confirmed_at'] ?? null) && trim($data['disposal_confirmed_at']) !== '',
+                'fee_action' => in_array($data['fee_action'] ?? null, ['auto_renew_cancelled', 'contract_terminated', 'prepaid_no_renewal'], true),
+                'fee_note' => array_key_exists('fee_note', $data) && is_string($data['fee_note']),
+                'disposal_evidence_ref' => is_string($sharedRef) && trim($sharedRef) !== '',
+            ];
+            $problems = array_keys(array_filter($required, fn(bool $valid) => !$valid));
+            if ($required['disposal_confirmed_at']) {
+                if (!preg_match('/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$/', $data['disposal_confirmed_at'])) {
+                    $problems[] = 'disposal_confirmed_at';
+                } else {
+                    try {
+                        Carbon::parse($data['disposal_confirmed_at']);
+                    } catch (\Throwable) {
+                        $problems[] = 'disposal_confirmed_at';
+                    }
+                }
+            }
+            if (isset($data['vendor_name']) && is_string($data['vendor_name']) && trim($data['vendor_name']) !== ''
+                && trim($data['vendor_name']) !== trim((string) $f->vendor_name)) {
+                $problems[] = 'vendor_name mismatch';
+            }
+            if (isset($data['vendor_instance_id']) && is_string($data['vendor_instance_id']) && trim($data['vendor_instance_id']) !== ''
+                && trim($data['vendor_instance_id']) !== trim((string) $f->vendor_instance_id)) {
+                $problems[] = 'vendor_instance_id mismatch';
+            }
+            if ($problems) {
+                throw new \InvalidArgumentException('missing or invalid reclaim evidence fields: ' . implode(', ', array_unique($problems)));
+            }
+            $at = now()->toDateTimeString();
+            $evidenceRecords['f02e_vendor_disposal'] = [
+                'at' => $at,
+                'by' => $adminId,
+                'vendor_name' => trim($data['vendor_name']),
+                'vendor_instance_id' => trim($data['vendor_instance_id']),
+                'disposal_action' => $data['disposal_action'],
+                'disposal_confirmed_at' => Carbon::parse($data['disposal_confirmed_at'])->toDateTimeString(),
+                'disposal_evidence_ref' => trim($sharedRef),
+            ];
+            $evidenceRecords['f02f_fee_termination'] = [
+                'at' => $at,
+                'by' => $adminId,
+                'fee_action' => $data['fee_action'],
+                'fee_note' => $data['fee_note'],
+                'fee_evidence_ref' => trim($sharedRef),
+            ];
+            $evidenceRecords['f02g_vendor_record'] = [
+                'at' => $at,
+                'by' => $adminId,
+                'vendor_name' => trim($data['vendor_name']),
+                'vendor_instance_id' => trim($data['vendor_instance_id']),
+                'disposal_confirmed_at' => Carbon::parse($data['disposal_confirmed_at'])->toDateTimeString(),
+                'confirmed_by_admin_id' => $adminId,
+                'complete' => true,
+                'disposal_evidence_ref' => trim($sharedRef),
+            ];
         }
 
         $checklist[$step] = ['done' => true, 'at' => now()->toDateTimeString(), 'by' => $adminId, 'note' => $note];
+        if ($evidenceRecords) {
+            $checklist['_evidence'] = $evidenceRecords;
+        }
         $f->reclaim_checklist = $checklist;
         $f->save();
         MachineFulfillmentLog::record($f->id, 'fulfillment.reclaim_step', $step, MachineFulfillmentLog::ACTOR_ADMIN, $adminId);
@@ -518,6 +912,201 @@ class MachineFulfillmentService
         return $f->fresh();
     }
 
+    public function recordLegacyAccessVerification(
+        MachineFulfillment $f,
+        array $verification,
+        ?int $adminId = null
+    ): MachineFulfillment
+    {
+        return DB::transaction(function () use ($f, $verification, $adminId) {
+            $seed = MachineFulfillment::whereKey($f->id)->firstOrFail();
+            if ($seed->machine_id) {
+                ServerMachine::whereKey($seed->machine_id)->lockForUpdate()->first();
+            }
+            $locked = MachineFulfillment::whereKey($seed->id)->lockForUpdate()->firstOrFail();
+            if ((int) ($seed->machine_id ?? 0) !== (int) ($locked->machine_id ?? 0)) {
+                throw new \RuntimeException('fulfilment machine binding changed under lock; retry');
+            }
+            $this->assertStatus($locked, [MachineFulfillment::STATUS_RECLAIM_PENDING]);
+
+            $checklist = (array) ($locked->reclaim_checklist ?? []);
+            $evidence = (array) ($checklist['_evidence'] ?? []);
+            $revocation = $evidence['_revocation'] ?? null;
+            $problems = [];
+            if (!is_array($revocation)
+                || !is_string($revocation['revoked_at'] ?? null)
+                || trim((string) $revocation['revoked_at']) === '') {
+                $problems[] = '_revocation';
+            }
+
+            $checkedAt = $verification['checked_at'] ?? null;
+            $method = $verification['method'] ?? null;
+            $accessRef = $verification['access_evidence_ref'] ?? null;
+            $results = $verification['results'] ?? null;
+            if (!is_string($checkedAt) || trim($checkedAt) === '') {
+                $problems[] = 'checked_at';
+            }
+            if (!is_string($method) || trim($method) === '') {
+                $problems[] = 'method';
+            }
+            if (!is_string($accessRef) || trim($accessRef) === '') {
+                $problems[] = 'access_evidence_ref';
+            }
+            if (!is_array($results)) {
+                $problems[] = 'results';
+            } else {
+                $expected = $locked->nodeIds();
+                $actual = array_map('intval', array_keys($results));
+                sort($expected);
+                sort($actual);
+                if ($expected !== $actual) {
+                    $problems[] = 'wrong node set';
+                }
+                foreach ($results as $result) {
+                    if ($result !== 'denied') {
+                        $problems[] = 'every result must be denied';
+                        break;
+                    }
+                }
+            }
+            $verificationRecord = [
+                'by' => $adminId,
+                'verification' => [
+                    'checked_at' => $checkedAt,
+                    'method' => $method,
+                    'access_evidence_ref' => $accessRef,
+                    'results' => $results,
+                ],
+            ];
+            if (is_array($revocation)) {
+                $problems = array_merge(
+                    $problems,
+                    $this->legacyAccessVerificationProblems($locked, $verificationRecord, $revocation)
+                );
+            }
+            if ($problems) {
+                throw new \InvalidArgumentException('invalid legacy access verification: ' . implode(', ', array_unique($problems)));
+            }
+
+            $machine = $locked->machine_id ? ServerMachine::find($locked->machine_id) : null;
+            $nodeFacts = Server::whereIn('id', $locked->nodeIds())->get(['id', 'enabled', 'show'])
+                ->mapWithKeys(fn(Server $node) => [(int) $node->id => [
+                    'enabled' => (bool) $node->enabled,
+                    'show' => (bool) $node->show,
+                ]])->all();
+            $evidenceRecords = (array) ($checklist['_evidence'] ?? []);
+            $evidenceRecords['f02b_legacy_access_revoked'] = [
+                'at' => now()->toDateTimeString(),
+                'by' => $adminId,
+                'checked_facts' => [
+                    'nodes' => $nodeFacts,
+                    'machine_is_active' => $machine ? (bool) $machine->is_active : false,
+                    'token_rotated' => true,
+                ],
+                'verification' => [
+                    'checked_at' => $checkedAt,
+                    'method' => trim($method),
+                    'access_evidence_ref' => trim($accessRef),
+                    'results' => $results,
+                ],
+            ];
+            $checklist['_evidence'] = $evidenceRecords;
+            $locked->reclaim_checklist = $checklist;
+            $locked->save();
+            MachineFulfillmentLog::record($locked->id, 'fulfillment.legacy_access_verified', 'legacy access verification recorded', MachineFulfillmentLog::ACTOR_ADMIN, $adminId);
+            return $locked;
+        });
+    }
+
+    /**
+     * Re-check the revocation facts rather than trusting a previously saved
+     * verification record, both when recording f02b and at final reclaim.
+     */
+    private function legacyAccessVerificationProblems(
+        MachineFulfillment $f,
+        array $record,
+        array $revocation
+    ): array {
+        $problems = [];
+        $verification = $record['verification'] ?? null;
+        if (!is_array($verification)
+            || !is_string($verification['checked_at'] ?? null)
+            || trim($verification['checked_at']) === ''
+            || !is_string($verification['access_evidence_ref'] ?? null)
+            || trim($verification['access_evidence_ref']) === ''
+            || !is_string($verification['method'] ?? null)
+            || trim($verification['method']) === ''
+            || !isset($verification['results'])
+            || !is_array($verification['results'])) {
+            return ['verification'];
+        }
+
+        $revokedAt = null;
+        $checkedAt = null;
+        try {
+            if (!is_string($revocation['revoked_at'] ?? null) || trim($revocation['revoked_at']) === '') {
+                throw new \InvalidArgumentException('missing revocation timestamp');
+            }
+            $revokedAt = Carbon::parse($revocation['revoked_at']);
+            $checkedAt = Carbon::parse($verification['checked_at']);
+        } catch (\Throwable) {
+            $problems[] = 'invalid revocation or checked_at timestamp';
+        }
+        if ($revokedAt && $checkedAt) {
+            if ($checkedAt->lt($revokedAt)) {
+                $problems[] = 'checked_at before revoked_at';
+            }
+            if ($checkedAt->gt(now())) {
+                $problems[] = 'checked_at is in the future';
+            }
+        }
+
+        $machineId = $f->machine_id;
+        $boundMachineId = $revocation['machine_id'] ?? null;
+        $machine = $machineId
+            ? ServerMachine::query()->useWritePdo()->find($machineId)
+            : null;
+        if (!$machine
+            || !is_numeric($boundMachineId)
+            || (int) $boundMachineId !== (int) $machineId) {
+            $problems[] = 'revocation machine binding mismatch';
+        }
+
+        $rotation = ((array) (($f->reclaim_checklist ?? [])['_evidence'] ?? []))['f02c_token_rotated'] ?? null;
+        $rotationHash = $revocation['pre_revocation_token_hash'] ?? null;
+        if (!is_array($rotation)
+            || !is_numeric($rotation['machine_id'] ?? null)
+            || (int) $rotation['machine_id'] !== (int) $machineId
+            || ($rotation['token_rotated'] ?? false) !== true
+            || !$machine
+            || !is_string($rotationHash)
+            || !preg_match('/\A[a-f0-9]{64}\z/i', $rotationHash)
+            || hash_equals($rotationHash, hash('sha256', (string) $machine->token))) {
+            $problems[] = 'token rotation is not valid for the bound machine';
+        }
+        if ($machine && (bool) $machine->is_active) {
+            $problems[] = 'machine is still active';
+        }
+
+        $nodeIds = $f->nodeIds();
+        $nodeFacts = Server::whereIn('id', $nodeIds)->get(['id', 'enabled', 'show']);
+        if ($nodeFacts->count() !== count($nodeIds)
+            || $nodeFacts->contains(fn(Server $node) => (bool) $node->enabled || (bool) $node->show)) {
+            $problems[] = 'legacy nodes are not all disabled';
+        }
+
+        $expected = $nodeIds;
+        $actual = array_map('intval', array_keys($verification['results']));
+        sort($expected);
+        sort($actual);
+        if ($expected !== $actual
+            || count(array_filter($verification['results'], fn($result) => $result === 'denied')) !== count($verification['results'])) {
+            $problems[] = 'legacy access results are invalid';
+        }
+
+        return $problems;
+    }
+
     private function moveToReclaimPending(MachineFulfillment $f): void
     {
         $checklist = $f->reclaim_checklist ?? [];
@@ -530,48 +1119,62 @@ class MachineFulfillmentService
 
     // ------------------------------------------------------------ customer choice
 
-    /** The customer's answer to the SLA-overdue notice (two choices only). */
+    /** The customer's answer to the internal-target progress notice (two choices only). */
     public function recordUserChoice(MachineFulfillment $f, User $user, string $choice, ?string $newRegion = null): MachineFulfillment
     {
         if ((int) $f->user_id !== (int) $user->id) {
             throw new \InvalidArgumentException('fulfilment does not belong to this user');
         }
+        if ($f->region_switch_pending) {
+            throw new \InvalidArgumentException('region switch retirement is pending');
+        }
         if (!$f->sla_overdue || !$f->isInFlight()) {
             throw new \InvalidArgumentException('fulfilment is not awaiting a choice');
         }
         if ($choice === MachineFulfillment::CHOICE_WAIT_ORIGINAL) {
-            $f->user_choice = $choice;
-            $f->user_choice_at = now();
-            $f->extended_deadline_at = now()->addHours(24);
-            $f->save();
-            MachineFulfillmentLog::record($f->id, 'fulfillment.choice_wait', 'customer keeps waiting for the original region (+24h)', MachineFulfillmentLog::ACTOR_USER, (int) $user->id);
-            $this->adminAlert('machine_choice_wait', "Fulfilment #{$f->id} (user {$f->user_id}): customer chose to keep waiting for region {$f->region_code}; extended deadline {$f->extended_deadline_at}");
+            DB::transaction(function () use ($f, $user, $choice) {
+                $seed = MachineFulfillment::whereKey($f->id)->firstOrFail();
+                if ($seed->machine_id) {
+                    ServerMachine::whereKey($seed->machine_id)->lockForUpdate()->first();
+                }
+                $locked = MachineFulfillment::whereKey($seed->id)->lockForUpdate()->firstOrFail();
+                if ((int) ($seed->machine_id ?? 0) !== (int) ($locked->machine_id ?? 0)) {
+                    throw new \RuntimeException('fulfilment machine binding changed under lock; retry');
+                }
+                if ($locked->region_switch_pending) {
+                    throw new \InvalidArgumentException('region switch retirement is pending');
+                }
+                if ((int) $locked->user_id !== (int) $user->id || !$locked->sla_overdue || !$locked->isInFlight()) {
+                    throw new \InvalidArgumentException('fulfilment is no longer awaiting this choice');
+                }
+                $locked->user_choice = $choice;
+                $locked->user_choice_at = now();
+                $locked->extended_deadline_at = now()->addHours(24);
+                $locked->save();
+                MachineFulfillmentLog::record($locked->id, 'fulfillment.choice_wait', 'customer keeps waiting for the original region (+24h)', MachineFulfillmentLog::ACTOR_USER, (int) $user->id);
+                $this->adminAlert('machine_choice_wait', "Fulfilment #{$locked->id} (user {$locked->user_id}): customer chose to keep waiting for region {$locked->region_code}; extended deadline {$locked->extended_deadline_at}");
+            });
         } elseif ($choice === MachineFulfillment::CHOICE_SWITCH_REGION) {
+            if ($f->region_switch_pending) {
+                throw new \InvalidArgumentException('region switch retirement is already pending');
+            }
             $code = MachineRegionCatalog::normalize($newRegion);
             if (!$code || $code === $f->region_code) {
                 throw new \InvalidArgumentException('a different, valid region is required to switch');
             }
             $from = $f->region_code;
-            // SB-ER-004: a region switch after provisioning must not
-            // keep pointing at the old region's machine. Previously
-            // only the region label changed: the fulfilment kept the
-            // old machine, group, nodes and verification data, and the
-            // next IP backfill short-circuited in provision() (existing
-            // machine_id) — the new region's IP was recorded while the
-            // subscription still served the old box. Tear the old
-            // resources down (same revocation shape as the reclaim
-            // flow) and clear every provisioned pointer so the new
-            // region provisions fresh.
-            // SB-ER-004-R1: EVERY database change of the switch — the
-            // teardown, the pointer clearing, the region/status update
-            // and both audit rows — runs in ONE transaction on the
-            // locked fulfilment row, and the final save's return value
-            // is checked. The first ER-004 shape committed the teardown
-            // in an inner transaction and saved the fulfilment outside
-            // it, unchecked: a failed final save left the old machine
-            // revoked while the fulfilment still pointed at it.
             DB::transaction(function () use ($f, $user, $choice, $code, &$from) {
-                $locked = MachineFulfillment::lockForUpdate()->find($f->id);
+                $seed = MachineFulfillment::whereKey($f->id)->firstOrFail();
+                if ($seed->machine_id) {
+                    ServerMachine::whereKey($seed->machine_id)->lockForUpdate()->first();
+                }
+                $locked = MachineFulfillment::whereKey($seed->id)->lockForUpdate()->firstOrFail();
+                if ((int) ($seed->machine_id ?? 0) !== (int) ($locked->machine_id ?? 0)) {
+                    throw new \RuntimeException('fulfilment machine binding changed under lock; retry');
+                }
+                if ($locked->region_switch_pending) {
+                    throw new \InvalidArgumentException('region switch retirement is pending');
+                }
                 if (!$locked
                     || (int) $locked->user_id !== (int) $user->id
                     || !$locked->sla_overdue
@@ -580,18 +1183,25 @@ class MachineFulfillmentService
                     throw new \InvalidArgumentException('fulfilment is no longer awaiting this choice');
                 }
                 $from = $locked->region_code;
-                if ($locked->machine_id) {
-                    $machine = ServerMachine::find($locked->machine_id);
-                    if ($machine) {
-                        MachineAuthEpoch::update($machine->id, [
-                            'token' => ServerMachine::generateToken(),
-                            'is_active' => false,
-                        ]);
+                $hasExternal = $locked->machine_id !== null || $locked->vendor_instance_id !== null;
+                if ($hasExternal) {
+                    $oldMachineId = $locked->machine_id ? (int) $locked->machine_id : null;
+                    $retired = array_map('intval', (array) ($locked->retired_machine_ids ?? []));
+                    if ($oldMachineId !== null && !in_array($oldMachineId, $retired, true)) {
+                        $retired[] = $oldMachineId;
                     }
-                    Server::whereIn('id', $locked->nodeIds())->update(['enabled' => false, 'show' => false]);
-                    if ($locked->group_id) {
-                        $this->membership->removeGroupFromVipServers((int) $locked->group_id);
-                    }
+                    $locked->retired_machine_ids = array_values(array_unique($retired));
+                    $checklist = (array) ($locked->reclaim_checklist ?? []);
+                    $checklist['_region_retirement'] = [
+                        'machine_id' => $oldMachineId,
+                        'node_ids' => $locked->nodeIds(),
+                        'group_id' => $locked->group_id ? (int) $locked->group_id : null,
+                        'vendor_name' => $locked->vendor_name,
+                        'vendor_instance_id' => $locked->vendor_instance_id,
+                        'requested_at' => now()->toDateTimeString(),
+                        'new_region_code' => $code,
+                    ];
+                    $locked->reclaim_checklist = $checklist;
                     $locked->machine_id = null;
                     $locked->group_id = null;
                     $locked->reality_server_id = null;
@@ -604,29 +1214,135 @@ class MachineFulfillmentService
                     $locked->provisioned_at = null;
                     $locked->verified_at = null;
                     $locked->verify_report = null;
-                    MachineFulfillmentLog::record($locked->id, 'fulfillment.region_teardown', 'provisioned resources revoked for region switch');
+                    $locked->region_switch_pending = true;
+                    $locked->pending_region_code = $code;
+                    $locked->user_choice = $choice;
+                    $locked->user_choice_at = now();
+                    $locked->status = MachineFulfillment::STATUS_PURCHASE_BLOCKED;
+                    if (!$locked->save()) {
+                        throw new \RuntimeException('failed to persist pending region retirement');
+                    }
+                    MachineFulfillmentLog::record($locked->id, 'fulfillment.region_switch_pending_retirement', "old external resource {$oldMachineId} awaits admin retirement; switch target {$code}", MachineFulfillmentLog::ACTOR_USER, (int) $user->id);
+                } else {
+                    $locked->region_code = $code;
+                    $locked->region_name = MachineRegionCatalog::name($code);
+                    $locked->user_choice = $choice;
+                    $locked->user_choice_at = now();
+                    $this->resetInternalSlaClock($locked);
+                    $locked->status = MachineFulfillment::STATUS_PAID_PENDING_PURCHASE;
+                    if (!$locked->save()) {
+                        throw new \RuntimeException('failed to persist region switch');
+                    }
+                    MachineFulfillmentLog::record($locked->id, 'fulfillment.choice_switch', "customer switched region {$from} -> {$code}; internal target restarted; contract deadline unchanged", MachineFulfillmentLog::ACTOR_USER, (int) $user->id);
                 }
-                $locked->region_code = $code;
-                $locked->region_name = MachineRegionCatalog::name($code);
-                $locked->user_choice = $choice;
-                $locked->user_choice_at = now();
-                $locked->sla_overdue = false;
-                $locked->sla_stage = 0;
-                $locked->overdue_notice_at = null;
-                $locked->extended_deadline_at = null;
-                $locked->termination_review = false;
-                $locked->delivery_deadline_at = now()->addMinutes(self::DELIVERY_SLA_MINUTES);
-                $locked->status = MachineFulfillment::STATUS_PAID_PENDING_PURCHASE;
-                if (!$locked->save()) {
-                    throw new \RuntimeException('failed to persist region switch for fulfilment #' . $locked->id);
-                }
-                MachineFulfillmentLog::record($locked->id, 'fulfillment.choice_switch', "customer switched region {$from} -> {$code}; SLA clock restarted", MachineFulfillmentLog::ACTOR_USER, (int) $user->id);
             });
             $this->adminAlert('machine_choice_switch', "Fulfilment #{$f->id} (user {$f->user_id}): customer switched region {$from} -> {$code}");
         } else {
             throw new \InvalidArgumentException('unknown choice: ' . $choice);
         }
         return $f->fresh();
+    }
+
+    public function confirmRegionRetirement(MachineFulfillment $f, array $evidence, ?int $adminId = null): MachineFulfillment
+    {
+        return DB::transaction(function () use ($f, $evidence, $adminId) {
+            $seed = MachineFulfillment::whereKey($f->id)->firstOrFail();
+            $seedSnapshot = (array) (($seed->reclaim_checklist ?? [])['_region_retirement'] ?? []);
+            if (empty($seedSnapshot)) {
+                throw new \InvalidArgumentException('region retirement snapshot is missing');
+            }
+            if (!empty($seedSnapshot['machine_id'])) {
+                ServerMachine::whereKey((int) $seedSnapshot['machine_id'])->lockForUpdate()->first();
+            }
+            $locked = MachineFulfillment::whereKey($seed->id)->lockForUpdate()->firstOrFail();
+            if (!$locked->region_switch_pending) {
+                throw new \InvalidArgumentException('region switch retirement is not pending');
+            }
+            $snapshot = (array) (($locked->reclaim_checklist ?? [])['_region_retirement'] ?? []);
+            if (empty($snapshot)) {
+                throw new \InvalidArgumentException('region retirement snapshot is missing');
+            }
+            foreach (['machine_id', 'node_ids', 'group_id', 'vendor_name', 'vendor_instance_id', 'new_region_code'] as $field) {
+                if (($seedSnapshot[$field] ?? null) !== ($snapshot[$field] ?? null)) {
+                    throw new \RuntimeException('region retirement snapshot changed under lock; retry');
+                }
+            }
+            if (!empty($snapshot['machine_id'])) {
+                ServerMachine::whereKey((int) $snapshot['machine_id'])->lockForUpdate()->first();
+            }
+            $problems = [];
+            $required = [
+                'vendor_name',
+                'vendor_instance_id',
+                'disposal_action',
+                'disposal_confirmed_at',
+                'fee_action',
+                'disposal_evidence_ref',
+            ];
+            foreach ($required as $field) {
+                if (!array_key_exists($field, $evidence) || $evidence[$field] === null || $evidence[$field] === '') {
+                    $problems[] = $field;
+                }
+            }
+            if (($evidence['vendor_name'] ?? null) !== ($snapshot['vendor_name'] ?? null)) {
+                $problems[] = 'vendor_name mismatch';
+            }
+            if (($evidence['vendor_instance_id'] ?? null) !== ($snapshot['vendor_instance_id'] ?? null)) {
+                $problems[] = 'vendor_instance_id mismatch';
+            }
+            if (!in_array($evidence['disposal_action'] ?? null, ['stopped', 'destroyed'], true)) {
+                $problems[] = 'invalid disposal_action';
+            }
+            if (!in_array($evidence['fee_action'] ?? null, ['auto_renew_cancelled', 'contract_terminated', 'prepaid_no_renewal'], true)) {
+                $problems[] = 'invalid fee_action';
+            }
+            if (!is_string($evidence['disposal_confirmed_at'] ?? null) || trim((string) $evidence['disposal_confirmed_at']) === '') {
+                $problems[] = 'disposal_confirmed_at';
+            }
+            if (!is_string($evidence['disposal_evidence_ref'] ?? null) || trim((string) $evidence['disposal_evidence_ref']) === '') {
+                $problems[] = 'disposal_evidence_ref';
+            }
+            if ($problems) {
+                throw new \InvalidArgumentException('invalid region retirement evidence: ' . implode(', ', array_unique($problems)));
+            }
+
+            $snapshot['evidence'] = $evidence;
+            $checklist = (array) ($locked->reclaim_checklist ?? []);
+            $checklist['_region_retirement'] = $snapshot;
+            $locked->reclaim_checklist = $checklist;
+
+            $oldMachineId = !empty($snapshot['machine_id']) ? (int) $snapshot['machine_id'] : null;
+            if ($oldMachineId) {
+                $oldMachine = ServerMachine::whereKey($oldMachineId)->lockForUpdate()->first();
+                if ($oldMachine) {
+                    MachineAuthEpoch::update($oldMachine->id, [
+                        'token' => ServerMachine::generateToken(),
+                        'is_active' => false,
+                    ]);
+                }
+            }
+            $oldNodeIds = array_map('intval', (array) ($snapshot['node_ids'] ?? []));
+            if ($oldNodeIds) {
+                Server::whereIn('id', $oldNodeIds)->update(['enabled' => false, 'show' => false]);
+            }
+            $oldGroupId = !empty($snapshot['group_id']) ? (int) $snapshot['group_id'] : null;
+            if ($oldGroupId) {
+                $this->membership->removeGroupFromVipServers($oldGroupId);
+            }
+            MachineFulfillmentLog::record($locked->id, 'fulfillment.region_teardown', 'provisioned resources revoked for confirmed region retirement');
+
+            $locked->region_switch_pending = false;
+            $locked->region_code = $locked->pending_region_code;
+            $locked->region_name = MachineRegionCatalog::name((string) $locked->pending_region_code);
+            $locked->pending_region_code = null;
+            $locked->status = MachineFulfillment::STATUS_PAID_PENDING_PURCHASE;
+            $this->resetInternalSlaClock($locked);
+            if (!$locked->save()) {
+                throw new \RuntimeException('failed to confirm region retirement');
+            }
+            MachineFulfillmentLog::record($locked->id, 'fulfillment.region_retirement_confirmed', 'external old resource retired; switch complete', MachineFulfillmentLog::ACTOR_ADMIN, $adminId);
+            return $locked;
+        });
     }
 
     // ------------------------------------------------------------ tick
@@ -642,8 +1358,9 @@ class MachineFulfillmentService
             ->each(function (MachineFulfillment $f) use (&$stats) {
                 $order = Order::find($f->order_id);
                 if ($order && in_array((int) $order->status, [Order::STATUS_PROCESSING, Order::STATUS_COMPLETED], true)) {
-                    $this->markPaid($f, $order);
-                    $stats['paid_synced']++;
+                    if ($this->markPaid($f, $order)) {
+                        $stats['paid_synced']++;
+                    }
                 }
             });
 
@@ -703,73 +1420,99 @@ class MachineFulfillmentService
     /** SLA stages for one in-flight fulfilment. Returns true if anything fired. */
     private function slaTick(MachineFulfillment $f): bool
     {
-        if (!$f->delivery_deadline_at) {
-            return false;
-        }
-        $fired = false;
-        $base = $f->delivery_deadline_at->copy()->subMinutes(self::DELIVERY_SLA_MINUTES);
-        $now = now();
-
-        // T+90: not yet installing → remind the admin.
-        if ((int) $f->sla_stage < 1 && $now->gte($base->copy()->addMinutes(90))
-            && !in_array($f->status, [MachineFulfillment::STATUS_INSTALLING, MachineFulfillment::STATUS_VERIFYING], true)) {
-            $f->sla_stage = 1;
-            $f->save();
-            $this->adminAlert('machine_sla_90', "Fulfilment #{$f->id} (user {$f->user_id}, region {$f->region_code}) has not reached installation 90 minutes after payment");
-            MachineFulfillmentLog::record($f->id, 'fulfillment.sla_90', 'admin reminded');
-            $fired = true;
-        }
-        // T+150: still undelivered → high-priority alert.
-        if ((int) $f->sla_stage < 2 && $now->gte($base->copy()->addMinutes(150))) {
-            $f->sla_stage = 2;
-            $f->save();
-            $this->adminAlert('machine_sla_150', "HIGH PRIORITY: fulfilment #{$f->id} (user {$f->user_id}, region {$f->region_code}) is still undelivered 150 minutes after payment");
-            MachineFulfillmentLog::record($f->id, 'fulfillment.sla_150', 'high-priority alert raised');
-            $fired = true;
-        }
-        // T+180: overdue → mark + notify the customer (two choices).
-        if ((int) $f->sla_stage < 3 && $now->gte($f->delivery_deadline_at)) {
-            $f->sla_stage = 3;
-            $f->sla_overdue = true;
-            $f->overdue_notice_at = $now;
-            $f->last_progress_notice_at = $now;
-            $f->save();
-            $this->notifications->overdueNotice($f);
-            $this->adminAlert('machine_sla_overdue', "Fulfilment #{$f->id} (user {$f->user_id}, region {$f->region_code}) passed the 3h delivery deadline; customer notified with the two choices");
-            MachineFulfillmentLog::record($f->id, 'fulfillment.sla_overdue', 'customer notified');
-            $fired = true;
-        }
-
-        if ($f->sla_overdue && $f->isInFlight()) {
-            // Progress updates every 6h while overdue.
-            $last = $f->last_progress_notice_at ?? $f->overdue_notice_at;
-            if ($last && $now->gte($last->copy()->addHours(6))) {
-                $f->last_progress_notice_at = $now;
-                $f->save();
-                $this->notifications->progressUpdate($f);
-                MachineFulfillmentLog::record($f->id, 'fulfillment.progress_update', '6h progress notice sent');
-                $fired = true;
+        return DB::transaction(function () use ($f) {
+            $f = MachineFulfillment::whereKey($f->id)->lockForUpdate()->firstOrFail();
+            if (!$f->isInFlight()) {
+                return false;
             }
-            // Termination review: 24h after the notice without a choice,
-            // or past the extended deadline after a "wait" choice. Admin
-            // decides; nothing here refunds or re-purchases automatically.
-            if (!$f->termination_review) {
-                $reviewAt = $f->user_choice === MachineFulfillment::CHOICE_WAIT_ORIGINAL && $f->extended_deadline_at
-                    ? $f->extended_deadline_at
-                    : $f->overdue_notice_at?->copy()->addHours(24);
-                if ($reviewAt && $now->gte($reviewAt)) {
-                    $f->termination_review = true;
+
+            $fired = false;
+            $now = now();
+
+            if ($f->delivery_deadline_at) {
+                $base = $f->delivery_deadline_at->copy()->subMinutes(self::DELIVERY_SLA_MINUTES);
+                // T+90: not yet installing → remind the admin.
+                if ((int) $f->sla_stage < 1 && $now->gte($base->copy()->addMinutes(90))
+                    && !in_array($f->status, [MachineFulfillment::STATUS_INSTALLING, MachineFulfillment::STATUS_VERIFYING], true)) {
+                    $f->sla_stage = 1;
                     $f->save();
-                    $this->adminAlert('machine_termination_review', "Fulfilment #{$f->id} (user {$f->user_id}, region {$f->region_code}) entered termination review: still undelivered after the extended window; no new purchase, no refund — admin to decide");
-                    MachineFulfillmentLog::record($f->id, 'fulfillment.termination_review', 'entered termination review');
+                    $this->adminAlert('machine_sla_90', "Fulfilment #{$f->id} (user {$f->user_id}, region {$f->region_code}) has not reached installation 90 minutes after payment");
+                    MachineFulfillmentLog::record($f->id, 'fulfillment.sla_90', 'admin reminded');
+                    $fired = true;
+                }
+                // T+150: still undelivered → high-priority alert.
+                if ((int) $f->sla_stage < 2 && $now->gte($base->copy()->addMinutes(150))) {
+                    $f->sla_stage = 2;
+                    $f->save();
+                    $this->adminAlert('machine_sla_150', "HIGH PRIORITY: fulfilment #{$f->id} (user {$f->user_id}, region {$f->region_code}) is still undelivered 150 minutes after payment");
+                    MachineFulfillmentLog::record($f->id, 'fulfillment.sla_150', 'high-priority alert raised');
+                    $fired = true;
+                }
+                // T+180: internal target passed → notify the customer (two choices).
+                if ((int) $f->sla_stage < 3 && $now->gte($f->delivery_deadline_at)) {
+                    $f->sla_stage = 3;
+                    $f->sla_overdue = true;
+                    $f->overdue_notice_at = $now;
+                    $f->last_progress_notice_at = $now;
+                    $f->save();
+                    $this->notifications->overdueNotice($f);
+                    $this->adminAlert('machine_sla_overdue', "Fulfilment #{$f->id} (user {$f->user_id}, region {$f->region_code}) passed the 3h internal delivery target; customer sent a progress notice with the two choices (contract deadline: 72h after payment)");
+                    MachineFulfillmentLog::record($f->id, 'fulfillment.sla_overdue', '3h internal target passed; customer progress notice sent');
                     $fired = true;
                 }
             }
-        }
-        return $fired;
+
+            if ($f->isInFlight() && !$f->contract_overdue && $f->contract_deadline_at && $now->gte($f->contract_deadline_at)) {
+                $f->contract_overdue = true;
+                $f->contract_notice_at = $now;
+                $f->save();
+                $this->notifications->contractOverdueNotice($f);
+                $this->adminAlert('machine_contract_overdue', "HIGH PRIORITY: Fulfilment #{$f->id} (user {$f->user_id}, region {$f->region_code}) has passed the 72h contractual delivery deadline after payment confirmation");
+                MachineFulfillmentLog::record($f->id, 'fulfillment.contract_overdue', '72h contractual delivery deadline passed; customer notified');
+                $fired = true;
+            }
+
+            if ($f->sla_overdue && $f->isInFlight()) {
+                // Progress updates every 6h while overdue.
+                $last = $f->last_progress_notice_at ?? $f->overdue_notice_at;
+                if ($last && $now->gte($last->copy()->addHours(6))) {
+                    $f->last_progress_notice_at = $now;
+                    $f->save();
+                    $this->notifications->progressUpdate($f);
+                    MachineFulfillmentLog::record($f->id, 'fulfillment.progress_update', '6h progress notice sent');
+                    $fired = true;
+                }
+                // Termination review: 24h after the notice without a choice,
+                // or past the extended deadline after a "wait" choice. Admin
+                // decides; nothing here refunds or re-purchases automatically.
+                if (!$f->termination_review) {
+                    $reviewAt = $f->user_choice === MachineFulfillment::CHOICE_WAIT_ORIGINAL && $f->extended_deadline_at
+                        ? $f->extended_deadline_at
+                        : $f->overdue_notice_at?->copy()->addHours(24);
+                    if ($reviewAt && $now->gte($reviewAt)) {
+                        $f->termination_review = true;
+                        $f->save();
+                        $this->adminAlert('machine_termination_review', "Fulfilment #{$f->id} (user {$f->user_id}, region {$f->region_code}) entered termination review: still undelivered after the extended window; no new purchase, no refund — admin to decide");
+                        MachineFulfillmentLog::record($f->id, 'fulfillment.termination_review', 'entered termination review');
+                        $fired = true;
+                    }
+                }
+            }
+            return $fired;
+        });
     }
 
     // ------------------------------------------------------------ helpers
+
+    private function resetInternalSlaClock(MachineFulfillment $f): void
+    {
+        $f->sla_overdue = false;
+        $f->sla_stage = 0;
+        $f->overdue_notice_at = null;
+        $f->extended_deadline_at = null;
+        $f->termination_review = false;
+        $f->delivery_deadline_at = now()->addMinutes(self::DELIVERY_SLA_MINUTES);
+    }
 
     private function transition(MachineFulfillment $f, string $to, string $event, ?string $detail = null, ?int $adminId = null): MachineFulfillment
     {

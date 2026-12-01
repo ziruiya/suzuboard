@@ -5,6 +5,8 @@ namespace App\Services\Relay;
 use App\Models\RelayAuditLog;
 use App\Models\RelayRule;
 use App\Models\ServerMachine;
+use App\Services\Machine\MachineExclusivityGuard;
+use Illuminate\Support\Facades\DB;
 
 /**
  * SB-RELAY-01: relay-machine lifecycle on the panel side.
@@ -21,20 +23,28 @@ class RelayMachineService
 
     public function enable(ServerMachine $machine, string $actorType = 'admin', ?int $actorId = null): ServerMachine
     {
-        if (!$machine->isRelayRole()) {
-            throw new RelayValidationException(
-                'machine "' . $machine->name . '" is a landing machine (role=landing) and cannot run the relay; set its role to relay first (it must host no nodes)'
-            );
-        }
-        $machine->forceFill([
-            'relay_enabled' => true,
-            'relay_status' => ServerMachine::RELAY_STATUS_ENABLED,
-            'relay_status_changed_at' => now(),
-            'relay_last_error' => null,
-        ])->save();
-        RelayAuditLog::record($machine->id, null, $actorType, $actorId, 'machine.enable', $machine->name);
-        $this->config->publish($machine, $actorType, $actorId);
-        return $machine->fresh();
+        return DB::transaction(function () use ($machine, $actorType, $actorId) {
+            $machine = ServerMachine::where('id', $machine->id)->lockForUpdate()->firstOrFail();
+            try {
+                MachineExclusivityGuard::assertNotFulfillmentMachine((int) $machine->id, 'relay enable');
+            } catch (\InvalidArgumentException $e) {
+                throw new RelayValidationException($e->getMessage());
+            }
+            if (!$machine->isRelayRole()) {
+                throw new RelayValidationException(
+                    'machine "' . $machine->name . '" is a landing machine (role=landing) and cannot run the relay; set its role to relay first (it must host no nodes)'
+                );
+            }
+            $machine->forceFill([
+                'relay_enabled' => true,
+                'relay_status' => ServerMachine::RELAY_STATUS_ENABLED,
+                'relay_status_changed_at' => now(),
+                'relay_last_error' => null,
+            ])->save();
+            RelayAuditLog::record($machine->id, null, $actorType, $actorId, 'machine.enable', $machine->name);
+            $this->config->publish($machine, $actorType, $actorId);
+            return $machine->fresh();
+        });
     }
 
     public function beginDrain(ServerMachine $machine, string $actorType = 'admin', ?int $actorId = null): ServerMachine

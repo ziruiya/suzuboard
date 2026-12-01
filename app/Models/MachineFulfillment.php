@@ -9,7 +9,10 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 /**
  * Business plans batch 3: one fulfilment record per dedicated-VPS
  * (「独享整机」) order. Region is snapshotted at checkout and immutable;
- * the SLA clock runs from paid_at with a 3-hour delivery deadline.
+ * the internal target runs from paid_at for 3 hours; the contractual
+ * delivery deadline is 72 hours after payment and neither clock resets.
+ * sla_overdue records that the internal-target progress notice and two
+ * customer choices were triggered; it does not mean contract breach.
  * There is deliberately NO refund state in this machine (D08).
  */
 class MachineFulfillment extends Model
@@ -19,9 +22,14 @@ class MachineFulfillment extends Model
 
     protected $casts = [
         'sla_overdue' => 'boolean',
+        'region_switch_pending' => 'boolean',
+        'retired_machine_ids' => 'array',
+        'contract_overdue' => 'boolean',
         'termination_review' => 'boolean',
         'paid_at' => 'datetime',
         'delivery_deadline_at' => 'datetime',
+        'contract_deadline_at' => 'datetime',
+        'contract_notice_at' => 'datetime',
         'overdue_notice_at' => 'datetime',
         'last_progress_notice_at' => 'datetime',
         'user_choice_at' => 'datetime',
@@ -78,6 +86,22 @@ class MachineFulfillment extends Model
         self::STATUS_SUSPENDED,
         self::STATUS_GRACE_HELD,
         self::STATUS_RECLAIM_PENDING,
+    ];
+
+    /** Every status occupying the launch slot; only cancelled/reclaimed release it. */
+    public const LAUNCH_SLOT_STATUSES = [
+        self::STATUS_WAITING_PAYMENT,
+        ...self::ACTIVE_STATUSES,
+    ];
+
+    public const RECLAIM_EVIDENCE_KEYS = [
+        'f02a_subscription_excluded',
+        'f02b_legacy_access_revoked',
+        'f02c_token_rotated',
+        'f02d_grants_cleaned',
+        'f02e_vendor_disposal',
+        'f02f_fee_termination',
+        'f02g_vendor_record',
     ];
 
     /**

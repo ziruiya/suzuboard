@@ -13,6 +13,7 @@ use App\Models\Server;
 use App\Models\ServerGroup;
 use App\Models\SuzuNodeProfile;
 use App\Services\Relay\MachineRoleService;
+use App\Services\Machine\MachineExclusivityGuard;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -51,6 +52,8 @@ class EnterpriseKitBuilderService
         }
 
         $kit = DB::transaction(function () use ($purpose, $reason) {
+            MachineRoleService::assertAssignableLocked((int) $purpose->machine_id);
+            MachineExclusivityGuard::assertNotFulfillmentMachine((int) $purpose->machine_id, 'kit builder');
             $sequence = $this->inventory->nextSequence($purpose->id);
             // ServerGroup is fully guarded in this codebase: build it the
             // same way GroupController does.
@@ -318,6 +321,7 @@ class EnterpriseKitBuilderService
         // that has since become a relay machine fails the build loudly
         // instead of silently parking stock nodes on a relay machine.
         MachineRoleService::assertAssignableLocked((int) $purpose->machine_id);
+        MachineExclusivityGuard::assertNotFulfillmentMachine((int) $purpose->machine_id, 'kit builder');
 
         $isPrimary = $role === EnterpriseInventoryNode::ROLE_PRIMARY;
         $name = sprintf('[STOCK] %s %s #%03d', $purpose->name, $isPrimary ? '主线' : '备线', $kit->sequence);

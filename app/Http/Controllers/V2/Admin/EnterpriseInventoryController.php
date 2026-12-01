@@ -12,12 +12,15 @@ use App\Models\EnterpriseInventoryRule;
 use App\Models\EnterpriseOrderIntent;
 use App\Models\EnterprisePurpose;
 use App\Models\Server;
+use App\Models\ServerMachine;
 use App\Models\User;
 use App\Services\Enterprise\EnterpriseAssignmentService;
 use App\Services\Enterprise\EnterpriseInventoryHealthService;
 use App\Services\Enterprise\EnterpriseKitBuilderService;
 use App\Services\Enterprise\EnterpriseReplenishmentService;
+use App\Services\Machine\MachineExclusivityGuard;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 /**
  * SB-ENT-INV-01 admin surface: enterprise inventory kits, rule stock,
@@ -80,8 +83,28 @@ class EnterpriseInventoryController extends Controller
         if (!$purpose) {
             return $this->fail([404, 'purpose not found']);
         }
-        $purpose->fill(collect($params)->except(['purpose_id', 'target_level'])->all());
-        $purpose->save();
+        $machineId = isset($params['machine_id']) ? (int) $params['machine_id'] : null;
+        if ($machineId && $machineId !== (int) $purpose->machine_id) {
+            $error = MachineExclusivityGuard::errorFor($machineId);
+            if ($error !== null) {
+                return $this->fail([422, $error]);
+            }
+
+            try {
+                DB::transaction(function () use ($params, $machineId, $purpose) {
+                    ServerMachine::where('id', $machineId)->lockForUpdate()->first();
+                    MachineExclusivityGuard::assertNotFulfillmentMachine($machineId, 'enterprise purpose');
+                    $lockedPurpose = EnterprisePurpose::lockForUpdate()->findOrFail($purpose->id);
+                    $lockedPurpose->fill(collect($params)->except(['purpose_id', 'target_level'])->all());
+                    $lockedPurpose->save();
+                });
+            } catch (\InvalidArgumentException $e) {
+                return $this->fail([422, $e->getMessage()]);
+            }
+        } else {
+            $purpose->fill(collect($params)->except(['purpose_id', 'target_level'])->all());
+            $purpose->save();
+        }
         if (isset($params['target_level'])) {
             EnterpriseInventoryConfig::updateOrCreate(
                 ['purpose_id' => $purpose->id],

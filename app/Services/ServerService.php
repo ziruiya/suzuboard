@@ -164,10 +164,12 @@ class ServerService
             ->whereNotIn('id', \App\Models\SuzuNodeProfile::query()
                 ->where('rollout_stage', '!=', 'production')
                 ->pluck('server_id'))
-            ->where(function ($query) {
-                $query->whereNull('transfer_enable')
-                    ->orWhere('transfer_enable', 0)
-                    ->orWhereRaw('u + d < transfer_enable');
+            ->when(!$user->hasUnlimitedTraffic(), function ($query) {
+                $query->where(function ($traffic) {
+                    $traffic->whereNull('transfer_enable')
+                        ->orWhere('transfer_enable', 0)
+                        ->orWhereRaw('u + d < transfer_enable');
+                });
             })
             ->orderBy('sort', 'ASC')
             ->get()
@@ -215,18 +217,22 @@ class ServerService
             return collect();
         }
         $users = User::toBase()
-            ->whereIn('group_id', $groupIds)
-            ->whereRaw('u + d < transfer_enable')
+            ->whereIn('v2_user.group_id', $groupIds)
+            ->leftJoin('v2_plan', 'v2_plan.id', '=', 'v2_user.plan_id')
             ->where(function ($query) {
-                $query->where('expired_at', '>=', time())
-                    ->orWhere('expired_at', NULL);
+                $query->whereRaw('v2_plan.machine_region_required = 1')
+                    ->orWhereRaw('v2_user.u + v2_user.d < v2_user.transfer_enable');
             })
-            ->where('banned', 0)
+            ->where(function ($query) {
+                $query->where('v2_user.expired_at', '>=', time())
+                    ->orWhereNull('v2_user.expired_at');
+            })
+            ->where('v2_user.banned', 0)
             ->select([
-                'id',
-                'uuid',
-                'speed_limit',
-                'device_limit'
+                'v2_user.id',
+                'v2_user.uuid',
+                'v2_user.speed_limit',
+                'v2_user.device_limit'
             ])
             ->get();
         self::attachGovernanceSpeedLimits($users);

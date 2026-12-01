@@ -7,6 +7,7 @@ use App\Models\MachineFulfillmentLog;
 use App\Models\Server;
 use App\Models\ServerMachine;
 use App\Services\Enterprise\EnterpriseGroupMembershipService;
+use App\Services\Machine\MachineFulfillmentService;
 use Carbon\Carbon;
 
 /**
@@ -105,9 +106,32 @@ class MachineErFixesTest extends MachineTestCase
         $oldNodeIds = $f->nodeIds();
         $this->assertCount(3, $oldNodeIds);
 
-        $f->sla_overdue = true;
+        $f->delivery_deadline_at = Carbon::parse('2026-11-25 13:00:00');
         $f->save();
+        Carbon::setTestNow('2026-11-25 13:05:00');
+        $this->service()->tick();
+        $f = $f->fresh();
+        $this->assertTrue($f->sla_overdue);
+
         $this->service()->recordUserChoice($f->fresh(), $user, MachineFulfillment::CHOICE_SWITCH_REGION, 'SG');
+
+        $f = $f->fresh();
+        $this->assertTrue($f->region_switch_pending);
+        $this->assertSame(MachineFulfillment::STATUS_PURCHASE_BLOCKED, $f->status);
+        $this->assertSame((int) $oldMachine->id, (int) $f->retired_machine_ids[0]);
+        $this->assertNull($f->machine_id, 'old machine pointer is cleared while vendor retirement is pending');
+        $oldMachine = $oldMachine->fresh();
+        $this->assertTrue((bool) $oldMachine->is_active, 'old machine remains active while retirement is pending');
+
+        $snapshot = $f->reclaim_checklist['_region_retirement'];
+        $this->service()->confirmRegionRetirement($f->fresh(), [
+            'vendor_name' => $snapshot['vendor_name'],
+            'vendor_instance_id' => $snapshot['vendor_instance_id'],
+            'disposal_action' => 'destroyed',
+            'disposal_confirmed_at' => '2026-12-01 10:00:00',
+            'fee_action' => 'contract_terminated',
+            'disposal_evidence_ref' => 'ref://retirement/ins-old',
+        ], 7);
 
         $f = $f->fresh();
         $this->assertSame('SG', $f->region_code);
@@ -139,6 +163,7 @@ class MachineErFixesTest extends MachineTestCase
         foreach ($this->dedicatedNodes($f) as $node) {
             $this->assertSame('203.0.113.99', $node->host, 'new nodes point at the new region machine');
         }
+        Carbon::setTestNow();
     }
 
     public function test_region_switch_rolls_back_teardown_when_final_save_fails(): void
@@ -218,6 +243,7 @@ class MachineErFixesTest extends MachineTestCase
 
     public function test_repurchase_during_reclaim_pending_creates_fresh_fulfilment(): void
     {
+        admin_setting([MachineFulfillmentService::LAUNCH_CAP_SETTING => 0]);
         $user = $this->makeUser();
         $f = $this->deliverFor($user);
 

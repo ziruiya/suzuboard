@@ -9,6 +9,8 @@ use App\Models\Order;
 use App\Models\Plan;
 use App\Models\Server;
 use App\Models\ServerMachine;
+use App\Models\User;
+use App\Services\Machine\MachineFulfillmentService;
 use App\Services\Machine\MachineNodeProvisioner;
 use Carbon\Carbon;
 
@@ -195,6 +197,61 @@ class MachineFulfillmentFlowTest extends MachineTestCase
         Carbon::setTestNow();
     }
 
+    public function test_sla_tick_skips_fulfilment_that_became_delivered_after_collection(): void
+    {
+        $user = $this->makeUser();
+        $order = $this->buyMachinePlan($user);
+        $this->payOrder($order);
+        $f = MachineFulfillment::where('order_id', $order->id)->firstOrFail();
+        $f->delivery_deadline_at = now()->subHours(4);
+        $f->contract_deadline_at = now()->subHour();
+        $f->save();
+        $collected = $f->fresh();
+
+        $f->status = MachineFulfillment::STATUS_DELIVERED;
+        $f->save();
+
+        $slaTick = new \ReflectionMethod(MachineFulfillmentService::class, 'slaTick');
+        $slaTick->setAccessible(true);
+        $this->assertFalse($slaTick->invoke($this->service(), $collected));
+
+        $fresh = $f->fresh();
+        $this->assertSame(0, (int) $fresh->sla_stage);
+        $this->assertFalse((bool) $fresh->sla_overdue);
+        $this->assertNull($fresh->overdue_notice_at);
+        $this->assertFalse((bool) $fresh->contract_overdue);
+        $this->assertNull($fresh->contract_notice_at);
+        $this->assertNull($fresh->last_progress_notice_at);
+        $this->assertFalse(EnterpriseInventoryAlert::whereIn('alert_type', [
+            'machine_sla_90',
+            'machine_sla_150',
+            'machine_sla_overdue',
+            'machine_contract_overdue',
+        ])->exists());
+    }
+
+    public function test_resume_refuses_when_user_expired_before_locked_resume_read(): void
+    {
+        $user = $this->makeUser();
+        $f = $this->deliverFor($user);
+        $this->service()->suspend($f);
+
+        $staleOuterRead = User::findOrFail($user->id);
+        $staleExpiry = $staleOuterRead->expired_at;
+        $user->expired_at = time() - 60;
+        $user->save();
+
+        try {
+            $this->service()->resume($f->fresh(), 7);
+            $this->fail('resume must refuse a user whose subscription expired before the transaction');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('user subscription has expired', $e->getMessage());
+        }
+
+        $this->assertNotSame($staleExpiry, $user->fresh()->expired_at);
+        $this->assertSame(MachineFulfillment::STATUS_SUSPENDED, $f->fresh()->status);
+    }
+
     /** Overdue choice WAIT: +24h extension, then termination review (no refund path exists). */
     public function test_overdue_choice_wait_then_termination_review(): void
     {
@@ -301,7 +358,21 @@ class MachineFulfillmentFlowTest extends MachineTestCase
             $this->assertTrue(true);
         }
 
-        $this->service()->reclaimStep($f->fresh(), 'token_and_grants_revoked');
+        $legacyResults = [];
+        foreach ($f->nodeIds() as $nodeId) {
+            $legacyResults[(string) $nodeId] = 'denied';
+        }
+        $this->service()->reclaimStep($f->fresh(), 'token_and_grants_revoked', 7);
+        $this->service()->recordLegacyAccessVerification(
+            $f->fresh(),
+            [
+                'checked_at' => now()->toDateTimeString(),
+                'method' => 'admin-panel-audit',
+                'access_evidence_ref' => 'ticket://legacy-access/reclaim-test',
+                'results' => $legacyResults,
+            ],
+            7
+        );
         $machine = $machine->fresh();
         $this->assertNotSame($oldToken, $machine->token, 'machine token revoked (rotated)');
         $this->assertFalse((bool) $machine->is_active);
@@ -310,8 +381,16 @@ class MachineFulfillmentFlowTest extends MachineTestCase
             $this->assertFalse((bool) $node->show);
         }
 
-        $this->service()->reclaimStep($f->fresh(), 'vps_confirmed_stopped', null, 'vendor instance destroyed');
-        $this->service()->reclaimStep($f->fresh(), 'reclaim_recorded');
+        $this->service()->reclaimStep($f->fresh(), 'vps_confirmed_stopped', 7, 'vendor instance destroyed', [
+            'vendor_name' => 'TestVendor',
+            'vendor_instance_id' => 'ins-001',
+            'disposal_action' => 'destroyed',
+            'disposal_confirmed_at' => '2026-11-25 10:00:00',
+            'fee_action' => 'auto_renew_cancelled',
+            'fee_note' => 'reclaim test',
+            'disposal_evidence_ref' => 'ref://vendor-disposal/reclaim-test',
+        ]);
+        $this->service()->reclaimStep($f->fresh(), 'reclaim_recorded', 7);
         $f = $f->fresh();
         $this->assertSame(MachineFulfillment::STATUS_RECLAIMED, $f->status);
         $this->assertNotNull($f->reclaimed_at);
@@ -329,7 +408,7 @@ class MachineFulfillmentFlowTest extends MachineTestCase
         $this->assertFalse((bool) $plan->sell);
         $this->assertSame('machine', $plan->business_tier);
         $this->assertTrue((bool) $plan->machine_region_required);
-        $this->assertSame(1024, (int) $plan->transfer_enable);
+        $this->assertSame(0, (int) $plan->transfer_enable);
         $this->assertSame(2, (int) $plan->device_limit);
         $this->assertSame(299, (int) $plan->prices[Plan::PERIOD_MONTHLY]);
         $this->assertStringContainsString('整台机器归您一人独享', $plan->content);

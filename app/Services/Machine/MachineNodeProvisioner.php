@@ -67,25 +67,70 @@ class MachineNodeProvisioner
      */
     public function provision(MachineFulfillment $fulfillment): array
     {
-        if ($fulfillment->machine_id) {
-            $machine = ServerMachine::findOrFail($fulfillment->machine_id);
-            $group = ServerGroup::findOrFail($fulfillment->group_id);
-            return [
-                'machine' => $machine,
-                'group' => $group,
-                'servers' => [
+        return DB::transaction(function () use ($fulfillment) {
+            $seed = MachineFulfillment::where('id', $fulfillment->id)->firstOrFail();
+            $machine = null;
+            if ($seed->machine_id) {
+                $machine = ServerMachine::where('id', $seed->machine_id)->lockForUpdate()->first();
+                if (!$machine) {
+                    throw new \RuntimeException('fulfilment machine binding changed under lock; retry');
+                }
+            }
+            $fulfillment = MachineFulfillment::where('id', $seed->id)->lockForUpdate()->firstOrFail();
+            if ((int) ($seed->machine_id ?? 0) !== (int) ($fulfillment->machine_id ?? 0)) {
+                throw new \RuntimeException('fulfilment machine binding changed under lock; retry');
+            }
+            if ($fulfillment->region_switch_pending) {
+                throw new \InvalidArgumentException('region switch retirement is pending');
+            }
+            if ($fulfillment->machine_id) {
+                $machine = ServerMachine::where('id', $fulfillment->machine_id)->lockForUpdate()->first();
+                if (!$machine) {
+                    throw new \RuntimeException('fulfilment machine binding changed under lock; retry');
+                }
+            }
+            if ($fulfillment->machine_id) {
+                $otherOwner = MachineFulfillment::where('machine_id', $machine->id)
+                    ->where('id', '!=', $fulfillment->id)
+                    ->exists();
+                $nodeIds = $fulfillment->nodeIds();
+                $machineNodeIds = Server::where('machine_id', $machine->id)->pluck('id')
+                    ->map(fn($id) => (int) $id)->all();
+                $nodeIds = array_values(array_unique($nodeIds));
+                $machineNodeIds = array_values(array_unique($machineNodeIds));
+                sort($nodeIds);
+                sort($machineNodeIds);
+                if ($otherOwner || count($nodeIds) !== 3 || $nodeIds !== $machineNodeIds) {
+                    throw new \RuntimeException('refusing to adopt a machine not exclusively provisioned for fulfilment #' . $fulfillment->id);
+                }
+
+                $group = ServerGroup::findOrFail($fulfillment->group_id);
+                $servers = [
                     'reality' => Server::find($fulfillment->reality_server_id),
                     'ss1' => Server::find($fulfillment->ss1_server_id),
                     'sw1' => Server::find($fulfillment->sw1_server_id),
-                ],
-            ];
-        }
+                ];
+                foreach ($servers as $server) {
+                    if (!$server
+                        || (int) $server->machine_id !== (int) $machine->id
+                        || !is_array($server->group_ids)
+                        || !in_array((string) $group->id, array_map('strval', $server->group_ids), true)) {
+                        throw new \RuntimeException('refusing to adopt a machine not exclusively provisioned for fulfilment #' . $fulfillment->id);
+                    }
+                }
 
-        $user = User::findOrFail($fulfillment->user_id);
-        $ip = (string) $fulfillment->public_ip;
-        $machineName = self::machineNameFor($user, $ip);
+                return [
+                    'machine' => $machine,
+                    'group' => $group,
+                    'servers' => $servers,
+                ];
+            }
 
-        return DB::transaction(function () use ($fulfillment, $user, $ip, $machineName) {
+            $user = User::findOrFail($fulfillment->user_id);
+            $ip = (string) $fulfillment->public_ip;
+            $machineName = self::machineNameFor($user, $ip);
+            // F-01d: always constructing a fresh ServerMachine prevents
+            // assignment of an existing fleet machine to a fulfilment.
             $machine = ServerMachine::create([
                 'name' => $machineName,
                 'token' => ServerMachine::generateToken(),

@@ -8,6 +8,7 @@ use App\Models\RelayConfigOutbox;
 use App\Models\RelayRule;
 use App\Models\Server;
 use App\Models\ServerMachine;
+use App\Services\Machine\MachineExclusivityGuard;
 use App\Services\ServerService;
 use Illuminate\Support\Facades\DB;
 
@@ -56,6 +57,11 @@ class MachineRoleService
             if ($machine->role === $role) {
                 return $machine;
             }
+            try {
+                MachineExclusivityGuard::assertNotFulfillmentMachine((int) $machine->id, 'machine role change');
+            } catch (\InvalidArgumentException $e) {
+                throw new RelayValidationException($e->getMessage());
+            }
 
             if ($role === ServerMachine::ROLE_RELAY) {
                 $nodes = Server::where('machine_id', $machine->id)->count();
@@ -91,9 +97,9 @@ class MachineRoleService
      * R05 locked assignment guard: call INSIDE a transaction on every
      * write path that sets v2_server.machine_id. Takes the machine row
      * lock (serializing against setRole's locked stock check) and throws
-     * when the machine is a relay machine. nodeAssignmentError() remains
-     * the cheap unlocked pre-check for early, friendly failures; this is
-     * the race-safe gate.
+     * when the machine is relay- or fulfilment-owned. nodeAssignmentError()
+     * remains the cheap unlocked pre-check for early, friendly failures;
+     * this is the race-safe gate.
      */
     public static function assertAssignableLocked(?int $machineId): void
     {
@@ -105,6 +111,11 @@ class MachineRoleService
             throw new RelayValidationException(
                 'machine "' . $machine->name . '" is a relay machine and cannot host nodes (machine roles are exclusive: landing or relay, never both)'
             );
+        }
+        try {
+            MachineExclusivityGuard::assertNotFulfillmentMachine($machineId, 'node assignment');
+        } catch (\InvalidArgumentException $e) {
+            throw new RelayValidationException($e->getMessage());
         }
     }
 
@@ -122,7 +133,7 @@ class MachineRoleService
         if ($machine && $machine->isRelayRole()) {
             return 'machine "' . $machine->name . '" is a relay machine and cannot host nodes (machine roles are exclusive: landing or relay, never both)';
         }
-        return null;
+        return MachineExclusivityGuard::errorFor($machineId);
     }
 
     /**
