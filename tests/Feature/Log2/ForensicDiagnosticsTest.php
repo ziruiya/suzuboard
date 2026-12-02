@@ -11,6 +11,7 @@ use App\Services\Log2\ForensicReport;
 use App\Services\Log2\Schema as ForensicSchema;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
@@ -311,20 +312,28 @@ class ForensicDiagnosticsTest extends TestCase
             DB::table('log_m1_inbox')->insert($chunk);
         }
 
+        // RD-07/P04-T5: the initial DB evidence_quality of every window must be
+        // produced by the product scoring path (recompute -> factRow ->
+        // evidenceQuality) from the valid M1 facts, never hand-written.
+        // forensicFactRow() above still carries a placeholder value; the
+        // recompute below overwrites fingerprint and quality for all 600
+        // windows from the effective facts, and the read-backs assert the
+        // product-produced values actually landed in the database.
         $inbox = app(ForensicInbox::class);
-        foreach ($rows as $row) {
-            $snapshot = $inbox->effectiveM1Snapshot(
-                $this->node->id,
-                7,
-                $row['window_start_utc'],
-            );
-            $fingerprint = $inbox->m1FingerprintFromSnapshot((object) $row, $snapshot);
-            DB::table('log_forensic_windows')->where([
-                'node_id' => $this->node->id,
-                'window_start_utc' => $row['window_start_utc'],
-                'agent_generation' => 7,
-            ])->update(['m1_fingerprint' => $fingerprint]);
-        }
+        $inbox->recomputeAffectedWindows($this->node->id, 7, $rows[0]['window_start_utc']);
+
+        $tailStartForPreset = $rows[599]['window_start_utc'];
+        $neighborStartForPreset = $rows[598]['window_start_utc'];
+        $tailQualityBefore = DB::table('log_user_node_forensic_5m')
+            ->where('window_start_utc', $tailStartForPreset)->value('evidence_quality');
+        $neighborQualityBefore = DB::table('log_user_node_forensic_5m')
+            ->where('window_start_utc', $neighborStartForPreset)->value('evidence_quality');
+        // Product scoring of the preset facts: coverage measured/full,
+        // observed_seconds=300, clock_sync_state absent (+1) -> MED.
+        $this->assertSame('MED', $tailQualityBefore,
+            'Tail window initial DB quality must be the product-produced MED, not a hand-written value.');
+        $this->assertSame('MED', $neighborQualityBefore,
+            'Neighbor window initial DB quality must be its real product-produced preset value.');
 
         $tail = $rows[599]['window_start_utc'];
         $tailBefore = DB::table('log_forensic_windows')->where([
@@ -333,15 +342,7 @@ class ForensicDiagnosticsTest extends TestCase
             'agent_generation' => 7,
         ]);
         $tailFingerprintBefore = $tailBefore->value('m1_fingerprint');
-        $unchangedQualityBefore = DB::table('log_user_node_forensic_5m')
-            ->where('window_start_utc', $rows[598]['window_start_utc'])
-            ->value('evidence_quality');
-        $tailPreChangeQuality = ForensicInbox::evidenceQuality(
-            1.0, 'measured', 300, 'synced', 'VERIFIED_DIRECT',
-            appliedShards: 1, declaredShards: 1, carriedDomainMissing: true,
-        );
-        // Pre-change: carried +1 (300 seconds is sufficient) -> MED.
-        $this->assertSame('MED', $tailPreChangeQuality);
+        $this->assertNotNull($tailFingerprintBefore);
 
         DB::table('log_m1_inbox')->where([
             'node_id' => $this->node->id,
@@ -375,7 +376,11 @@ class ForensicDiagnosticsTest extends TestCase
         // Post-change deductions: carried +1, seconds<300 +1 -> LOW.
         $this->assertSame('LOW', DB::table('log_user_node_forensic_5m')
             ->where('window_start_utc', $tail)->value('evidence_quality'));
-        $this->assertSame($unchangedQualityBefore, DB::table('log_user_node_forensic_5m')
+        // Neighbor window: quality unchanged, and equal to its real
+        // product-produced preset value read back before the tail change.
+        $this->assertSame($neighborQualityBefore, DB::table('log_user_node_forensic_5m')
+            ->where('window_start_utc', $rows[598]['window_start_utc'])->value('evidence_quality'));
+        $this->assertSame('MED', DB::table('log_user_node_forensic_5m')
             ->where('window_start_utc', $rows[598]['window_start_utc'])->value('evidence_quality'));
     }
 
@@ -522,39 +527,82 @@ class ForensicDiagnosticsTest extends TestCase
 
     public function test_p04_t4_concurrent_m1_change_preserves_one_snapshot_consistency(): void
     {
+        // RD-07/P04-T4: driven through the real log2:reconcile entry. A
+        // concurrent M1 change is injected at the snapshot seam: the trigger
+        // fires when the reconcile recompute writes the fingerprint (i.e.
+        // after the effective snapshot was taken, before fact rows are
+        // rescored), rewriting the underlying M1 fact to observed_seconds=0.
+        // Fingerprint and evidence_quality stored by that reconcile run must
+        // both come from the pre-change snapshot (300 seconds), and the
+        // injected change must be picked up only by the next reconcile round.
         $this->mapping($this->entry('p04-t4'), '2026-12-01 10:00:00', null, 'VERIFIED_DIRECT');
         $this->postJson(self::ROUTE, $this->report(time: '11:00'))->assertAccepted();
         $this->artisan('log2:drain')->assertSuccessful();
         $inbox = app(ForensicInbox::class);
 
-        $snapshot = $inbox->effectiveM1Snapshot($this->node->id, 7, '2026-12-01 11:00:00');
-        $window = DB::table('log_forensic_windows')->where([
+        DB::table('log_user_node_activity_5m')->insert($this->activityRow('2026-12-01 11:00:00', 7));
+        $windowBefore = DB::table('log_forensic_windows')->where([
             'node_id' => $this->node->id,
             'window_start_utc' => '2026-12-01 11:00:00',
             'agent_generation' => 7,
         ])->first();
-        $snapshotFingerprint = $inbox->m1FingerprintFromSnapshot($window, $snapshot);
+        $snapshotBefore = $inbox->effectiveM1Snapshot($this->node->id, 7, '2026-12-01 11:00:00');
+        $this->assertSame(300, $snapshotBefore['by_user'][10]['observed_seconds']);
+        $expectedFingerprint = $inbox->m1FingerprintFromSnapshot($windowBefore, $snapshotBefore);
 
-        DB::table('log_user_node_activity_5m')->insert($this->activityRow('2026-12-01 11:00:00', 7));
-        $inbox->recomputeAffectedWindows(
-            $this->node->id,
-            7,
-            '2026-12-01 11:00:00',
-            true,
-            ['2026-12-01 11:00:00' => $snapshot],
-        );
+        DB::statement("CREATE TRIGGER p04_t4_m1_seam BEFORE UPDATE OF m1_fingerprint ON log_forensic_windows
+            BEGIN
+                UPDATE log_user_node_activity_5m SET observed_seconds = 0
+                WHERE node_id = NEW.node_id
+                    AND window_start_utc = NEW.window_start_utc
+                    AND agent_generation = NEW.agent_generation;
+            END");
+        try {
+            $this->artisan('log2:reconcile')->assertSuccessful();
+        } finally {
+            DB::statement('DROP TRIGGER p04_t4_m1_seam');
+        }
 
-        $this->assertSame($snapshotFingerprint, DB::table('log_forensic_windows')->where([
+        // The seam injection really landed mid-reconcile.
+        $this->assertSame(0, (int) DB::table('log_user_node_activity_5m')->where([
+            'node_id' => $this->node->id,
+            'window_start_utc' => '2026-12-01 11:00:00',
+            'agent_generation' => 7,
+        ])->value('observed_seconds'));
+        // Fingerprint stored by that run is the pre-change snapshot's.
+        $this->assertSame($expectedFingerprint, DB::table('log_forensic_windows')->where([
             'node_id' => $this->node->id,
             'window_start_utc' => '2026-12-01 11:00:00',
             'agent_generation' => 7,
         ])->value('m1_fingerprint'));
-        $quality = DB::table('log_user_node_forensic_5m')->where([
+        // Quality stored by that same run is also the pre-change snapshot's:
+        // 300 seconds with carried deduction only -> MED. A quality computed
+        // from the injected fact (0 seconds) would be LOW, and a fingerprint
+        // computed from it would differ from $expectedFingerprint; either
+        // mismatch proves fingerprint and quality came from different facts.
+        $this->assertSame('MED', DB::table('log_user_node_forensic_5m')->where([
             'node_id' => $this->node->id,
             'window_start_utc' => '2026-12-01 11:00:00',
             'agent_generation' => 7,
-        ])->value('evidence_quality');
-        $this->assertSame('LOW', $quality);
+        ])->value('evidence_quality'));
+
+        // The injected change is handled by the next reconcile round only.
+        $this->artisan('log2:reconcile')->assertSuccessful();
+        $convergedFingerprint = DB::table('log_forensic_windows')->where([
+            'node_id' => $this->node->id,
+            'window_start_utc' => '2026-12-01 11:00:00',
+            'agent_generation' => 7,
+        ])->value('m1_fingerprint');
+        $this->assertNotSame($expectedFingerprint, $convergedFingerprint);
+        $this->assertSame(
+            $inbox->m1Fingerprint($this->node->id, 7, '2026-12-01 11:00:00'),
+            $convergedFingerprint,
+        );
+        $this->assertSame('LOW', DB::table('log_user_node_forensic_5m')->where([
+            'node_id' => $this->node->id,
+            'window_start_utc' => '2026-12-01 11:00:00',
+            'agent_generation' => 7,
+        ])->value('evidence_quality'));
     }
 
     public function test_r2b_saturated_and_partial_ip_rows_degrade_quality_through_fact_row(): void
@@ -953,27 +1001,103 @@ class ForensicDiagnosticsTest extends TestCase
         ), 'Integer shard equality, not the rounded ratio, determines completeness.');
     }
 
-    public function test_p04_t6_cv_14_failed_apply_rolls_back_counts_and_retry_rescans_no_skip(): void
+    public function test_p04_t6_reconcile_commit_failure_rolls_back_cursor_fingerprint_and_quality_and_rescans_no_skip(): void
     {
-        $this->postJson(self::ROUTE, $this->report())->assertAccepted();
-        DB::statement("CREATE TRIGGER forensic_test_abort BEFORE INSERT ON log_user_node_forensic_5m
-            BEGIN SELECT RAISE(ABORT, 'injected apply failure'); END");
+        // RD-07/P04-T6: a pre-commit failure is injected into the real
+        // log2:reconcile transaction at the cursor-persistence step (the last
+        // write of that transaction, after per-window recompute). Cursor,
+        // fingerprint and quality must roll back together to their
+        // pre-failure database values, and a rerun must revisit the failed
+        // window (no skip) and converge to the correct values.
+        $this->mapping($this->entry('p04-t6'), '2026-12-01 10:00:00', null, 'VERIFIED_DIRECT');
+        $this->postJson(self::ROUTE, $this->report(time: '11:00'))->assertAccepted();
+        $this->artisan('log2:drain')->assertSuccessful();
+        $inbox = app(ForensicInbox::class);
+
+        DB::table('log_m1_inbox')->insert([
+            'node_id' => $this->node->id,
+            'agent_generation' => 7,
+            'window_start_utc' => '2026-12-01 11:00:00',
+            'received_at' => '2026-12-01 12:00:00',
+            'digest' => str_repeat('6', 64),
+            'dropped_total' => 1,
+            'observed_connections' => 10,
+            'report_rows' => json_encode(['user_node_rows' => [[
+                'user_id' => 10, 'observed_seconds' => 300,
+            ]]], JSON_THROW_ON_ERROR),
+            'status' => 'applied',
+        ]);
+        $this->artisan('log2:reconcile')->assertSuccessful();
+
+        $windowKey = [
+            'node_id' => $this->node->id,
+            'window_start_utc' => '2026-12-01 11:00:00',
+            'agent_generation' => 7,
+        ];
+        $qualityBefore = DB::table('log_user_node_forensic_5m')->where($windowKey)
+            ->value('evidence_quality');
+        // 300 seconds with carried deduction only -> MED.
+        $this->assertSame('MED', $qualityBefore);
+        $fingerprintBefore = DB::table('log_forensic_windows')->where($windowKey)
+            ->value('m1_fingerprint');
+        $this->assertNotNull($fingerprintBefore);
+        $cursorBefore = DB::table('log_forensic_state')->where('id', 1)->first();
+        $this->assertSame('2026-12-01 11:00:00', $cursorBefore->reconcile_cursor_window_start_utc);
+        $this->assertSame($this->node->id, (int) $cursorBefore->reconcile_cursor_node_id);
+        $this->assertSame(7, (int) $cursorBefore->reconcile_cursor_agent_generation);
+
+        // Change only the tail fact: 300 -> 299 seconds must change both the
+        // fingerprint and the quality (MED -> LOW) once reconcile commits.
+        DB::table('log_m1_inbox')->where($windowKey)->update([
+            'report_rows' => json_encode(['user_node_rows' => [[
+                'user_id' => 10, 'observed_seconds' => 299,
+            ]]], JSON_THROW_ON_ERROR),
+        ]);
+        $expectedFingerprintAfter = $inbox->m1Fingerprint($this->node->id, 7, '2026-12-01 11:00:00');
+        $this->assertNotSame($fingerprintBefore, $expectedFingerprintAfter);
+
+        DB::statement("CREATE TRIGGER p04_t6_cursor_abort BEFORE UPDATE ON log_forensic_state
+            BEGIN SELECT RAISE(ABORT, 'injected reconcile commit failure'); END");
         try {
             try {
-                app(ForensicInbox::class)->drain(CarbonImmutable::parse('2026-12-01T12:00:00Z'), 10);
-                $this->fail('The injected apply failure must abort the drain transaction.');
+                Artisan::call('log2:reconcile');
+                $this->fail('The injected pre-commit failure must abort the reconcile transaction.');
             } catch (\Illuminate\Database\QueryException) {
             }
         } finally {
-            DB::statement('DROP TRIGGER forensic_test_abort');
+            DB::statement('DROP TRIGGER p04_t6_cursor_abort');
         }
-        $this->assertDatabaseHas('log_forensic_inbox', ['status' => 'pending']);
-        $this->assertDatabaseHas('log_forensic_state', ['pending_count' => 1]);
-        $this->assertDatabaseHas('log_forensic_windows', ['received_shard_count' => 1, 'applied_shard_count' => 0]);
 
-        app(ForensicInbox::class)->drain(CarbonImmutable::parse('2026-12-01T12:00:00Z'), 10);
-        $this->assertWindow(1, 1, '1.000000');
-        $this->assertDatabaseHas('log_forensic_state', ['pending_count' => 0]);
+        // Joint rollback: all three read back at their pre-failure values.
+        $cursorAfterFailure = DB::table('log_forensic_state')->where('id', 1)->first();
+        $this->assertSame(
+            $cursorBefore->reconcile_cursor_window_start_utc,
+            $cursorAfterFailure->reconcile_cursor_window_start_utc,
+        );
+        $this->assertSame(
+            (int) $cursorBefore->reconcile_cursor_node_id,
+            (int) $cursorAfterFailure->reconcile_cursor_node_id,
+        );
+        $this->assertSame(
+            (int) $cursorBefore->reconcile_cursor_agent_generation,
+            (int) $cursorAfterFailure->reconcile_cursor_agent_generation,
+        );
+        $this->assertSame($fingerprintBefore, DB::table('log_forensic_windows')->where($windowKey)
+            ->value('m1_fingerprint'));
+        $this->assertSame($qualityBefore, DB::table('log_user_node_forensic_5m')->where($windowKey)
+            ->value('evidence_quality'));
+
+        // Rerun: the failed window is revisited (not skipped past the cursor)
+        // and the stored values converge to the changed fact.
+        $this->artisan('log2:reconcile')->assertSuccessful();
+        $this->assertSame($expectedFingerprintAfter, DB::table('log_forensic_windows')->where($windowKey)
+            ->value('m1_fingerprint'));
+        $this->assertSame('LOW', DB::table('log_user_node_forensic_5m')->where($windowKey)
+            ->value('evidence_quality'));
+        $cursorConverged = DB::table('log_forensic_state')->where('id', 1)->first();
+        $this->assertSame('2026-12-01 11:00:00', $cursorConverged->reconcile_cursor_window_start_utc);
+        $this->assertSame($this->node->id, (int) $cursorConverged->reconcile_cursor_node_id);
+        $this->assertSame(7, (int) $cursorConverged->reconcile_cursor_agent_generation);
     }
 
     public function test_x01_flat_histogram_is_required_and_nested_wire_form_is_rejected(): void
