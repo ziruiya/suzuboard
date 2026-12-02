@@ -14,6 +14,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Testing\TestResponse;
 use Illuminate\Validation\ValidationException;
 use Tests\TestCase;
 
@@ -605,6 +606,64 @@ class ForensicDiagnosticsTest extends TestCase
         ])->value('evidence_quality'));
     }
 
+    public function test_f3_t5_saturated_agent_wire_preserves_observed_counts_at_full_coverage(): void
+    {
+        $this->setUpRd2WireIngest();
+        $files = glob(__DIR__ . '/../../Fixtures/Log2/Rd2B1/saturated-*.json.gz');
+        $this->assertCount(5, $files);
+
+        $countFields = ['domain_target_sessions', ...ForensicSchema::HISTOGRAM, ...ForensicSchema::TAXONOMY];
+        $estimateFields = [...ForensicSchema::ESTIMATES, ...ForensicSchema::SHARES];
+        $wireRows = [];
+        foreach ($files as $index => $file) {
+            $body = gzdecode(file_get_contents($file));
+            $report = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
+            $this->assertTrue($report['sketch_overflow_saturated']);
+            $this->assertSame(count($files), $report['shard_total']);
+            $this->assertSame($index + 1, $report['shard_index']);
+            foreach ($report['forensic_rows'] as $row) {
+                $this->assertArrayNotHasKey($row['user_id'], $wireRows);
+                $wireRows[$row['user_id']] = $row;
+            }
+            $this->postRd2Wire($body)->assertAccepted()->assertJsonPath('code', 'QUEUED');
+        }
+        $this->artisan('log2:drain')->assertSuccessful();
+
+        $identity = ['node_id' => 42, 'agent_generation' => 7, 'window_start_utc' => '2026-01-01 00:00:00'];
+        $this->assertDatabaseHas('log_forensic_windows', $identity + [
+            'sketch_overflow_saturated' => true,
+            'declared_shard_total' => count($files),
+            'received_shard_count' => count($files),
+            'applied_shard_count' => count($files),
+            'coverage_state' => 'measured',
+            'coverage_ratio' => 1,
+        ]);
+
+        $facts = DB::table('log_user_node_forensic_5m')->where($identity)->get()->keyBy('user_id');
+        $this->assertCount(2049, $wireRows);
+        $this->assertCount(count($wireRows), $facts);
+        $wireTotal = 0;
+        $storedTotal = 0;
+        foreach ($wireRows as $userId => $row) {
+            $this->assertArrayHasKey($userId, $facts->all());
+            $fact = $facts[$userId];
+            foreach ($estimateFields as $field) {
+                $this->assertArrayNotHasKey($field, $row);
+                $this->assertNull($fact->$field, "User {$userId}: {$field}");
+            }
+            foreach ($countFields as $field) {
+                $this->assertSame($row[$field], (int) $fact->$field, "User {$userId}: {$field}");
+                $wireTotal += $row[$field];
+                $storedTotal += (int) $fact->$field;
+            }
+            $this->assertSame('measured', $fact->coverage_state);
+            $this->assertSame(1.0, (float) $fact->coverage_ratio);
+            $this->assertSame('LOW', $fact->evidence_quality);
+        }
+        $this->assertGreaterThan(0, $wireTotal);
+        $this->assertSame($wireTotal, $storedTotal);
+    }
+
     public function test_r2b_saturated_and_partial_ip_rows_degrade_quality_through_fact_row(): void
     {
         $entry = $this->entry('r2b-quality');
@@ -860,6 +919,82 @@ class ForensicDiagnosticsTest extends TestCase
         $this->assertTrue($parsedTrue['dropped_counter_base_unverified']);
         $this->assertFalse($parsedFalse['dropped_counter_base_unverified']);
         $this->assertArrayNotHasKey('dropped_counter_base_unverified', $parsedAbsent);
+    }
+
+    public function test_pers_t15_agent_wire_marker_states_have_distinct_ingest_digests(): void
+    {
+        $this->setUpRd2WireIngest();
+        $marker = 'dropped_counter_base_unverified';
+        $bodies = [];
+        $digests = [];
+        $identity = ['node_id' => 42, 'agent_generation' => 7, 'window_start_utc' => '2026-01-01 00:00:00'];
+        $receipt = $identity + ['shard_index' => 1, 'machine_id' => 1];
+        // The receipt references the window whose immutable header digest governs admission.
+        $headerDigest = DB::table('log_forensic_inbox as inbox')
+            ->join('log_forensic_windows as window', function ($join) {
+                $join->on('inbox.node_id', '=', 'window.node_id')
+                    ->on('inbox.agent_generation', '=', 'window.agent_generation')
+                    ->on('inbox.window_start_utc', '=', 'window.window_start_utc');
+            })
+            ->where('inbox.shard_index', 1)
+            ->where('inbox.node_id', 42);
+
+        $headers = [];
+        foreach (['true' => true, 'false' => false, 'absent' => null] as $name => $value) {
+            $body = file_get_contents(__DIR__ . "/../../Fixtures/Log2/Rd2B1/marker-{$name}.json");
+            $bodies[$name] = $body;
+            $parsed = ForensicReport::parse(json_decode($body, false, 512, JSON_THROW_ON_ERROR), CarbonImmutable::now('UTC'));
+            if ($value === null) {
+                $this->assertArrayNotHasKey($marker, $parsed);
+            } else {
+                $this->assertSame($value, $parsed[$marker]);
+            }
+            unset($parsed[$marker]);
+            $headers[$name] = $parsed;
+        }
+        $this->assertSame($headers['true'], $headers['false']);
+        $this->assertSame($headers['true'], $headers['absent']);
+
+        foreach ($bodies as $name => $body) {
+            DB::beginTransaction();
+            try {
+                $this->postRd2Wire($body)->assertAccepted()->assertJsonPath('code', 'QUEUED');
+                $this->assertDatabaseHas('log_forensic_inbox', $receipt);
+                $digest = (clone $headerDigest)->value('window.header_digest');
+                $this->assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $digest);
+                $digests[$name] = $digest;
+
+                $this->postRd2Wire($body)->assertOk()->assertJsonPath('code', 'ALREADY_RECEIVED');
+                $this->assertDatabaseCount('log_forensic_inbox', 1);
+
+                foreach (array_diff_key($bodies, [$name => true]) as $otherBody) {
+                    $this->postRd2Wire($otherBody)->assertConflict()->assertJsonPath('code', 'REPORT_CONFLICT');
+                    $this->assertDatabaseCount('log_forensic_inbox', 1);
+                    $this->assertSame($digest, (clone $headerDigest)->value('window.header_digest'));
+                }
+                $this->assertDatabaseHas('log_forensic_state', ['id' => 1, 'pending_count' => 1, 'refused_reports' => 2]);
+            } finally {
+                DB::rollBack();
+            }
+        }
+        $this->assertNotSame($digests['true'], $digests['false']);
+        $this->assertNotSame($digests['true'], $digests['absent']);
+        $this->assertNotSame($digests['false'], $digests['absent']);
+    }
+
+    private function setUpRd2WireIngest(): void
+    {
+        $this->travelTo(CarbonImmutable::parse('2026-01-01T00:10:00Z'));
+        $this->assertSame(1, (int) $this->machine->id);
+        $this->node->replicate()->forceFill(['id' => 42])->save();
+    }
+
+    private function postRd2Wire(string $body): TestResponse
+    {
+        return $this->call('POST', self::ROUTE, server: [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_ACCEPT' => 'application/json',
+        ], content: $body);
     }
 
     public function test_pers_t15_dropped_counter_header_non_bool_is_rejected(): void
