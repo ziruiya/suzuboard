@@ -262,10 +262,12 @@ class ForensicDiagnosticsTest extends TestCase
         }
     }
 
-    public function test_r3b_reconcile_cursor_wraps_and_advances(): void
+    public function test_p04_t5_reconcile_600_window_tail_has_value_assertions(): void
     {
         $base = CarbonImmutable::parse('2026-12-01T11:00:00Z');
         $rows = [];
+        $facts = [];
+        $m1Rows = [];
         for ($i = 0; $i < 600; $i++) {
             $start = $base->addMinutes(5 * $i)->format('Y-m-d H:i:s');
             $rows[] = [
@@ -283,10 +285,74 @@ class ForensicDiagnosticsTest extends TestCase
                 'sketch_overflow_users' => 0,
                 'mapping_confidence' => 'VERIFIED_DIRECT',
             ];
+            $facts[] = $this->forensicFactRow($start);
+            $m1Rows[] = [
+                'node_id' => $this->node->id,
+                'agent_generation' => 7,
+                'window_start_utc' => $start,
+                'received_at' => '2026-12-01 12:00:00',
+                'digest' => str_repeat('d', 64),
+                'dropped_total' => 0,
+                'observed_connections' => 10,
+                'report_rows' => json_encode(['user_node_rows' => [[
+                    'user_id' => 10,
+                    'observed_seconds' => 300,
+                ]]], JSON_THROW_ON_ERROR),
+                'status' => 'applied',
+            ];
         }
         foreach (array_chunk($rows, 100) as $chunk) {
             DB::table('log_forensic_windows')->insert($chunk);
         }
+        foreach (array_chunk($facts, 100) as $chunk) {
+            DB::table('log_user_node_forensic_5m')->insert($chunk);
+        }
+        foreach (array_chunk($m1Rows, 100) as $chunk) {
+            DB::table('log_m1_inbox')->insert($chunk);
+        }
+
+        $inbox = app(ForensicInbox::class);
+        foreach ($rows as $row) {
+            $snapshot = $inbox->effectiveM1Snapshot(
+                $this->node->id,
+                7,
+                $row['window_start_utc'],
+            );
+            $fingerprint = $inbox->m1FingerprintFromSnapshot((object) $row, $snapshot);
+            DB::table('log_forensic_windows')->where([
+                'node_id' => $this->node->id,
+                'window_start_utc' => $row['window_start_utc'],
+                'agent_generation' => 7,
+            ])->update(['m1_fingerprint' => $fingerprint]);
+        }
+
+        $tail = $rows[599]['window_start_utc'];
+        $tailBefore = DB::table('log_forensic_windows')->where([
+            'node_id' => $this->node->id,
+            'window_start_utc' => $tail,
+            'agent_generation' => 7,
+        ]);
+        $tailFingerprintBefore = $tailBefore->value('m1_fingerprint');
+        $unchangedQualityBefore = DB::table('log_user_node_forensic_5m')
+            ->where('window_start_utc', $rows[598]['window_start_utc'])
+            ->value('evidence_quality');
+        $tailPreChangeQuality = ForensicInbox::evidenceQuality(
+            1.0, 'measured', 300, 'synced', 'VERIFIED_DIRECT',
+            appliedShards: 1, declaredShards: 1, carriedDomainMissing: true,
+        );
+        // Pre-change: carried +1 (300 seconds is sufficient) -> MED.
+        $this->assertSame('MED', $tailPreChangeQuality);
+
+        DB::table('log_m1_inbox')->where([
+            'node_id' => $this->node->id,
+            'window_start_utc' => $tail,
+            'agent_generation' => 7,
+        ])->update([
+            'report_rows' => json_encode(['user_node_rows' => [[
+                'user_id' => 10,
+                'observed_seconds' => 299,
+            ]]], JSON_THROW_ON_ERROR),
+        ]);
 
         $limit = 512;
         $this->artisan('log2:reconcile', ['--limit' => $limit])->assertSuccessful();
@@ -298,6 +364,19 @@ class ForensicDiagnosticsTest extends TestCase
             600,
             (int) DB::table('log_forensic_windows')->where('applied_shard_count', '>', 0)->count(),
         );
+        $this->assertNotSame(
+            $tailFingerprintBefore,
+            DB::table('log_forensic_windows')->where([
+                'node_id' => $this->node->id,
+                'window_start_utc' => $tail,
+                'agent_generation' => 7,
+            ])->value('m1_fingerprint'),
+        );
+        // Post-change deductions: carried +1, seconds<300 +1 -> LOW.
+        $this->assertSame('LOW', DB::table('log_user_node_forensic_5m')
+            ->where('window_start_utc', $tail)->value('evidence_quality'));
+        $this->assertSame($unchangedQualityBefore, DB::table('log_user_node_forensic_5m')
+            ->where('window_start_utc', $rows[598]['window_start_utc'])->value('evidence_quality'));
     }
 
     public function test_r3b_m1_fingerprint_changes_when_activity_identity_or_seconds_change(): void
@@ -321,6 +400,161 @@ class ForensicDiagnosticsTest extends TestCase
             ->update(['user_id' => 99]);
         $third = $inbox->m1Fingerprint($this->node->id, 7, '2026-12-01 11:00:00');
         $this->assertNotSame($second, $third);
+    }
+
+    public function test_p04_t1_fallback_effective_content_change_with_same_receipt_recomputes(): void
+    {
+        $this->mapping($this->entry('p04-t1'), '2026-12-01 10:00:00', null, 'VERIFIED_DIRECT');
+        $this->postJson(self::ROUTE, $this->report(time: '11:00'))->assertAccepted();
+        $this->artisan('log2:drain')->assertSuccessful();
+        $inbox = app(ForensicInbox::class);
+
+        DB::table('log_m1_inbox')->insert([
+            'node_id' => $this->node->id,
+            'agent_generation' => 7,
+            'window_start_utc' => '2026-12-01 11:00:00',
+            'received_at' => '2026-12-01 12:00:00',
+            'digest' => str_repeat('1', 64),
+            'dropped_total' => 1,
+            'observed_connections' => 10,
+            'report_rows' => json_encode(['user_node_rows' => [[
+                'user_id' => 10, 'observed_seconds' => 300,
+            ]]], JSON_THROW_ON_ERROR),
+            'status' => 'applied',
+        ]);
+        $this->artisan('log2:reconcile')->assertSuccessful();
+        // Before 299 change: carried +1 (300 seconds is sufficient) -> MED.
+        $this->assertSame('MED', DB::table('log_user_node_forensic_5m')->where([
+            'node_id' => $this->node->id,
+            'window_start_utc' => '2026-12-01 11:00:00',
+            'agent_generation' => 7,
+        ])->value('evidence_quality'));
+        $before = $inbox->m1Fingerprint($this->node->id, 7, '2026-12-01 11:00:00');
+        $receiptId = (int) DB::table('log_m1_inbox')->value('id');
+        DB::table('log_m1_inbox')->where('id', $receiptId)->update([
+            'report_rows' => json_encode(['user_node_rows' => [[
+                'user_id' => 10, 'observed_seconds' => 299,
+            ]]], JSON_THROW_ON_ERROR),
+        ]);
+        $after = $inbox->m1Fingerprint($this->node->id, 7, '2026-12-01 11:00:00');
+        $this->assertNotSame($before, $after);
+        $this->assertSame('applied', DB::table('log_m1_inbox')->where('id', $receiptId)->value('status'));
+        $this->artisan('log2:reconcile')->assertSuccessful();
+        $this->assertSame($after, DB::table('log_forensic_windows')->where([
+            'node_id' => $this->node->id,
+            'window_start_utc' => '2026-12-01 11:00:00',
+            'agent_generation' => 7,
+        ])->value('m1_fingerprint'));
+        // Post-change deductions: carried +1, seconds<300 +1 -> LOW.
+        $this->assertSame('LOW', DB::table('log_user_node_forensic_5m')->where([
+            'node_id' => $this->node->id,
+            'window_start_utc' => '2026-12-01 11:00:00',
+            'agent_generation' => 7,
+        ])->value('evidence_quality'));
+    }
+
+    public function test_p04_t2_no_evidence_is_distinct_from_legitimate_zero_seconds(): void
+    {
+        $this->mapping($this->entry('p04-t2'), '2026-12-01 10:00:00', null, 'VERIFIED_DIRECT');
+        $this->postJson(self::ROUTE, $this->report(time: '11:00'))->assertAccepted();
+        $this->artisan('log2:drain')->assertSuccessful();
+        $inbox = app(ForensicInbox::class);
+
+        $withoutEvidence = $inbox->effectiveM1Snapshot($this->node->id, 7, '2026-12-01 11:00:00');
+        $fingerprintWithout = $inbox->m1Fingerprint($this->node->id, 7, '2026-12-01 11:00:00');
+        DB::table('log_m1_inbox')->insert([
+            'node_id' => $this->node->id,
+            'agent_generation' => 7,
+            'window_start_utc' => '2026-12-01 11:00:00',
+            'received_at' => '2026-12-01 12:00:00',
+            'digest' => str_repeat('2', 64),
+            'dropped_total' => 1,
+            'observed_connections' => 10,
+            'report_rows' => json_encode(['user_node_rows' => [[
+                'user_id' => 10, 'observed_seconds' => 0,
+            ]]], JSON_THROW_ON_ERROR),
+            'status' => 'applied',
+        ]);
+        $withZero = $inbox->effectiveM1Snapshot($this->node->id, 7, '2026-12-01 11:00:00');
+        $fingerprintWithZero = $inbox->m1Fingerprint($this->node->id, 7, '2026-12-01 11:00:00');
+
+        $this->assertFalse($withoutEvidence['by_user'][10]['evidence_present']);
+        $this->assertTrue($withZero['by_user'][10]['evidence_present']);
+        $this->assertSame(0, $withZero['by_user'][10]['observed_seconds']);
+        $this->assertNotSame($fingerprintWithout, $fingerprintWithZero);
+    }
+
+    public function test_p04_t3_activity_fallback_switching_uses_correct_effective_facts(): void
+    {
+        $this->mapping($this->entry('p04-t3'), '2026-12-01 10:00:00', null, 'VERIFIED_DIRECT');
+        $this->postJson(self::ROUTE, $this->report(time: '11:00'))->assertAccepted();
+        $this->artisan('log2:drain')->assertSuccessful();
+        $inbox = app(ForensicInbox::class);
+
+        DB::table('log_m1_inbox')->insert([
+            'node_id' => $this->node->id,
+            'agent_generation' => 7,
+            'window_start_utc' => '2026-12-01 11:00:00',
+            'received_at' => '2026-12-01 12:00:00',
+            'digest' => str_repeat('3', 64),
+            'dropped_total' => 1,
+            'observed_connections' => 10,
+            'report_rows' => json_encode(['user_node_rows' => [[
+                'user_id' => 10, 'observed_seconds' => 299,
+            ]]], JSON_THROW_ON_ERROR),
+            'status' => 'applied',
+        ]);
+        $fallback = $inbox->effectiveM1Snapshot($this->node->id, 7, '2026-12-01 11:00:00');
+        $this->assertSame(299, $fallback['by_user'][10]['observed_seconds']);
+
+        DB::table('log_user_node_activity_5m')->insert($this->activityRow('2026-12-01 11:00:00', 7));
+        $activity = $inbox->effectiveM1Snapshot($this->node->id, 7, '2026-12-01 11:00:00');
+        $this->assertSame(300, $activity['by_user'][10]['observed_seconds']);
+
+        DB::table('log_user_node_activity_5m')->where([
+            'node_id' => $this->node->id,
+            'window_start_utc' => '2026-12-01 11:00:00',
+            'agent_generation' => 7,
+        ])->delete();
+        $fallbackAgain = $inbox->effectiveM1Snapshot($this->node->id, 7, '2026-12-01 11:00:00');
+        $this->assertSame(299, $fallbackAgain['by_user'][10]['observed_seconds']);
+    }
+
+    public function test_p04_t4_concurrent_m1_change_preserves_one_snapshot_consistency(): void
+    {
+        $this->mapping($this->entry('p04-t4'), '2026-12-01 10:00:00', null, 'VERIFIED_DIRECT');
+        $this->postJson(self::ROUTE, $this->report(time: '11:00'))->assertAccepted();
+        $this->artisan('log2:drain')->assertSuccessful();
+        $inbox = app(ForensicInbox::class);
+
+        $snapshot = $inbox->effectiveM1Snapshot($this->node->id, 7, '2026-12-01 11:00:00');
+        $window = DB::table('log_forensic_windows')->where([
+            'node_id' => $this->node->id,
+            'window_start_utc' => '2026-12-01 11:00:00',
+            'agent_generation' => 7,
+        ])->first();
+        $snapshotFingerprint = $inbox->m1FingerprintFromSnapshot($window, $snapshot);
+
+        DB::table('log_user_node_activity_5m')->insert($this->activityRow('2026-12-01 11:00:00', 7));
+        $inbox->recomputeAffectedWindows(
+            $this->node->id,
+            7,
+            '2026-12-01 11:00:00',
+            true,
+            ['2026-12-01 11:00:00' => $snapshot],
+        );
+
+        $this->assertSame($snapshotFingerprint, DB::table('log_forensic_windows')->where([
+            'node_id' => $this->node->id,
+            'window_start_utc' => '2026-12-01 11:00:00',
+            'agent_generation' => 7,
+        ])->value('m1_fingerprint'));
+        $quality = DB::table('log_user_node_forensic_5m')->where([
+            'node_id' => $this->node->id,
+            'window_start_utc' => '2026-12-01 11:00:00',
+            'agent_generation' => 7,
+        ])->value('evidence_quality');
+        $this->assertSame('LOW', $quality);
     }
 
     public function test_r2b_saturated_and_partial_ip_rows_degrade_quality_through_fact_row(): void
@@ -549,6 +783,55 @@ class ForensicDiagnosticsTest extends TestCase
         ]);
     }
 
+    public function test_pers_t15_dropped_counter_header_true_false_and_absent_are_consumed(): void
+    {
+        $trueReport = $this->report(time: '11:00');
+        $trueReport['dropped_counter_base_unverified'] = true;
+        $this->postJson(self::ROUTE, $trueReport)->assertAccepted();
+
+        $falseReport = $this->report(time: '11:05');
+        $falseReport['dropped_counter_base_unverified'] = false;
+        $this->postJson(self::ROUTE, $falseReport)->assertAccepted();
+
+        $absentReport = $this->report(time: '11:10');
+        unset($absentReport['dropped_counter_base_unverified']);
+        $this->postJson(self::ROUTE, $absentReport)->assertAccepted();
+
+        $parsedTrue = ForensicReport::parse(
+            json_decode(json_encode($trueReport), false),
+            CarbonImmutable::parse('2026-12-01T12:00:00Z'),
+        );
+        $parsedFalse = ForensicReport::parse(
+            json_decode(json_encode($falseReport), false),
+            CarbonImmutable::parse('2026-12-01T12:00:00Z'),
+        );
+        $parsedAbsent = ForensicReport::parse(
+            json_decode(json_encode($absentReport), false),
+            CarbonImmutable::parse('2026-12-01T12:00:00Z'),
+        );
+        $this->assertTrue($parsedTrue['dropped_counter_base_unverified']);
+        $this->assertFalse($parsedFalse['dropped_counter_base_unverified']);
+        $this->assertArrayNotHasKey('dropped_counter_base_unverified', $parsedAbsent);
+    }
+
+    public function test_pers_t15_dropped_counter_header_non_bool_is_rejected(): void
+    {
+        $report = $this->report();
+        $report['dropped_counter_base_unverified'] = 'true';
+        $this->postJson(self::ROUTE, $report)->assertUnprocessable();
+    }
+
+    public function test_pers_t15_dropped_counter_header_cross_shard_disagreement_is_rejected(): void
+    {
+        $first = $this->report(shardIndex: 1, shardTotal: 2);
+        $first['dropped_counter_base_unverified'] = true;
+        $this->postJson(self::ROUTE, $first)->assertAccepted();
+
+        $second = $this->report(shardIndex: 2, shardTotal: 2);
+        $second['dropped_counter_base_unverified'] = false;
+        $this->postJson(self::ROUTE, $second)->assertConflict();
+    }
+
     public function test_x02_out_of_order_shards_incrementally_merge_all_user_facts(): void
     {
         foreach ([3, 1, 2] as $index) {
@@ -670,7 +953,7 @@ class ForensicDiagnosticsTest extends TestCase
         ), 'Integer shard equality, not the rounded ratio, determines completeness.');
     }
 
-    public function test_cv_14_failed_apply_rolls_back_counts_and_retry_converges(): void
+    public function test_p04_t6_cv_14_failed_apply_rolls_back_counts_and_retry_rescans_no_skip(): void
     {
         $this->postJson(self::ROUTE, $this->report())->assertAccepted();
         DB::statement("CREATE TRIGGER forensic_test_abort BEFORE INSERT ON log_user_node_forensic_5m
@@ -949,6 +1232,25 @@ class ForensicDiagnosticsTest extends TestCase
             'taxonomy_dial_fail' => 1, 'taxonomy_policy_close' => 2,
             'taxonomy_established_close_undifferentiated' => 3,
         ];
+    }
+
+    private function forensicFactRow(string $windowStart): array
+    {
+        $row = $this->row();
+        return [
+            'window_start_utc' => $windowStart,
+            'window_end_utc' => CarbonImmutable::parse($windowStart, 'UTC')->addMinutes(5)->toDateTimeString(),
+            'node_id' => $this->node->id,
+            'agent_generation' => 7,
+            'domain_target_sessions' => 0,
+            'entry_mapping_id' => null,
+            'entry_mapping_version' => null,
+            'mapping_confidence' => 'VERIFIED_DIRECT',
+            'coverage_ratio' => '1.000000',
+            'coverage_state' => 'measured',
+            'evidence_quality' => 'HIGH',
+            'sampled' => false,
+        ] + $row;
     }
 
     private function m1Report(): array

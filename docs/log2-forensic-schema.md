@@ -82,6 +82,9 @@ window share this value. Completeness is decided by integer equality
 `applied_shard_count == declared_shard_total`, never by a rounded decimal.
 A measured ratio of `1.0` proves only that every declared shard was applied; it
 does not prove that the agent observed every connection or event.
+It also does not restore sketch or count completeness. In a
+`sketch_overflow_saturated=true` window, count values are successfully-recorded
+observations and may be incomplete; they are not proven totals.
 
 The only `coverage_state` values are:
 
@@ -104,6 +107,30 @@ token. Monotonicity and five-minute adjacency cannot prove that the counter was
 not reinitialised or restored from an older backup, so no delta is claimed.
 `dropped_total` remains recorded audit-only data and never enters coverage.
 Machine-level drops are not assigned to a particular user's connection loss.
+
+The optional header field `dropped_counter_base_unverified` is consumed without
+persistence: `true` means the published dropped total is only a persisted
+cumulative lower bound, `false` means baseline continuity is proven, and an
+absent field means unknown. The panel never normalizes absent to `false` and
+does not expose or query historical discontinuity state. It changes neither
+coverage nor evidence quality, and `dropped_events_ref` remains unconditionally
+`NULL`.
+
+## Domain-session attribution facts (P-02)
+
+`domain_target_sessions` is a row-level count of **newly-created-in-window
+domain sessions** that have no obtainable real IP and therefore do not enter the
+IP sketch. It is counted at attribution time and is non-retroactive: a session
+that obtains a real IP later does not reduce the count, and closing a session
+does not add or remove it. A new domain session with a real target IP does not
+count. A real IP that was obtainable but could not be stored in the sketch due
+to budget or overflow is also not counted here.
+
+`carried_domain_unattributed_sessions` is the per-window carry-in count of
+domain sessions whose domain identity cannot be re-derived in the current
+window. It is counted when a carried session is admitted, and a carried
+domain session counts once in each window it crosses. Closing the session does
+not add another count.
 
 ## Mapping attribution (P-01)
 

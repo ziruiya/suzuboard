@@ -17,7 +17,8 @@ final class ForensicReport
             'type', 'machine_id', 'token', 'node_id', 'agent_generation', 'window_start_utc',
             'window_end_utc', 'shard_index', 'shard_total', 'dropped_total', 'observed_connections',
             'sketch_overflow_users', 'forensic_rows',
-        ], ['clock_offset_ms', 'clock_sync_state', 'carried_domain_unattributed_sessions', 'sketch_overflow_saturated']);
+        ], ['clock_offset_ms', 'clock_sync_state', 'carried_domain_unattributed_sessions', 'sketch_overflow_saturated',
+            'dropped_counter_base_unverified']);
         $report['clock_offset_ms'] ??= null;
         $report['clock_sync_state'] ??= null;
         if (!array_key_exists('carried_domain_unattributed_sessions', $report)) {
@@ -46,6 +47,10 @@ final class ForensicReport
         self::integer($report['sketch_overflow_users'], 'sketch_overflow_users', 0, 2147483647);
         if (!is_bool($report['sketch_overflow_saturated'])) {
             self::invalid('Invalid sketch_overflow_saturated.');
+        }
+        if (array_key_exists('dropped_counter_base_unverified', $report)
+            && !is_bool($report['dropped_counter_base_unverified'])) {
+            self::invalid('Invalid dropped_counter_base_unverified.');
         }
         self::integer($report['shard_total'], 'shard_total', 1, 2147483647);
         self::integer($report['shard_index'], 'shard_index', 1, $report['shard_total']);

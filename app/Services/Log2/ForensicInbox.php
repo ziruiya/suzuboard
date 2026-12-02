@@ -44,6 +44,9 @@ class ForensicInbox
             'clock_offset_ms' => $report['clock_offset_ms'],
             'clock_sync_state' => $report['clock_sync_state'],
         ];
+        if (array_key_exists('dropped_counter_base_unverified', $report)) {
+            $header['dropped_counter_base_unverified'] = $report['dropped_counter_base_unverified'];
+        }
         $headerDigest = hash('sha256', json_encode($header, JSON_THROW_ON_ERROR));
 
         return DB::transaction(function () use (
@@ -335,10 +338,11 @@ class ForensicInbox
         $windowQuery->increment('applied_shard_count');
         $window = $windowQuery->first();
         $coverage = $this->coverageForWindow($window);
+        $m1Snapshot = $this->effectiveM1Snapshot($node, $generation, $windowStart);
 
         $rows = [];
         foreach ($payload['forensic_rows'] as $row) {
-            $rows[] = $this->factRow($row, $window, $coverage);
+            $rows[] = $this->factRow($row, $window, $coverage, $m1Snapshot);
         }
         foreach (array_chunk($rows, 50) as $chunk) {
             DB::table('log_user_node_forensic_5m')->upsert(
@@ -357,15 +361,21 @@ class ForensicInbox
         return 'applied';
     }
 
-    private function factRow(array $row, object $window, array $coverage): array
+    private function factRow(array $row, object $window, array $coverage, ?array $m1Snapshot = null): array
     {
         $slot = [
             'window_start_utc' => $window->window_start_utc,
             'node_id' => (int) $window->node_id,
         ];
-        [$observedSeconds, $m1Missing] = $this->m1Evidence(
-            $slot, (int) $window->agent_generation, (int) $row['user_id']
+        $m1Snapshot ??= $this->effectiveM1Snapshot(
+            (int) $window->node_id,
+            (int) $window->agent_generation,
+            $window->window_start_utc,
         );
+        $evidence = $m1Snapshot['by_user'][(int) $row['user_id']]
+            ?? ['evidence_present' => false, 'observed_seconds' => 0];
+        $observedSeconds = $evidence['observed_seconds'];
+        $m1Missing = !$evidence['evidence_present'];
         $estimates = array_intersect_key($row, array_flip([...Schema::ESTIMATES, ...Schema::SHARES]));
         $countsOnly = count(array_filter($estimates, fn ($value) => $value !== null)) === 0;
         $targetIpMissing = $row['dest_ip_est_v4'] === null && $row['dest_ip_est_v6'] === null;
@@ -418,7 +428,13 @@ class ForensicInbox
         ];
     }
 
-    public function recomputeAffectedWindows(int $node, int $generation, string $from, bool $windowOnly = false): void
+    public function recomputeAffectedWindows(
+        int $node,
+        int $generation,
+        string $from,
+        bool $windowOnly = false,
+        ?array $snapshots = null,
+    ): void
     {
         $windows = DB::table('log_forensic_windows')->where('node_id', $node)
             ->where('agent_generation', $generation)->where('window_start_utc', '>=', $from)
@@ -433,8 +449,12 @@ class ForensicInbox
             if (!$window) {
                 continue;
             }
+            $m1Snapshot = ($snapshots !== null && isset($snapshots[$window->window_start_utc]))
+                ? $snapshots[$window->window_start_utc]
+                : $this->effectiveM1Snapshot($node, $generation, $window->window_start_utc);
             $coverage = $this->coverageForWindow($window);
             $dropped = $this->droppedReference($window);
+            $fingerprint = $this->m1FingerprintFromSnapshot($window, $m1Snapshot);
             DB::table('log_forensic_windows')->where([
                 'node_id' => $node,
                 'window_start_utc' => $window->window_start_utc,
@@ -443,7 +463,7 @@ class ForensicInbox
                 'coverage_ratio' => $coverage['ratio'] === null ? null : number_format($coverage['ratio'], 6, '.', ''),
                 'coverage_state' => $coverage['state'],
                 'dropped_events_ref' => $dropped,
-                'm1_fingerprint' => $this->m1Fingerprint($node, $generation, $window->window_start_utc),
+                'm1_fingerprint' => $fingerprint,
             ]);
             $fresh = DB::table('log_forensic_windows')->where([
                 'node_id' => $node,
@@ -458,7 +478,12 @@ class ForensicInbox
                     $row['agent_generation'], $row['entry_mapping_id'], $row['entry_mapping_version'],
                     $row['mapping_confidence'], $row['coverage_ratio'],
                     $row['coverage_state'], $row['evidence_quality'], $row['sampled']);
-                $updated = $this->factRow($row + ['user_id' => (int) $fact->user_id], $fresh, $coverage);
+                $updated = $this->factRow(
+                    $row + ['user_id' => (int) $fact->user_id],
+                    $fresh,
+                    $coverage,
+                    $m1Snapshot,
+                );
                 DB::table('log_user_node_forensic_5m')->where($slot)->where('user_id', $fact->user_id)
                     ->where('agent_generation', $generation)->update([
                         'coverage_ratio' => $updated['coverage_ratio'],
@@ -544,55 +569,90 @@ class ForensicInbox
 
     public function m1Fingerprint(int $node, int $generation, string $windowStart): string
     {
+        $snapshot = $this->effectiveM1Snapshot($node, $generation, $windowStart);
+        return $this->m1FingerprintFromSnapshot((object) [
+            'node_id' => $node,
+            'window_start_utc' => $windowStart,
+            'agent_generation' => $generation,
+        ], $snapshot);
+    }
+
+    public function m1FingerprintFromSnapshot(object $window, array $snapshot): string
+    {
+        return hash('sha256', json_encode([
+            'window_identity' => [
+                'node_id' => (int) $window->node_id,
+                'window_start_utc' => $window->window_start_utc,
+                'agent_generation' => (int) $window->agent_generation,
+            ],
+            'effective_m1_evidence' => $snapshot['ordered'],
+            'generation_context' => $snapshot['generations'],
+        ], JSON_THROW_ON_ERROR));
+    }
+
+    public function effectiveM1Snapshot(int $node, int $generation, string $windowStart): array
+    {
         $slot = ['node_id' => $node, 'window_start_utc' => $windowStart];
-        $activity = DB::table('log_user_node_activity_5m')
+        $byUser = [];
+
+        $activityRows = DB::table('log_user_node_activity_5m')
             ->where($slot)->where('agent_generation', $generation)
-            ->orderBy('user_id')->get(['user_id', 'observed_seconds'])
-            ->map(static fn ($row) => [
-                'user_id' => (int) $row->user_id,
+            ->orderBy('user_id')->get(['user_id', 'observed_seconds']);
+        foreach ($activityRows as $row) {
+            $byUser[(int) $row->user_id] = [
+                'evidence_present' => true,
                 'observed_seconds' => (int) $row->observed_seconds,
-            ])
-            ->values()->all();
+            ];
+        }
+
+        $fallbackRows = DB::table('log_m1_inbox')
+            ->where($slot)->where('agent_generation', $generation)
+            ->whereNotNull('report_rows')->orderBy('id')->get(['id', 'status', 'report_rows']);
+        $receipts = [];
+        foreach ($fallbackRows as $receipt) {
+            $receipts[] = ['id' => (int) $receipt->id, 'status' => (string) $receipt->status];
+            $payload = json_decode($receipt->report_rows, true, 16, JSON_THROW_ON_ERROR);
+            foreach ($payload['user_node_rows'] ?? [] as $row) {
+                $userId = (int) $row['user_id'];
+                if (!array_key_exists($userId, $byUser)) {
+                    $byUser[$userId] = [
+                        'evidence_present' => true,
+                        'observed_seconds' => (int) $row['observed_seconds'],
+                    ];
+                }
+            }
+        }
+
+        $factUserIds = DB::table('log_user_node_forensic_5m')
+            ->where($slot)->where('agent_generation', $generation)
+            ->orderBy('user_id')->pluck('user_id')->map(fn ($value) => (int) $value)->all();
+        foreach ($factUserIds as $userId) {
+            if (!array_key_exists($userId, $byUser)) {
+                $byUser[$userId] = ['evidence_present' => false, 'observed_seconds' => 0];
+            }
+        }
+
+        ksort($byUser, SORT_NUMERIC);
+        $ordered = [];
+        foreach ($byUser as $userId => $evidence) {
+            $ordered[] = [
+                'user_id' => $userId,
+                'evidence_present' => $evidence['evidence_present'],
+                'observed_seconds' => $evidence['observed_seconds'],
+            ];
+        }
+
         $generations = DB::table('log_user_node_activity_5m')->where($slot)
             ->pluck('agent_generation')->merge(
                 DB::table('log_m1_inbox')->where($slot)->whereNotNull('report_rows')
                     ->pluck('agent_generation')
             )->map(fn ($value) => (int) $value)->unique()->sort()->values()->all();
-        $receipts = DB::table('log_m1_inbox')->where($slot)
-            ->orderBy('id')->get(['id', 'status'])
-            ->map(static fn ($row) => [
-                'id' => (int) $row->id,
-                'status' => (string) $row->status,
-            ])
-            ->values()->all();
-        return hash('sha256', json_encode([
-            'm1_activity' => $activity,
-            'm1_generations' => $generations,
+
+        return [
+            'by_user' => $byUser,
+            'ordered' => $ordered,
+            'generations' => $generations,
             'receipts' => $receipts,
-        ], JSON_THROW_ON_ERROR));
-    }
-
-    private function m1Evidence(array $slot, int $generation, int $userId): array
-    {
-        $activity = DB::table('log_user_node_activity_5m')->where($slot)
-            ->where('user_id', $userId)->where('agent_generation', $generation)->first();
-        if ($activity) {
-            return [(int) $activity->observed_seconds, false];
-        }
-
-        $receipt = DB::table('log_m1_inbox')->where('node_id', $slot['node_id'])
-            ->where('window_start_utc', $slot['window_start_utc'])->where('agent_generation', $generation)
-            ->whereNotNull('report_rows')->first();
-        if (!$receipt) {
-            return [0, true];
-        }
-        $payload = json_decode($receipt->report_rows, true, 16, JSON_THROW_ON_ERROR);
-        foreach ($payload['user_node_rows'] ?? [] as $row) {
-            if ((int) $row['user_id'] === $userId) {
-                return [(int) $row['observed_seconds'], false];
-            }
-        }
-
-        return [0, true];
+        ];
     }
 }

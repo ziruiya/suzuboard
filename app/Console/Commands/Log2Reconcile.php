@@ -78,17 +78,19 @@ class Log2Reconcile extends Command
                 if (!ForensicInbox::isAuthoritativeWindow($window)) {
                     continue;
                 }
-                $fingerprint = $inbox->m1Fingerprint(
+                $snapshot = $inbox->effectiveM1Snapshot(
                     (int) $window->node_id,
                     (int) $window->agent_generation,
                     $window->window_start_utc,
                 );
+                $fingerprint = $inbox->m1FingerprintFromSnapshot($window, $snapshot);
                 if (!hash_equals((string) ($window->m1_fingerprint ?? ''), $fingerprint)) {
                     $inbox->recomputeAffectedWindows(
                         (int) $window->node_id,
                         (int) $window->agent_generation,
                         $window->window_start_utc,
                         true,
+                        [$window->window_start_utc => $snapshot],
                     );
                     $changed++;
                 }
