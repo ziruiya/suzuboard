@@ -266,7 +266,10 @@
       rowCategory: rowCategory,
       rowVisible: rowVisible,
       createFetchOwnership: createFetchOwnership,
-      wrapNodesFetch: wrapNodesFetch
+      wrapNodesFetch: wrapNodesFetch,
+      parseDialogUserId,
+      validateGovStatusPayload,
+      govStateView, fmtGovTs
     };
   }
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
@@ -829,5 +832,283 @@
     }
   } catch (e) {
     /* Never let the extension break the native console. */
+  }
+
+  /* ==== USER-GOV: governance on the native user details dialog ==== */
+  function parseDialogUserId(text) {
+    if (typeof text !== 'string' || text.length > 64) return null;
+    var match = text.match(/[:：]\s*(\d+)\s*$/);
+    return match ? parseInt(match[1], 10) : null;
+  }
+
+  function validateGovStatusPayload(j) {
+    if (!j || j.status !== 'success') return null;
+    var data = j.data;
+    if (!data || typeof data !== 'object' || Array.isArray(data) ||
+        !Number.isInteger(data.user_id) || data.user_id <= 0 ||
+        typeof data.exempt !== 'boolean' ||
+        (data.suppressed_until !== null && !Number.isInteger(data.suppressed_until))) return null;
+    var gov = data.gov;
+    if (gov === null) return data;
+    if (!gov || typeof gov !== 'object' || Array.isArray(gov) ||
+        (gov.status !== 'LIMITED' && gov.status !== 'RELEASED') ||
+        !Number.isInteger(gov.limit_bps) || !Number.isInteger(gov.started_at) ||
+        !Number.isInteger(gov.expires_at) ||
+        (gov.status === 'LIMITED' && !Number.isInteger(gov.generation)) ||
+        (gov.released_at !== null && !Number.isInteger(gov.released_at))) return null;
+    return data;
+  }
+
+  function fmtGovTs(ts) {
+    var date = new Date(ts * 1000);
+    function pad(n) { return String(n).padStart(2, '0'); }
+    return String(date.getFullYear()).padStart(4, '0') + '-' +
+      pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' +
+      pad(date.getHours()) + ':' + pad(date.getMinutes());
+  }
+
+  function govStateView(data, nowSec) {
+    var gov = data.gov;
+    if (gov && gov.status === 'LIMITED') {
+      return { kind: 'limited', text: '自动限速中 · ' + Math.round(gov.limit_bps / 102.4) / 10 +
+        ' KB/s · 至 ' + fmtGovTs(gov.expires_at), canRelease: true };
+    }
+    if (data.suppressed_until && data.suppressed_until > nowSec) {
+      return { kind: 'suppressed', text: '已手动解除 · 本周期抑制至 ' +
+        fmtGovTs(data.suppressed_until), canRelease: false };
+    }
+    if (gov) return { kind: 'released', text: '治理限速已解除', canRelease: false };
+    if (data.exempt) return { kind: 'exempt', text: '管理员套餐 · 治理豁免', canRelease: false };
+    return { kind: 'none', text: '未触发', canRelease: false };
+  }
+
+  try {
+    var govPath = (window.settings && window.settings.secure_path) || '';
+    if (!/^[A-Za-z0-9_-]+$/.test(govPath)) return;
+
+    var govRow = null;
+    var govTimer = null;
+    var govRowMarker = '[data-suzu-gov-row]';
+
+    function readGovToken() {
+      try {
+        var key = 'XBOARD_ACCESS_TOKEN';
+        var stored = localStorage.getItem(key);
+        if (stored === null) return localStorage.getItem('auth_data') || '';
+        try {
+          var entry = JSON.parse(stored);
+          if (entry.expire == null || entry.expire > Date.now()) {
+            return entry.value || localStorage.getItem('auth_data') || '';
+          }
+        } catch (e) { /* mirror the SPA's handling of invalid storage */ }
+        localStorage.removeItem(key);
+        localStorage.removeItem('auth_data');
+      } catch (e) { /* storage unavailable */ }
+      return '';
+    }
+
+    function onGovRoute() {
+      return location.hash.replace(/^#/, '').split('?')[0].replace(/\/$/, '') === '/user/manage';
+    }
+
+    function findGovDialog() {
+      if (!onGovRoute()) return null;
+      var candidates = [];
+      document.querySelectorAll('[role="dialog"]').forEach(function (dialog) {
+        var headers = dialog.querySelectorAll('div.text-muted-foreground');
+        var id = null;
+        for (var i = 0; i < headers.length && id === null; i++) {
+          id = parseDialogUserId(headers[i].textContent);
+        }
+        if (id === null) return;
+
+        var sections = dialog.querySelectorAll('div.rounded-lg.border.p-4');
+        if (sections.length < 2) return;
+        var container = sections[1].querySelector('div.space-y-0\\.5');
+        if (!container) return;
+        var rows = container.querySelectorAll(':scope > div.flex.items-center:not(' + govRowMarker + ')');
+        if (rows.length !== 5) return;
+        candidates.push({ dialog: dialog, id: id, anchor: rows[4] });
+      });
+      return candidates.length === 1 ? candidates[0] : null;
+    }
+
+    var removeGovRow = function () {
+      if (!govRow) return;
+      clearInterval(govRow.refreshTimer);
+      govRow.refreshTimer = null;
+      govRow.row.remove();
+      govRow = null;
+    };
+
+    function matchesGovDialog(state, candidate) {
+      return candidate && candidate.id === state.id && candidate.dialog === state.dialog &&
+        candidate.anchor === state.anchor && state.dialog.contains(state.row) &&
+        state.row.previousSibling === state.anchor;
+    }
+
+    function ownsGovDialog(state) {
+      if (govRow !== state) return false;
+      if (matchesGovDialog(state, findGovDialog())) return true;
+      removeGovRow();
+      return false;
+    }
+
+    async function govRequest(path, method, body) {
+      var token = readGovToken();
+      if (!token) throw new Error('Missing admin token');
+      var response = await fetch('/api/v2/' + govPath + '/user/' + path, {
+        method: method,
+        headers: { 'Authorization': token, 'Content-Type': 'application/json' },
+        body: body
+      });
+      if (!response.ok) {
+        var err = new Error('Governance request failed');
+        err.status = response.status;
+        throw err;
+      }
+      return response.json();
+    }
+
+    async function releaseGovRow(state, button) {
+      try {
+        if (!ownsGovDialog(state) || state.loading || state.releasing) return;
+        if (!state.cycle) {
+          await loadGovRow(state);
+          return;
+        }
+        state.releasing = true;
+        button.disabled = true;
+        button.textContent = '解除中…';
+        var result;
+        try {
+          result = await govRequest('govRelease', 'POST', JSON.stringify({
+            id: state.id,
+            generation: state.cycle.generation,
+            expires_at: state.cycle.expires_at
+          }));
+          if (!result || result.status !== 'success' || !result.data || result.data.released !== true) {
+            throw new Error('Governance release failed');
+          }
+        } catch (e) {
+          if (!ownsGovDialog(state)) return;
+          state.releasing = false;
+          if (e.status === 409) {
+            state.value.textContent = '状态已变化，正在刷新…';
+            await loadGovRow(state);
+            return;
+          }
+          state.value.textContent = '解除失败，请刷新重试';
+          button.disabled = false;
+          button.textContent = '解除限速';
+          return;
+        }
+        if (!ownsGovDialog(state)) return;
+        state.releasing = false;
+        await loadGovRow(state);
+      } catch (e) {
+        if (govRow === state) removeGovRow();
+      }
+    }
+
+    async function loadGovRow(state) {
+      state.loading = true;
+      try {
+        var payload = await govRequest('govStatus?id=' + state.id, 'GET');
+        if (!ownsGovDialog(state)) return;
+        var data = validateGovStatusPayload(payload);
+        if (!data || data.user_id !== state.id) {
+          removeGovRow();
+          return;
+        }
+
+        var view = govStateView(data, Math.floor(Date.now() / 1000));
+        state.cycle = view.canRelease
+          ? { generation: data.gov.generation, expires_at: data.gov.expires_at }
+          : null;
+        state.cell.replaceChildren(state.value);
+        state.value.textContent = view.text;
+        if (view.canRelease) {
+          var button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'ml-2 rounded border border-input px-2 py-0.5 text-xs hover:bg-accent';
+          button.textContent = '解除限速';
+          button.addEventListener('click', function () { releaseGovRow(state, button); });
+          state.cell.appendChild(button);
+        }
+        state.fetchedAt = Date.now();
+      } catch (e) {
+        if (govRow === state) removeGovRow();
+      } finally {
+        state.loading = false;
+      }
+    }
+
+    function reconcileGovRow() {
+      var candidate = findGovDialog();
+      if (govRow && !matchesGovDialog(govRow, candidate)) removeGovRow();
+      if (!candidate) return;
+      if (!govRow) {
+        var row = candidate.anchor.cloneNode(true);
+        if (row.children.length !== 2) return;
+        row.setAttribute('data-suzu-gov-row', '');
+        row.setAttribute('data-user-id', candidate.id);
+        row.children[0].textContent = '治理限速';
+        var cell = row.children[1];
+        var value = document.createElement('span');
+        value.textContent = '…';
+        cell.replaceChildren(value);
+        var state = Object.assign(candidate, { row: row, cell: cell, value: value, fetchedAt: 0, cycle: null });
+        govRow = state;
+        candidate.anchor.after(row);
+        state.refreshTimer = setInterval(function () {
+          try {
+            if (ownsGovDialog(state) && !state.loading && !state.releasing) {
+              loadGovRow(state);
+            }
+          } catch (e) {
+            if (govRow === state) removeGovRow();
+          }
+        }, 10000);
+      }
+      if (!govRow.loading && !govRow.releasing && Date.now() - govRow.fetchedAt >= 10000) {
+        loadGovRow(govRow);
+      }
+    }
+
+    function scheduleGovRow() {
+      if (govTimer !== null) return;
+      govTimer = setTimeout(function () {
+        govTimer = null;
+        try { reconcileGovRow(); } catch (e) { removeGovRow(); }
+      }, 150);
+    }
+
+    var govObserver = new MutationObserver(function (records) {
+      try {
+        if (!govRow && !onGovRoute()) return;
+        var nativeChanged = records.some(function (record) {
+          var target = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+          if (target && target.closest(govRowMarker)) return false;
+          if (record.type !== 'childList') return true;
+          return Array.from(record.addedNodes).concat(Array.from(record.removedNodes)).some(function (node) {
+            if (govRow && node === govRow.row) return !govRow.dialog.contains(node);
+            return node.nodeType !== 1 || !node.matches(govRowMarker);
+          });
+        });
+        if (nativeChanged) scheduleGovRow();
+      } catch (e) {
+        removeGovRow();
+      }
+    });
+    govObserver.observe(document.documentElement, {
+      childList: true, subtree: true, characterData: true, attributes: true,
+      attributeFilter: ['class', 'role']
+    });
+    window.addEventListener('hashchange', scheduleGovRow);
+    scheduleGovRow();
+  } catch (e) {
+    /* Governance is an isolated overlay. */
+    if (govRow) removeGovRow();
   }
 })();

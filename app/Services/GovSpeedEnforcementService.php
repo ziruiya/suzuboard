@@ -19,6 +19,11 @@ use App\Utils\CacheKey;
  * -> released, and the effective speed falls back to the plan's
  * current limit at sync assembly time.
  *
+ * LIMITED can also end through an administrator release with suppression.
+ * A user on an exempt plan can leave LIMITED through an exemption release.
+ * Suppression lasts until the original expires_at, when normal rules
+ * resume and a new generation may limit the user again.
+ *
  * Q2 freshness budget: if the G0 projection is stale or accounted
  * batches are waiting beyond budget, the round is skipped fail-open
  * (no governance decision on incomplete data) and the skip is
@@ -86,6 +91,7 @@ class GovSpeedEnforcementService
             'limited_new' => 0,
             'extended' => 0,
             'released' => 0,
+            'exempt_released' => 0,
             'active' => 0,
             'downgrade_alerts' => 0,
         ];
@@ -121,7 +127,15 @@ class GovSpeedEnforcementService
             ->selectRaw('user_id, SUM(bytes_up + bytes_down) AS total')
             ->pluck('total', 'user_id');
 
+        $exemptUsers = $this->exemptAmong($relevantIds->all());
         foreach ($limitedRows as $row) {
+            if (isset($exemptUsers[$row->user_id])) {
+                if ($this->releaseExempt($row, $now)) {
+                    $summary['released']++;
+                    $summary['exempt_released']++;
+                }
+                continue;
+            }
             $total = (int) ($totals[$row->user_id] ?? 0);
             if ((int) $row->expires_at > $now) {
                 // Refresh is generation-gated like every other
@@ -136,11 +150,17 @@ class GovSpeedEnforcementService
             if ($outcome === 'extended') {
                 $summary['extended']++;
                 $summary['active']++;
+            } elseif ($outcome === 'released_exempt') {
+                $summary['released']++;
+                $summary['exempt_released']++;
             } elseif ($outcome === 'released') {
                 $summary['released']++;
             }
         }
 
+        $overThreshold = $overThreshold->reject(function ($total, $userId) use ($exemptUsers, $now) {
+            return isset($exemptUsers[$userId]) || $this->suppressionUntil((int) $userId, $now) !== null;
+        });
         foreach ($overThreshold as $userId => $total) {
             if ($limitedByUser->has($userId)) {
                 continue;
@@ -157,6 +177,109 @@ class GovSpeedEnforcementService
         $summary['downgrade_alerts'] = $this->downgradeAlerts($now);
 
         return $summary;
+    }
+
+    public function exemptPlanIds(): array
+    {
+        return array_values(array_unique(array_filter(array_map('intval', (array) config('gov.exempt_plan_ids')))));
+    }
+
+    public function isExemptUser(int $userId): bool
+    {
+        return isset($this->exemptAmong([$userId])[$userId]);
+    }
+
+    private function exemptAmong(array $userIds): array
+    {
+        $planIds = $this->exemptPlanIds();
+        if (!$userIds || !$planIds) {
+            return [];
+        }
+
+        $ids = DB::table('v2_user')->whereIn('id', $userIds)->whereIn('plan_id', $planIds)->pluck('id');
+        return array_fill_keys($ids->map(fn ($id) => (int) $id)->all(), true);
+    }
+
+    public function releaseExempt(object $snapshot, int $now): bool
+    {
+        return DB::transaction(function () use ($snapshot, $now) {
+            $row = DB::table('suzu_gov_speed_overrides')->where('id', $snapshot->id)->lockForUpdate()->first();
+            if (!$row || $row->status !== 'LIMITED' || $row->status !== $snapshot->status
+                || (int) $row->generation !== (int) $snapshot->generation
+                || (int) $row->expires_at !== (int) $snapshot->expires_at
+                || $now < (int) $row->evaluated_at || $this->decisionExpired($now)) {
+                return false;
+            }
+
+            return $this->releaseIfExempt($row, $now);
+        });
+    }
+
+    private function releaseIfExempt(object $row, int $now): bool
+    {
+        $planId = (int) DB::table('v2_user')->where('id', $row->user_id)->value('plan_id');
+        if (!in_array($planId, $this->exemptPlanIds(), true)) {
+            return false;
+        }
+        DB::table('suzu_gov_speed_overrides')->where('id', $row->id)->update([
+            'status' => 'RELEASED',
+            'released_at' => $now,
+            'evaluated_at' => $now,
+            'updated_at' => now(),
+        ]);
+        $this->audit($row, 'released_exempt', 'LIMITED', 'RELEASED', (int) $row->observed_24h_bytes, $now,
+            json_encode(['reason' => 'exempt_plan', 'plan_id' => $planId]));
+        return true;
+    }
+
+    public function releaseByAdmin(
+        int $userId,
+        int $adminId,
+        int $expectedGeneration,
+        int $expectedExpiresAt,
+        ?int $now = null
+    ): array {
+        $now ??= now()->timestamp;
+        return DB::transaction(function () use ($userId, $adminId, $expectedGeneration, $expectedExpiresAt, $now) {
+            $row = DB::table('suzu_gov_speed_overrides')->where('user_id', $userId)->lockForUpdate()->first();
+            if (!$row || $row->status !== 'LIMITED') {
+                return ['released' => false, 'reason' => 'not_limited'];
+            }
+            if ((int) $row->generation !== $expectedGeneration || (int) $row->expires_at !== $expectedExpiresAt) {
+                return ['released' => false, 'reason' => 'stale_cycle'];
+            }
+            if ($now < (int) $row->evaluated_at) {
+                return ['released' => false, 'reason' => 'stale_decision'];
+            }
+
+            $expiresAt = (int) $row->expires_at;
+            DB::table('suzu_gov_speed_overrides')->where('id', $row->id)->update([
+                'status' => 'RELEASED',
+                'released_at' => $now,
+                'evaluated_at' => $now,
+                'updated_at' => now(),
+            ]);
+            $this->audit($row, 'admin_released', 'LIMITED', 'RELEASED', (int) $row->observed_24h_bytes, $now,
+                json_encode(['admin_id' => $adminId, 'suppressed_until' => $expiresAt, 'generation' => $expectedGeneration]));
+            return ['released' => true, 'suppressed_until' => $expiresAt];
+        });
+    }
+
+    public function suppressionUntil(int $userId, int $now): ?int
+    {
+        $row = DB::table('suzu_gov_speed_overrides')->where('user_id', $userId)->first();
+        return $this->suppressionUntilForRow($row, $now);
+    }
+
+    private function suppressionUntilForRow(?object $row, int $now): ?int
+    {
+        if (!$row || $row->status !== 'RELEASED' || (int) $row->expires_at <= $now) {
+            return null;
+        }
+        $event = DB::table('suzu_gov_speed_audit')
+            ->where('override_id', $row->id)->where('generation', $row->generation)
+            ->orderByDesc('id')->value('event');
+        return $event === 'admin_released' ? (int) $row->expires_at : null;
     }
 
     private function freshnessGate(int $now): ?string
@@ -277,6 +400,9 @@ class GovSpeedEnforcementService
             if ($now < (int) $row->evaluated_at || $this->decisionExpired($now)) {
                 return null;
             }
+            if ($this->releaseIfExempt($row, $now)) {
+                return 'released_exempt';
+            }
             $total = (int) DB::table('suzu_gov_usage_events')
                 ->where('user_id', $row->user_id)
                 ->where('collected_to', '>', $now - $window)
@@ -329,6 +455,13 @@ class GovSpeedEnforcementService
      */
     public function limitUser(int $userId, int $now): bool
     {
+        if ($this->isExemptUser($userId)) {
+            return false;
+        }
+        if ($this->suppressionUntil($userId, $now) !== null) {
+            return false;
+        }
+
         $attempt = 0;
         while (true) {
             try {
@@ -360,6 +493,10 @@ class GovSpeedEnforcementService
         return DB::transaction(function () use ($userId, $now, $period, $threshold, $window) {
             $row = DB::table('suzu_gov_speed_overrides')->where('user_id', $userId)->lockForUpdate()->first();
             if ($row && $row->status === 'LIMITED') {
+                return false;
+            }
+            // An administrator may have released the row while this attempt waited for its lock.
+            if ($this->suppressionUntilForRow($row, $now) !== null || $this->isExemptUser($userId)) {
                 return false;
             }
             // Decision-time monotonicity + validity (G1-R3

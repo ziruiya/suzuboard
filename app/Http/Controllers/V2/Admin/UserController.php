@@ -10,6 +10,7 @@ use App\Jobs\SendEmailJob;
 use App\Models\Plan;
 use App\Models\User;
 use App\Services\AuthService;
+use App\Services\GovSpeedEnforcementService;
 use App\Services\NodeSyncService;
 use App\Services\Plugin\HookManager;
 use App\Services\UserService;
@@ -22,6 +23,7 @@ use Illuminate\Http\JsonResponse;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 
 class UserController extends Controller
 {
@@ -261,6 +263,61 @@ class UserController extends Controller
         }
         User::findOrFail($data['id'])->update(['invite_user_id' => $parent]);
         return $this->success(true);
+    }
+
+    public function govStatus(Request $request)
+    {
+        $data = $request->validate(['id' => 'required|integer']);
+        $userId = (int) $data['id'];
+        if (!User::whereKey($userId)->exists()) {
+            return $this->fail([400202, '用户不存在']);
+        }
+
+        $service = app(GovSpeedEnforcementService::class);
+        $gov = null;
+        $suppressedUntil = null;
+        if (Schema::hasTable('suzu_gov_speed_overrides')) {
+            $row = DB::table('suzu_gov_speed_overrides')->where('user_id', $userId)->first();
+            if ($row) {
+                $gov = ['status' => $row->status];
+                foreach (['limit_bps', 'started_at', 'expires_at', 'released_at', 'evaluated_at', 'observed_24h_bytes', 'generation'] as $field) {
+                    $gov[$field] = $row->$field === null ? null : (int) $row->$field;
+                }
+            }
+            $suppressedUntil = $service->suppressionUntil($userId, now()->timestamp);
+        }
+
+        return $this->success([
+            'user_id' => $userId,
+            'exempt' => $service->isExemptUser($userId),
+            'gov' => $gov,
+            'suppressed_until' => $suppressedUntil,
+        ]);
+    }
+
+    public function govRelease(Request $request)
+    {
+        $data = $request->validate([
+            'id' => 'required|integer',
+            'generation' => 'required|integer',
+            'expires_at' => 'required|integer',
+        ]);
+        $userId = (int) $data['id'];
+        if (!User::whereKey($userId)->exists()) {
+            return $this->fail([400202, '用户不存在']);
+        }
+
+        $adminId = (int) ($request->user()?->id ?? 0);
+        $result = app(GovSpeedEnforcementService::class)->releaseByAdmin(
+            $userId, $adminId, (int) $data['generation'], (int) $data['expires_at']
+        );
+        if ($result['released']) {
+            return $this->success($result);
+        }
+
+        return in_array($result['reason'], ['stale_cycle', 'stale_decision'], true)
+            ? $this->fail([409, '状态已变化，请刷新后重试'])
+            : $this->fail([400, '该用户当前未被治理限速']);
     }
 
     public function update(UserUpdate $request)

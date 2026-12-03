@@ -19,6 +19,12 @@ return [
     // the WS payload, the HTTP payload and the agent token bucket.
     'limit_bps' => 102400,
 
+    // Administrator-only plan 1 is exempt by the owner's 2026-12-03 ruling.
+    // An empty environment value disables all plan exemptions.
+    'exempt_plan_ids' => array_values(array_unique(array_filter(array_map(
+        'intval', explode(',', (string) env('SUZU_GOV_EXEMPT_PLAN_IDS', '1'))
+    )))),
+
     // Rolling window length and single enforcement period, in seconds.
     'window_seconds' => 86400,
     'period_seconds' => 86400,

@@ -147,6 +147,8 @@ class AdminRoute
                 $router->post('/ban', [UserController::class, 'ban']);
                 $router->post('/resetSecret', [UserController::class, 'resetSecret']);
                 $router->post('/setInviteUser', [UserController::class, 'setInviteUser']);
+                $router->get('/govStatus', [UserController::class, 'govStatus']);
+                $router->post('/govRelease', [UserController::class, 'govRelease']);
                 $router->post('/destroy', [UserController::class, 'destroy']);
             });
 

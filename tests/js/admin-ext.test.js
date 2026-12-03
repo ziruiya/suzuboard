@@ -289,3 +289,45 @@ async function caseT5() {
 }
 
 caseT5().catch((e) => { console.error(e); process.exitCode = 1; });
+
+const { parseDialogUserId, validateGovStatusPayload, govStateView, fmtGovTs } =
+  require(path.join(__dirname, '..', '..', 'public', 'suzu-assets', 'admin-ext.js'));
+
+assert.strictEqual(parseDialogUserId('用户编号： 123 '), 123);
+assert.strictEqual(parseDialogUserId('Account:42'), 42);
+assert.strictEqual(parseDialogUserId('Account:42 users'), null);
+assert.strictEqual(parseDialogUserId(null), null);
+assert.strictEqual(parseDialogUserId('a'.repeat(63) + ':1'), null);
+
+const expiry = new Date(2026, 11, 3, 4, 5).getTime() / 1000;
+const govBase = { user_id: 123, exempt: false, gov: null, suppressed_until: null };
+const govLimited = { status: 'LIMITED', generation: 1, limit_bps: 102400, started_at: expiry - 86400, expires_at: expiry, released_at: null };
+const govReleased = { ...govLimited, status: 'RELEASED', released_at: expiry - 60 };
+const validateGov = (data) => validateGovStatusPayload({ status: 'success', data });
+const limitedData = { ...govBase, gov: govLimited };
+assert.strictEqual(validateGov(govBase), govBase);
+assert.strictEqual(validateGov(limitedData), limitedData);
+assert.strictEqual(validateGovStatusPayload({ status: 'fail', data: govBase }), null);
+assert.strictEqual(validateGov({ ...govBase, gov: { ...govLimited, status: 'NORMAL' } }), null);
+assert.strictEqual(validateGov({ user_id: 123, exempt: false, gov: null }), null);
+assert.strictEqual(validateGov({ ...govBase, gov: { status: 'LIMITED', limit_bps: 102400 } }), null);
+assert.strictEqual(validateGov({ ...govBase, user_id: '123' }), null);
+
+assert.strictEqual(fmtGovTs(expiry), '2026-12-03 04:05');
+assert.deepStrictEqual(govStateView({ ...limitedData, exempt: true, suppressed_until: expiry }, expiry - 1), {
+  kind: 'limited', text: '自动限速中 · 100 KB/s · 至 2026-12-03 04:05', canRelease: true,
+});
+const suppressedData = { ...govBase, gov: govReleased, suppressed_until: expiry };
+assert.deepStrictEqual(govStateView(suppressedData, expiry - 1), {
+  kind: 'suppressed', text: '已手动解除 · 本周期抑制至 2026-12-03 04:05', canRelease: false,
+});
+assert.deepStrictEqual(govStateView(suppressedData, expiry), {
+  kind: 'released', text: '治理限速已解除', canRelease: false,
+});
+assert.deepStrictEqual(govStateView({ ...govBase, exempt: true }, expiry), {
+  kind: 'exempt', text: '管理员套餐 · 治理豁免', canRelease: false,
+});
+assert.deepStrictEqual(govStateView(govBase, expiry), {
+  kind: 'none', text: '未触发', canRelease: false,
+});
+console.log('admin-ext USER-GOV helper tests: PASS');
