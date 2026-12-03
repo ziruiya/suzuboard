@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\Enterprise\EnterpriseBlueprintEvaluator;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
@@ -44,7 +45,7 @@ class EnterprisePurpose extends Model
 
     public function blueprintComplete(): bool
     {
-        return $this->machine_id && $this->protocol && $this->entry_provider && $this->dns_alias_suffix;
+        return app(EnterpriseBlueprintEvaluator::class)->evaluate($this)['structure']['verdict'] === EnterpriseBlueprintEvaluator::COMPLETE;
     }
 
     /** Model A region code (JP/HK); falls back to parsing the SKU code. */

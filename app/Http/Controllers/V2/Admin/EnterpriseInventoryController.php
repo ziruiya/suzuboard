@@ -15,6 +15,7 @@ use App\Models\Server;
 use App\Models\ServerMachine;
 use App\Models\User;
 use App\Services\Enterprise\EnterpriseAssignmentService;
+use App\Services\Enterprise\EnterpriseBlueprintEvaluator;
 use App\Services\Enterprise\EnterpriseInventoryHealthService;
 use App\Services\Enterprise\EnterpriseKitBuilderService;
 use App\Services\Enterprise\EnterpriseReplenishmentService;
@@ -36,7 +37,9 @@ class EnterpriseInventoryController extends Controller
 
     public function purposes()
     {
-        $purposes = EnterprisePurpose::with('config')->orderBy('sort')->get()->map(function (EnterprisePurpose $p) {
+        $evaluator = app(EnterpriseBlueprintEvaluator::class);
+        $purposes = EnterprisePurpose::with('config')->orderBy('sort')->get()->map(function (EnterprisePurpose $p) use ($evaluator) {
+            $structure = $evaluator->evaluate($p)['structure'];
             return [
                 'id' => $p->id,
                 'code' => $p->code,
@@ -51,7 +54,9 @@ class EnterpriseInventoryController extends Controller
                 'landing_port_base' => $p->landing_port_base,
                 'entry_port_base' => $p->entry_port_base,
                 'dns_alias_suffix' => $p->dns_alias_suffix,
-                'blueprint_complete' => $p->blueprintComplete(),
+                'blueprint_complete' => $structure['verdict'] === EnterpriseBlueprintEvaluator::COMPLETE,
+                'blueprint_verdict' => $structure['verdict'],
+                'blueprint_reasons' => $structure['reasons'],
                 'target_level' => $p->config?->target_level ?? EnterpriseInventoryConfig::DEFAULT_TARGET_LEVEL,
                 'current_level' => $p->config?->current_level ?? 0,
                 'ready_rules' => EnterpriseInventoryRule::where('purpose_id', $p->id)

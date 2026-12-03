@@ -28,20 +28,14 @@ class EnterpriseReplenishmentService
         if (!$purpose->is_active) {
             return null;
         }
-        // ENT-R2 M-08 temporary gate: once any kit of a purpose has
-        // been migrated to own-relay entries, the legacy csmzzmb
-        // blueprint must not build further stock for that purpose
-        // (its entry host is dead). The binding-aware builder is a
-        // later batch; until then replenishment for the purpose is
-        // paused and the pause is alerted, never silent.
-        if (\App\Models\EnterpriseEntryBinding::whereIn('kit_id',
-            EnterpriseInventoryKit::where('purpose_id', $purpose->id)->pluck('id'))->exists()) {
-            EnterpriseInventoryAlert::raise($purpose->id, null, EnterpriseInventoryAlert::TYPE_BLUEPRINT_INCOMPLETE,
-                "Purpose {$purpose->code}: stock migrated to own-relay entries (ENT-R2); legacy replenishment paused until the binding-aware builder lands");
+        // M-08 keeps migrated purposes paused while there is no legal binding creation path.
+        if (EnterpriseBlueprintEvaluator::purposeMigrated($purpose)) {
             return null;
         }
-        if (!$purpose->blueprintComplete()) {
-            EnterpriseInventoryAlert::raise($purpose->id, null, EnterpriseInventoryAlert::TYPE_BLUEPRINT_INCOMPLETE, "Purpose {$purpose->code} blueprint is incomplete; replenishment skipped");
+        $gate = app(EnterpriseBlueprintEvaluator::class)->buildGate($purpose);
+        if (!$gate['passes']) {
+            EnterpriseInventoryAlert::raise($purpose->id, null, EnterpriseInventoryAlert::TYPE_BLUEPRINT_INCOMPLETE,
+                EnterpriseBlueprintEvaluator::summary($purpose, $gate));
             return null;
         }
         // Capacity guardrail surfacing (D06 §6.3): replenishment runs are a

@@ -42,12 +42,13 @@ class EnterpriseKitBuilderService
         // caller (replenishment today, any future direct caller) can
         // build legacy-blueprint stock for a purpose whose inventory
         // has been migrated to own-relay entries.
-        if (\App\Models\EnterpriseEntryBinding::whereIn('kit_id',
-            EnterpriseInventoryKit::where('purpose_id', $purpose->id)->pluck('id'))->exists()) {
+        if (EnterpriseBlueprintEvaluator::purposeMigrated($purpose)) {
             throw new \RuntimeException("purpose {$purpose->code} has stock migrated to own-relay entries (ENT-R2); the legacy builder must not build further kits for it");
         }
-        if (!$purpose->blueprintComplete()) {
-            EnterpriseInventoryAlert::raise($purpose->id, null, EnterpriseInventoryAlert::TYPE_BLUEPRINT_INCOMPLETE, "Purpose {$purpose->code} blueprint is incomplete (machine/protocol/provider/dns suffix); cannot build kits");
+        $gate = app(EnterpriseBlueprintEvaluator::class)->buildGate($purpose);
+        if (!$gate['passes']) {
+            EnterpriseInventoryAlert::raise($purpose->id, null, EnterpriseInventoryAlert::TYPE_BLUEPRINT_INCOMPLETE,
+                EnterpriseBlueprintEvaluator::summary($purpose, $gate));
             throw new \RuntimeException("Blueprint incomplete for purpose {$purpose->code}");
         }
 
@@ -142,7 +143,7 @@ class EnterpriseKitBuilderService
      */
     public static function assertKitNotRelayMigrated(EnterpriseInventoryKit $kit): void
     {
-        if (\App\Models\EnterpriseEntryBinding::where('kit_id', $kit->id)->exists()) {
+        if (EnterpriseBlueprintEvaluator::kitMigrated($kit)) {
             throw new \RuntimeException("kit {$kit->id} has been migrated to own-relay entries (ENT-R2); the legacy builder must not rebuild or re-match it");
         }
     }
