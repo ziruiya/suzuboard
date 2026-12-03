@@ -31,6 +31,7 @@ class PlanResource extends JsonResource
             'speed_limit' => $this->resource['speed_limit'],
             'device_limit' => $this->resource['device_limit'],
             'show' => (bool) $this->resource['show'],
+            'machine_region_required' => (bool) $this->resource['machine_region_required'],
             'sell' => (bool) $this->resource['sell'],
             'renew' => (bool) $this->resource['renew'],
             'reset_traffic_method' => $this->resource['reset_traffic_method'],

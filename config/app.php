@@ -190,5 +190,5 @@ return [
     | The only modification by laravel config
     |
     */
-    'version' => '1.4.33'
+    'version' => '1.4.34'
 ];

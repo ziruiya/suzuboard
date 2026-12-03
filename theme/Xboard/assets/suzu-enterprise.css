@@ -24,6 +24,40 @@
 }
 .suzu-biz-btn:disabled { background: #e5e7eb; color: #6b7280; border-color: #e5e7eb; cursor: not-allowed; }
 .suzu-biz-msg { color: #9a3412; min-height: 18px; }
-#suzu-biz-region select, #suzu-biz-card select {
+#suzu-biz-card select {
   font-size: 13px; padding: 5px 8px; border: 1px solid #d1d5db; border-radius: 6px; background: #fff;
 }
+
+.suzu-region-step {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(17, 24, 39, 0.72);
+}
+.suzu-region-step-panel {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 440px;
+  max-height: 100%;
+  overflow: auto;
+  padding: 16px 20px;
+  border: 1px solid #fed7aa;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #fff7ed, #fff);
+  box-shadow: 0 2px 8px rgba(234, 88, 12, 0.08);
+  color: #1f2430;
+  font-size: 14px;
+}
+.suzu-region-option { display: block; padding: 6px 0; cursor: pointer; }
+.suzu-region-error { min-height: 20px; color: #b91c1c; }
+.suzu-region-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.suzu-biz-btn-ghost { background: #fff; color: #374151; border-color: #d1d5db; }
+.suzu-human-service { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.suzu-human-service label { cursor: pointer; }
+.suzu-human-service:not(.suzu-ent-card) .suzu-ent-plan { color: inherit; opacity: 0.8; }
+
+.suzu-period-note { display: block; font-size: 12px; line-height: 1.4; color: #ea580c; margin-top: 2px; }

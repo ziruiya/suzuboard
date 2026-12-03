@@ -1,0 +1,245 @@
+<?php
+
+namespace Tests\Feature\Order;
+
+use App\Models\Order;
+use App\Models\Plan;
+use App\Models\Server;
+use App\Models\User;
+use App\Services\OrderService;
+use App\Services\ServerService;
+use App\Support\Setting;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Str;
+use Tests\TestCase;
+
+/**
+ * Plan 3 period entitlement (user ruling 2026-12-03, final wording):
+ * monthly/quarterly opens keep the plan's own group 1 (22 servers,
+ * B+C only, no VIP-only lines); half-year and longer periods open
+ * into group 2 (all 44 servers incl. the 11 VIP-only lines).
+ * Renewals and cross-period changes re-evaluate from the new
+ * order's period. Existing users are untouched until they order.
+ */
+class PlanPeriodEntitlementTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        config()->set('cache.stores.redis', ['driver' => 'array']);
+        Cache::forgetDriver('redis');
+        app()->forgetInstance(Setting::class);
+    }
+
+    public function test_monthly_purchase_keeps_group_1(): void
+    {
+        $user = $this->makeUser();
+        $order = $this->createAndOpen($user, $this->makeVipPlan(), Plan::PERIOD_MONTHLY);
+
+        $this->assertSame(2900, (int) $order->total_amount);
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $order->status);
+        $this->assertSame(1, (int) $user->fresh()->group_id);
+    }
+
+    public function test_quarterly_purchase_keeps_group_1(): void
+    {
+        $user = $this->makeUser();
+        $order = $this->createAndOpen($user, $this->makeVipPlan(), Plan::PERIOD_QUARTERLY);
+
+        $this->assertSame(7900, (int) $order->total_amount);
+        $this->assertSame(1, (int) $user->fresh()->group_id);
+    }
+
+    public function test_half_yearly_purchase_opens_group_2(): void
+    {
+        $user = $this->makeUser();
+        $order = $this->createAndOpen($user, $this->makeVipPlan(), Plan::PERIOD_HALF_YEARLY);
+
+        $this->assertSame(14900, (int) $order->total_amount);
+        $this->assertSame(2, (int) $user->fresh()->group_id);
+    }
+
+    public function test_yearly_and_longer_purchases_open_group_2(): void
+    {
+        $plan = $this->makeVipPlan();
+        foreach ([Plan::PERIOD_YEARLY, Plan::PERIOD_TWO_YEARLY, Plan::PERIOD_THREE_YEARLY] as $period) {
+            $user = $this->makeUser();
+            $this->createAndOpen($user, $plan, $period);
+            $this->assertSame(2, (int) $user->fresh()->group_id, "period $period");
+        }
+    }
+
+    public function test_renewal_from_quarterly_to_half_yearly_upgrades_group(): void
+    {
+        $plan = $this->makeVipPlan();
+        $user = $this->makeUser([
+            'plan_id' => $plan->id,
+            'group_id' => 1,
+            'expired_at' => now()->addDays(10)->timestamp,
+            'transfer_enable' => 200 * 1073741824,
+        ]);
+        $this->assertSame(1, (int) $user->group_id);
+
+        $order = $this->createAndOpen($user, $plan, Plan::PERIOD_HALF_YEARLY);
+
+        $this->assertSame(Order::TYPE_RENEWAL, (int) $order->type);
+        $this->assertSame(2, (int) $user->fresh()->group_id);
+    }
+
+    public function test_renewal_from_half_yearly_to_quarterly_downgrades_group(): void
+    {
+        $plan = $this->makeVipPlan();
+        $user = $this->makeUser([
+            'plan_id' => $plan->id,
+            'group_id' => 2,
+            'expired_at' => now()->addDays(10)->timestamp,
+            'transfer_enable' => 200 * 1073741824,
+        ]);
+        $this->assertSame(2, (int) $user->group_id);
+
+        $order = $this->createAndOpen($user, $plan, Plan::PERIOD_QUARTERLY);
+
+        $this->assertSame(Order::TYPE_RENEWAL, (int) $order->type);
+        $this->assertSame(1, (int) $user->fresh()->group_id);
+    }
+
+    public function test_all_six_periods_charge_standard_prices(): void
+    {
+        $plan = $this->makeVipPlan();
+        $expected = [
+            Plan::PERIOD_MONTHLY => 2900,
+            Plan::PERIOD_QUARTERLY => 7900,
+            Plan::PERIOD_HALF_YEARLY => 14900,
+            Plan::PERIOD_YEARLY => 28800,
+            Plan::PERIOD_TWO_YEARLY => 54900,
+            Plan::PERIOD_THREE_YEARLY => 79900,
+        ];
+
+        foreach ($expected as $period => $cents) {
+            $order = OrderService::createFromRequest($this->makeUser(), $plan, $period)->refresh();
+            $this->assertSame($cents, (int) $order->total_amount, "period $period");
+            $this->assertFalse($order->human_service);
+        }
+    }
+
+    public function test_all_six_periods_charge_base_price_plus_surcharge(): void
+    {
+        $plan = $this->makeVipPlan();
+        $expected = [
+            Plan::PERIOD_MONTHLY => 7900,
+            Plan::PERIOD_QUARTERLY => 22800,
+            Plan::PERIOD_HALF_YEARLY => 43700,
+            Plan::PERIOD_YEARLY => 84800,
+            Plan::PERIOD_TWO_YEARLY => 161800,
+            Plan::PERIOD_THREE_YEARLY => 234800,
+        ];
+
+        foreach ($expected as $period => $cents) {
+            $order = OrderService::createFromRequest($this->makeUser(), $plan, $period, humanService: true)->refresh();
+            $this->assertSame($cents, (int) $order->total_amount, "period $period");
+            $this->assertTrue($order->human_service);
+        }
+    }
+
+    public function test_subscription_server_counts_follow_the_opened_group(): void
+    {
+        $this->seedProductionShapedServers();
+        $plan = $this->makeVipPlan();
+
+        $quarterlyUser = $this->makeUser();
+        $this->createAndOpen($quarterlyUser, $plan, Plan::PERIOD_QUARTERLY);
+        $this->assertCount(22, ServerService::getAvailableServers($quarterlyUser->fresh()));
+
+        $halfYearlyUser = $this->makeUser();
+        $this->createAndOpen($halfYearlyUser, $plan, Plan::PERIOD_HALF_YEARLY);
+        $this->assertCount(44, ServerService::getAvailableServers($halfYearlyUser->fresh()));
+    }
+
+    // ---------------- helpers ----------------
+
+    private function createAndOpen(User $user, Plan $plan, string $period): Order
+    {
+        $order = OrderService::createFromRequest($user, $plan, $period)->refresh();
+        $order->status = Order::STATUS_PROCESSING;
+        $order->paid_at = time();
+        $order->save();
+
+        (new OrderService($order))->open();
+
+        return $order->refresh();
+    }
+
+    private function seedProductionShapedServers(): void
+    {
+        // Production shape: 22 B+C nodes visible to groups 1 and 2;
+        // 11 A nodes + 11 VIP-only nodes visible to group 2 only.
+        for ($i = 0; $i < 22; $i++) {
+            $this->makeServer(['1', '2']);
+        }
+        for ($i = 0; $i < 22; $i++) {
+            $this->makeServer(['2']);
+        }
+    }
+
+    private function makeServer(array $groupIds): Server
+    {
+        return Server::withoutEvents(fn () => Server::create([
+            'name' => 'entitlement-test-' . Str::uuid(),
+            'type' => 'vless',
+            'host' => 'node.example.test',
+            'port' => '443',
+            'server_port' => 443,
+            'group_ids' => $groupIds,
+            'show' => 1,
+            'enabled' => true,
+            'rate' => 1,
+            'sort' => 900,
+            'protocol_settings' => [],
+            'created_at' => time(),
+            'updated_at' => time(),
+        ]));
+    }
+
+    private function makeVipPlan(): Plan
+    {
+        return Plan::forceCreate([
+            'id' => 3,
+            'group_id' => 1,
+            'transfer_enable' => 200,
+            'name' => 'VIP',
+            'show' => 1,
+            'sort' => 0,
+            'renew' => 1,
+            'prices' => [
+                Plan::PERIOD_MONTHLY => 29,
+                Plan::PERIOD_QUARTERLY => 79,
+                Plan::PERIOD_HALF_YEARLY => 149,
+                Plan::PERIOD_YEARLY => 288,
+                Plan::PERIOD_TWO_YEARLY => 549,
+                Plan::PERIOD_THREE_YEARLY => 799,
+                Plan::PERIOD_RESET_TRAFFIC => 12,
+            ],
+            'reset_traffic_method' => Plan::RESET_TRAFFIC_MONTHLY,
+            'capacity_limit' => null,
+            'sell' => 1,
+        ]);
+    }
+
+    private function makeUser(array $overrides = []): User
+    {
+        return User::create(array_replace([
+            'email' => 'period-entitlement-' . Str::uuid() . '@example.com',
+            'password' => 'password',
+            'uuid' => (string) Str::uuid(),
+            'token' => bin2hex(random_bytes(16)),
+            'balance' => 0,
+            'transfer_enable' => 0,
+            'banned' => 0,
+            'expired_at' => 0,
+        ], $overrides));
+    }
+}

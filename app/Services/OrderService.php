@@ -69,6 +69,7 @@ class OrderService
         ?string $couponCode = null,
         ?string $enterprisePurposeCode = null,
         ?string $machineRegionCode = null,
+        bool $humanService = false,
     ): Order {
         $userService = app(UserService::class);
         $planService = new PlanService($plan);
@@ -76,7 +77,7 @@ class OrderService
         $planService->validatePurchase($user, $period);
         HookManager::call('order.create.before', [$user, $plan, $period, $couponCode]);
 
-        return DB::transaction(function () use ($user, $plan, $period, $couponCode, $userService, $enterprisePurposeCode, $machineRegionCode) {
+        return DB::transaction(function () use ($user, $plan, $period, $couponCode, $userService, $enterprisePurposeCode, $machineRegionCode, $humanService) {
             $user = User::lockForUpdate()->find($user->id);
             if (!$user) {
                 throw new ApiException(__('The user does not exist'));
@@ -102,11 +103,17 @@ class OrderService
 
             $newPeriod = PlanService::getPeriodKey($period);
 
-            // SB-MONEY-011: the price boundary converts to integer
-            // cents decimal-safely — the old (int)($price * 100) cast
-            // truncated through binary floating point (19.99 -> 1998).
+            // Convert each component at the existing money boundary and add in integer cents.
             $priceCents = \App\Utils\MoneyAmount::priceToCents(optional($plan->prices)[$newPeriod]);
-            if ($priceCents === null) {
+            $surcharge = null;
+            if ($humanService
+                && (int) $plan->id === (int) config('human_service.plan_id', 3)
+                && $newPeriod !== Plan::PERIOD_RESET_TRAFFIC) {
+                $surcharge = config('human_service.surcharges')[$newPeriod] ?? null;
+            }
+
+            $surchargeCents = $surcharge === null ? 0 : \App\Utils\MoneyAmount::priceToCents($surcharge);
+            if ($priceCents === null || $surchargeCents === null || $priceCents > PHP_INT_MAX - $surchargeCents) {
                 throw new ApiException(__('Subscription price is invalid'));
             }
 
@@ -115,7 +122,8 @@ class OrderService
                 'plan_id' => $plan->id,
                 'period' => $newPeriod,
                 'trade_no' => Helper::generateOrderNo(),
-                'total_amount' => $priceCents,
+                'total_amount' => $priceCents + $surchargeCents,
+                'human_service' => $surcharge !== null,
             ]);
 
             $orderService = new self($order);
@@ -286,6 +294,18 @@ class OrderService
                 && $previousGroupId !== null
                 && (int) $previousGroupId !== (int) $this->user->group_id) {
                 $this->user->group_id = $previousGroupId;
+            }
+
+            // Period-based group entitlement (config/plan_period_groups,
+            // user ruling 2026-12-03): buyByPeriod() just wrote the
+            // plan's own group; for configured plans a long period
+            // upgrades the group for this open (plan 3: half-year and
+            // longer -> group 2 with all 44 servers incl. the VIP-only
+            // lines). Periods not in the map keep the plan's group, so
+            // a shorter-period renewal moves the user back down.
+            $periodGroupId = config('plan_period_groups.overrides.' . $order->plan_id . '.' . $order->period);
+            if ($periodGroupId) {
+                $this->user->group_id = (int) $periodGroupId;
             }
 
             $this->setSpeedLimit($plan->speed_limit);

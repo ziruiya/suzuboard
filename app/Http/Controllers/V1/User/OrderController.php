@@ -95,7 +95,8 @@ class OrderController extends Controller
             $request->input('period'),
             $request->input('coupon_code'),
             $purposeCode,
-            $request->input('machine_region')
+            $request->input('machine_region'),
+            $request->boolean('human_service')
         );
 
         return $this->success($order->trade_no);

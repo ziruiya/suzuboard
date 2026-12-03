@@ -48,6 +48,7 @@ class BusinessController extends Controller
         if ($fulfillment) {
             $machine = [
                 'fulfillment_id' => $fulfillment->id,
+                'plan_id' => $fulfillment->plan_id,
                 'status' => $fulfillment->status,
                 'region_name' => $fulfillment->region_name,
                 'sla_overdue' => (bool) $fulfillment->sla_overdue,

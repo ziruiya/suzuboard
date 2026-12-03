@@ -16,6 +16,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property string $period
  * @property string $trade_no
  * @property int $total_amount
+ * @property bool $human_service
  * @property int|null $handling_amount
  * @property int|null $balance_amount
  * @property int|null $surplus_credit
@@ -50,7 +51,8 @@ class Order extends Model
         'created_at' => 'timestamp',
         'updated_at' => 'timestamp',
         'surplus_order_ids' => 'array',
-        'handling_amount' => 'integer'
+        'handling_amount' => 'integer',
+        'human_service' => 'boolean',
     ];
 
     const STATUS_PENDING = 0; // 待支付

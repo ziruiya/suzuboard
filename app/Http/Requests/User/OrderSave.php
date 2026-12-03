@@ -23,7 +23,9 @@ class OrderSave extends FormRequest
             'enterprise_usage' => 'nullable|string|max:16',
             // Business plans batch 3: the dedicated-VPS plan requires one
             // region at checkout; it is snapshotted onto the order.
-            'machine_region' => 'nullable|string|max:8'
+            'machine_region' => 'nullable|string|max:8',
+            // Request human service for eligible VIP orders.
+            'human_service' => 'nullable|boolean',
         ];
     }
 

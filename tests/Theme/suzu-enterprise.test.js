@@ -101,11 +101,11 @@ async function pendingFulfillment() {
   const page = theme();
   page.spaActivity();
   await page.nextRequest('/enterprise/lines', { has_enterprise: false });
-  await page.nextRequest('/business/machine-regions', catalog);
   await page.nextRequest('/business/status', {
     has_business: false, can_rotate: false, cooldown_seconds: 3600,
     machine: { fulfillment_id: 17, region_name: '香港', status: 'PROCURING', awaiting_choice: true },
   });
+  await page.nextRequest('/business/machine-regions', catalog);
 
   const card = page.cards.get('suzu-biz-card');
   assert.ok(card, 'An SLA-overdue first-time machine customer needs a fulfillment card');
@@ -123,7 +123,6 @@ async function sessionLifecycle() {
   const page = theme();
   page.spaActivity();
   await page.nextRequest('/enterprise/lines', enterprise('Account A'));
-  await page.nextRequest('/business/machine-regions', catalog);
   await page.nextRequest('/business/status', { has_business: true, can_rotate: true });
   assert.match(page.cards.get('suzu-ent-card').innerHTML, /Account A/);
 
@@ -136,7 +135,6 @@ async function sessionLifecycle() {
   await page.nextRequest('/business/rotate-port', {});
   assert.equal(page.cards.size, 0);
   await page.nextRequest('/enterprise/lines', { ...enterprise('Account A'), primary: { entry_port: 22001 } });
-  await page.nextRequest('/business/machine-regions', catalog);
   await page.nextRequest('/business/status', { has_business: true, cooldown_seconds: 7200 });
   assert.match(page.cards.get('suzu-ent-card').innerHTML, /22001/);
   assert.match(page.cards.get('suzu-biz-card').innerHTML, /冷却中/);
@@ -144,7 +142,7 @@ async function sessionLifecycle() {
   page.navigate('#/profile');
   assert.equal(page.cards.size, 0);
   page.navigate('#/dashboard');
-  const stale = page.requests.slice(-3);
+  const stale = page.requests.slice(-2);
   page.changeToken('account-b');
   assert.equal(page.cards.size, 0);
   assert.ok(stale.every(request => request.options.signal.aborted));
@@ -156,7 +154,6 @@ async function sessionLifecycle() {
   assert.equal(page.cards.size, 0, 'Late responses from the previous account must be ignored');
 
   await page.nextRequest('/enterprise/lines', enterprise('Account B'));
-  await page.nextRequest('/business/machine-regions', catalog);
   await page.nextRequest('/business/status', { has_business: false });
   assert.match(page.cards.get('suzu-ent-card').innerHTML, /Account B/);
   page.changeToken(null);

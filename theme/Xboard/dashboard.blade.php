@@ -5,9 +5,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,minimum-scale=1,user-scalable=no" />
   <title>{{$title}}</title>
+  <script src="/theme/{{$theme}}/assets/suzu-enterprise.js?v=20261203r2" defer></script>
   <script type="module" crossorigin src="/theme/{{$theme}}/assets/umi.js?v=20261107d"></script>
   <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-login.css?v=20261121a" />
-  <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-enterprise.css?v=20261125a" />
+  <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-enterprise.css?v=20261203r2" />
 </head>
 
 <body>
@@ -38,7 +39,6 @@
   <div id="app"></div>
   {!! $theme_config['custom_html'] !!}
   <script src="/theme/{{$theme}}/assets/suzu-login.js?v=20261121a" defer></script>
-  <script src="/theme/{{$theme}}/assets/suzu-enterprise.js?v=20261126a" defer></script>
   <script src="/theme/{{$theme}}/assets/suzu-subgrace.js?v=20261130c" defer></script>
 </body>
 
