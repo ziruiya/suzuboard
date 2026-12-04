@@ -82,6 +82,8 @@ class Kernel extends ConsoleKernel
             ->onOneServer()->withoutOverlapping()->runInBackground();
         $schedule->command('log1:maintain retention')->dailyAt('00:20')->timezone('UTC')
             ->onOneServer()->withoutOverlapping()->runInBackground();
+        // LOG-3B: delete expired destination-evidence slices and audit cleanup.
+        $schedule->command('log3:cleanup')->everyFiveMinutes()->onOneServer()->withoutOverlapping()->runInBackground();
         // SB-AUTOHEAL H0 (shadow, observe-only). P-06: staggered + capped.
         $schedule->command('autoheal:sync')->everyFiveMinutes()->onOneServer()->withoutOverlapping(5)->runInBackground();
         $schedule->command('autoheal:evaluate')->everyMinute()->onOneServer()->withoutOverlapping(2)->runInBackground();

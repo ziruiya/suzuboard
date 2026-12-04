@@ -3,8 +3,12 @@
 namespace App\Http\Controllers\V2\Admin;
 
 use App\Http\Controllers\Controller;
+use Closure;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Throwable;
 
 /**
  * 线路健康 page data (SB-AUTOHEAL + SB-LOG LOG-0) — READ ONLY.
@@ -103,6 +107,59 @@ class SuzuHealthController extends Controller
             ->select('incident_id', 'entry_id', 'opened_at', 'closed_at', 'error_class', 'attribution_status', 'status')
             ->orderByDesc('opened_at')->orderByDesc('incident_id')->limit(30)->get();
 
+        $coverageResult = $this->guardedLog3Rows(['log_forensic_windows'], function () {
+            return DB::table('log_forensic_windows')
+                ->select('node_id', 'coverage_ratio', 'coverage_state', 'window_start_utc')
+                ->where('window_start_utc', '>=', now()->subHours(72)->toDateTimeString())
+                ->orderByDesc('window_start_utc')->get();
+        });
+        $log3CoverageShortfalls = $coverageResult['rows']->filter(function (object $row): bool {
+            return $row->coverage_state !== 'measured'
+                || $row->coverage_ratio === null
+                || (float) $row->coverage_ratio < 1.0;
+        })->values();
+        $cleanupResult = $this->guardedLog3Rows(['log3_access_audit'], function () {
+            return DB::table('log3_access_audit')
+                ->where('action', 'cleanup')
+                ->orderByDesc('created_at')->orderByDesc('id')->limit(50)->get();
+        });
+        $slicesResult = $this->guardedLog3Rows(['log3_evidence_slices'], function () {
+            return DB::table('log3_evidence_slices')
+                ->select('id', 'node_id', 'row_count', 'received_at', 'expires_at', 'deleted_at')
+                ->orderByDesc('received_at')->limit(50)->get();
+        });
+        $heartbeatResult = $this->guardedLog3Rows(['servers', 'server_machines'], function () {
+            return DB::table('servers')
+                ->leftJoin('server_machines', 'server_machines.id', '=', 'servers.machine_id')
+                ->select('servers.id as node_id', 'server_machines.last_seen_at', 'server_machines.is_active')
+                ->get();
+        });
+        $log3Cleanup = $cleanupResult['rows'];
+        $log3Slices = $slicesResult['rows'];
+        $heartbeatCoverage = $heartbeatResult['rows'];
+        $log3Anomalies = $log3CoverageShortfalls->map(function (object $row): array {
+            return [
+                'kind' => 'forensic_coverage_shortfall',
+                'node_id' => (int) $row->node_id,
+                'window_start_utc' => $row->window_start_utc,
+                'coverage_ratio' => $row->coverage_ratio,
+                'coverage_state' => $row->coverage_state,
+            ];
+        })->values();
+        $log3CleanupAnomalies = $log3Cleanup->filter(function (object $row): bool {
+            $scope = json_decode((string) $row->scope, true);
+            return is_array($scope) && (($scope['failure'] ?? false) === true
+                || ($scope['success'] ?? true) === false);
+        })->values();
+        foreach ($log3CleanupAnomalies as $row) {
+            $log3Anomalies = $log3Anomalies->concat([[
+                'kind' => 'cleanup_log_anomaly',
+                'target_id' => $row->target_id,
+                'created_at' => $row->created_at,
+                'scope' => json_decode((string) $row->scope, true),
+            ]]);
+        }
+
         return $this->success([
             'counters' => $counters,
             'daily_date_cst' => $todayCst,
@@ -111,6 +168,43 @@ class SuzuHealthController extends Controller
             'log_entries' => $entries,
             'log_probes' => $probes,
             'log_entry_events' => $entryEvents,
+            'log3' => [
+                'forensic_coverage_lookback_hours' => 72,
+                'ring_coverage_status' => 'not_reported',
+                'forensic_coverage_shortfalls' => $log3CoverageShortfalls,
+                'forensic_coverage_shortfalls_status' => $coverageResult['status'],
+                'slice_expiry_outcomes' => $log3Cleanup,
+                'slice_expiry_outcomes_status' => $cleanupResult['status'],
+                'slices' => $log3Slices,
+                'slices_status' => $slicesResult['status'],
+                'anomalies' => $log3Anomalies,
+                'anomalies_status' => $coverageResult['status'] === 'ok' && $cleanupResult['status'] === 'ok'
+                    ? 'ok'
+                    : 'unknown',
+                'heartbeat_coverage_metadata' => $heartbeatCoverage,
+                'heartbeat_coverage_metadata_status' => $heartbeatResult['status'],
+            ],
         ]);
+    }
+
+    /**
+     * @template T of object
+     * @param array<int, string> $tables
+     * @param Closure(): Collection<int, T> $query
+     * @return array{rows: Collection<int, T>, status: 'ok'|'unknown'}
+     */
+    private function guardedLog3Rows(array $tables, Closure $query): array
+    {
+        try {
+            foreach ($tables as $table) {
+                if (!Schema::hasTable($table)) {
+                    return ['rows' => collect(), 'status' => 'unknown'];
+                }
+            }
+
+            return ['rows' => $query(), 'status' => 'ok'];
+        } catch (Throwable) {
+            return ['rows' => collect(), 'status' => 'unknown'];
+        }
     }
 }

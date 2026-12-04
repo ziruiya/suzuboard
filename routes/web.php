@@ -122,6 +122,14 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
     ]);
 });
 
+// LOG-3C: restricted destination investigation workbench (L1/L2/L3, freeze, adjudication, rules).
+Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-log3-investigation', function () {
+    return view('admin.log3-investigation', [
+        'title' => admin_setting('app_name', 'XBoard'),
+        'apiBase' => dirname(route('log3.entry-mappings', absolute: false)),
+    ]);
+});
+
 Route::get('/' . (admin_setting('subscribe_path', 's')) . '/{token}', [\App\Http\Controllers\V1\Client\ClientController::class, 'subscribe'])
     ->middleware('client')
     ->name('client.subscribe');

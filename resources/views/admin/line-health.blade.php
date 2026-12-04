@@ -94,6 +94,14 @@
 </section>
 
 <section>
+  <h2>LOG-3 目的地环巡检</h2>
+  <div class="sz-tablewrap"><table>
+    <thead><tr><th>类型</th><th>节点 / 对象</th><th>时间</th><th>覆盖 / 状态</th><th>异常明细</th></tr></thead>
+    <tbody id="log3-patrol-body"><tr><td colspan="5" class="muted">加载中…</td></tr></tbody>
+  </table></div>
+</section>
+
+<section>
   <h2>系统检查与凭据</h2>
   <div class="sz-tablewrap"><table>
     <thead><tr><th>检查</th><th>状态</th><th>时间</th><th>明细</th></tr></thead>
@@ -285,6 +293,30 @@
       return '<tr><td>' + esc(e.incident_id) + '</td><td>' + esc(e.entry_id) + '</td><td>' + ts(e.opened_at) + '</td><td>' + ts(e.closed_at) + '</td>'
         + '<td>' + esc(e.error_class || '') + '</td><td>' + esc(e.attribution_status || '') + '</td><td>' + badge(e.status) + '</td></tr>';
     }).join('') : empty(7, '暂无入口事件');
+    var log3 = activity.log3 || {};
+    var patrol = [];
+    [
+      ['取证窗口覆盖', log3.forensic_coverage_shortfalls_status],
+      ['切片清理审计', log3.slice_expiry_outcomes_status],
+      ['切片元数据', log3.slices_status],
+      ['心跳元数据', log3.heartbeat_coverage_metadata_status],
+      ['LOG-3 环覆盖', log3.ring_coverage_status]
+    ].forEach(function (source) {
+      patrol.push('<tr><td>' + esc(source[0]) + '</td><td colspan="3">数据源状态</td><td>' + esc(source[1] || 'unknown') + '</td></tr>');
+    });
+    (log3.forensic_coverage_shortfalls || []).forEach(function (r) {
+      patrol.push('<tr><td>取证窗口覆盖短缺</td><td>节点 ' + esc(r.node_id) + '</td><td>' + ts(r.window_start_utc) + '</td><td>' + esc(r.coverage_ratio) + ' / ' + esc(r.coverage_state) + '</td><td>取证窗口数据；非 LOG-3 环覆盖</td></tr>');
+    });
+    (log3.slices || []).forEach(function (s) {
+      patrol.push('<tr><td>切片到期结果</td><td>节点 ' + esc(s.node_id) + ' / 切片 #' + esc(s.id) + '</td><td>' + ts(s.received_at) + '</td><td>到期 ' + ts(s.expires_at) + '</td><td>' + (s.deleted_at ? '已删除 ' + ts(s.deleted_at) : '未删除（需巡检）') + '；行数 ' + esc(s.row_count) + '</td></tr>');
+    });
+    (log3.anomalies || []).forEach(function (a) {
+      if (a.kind === 'cleanup_log_anomaly') patrol.push('<tr><td>清理日志异常</td><td>切片 #' + esc(a.target_id) + '</td><td>' + ts(a.created_at) + '</td><td>cleanup</td><td>' + esc(JSON.stringify(a.scope || {})) + '</td></tr>');
+    });
+    (log3.heartbeat_coverage_metadata || []).forEach(function (h) {
+      patrol.push('<tr><td>Agent 心跳覆盖元数据</td><td>节点 ' + esc(h.node_id) + '</td><td>' + ts(h.last_seen_at) + '</td><td>' + (h.is_active ? 'active' : 'inactive') + '</td><td>72h 环覆盖需结合最近心跳与覆盖窗判定</td></tr>');
+    });
+    document.getElementById('log3-patrol-body').innerHTML = patrol.length ? patrol.join('') : empty(5, 'LOG-3 暂无覆盖、清理或心跳异常');
   }
 
   function renderUnavailable() {

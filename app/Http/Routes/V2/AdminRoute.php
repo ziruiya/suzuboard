@@ -358,6 +358,41 @@ class AdminRoute
                 $router->get('/activity', [$c, 'activity'])->name('suzu.health.activity');
             });
 
+            // LOG-3A: entry mapping registry and read-only investigation views.
+            $router->group([
+                'prefix' => 'suzu/log3',
+                'middleware' => ['log3.investigation']
+            ], function ($router) {
+                $c = \App\Http\Controllers\V2\Admin\Log3InvestigationController::class;
+                $router->get('/entry-mappings', [$c, 'mappings'])->name('log3.entry-mappings');
+                $router->post('/entry-mappings', [$c, 'storeMapping']);
+                $router->post('/entry-mappings/{id}/retire', [$c, 'retireMapping'])->where('id', '[0-9]+');
+                $router->post('/signals/correlate', [$c, 'correlate']);
+                $router->get('/investigations/{mappingId}/l1', [$c, 'l1'])->where('mappingId', '[0-9]+');
+                $router->get('/investigations/{mappingId}/l2', [$c, 'l2'])->where('mappingId', '[0-9]+');
+                // LOG-3B evidence lifecycle (no UI).
+                $router->post('/freeze', [$c, 'issueFreeze']);
+                $router->get('/slices/{id}', [$c, 'viewSlice'])->where('id', '[0-9]+');
+                $router->post('/slices/{id}/extend', [$c, 'extendSlice'])->where('id', '[0-9]+');
+                $router->delete('/slices/{id}', [$c, 'deleteSlice'])->where('id', '[0-9]+');
+                $router->post('/slices/{id}/delete', [$c, 'deleteSlice'])->where('id', '[0-9]+');
+
+                // LOG-3C: workbench, adjudication, category-rule versions, and audit.
+                $workbench = \App\Http\Controllers\V2\Admin\Log3WorkbenchController::class;
+                $router->get('/investigations/{mappingId}/l1-workbench', [$workbench, 'l1'])->where('mappingId', '[0-9]+');
+                $router->get('/investigations/{mappingId}/l2-workbench', [$workbench, 'l2'])->where('mappingId', '[0-9]+');
+                $router->get('/investigations/events/{eventId}/l3', [$workbench, 'l3'])->where('eventId', '[0-9]+');
+                $router->get('/freeze/status', [$workbench, 'freezeStatus']);
+                $router->get('/cases', [$workbench, 'listCases']);
+                $router->post('/cases/open', [$workbench, 'openCase']);
+                $router->post('/cases/{id}/state', [$workbench, 'transitionCase'])->where('id', '[0-9]+');
+                $router->post('/cases/{id}/adjudicate', [$workbench, 'adjudicate'])->where('id', '[0-9]+');
+                $router->get('/rules', [$workbench, 'listRules']);
+                $router->post('/rules', [$workbench, 'createRule']);
+                $router->post('/rules/{id}/update', [$workbench, 'updateRule'])->where('id', '[0-9]+');
+                $router->get('/audit', [$workbench, 'auditQuery']);
+            });
+
             // Update
             // $router->group([
             //     'prefix' => 'update'
