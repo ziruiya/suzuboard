@@ -34,7 +34,9 @@ return new class extends Migration
 
     public function down(): void
     {
-        DB::table('v2_settings')->where('name', 'app_captcha_mode')->delete();
+        // Executed migrations have no ownership ledger. A default value cannot prove
+        // this migration created the row. Preserving the operational value takes
+        // priority over rollback symmetry.
 
         try {
             Cache::store('redis')->forget('admin_settings');
