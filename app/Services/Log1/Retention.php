@@ -3,8 +3,10 @@
 namespace App\Services\Log1;
 
 use Carbon\CarbonImmutable;
+use App\Services\Log2\Schema as Log2Schema;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema as DatabaseSchema;
 use RuntimeException;
 use Throwable;
 
@@ -22,7 +24,13 @@ class Retention
         }
 
         $now = CarbonImmutable::now('UTC');
-        foreach (Schema::PARTITIONS as $table => [$column, $days]) {
+        foreach (self::partitionsRegistry() as $table => [$column, $days]) {
+            $alreadyPartitioned = DB::table('information_schema.PARTITIONS')
+                ->whereRaw('TABLE_SCHEMA = DATABASE()')->where('TABLE_NAME', $table)
+                ->whereNotNull('PARTITION_NAME')->exists();
+            if ($alreadyPartitioned) {
+                continue;
+            }
             $daily = self::definitions(self::cutoff($now, $days), $now->startOfDay()->addDays(3));
             DB::statement("ALTER TABLE `$table` PARTITION BY RANGE COLUMNS (`$column`) ($daily, PARTITION p_future VALUES LESS THAN (MAXVALUE))");
         }
@@ -66,7 +74,7 @@ class Retention
         $output("pending=$state->pending_count refused_reports=$state->refused_reports expired_reports=$state->expired_reports");
 
         if (DB::getDriverName() === 'mysql') {
-            foreach (array_keys(Schema::PARTITIONS) as $table) {
+            foreach (array_keys(self::partitionsRegistry()) as $table) {
                 $latest = $this->inventory($table)->where('PARTITION_NAME', '!=', 'p_future')->max('PARTITION_NAME');
                 $output("$table latest_daily_partition=" . ($latest ?? 'missing'));
             }
@@ -88,7 +96,35 @@ class Retention
             $output("log_m1_inbox expired=$removed pending_dropped=$dropped total_expired_reports=" . ($state->expired_reports + $dropped));
         }, 3);
 
-        foreach (Schema::PARTITIONS as $table => [$column, $days]) {
+        if (DatabaseSchema::hasTable('log_forensic_inbox')) {
+            $forensicCutoff = self::cutoff($now, 3)->toDateTimeString();
+            [$forensicRemoved, $forensicPending] = DB::transaction(function () use ($forensicCutoff) {
+                $state = DB::table('log_forensic_state')->where('id', 1)->lockForUpdate()->first();
+                DB::table('log_forensic_windows')->where('window_start_utc', '<', $forensicCutoff)
+                    ->orderBy('node_id')->orderBy('window_start_utc')->orderBy('agent_generation')
+                    ->lockForUpdate()->get();
+                $expired = DB::table('log_forensic_inbox')->where('window_start_utc', '<', $forensicCutoff);
+                $pending = (clone $expired)->where('status', 'pending')->count();
+                $removed = $expired->delete();
+                DB::table('log_forensic_windows')->where('window_start_utc', '<', $forensicCutoff)->delete();
+                DB::table('log_forensic_generations')->whereNotExists(function ($query) use ($forensicCutoff) {
+                    $query->selectRaw('1')->from('log_forensic_windows as retained_windows')
+                        ->whereColumn('retained_windows.node_id', 'log_forensic_generations.node_id')
+                        ->whereColumn('retained_windows.agent_generation', 'log_forensic_generations.agent_generation')
+                        ->where('retained_windows.window_start_utc', '>=', $forensicCutoff);
+                })->delete();
+                $pendingNow = DB::table('log_forensic_inbox')->where('status', 'pending')->count();
+                DB::table('log_forensic_state')->where('id', 1)->update([
+                    'pending_count' => $pendingNow,
+                    'expired_reports' => (int) $state->expired_reports + $pending,
+                ]);
+
+                return [$removed, $pending];
+            }, 3);
+            $output("log_forensic_inbox expired=$forensicRemoved pending_dropped=$forensicPending");
+        }
+
+        foreach (self::partitionsRegistry() as $table => [$column, $days]) {
             $cutoff = self::cutoff($now, $days);
             if (DB::getDriverName() === 'mysql') {
                 $output($this->partitions($table, $cutoff, $now->startOfDay()->addDays(3)));
@@ -100,6 +136,13 @@ class Retention
         $removed = DB::table('log_baseline_quantiles')
             ->where('computed_at', '<', self::cutoff($now, 30)->toDateTimeString())->delete();
         $output("log_baseline_quantiles deleted=$removed (snapshot key)");
+    }
+
+    public static function partitionsRegistry(): array
+    {
+        $registry = Schema::PARTITIONS + Log2Schema::PARTITIONS;
+
+        return array_filter($registry, fn ($definition, $table) => DatabaseSchema::hasTable($table), ARRAY_FILTER_USE_BOTH);
     }
 
     private function partitions(string $table, CarbonImmutable $cutoff, CarbonImmutable $through): string

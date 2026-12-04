@@ -74,6 +74,8 @@ class Kernel extends ConsoleKernel
         $schedule->command('log0:maintain retention')->dailyAt('00:40')->timezone('Asia/Shanghai')
             ->onOneServer()->withoutOverlapping(30)->runInBackground();
         $schedule->command('log1:drain')->everyMinute()->onOneServer()->withoutOverlapping()->runInBackground();
+        $schedule->command('log2:drain')->everyMinute()->onOneServer()->withoutOverlapping()->runInBackground();
+        $schedule->command('log2:reconcile')->everyFiveMinutes()->onOneServer()->withoutOverlapping()->runInBackground();
         $schedule->command('log1:maintain rollup')->everyMinute()->onOneServer()->withoutOverlapping()->runInBackground();
         $schedule->command('log1:maintain anomalies')->everyMinute()->onOneServer()->withoutOverlapping()->runInBackground();
         $schedule->command('log1:maintain baseline')->dailyAt('00:10')->timezone('UTC')
