@@ -22,6 +22,32 @@ return new class extends Migration
 
     public function down(): void
     {
+        if (!Schema::hasTable('v2_subscribe_templates')) {
+            return;
+        }
+
+        DB::transaction(function () {
+            $expected = [];
+            foreach (DB::table('v2_subscribe_templates')->get(['name', 'content']) as $template) {
+                $name = "subscribe_template_{$template->name}";
+                $expected[$name] = $template->content;
+                DB::table('v2_settings')->upsert(
+                    [['name' => $name, 'value' => $template->content]],
+                    ['name'],
+                    ['name', 'value'],
+                );
+            }
+
+            $written = DB::table('v2_settings')->whereIn('name', array_keys($expected))
+                ->pluck('value', 'name')->all();
+            ksort($expected);
+            ksort($written);
+            if ($written !== $expected) {
+                throw new RuntimeException('Subscribe template rollback write-back failed verification.');
+            }
+        });
+
+        // MySQL DDL implicitly commits. Drop only after the verified write-back commits.
         Schema::dropIfExists('v2_subscribe_templates');
     }
 
@@ -57,13 +83,19 @@ return new class extends Migration
             ],
         ];
 
-        foreach ($protocols as $name => $fileFallbacks) {
-            $existing = DB::table('v2_settings')
-                ->where('name', "subscribe_template_{$name}")
-                ->value('value');
+        $prefix = 'subscribe_template_';
+        $settings = DB::table('v2_settings')->whereRaw("name LIKE ? ESCAPE '!'", ['subscribe!_template!_%'])
+            ->get(['name', 'value']);
+        $existing = [];
+        foreach ($settings as $setting) {
+            if (str_starts_with($setting->name, $prefix)) {
+                $existing[substr($setting->name, strlen($prefix))] = $setting->value;
+            }
+        }
 
-            if ($existing !== null && $existing !== '') {
-                $content = $existing;
+        foreach ($protocols + array_fill_keys(array_keys($existing), []) as $name => $fileFallbacks) {
+            if (array_key_exists($name, $existing)) {
+                $content = $existing[$name];
             } else {
                 $content = '';
                 foreach ($fileFallbacks as $file) {
@@ -85,7 +117,7 @@ return new class extends Migration
 
         // Clean up old entries from v2_settings
         DB::table('v2_settings')
-            ->where('name', 'like', 'subscribe_template_%')
+            ->whereIn('name', array_map(fn ($name) => $prefix . $name, array_keys($existing)))
             ->delete();
     }
 };

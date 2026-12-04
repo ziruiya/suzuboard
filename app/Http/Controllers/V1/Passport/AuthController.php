@@ -64,16 +64,18 @@ class AuthController extends Controller
      */
     public function register(AuthRegister $request)
     {
-        [$success, $result] = $this->registerService->register($request);
+        $result = $this->registerService->register($request);
+        [$success, $userOrError] = $result;
 
         if (!$success) {
             // Surface the local-captcha machine error code (AUD-001)
             // when registration failed on the captcha step; null otherwise.
-            return $this->fail($result, CaptchaService::errorDataFor($request));
+            return $this->fail($userOrError, CaptchaService::errorDataFor($request));
         }
 
-        $authService = new AuthService($result);
-        return $this->success($authService->generateAuthData());
+        [, , $authVersion] = $result;
+        $authService = new AuthService($userOrError);
+        return $this->success($authService->generateAuthData($authVersion));
     }
 
     /**
@@ -89,14 +91,16 @@ class AuthController extends Controller
         $email = $request->input('email');
         $password = $request->input('password');
 
-        [$success, $result] = $this->loginService->login($email, $password);
+        $result = $this->loginService->login($email, $password);
+        [$success, $userOrError] = $result;
 
         if (!$success) {
-            return $this->fail($result);
+            return $this->fail($userOrError);
         }
 
-        $authService = new AuthService($result);
-        return $this->success($authService->generateAuthData());
+        [, , $authVersion] = $result;
+        $authService = new AuthService($userOrError);
+        return $this->success($authService->generateAuthData($authVersion));
     }
 
     /**
@@ -117,26 +121,18 @@ class AuthController extends Controller
 
         // 处理通过验证码登录
         if ($verify = $request->input('verify')) {
-            $userId = $this->mailLinkService->handleTokenLogin($verify);
+            $ticket = $this->mailLinkService->redeemLoginTicket($verify);
 
-            if (!$userId) {
+            if (!$ticket) {
                 return response()->json([
                     'message' => __('Token error')
                 ], 400);
             }
 
-            $user = \App\Models\User::find($userId);
-
-            if (!$user || $user->banned) {
-                return response()->json([
-                    'message' => __('User not found')
-                ], 400);
-            }
-
-            $authService = new AuthService($user);
+            $authService = new AuthService($ticket['user']);
 
             return response()->json([
-                'data' => $authService->generateAuthData()
+                'data' => $authService->generateAuthData($ticket['auth_version'], $ticket['session_id'])
             ]);
         }
 

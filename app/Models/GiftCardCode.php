@@ -171,12 +171,19 @@ class GiftCardCode extends Model
      */
     public static function generateCode(string $prefix = 'GC'): string
     {
-        do {
-            $safePrefix = (string) $prefix;
-            $code = $safePrefix . strtoupper(substr(md5(uniqid($safePrefix . mt_rand(), true)), 0, 12));
-        } while (self::where('code', $code)->exists());
+        for ($attempt = 0; $attempt < 10; $attempt++) {
+            $code = $prefix . strtoupper(bin2hex(static::codeRandomBytes()));
+            if (!self::where('code', $code)->exists()) {
+                return $code;
+            }
+        }
 
-        return $code;
+        throw new \RuntimeException('Unable to generate a unique gift card code.');
+    }
+
+    protected static function codeRandomBytes(): string
+    {
+        return random_bytes(6);
     }
 
     /**
