@@ -52,6 +52,9 @@ class Kernel extends ConsoleKernel
         $schedule->command('suzu:enterprise-lifecycle')->everyTenMinutes()->onOneServer()->withoutOverlapping(10);
         $schedule->command('suzu:enterprise-health', ['--mode' => 'light'])->everySixHours()->onOneServer()->withoutOverlapping(30);
         $schedule->command('suzu:enterprise-health', ['--mode' => 'full'])->dailyAt('04:30')->onOneServer()->withoutOverlapping(60);
+        // SB-ENT blueprint activation (2026-12-04): evidence-driven
+        // purpose-alert reconciliation; replenishment stays paused (action NONE).
+        $schedule->command('enterprise:blueprint-evaluate')->hourly()->onOneServer()->withoutOverlapping(10);
         // SB-RELAY-01: relay config reconciliation every 5 minutes
         $schedule->command('suzu:relay-reconcile')->everyFiveMinutes()->onOneServer()->withoutOverlapping(5);
         // SB-TA-B01: re-drive durably received traffic batches whose
