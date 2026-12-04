@@ -157,7 +157,7 @@ class RegisterService
      * 注册用户
      *
      * @param Request $request 请求对象
-     * @return array [成功状态, 用户对象或错误信息]
+     * @return array [成功状态, 用户对象或错误信息, 成功时的认证版本]
      */
     public function register(Request $request): array
     {
@@ -198,6 +198,7 @@ class RegisterService
             throw $exception;
         }
 
+        $authVersion = (int) $user->auth_version;
         HookManager::call('user.register.after', $user);
 
         // 清除邮箱验证码
@@ -219,6 +220,6 @@ class RegisterService
             );
         }
 
-        return [true, $user];
+        return [true, $user, $authVersion];
     }
 }

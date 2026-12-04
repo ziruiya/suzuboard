@@ -60,30 +60,31 @@ class UserController extends Controller
     public function changePassword(UserChangePassword $request)
     {
         $user = $request->user();
-        if (
-            !Helper::multiPasswordVerify(
-                $user->password_algo,
-                $user->password_salt,
-                $request->input('old_password'),
-                $user->password
-            )
-        ) {
-            return $this->fail([400, __('The old password is wrong')]);
-        }
-        $user->password = password_hash($request->input('new_password'), PASSWORD_DEFAULT);
-        $user->password_algo = NULL;
-        $user->password_salt = NULL;
-        if (!$user->save()) {
+        $currentToken = $user->currentAccessToken();
+        $passwordHash = password_hash($request->input('new_password'), PASSWORD_DEFAULT);
+        $saved = (new AuthService($user))->revokeAllSessionsAndBumpAuthVersion(
+            function (User $lockedUser) use ($request, $passwordHash): bool {
+                if (!Helper::multiPasswordVerify(
+                    $lockedUser->password_algo,
+                    $lockedUser->password_salt,
+                    $request->input('old_password'),
+                    $lockedUser->password
+                )) {
+                    throw new \App\Exceptions\ApiException(__('The old password is wrong'), 400);
+                }
+
+                return $lockedUser->forceFill([
+                    'password' => $passwordHash,
+                    'password_algo' => null,
+                    'password_salt' => null,
+                ])->save();
+            },
+            isset($currentToken->id) ? (int) $currentToken->id : null
+        );
+        if (!$saved) {
             return $this->fail([400, __('Save failed')]);
         }
-        
-        $currentToken = $user->currentAccessToken();
-        if ($currentToken) {
-            $user->tokens()->where('id', '!=', $currentToken->id)->delete();
-        } else {
-            $user->tokens()->delete();
-        }
-        
+
         return $this->success(true);
     }
 

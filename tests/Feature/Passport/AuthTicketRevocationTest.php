@@ -253,6 +253,6 @@ class AuthTicketRevocationTest extends TestCase
         DB::table('v2_user')->where('id', $user->id)->update(['banned' => 1]);
 
         $this->expectException(\App\Exceptions\ApiException::class);
-        (new AuthService($stale))->generateAuthData();
+        (new AuthService($stale))->generateAuthData((int) $stale->auth_version);
     }
 }

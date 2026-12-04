@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Exceptions\ApiException;
 use App\Models\User;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\PersonalAccessToken;
@@ -16,49 +17,58 @@ class AuthService
     }
 
     /**
-     * SB-TA-013/014: revoke every session of the account and bump its
-     * authentication version, atomically. Any password change (user
-     * reset or admin edit), and any ban, must go through this so old
-     * tokens and pre-signed login tickets (SB-TA-012) die together —
-     * never one without the other, and never in a separate step that
-     * leaves a window between "status written" and "sessions revoked".
+     * Apply an optional credential change, bump the version and revoke sessions
+     * under the same user-row lock used by token issuance.
      */
-    public function revokeAllSessionsAndBumpAuthVersion(): void
-    {
-        \Illuminate\Support\Facades\DB::transaction(function () {
-            $this->user->tokens()->delete();
-            $this->user->increment('auth_version');
+    public function revokeAllSessionsAndBumpAuthVersion(
+        ?callable $change = null,
+        ?int $keepSessionId = null
+    ): bool {
+        return $this->user->getConnection()->transaction(function () use ($change, $keepSessionId) {
+            $user = $this->user->newQuery()->lockForUpdate()->findOrFail($this->user->id);
+            if ($change !== null && !$change($user)) {
+                return false;
+            }
+
+            $user->increment('auth_version');
+            $sessions = $user->tokens();
+            if ($keepSessionId !== null) {
+                $sessions->where('id', '!=', $keepSessionId);
+            }
+            $sessions->delete();
+
+            return true;
         });
     }
 
-    public function generateAuthData(): array
+    public function generateAuthData(int $authVersion, ?int $issuingSessionId = null): array
     {
-        // SB-TA-014: re-read the account state at issuance time. A ban
-        // that landed after the caller's own check (e.g. after the
-        // password check in login) must not be followed by a fresh
-        // one-year token; the Admin middleware also rejects banned
-        // users, this closes the issuance side of the window.
-        $fresh = User::find($this->user->id);
-        if (!$fresh || $fresh->banned) {
-            throw new \App\Exceptions\ApiException(__('Your account has been suspended'), 403);
-        }
+        return $this->user->getConnection()->transaction(function () use ($authVersion, $issuingSessionId) {
+            $user = $this->user->newQuery()->lockForUpdate()->find($this->user->id);
+            if (!$user || $user->banned) {
+                throw new ApiException(__('Your account has been suspended'), 403);
+            }
 
-        // Create a new Sanctum token with device info
-        $token = $this->user->createToken(
-            Str::random(20), // token name (device identifier)
-            ['*'], // abilities
-            now()->addYear() // expiration
-        );
+            if ((int) $user->auth_version !== $authVersion) {
+                throw new ApiException(__('Authentication has expired'), 403);
+            }
 
-        // Format token: remove ID prefix and add Bearer
-        $tokenParts = explode('|', $token->plainTextToken);
-        $formattedToken = 'Bearer ' . ($tokenParts[1] ?? $tokenParts[0]);
+            if ($issuingSessionId !== null) {
+                $session = $user->tokens()->lockForUpdate()->find($issuingSessionId);
+                if (!$session || $session->expires_at?->isPast()) {
+                    throw new ApiException(__('Authentication has expired'), 403);
+                }
+            }
 
-        return [
-            'token' => $this->user->token,
-            'auth_data' => $formattedToken,
-            'is_admin' => $this->user->is_admin,
-        ];
+            $token = $user->createToken(Str::random(20), ['*'], now()->addYear());
+            $tokenParts = explode('|', $token->plainTextToken);
+
+            return [
+                'token' => $user->token,
+                'auth_data' => 'Bearer ' . ($tokenParts[1] ?? $tokenParts[0]),
+                'is_admin' => $user->is_admin,
+            ];
+        });
     }
 
     public function getSessions(): array

@@ -108,6 +108,12 @@ class MailLinkService
      */
     public function handleTokenLogin(string $token): ?int
     {
+        return $this->redeemLoginTicket($token)['user']->id ?? null;
+    }
+
+    /** @return array{user: User, auth_version: int, session_id: ?int}|null */
+    public function redeemLoginTicket(string $token): ?array
+    {
         $key = CacheKey::get('TEMP_TOKEN', $token);
 
         $lock = Cache::lock('temp_token_consume_' . md5($token), 10);
@@ -156,7 +162,11 @@ class MailLinkService
                     }
                 }
 
-                return (int) $user->id;
+                return [
+                    'user' => $user,
+                    'auth_version' => (int) $payload['auth_version'],
+                    'session_id' => $sessionId === null ? null : (int) $sessionId,
+                ];
             });
         } catch (\Illuminate\Contracts\Cache\LockTimeoutException $e) {
             return null;
