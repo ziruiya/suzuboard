@@ -16,4 +16,20 @@ class TrimStrings extends Middleware
         'encrypted_data',
         'signature'
     ];
+
+    protected function clean($request)
+    {
+        if (!$request->isMethod('POST') || !$request->is('api/v1/guest/telegram/webhook')) {
+            parent::clean($request);
+            return;
+        }
+
+        $except = $this->except;
+        $this->except[] = 'access_token';
+        try {
+            parent::clean($request);
+        } finally {
+            $this->except = $except;
+        }
+    }
 }

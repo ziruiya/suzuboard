@@ -4,6 +4,7 @@ namespace App\Services\Auth;
 
 use App\Models\User;
 use App\Services\AppRateLimitService;
+use App\Services\AuthService;
 use App\Services\Plugin\HookManager;
 use App\Utils\CacheKey;
 use App\Utils\Helper;
@@ -16,7 +17,7 @@ class LoginService
      *
      * @param string $email 用户邮箱
      * @param string $password 用户密码
-     * @return array [成功状态, 用户对象或错误信息]
+     * @return array [成功状态, 用户对象或错误信息, 成功时的认证版本]
      */
     public function login(string $email, string $password): array
     {
@@ -53,6 +54,8 @@ class LoginService
             return [false, [400, __('Incorrect email or password')]];
         }
 
+        $authVersion = (int) $user->auth_version;
+
         // 检查账户状态
         if ($user->banned) {
             return [false, [400, __('Your account has been suspended')]];
@@ -63,7 +66,7 @@ class LoginService
         $user->save();
 
         HookManager::call('user.login.after', $user);
-        return [true, $user];
+        return [true, $user, $authVersion];
     }
 
     /**
@@ -95,30 +98,20 @@ class LoginService
             return [false, [400, __('This email is not registered in the system')]];
         }
 
-        // SB-TA-012/013: the password change, the session revocation
-        // and the auth-version bump commit in ONE transaction — a
-        // crash between them must not leave new credentials alongside
-        // live old sessions or still-valid pre-signed tickets.
-        $saved = \Illuminate\Support\Facades\DB::transaction(function () use ($user, $password) {
-            $user->password = password_hash($password, PASSWORD_DEFAULT);
-            $user->password_algo = NULL;
-            $user->password_salt = NULL;
-
-            if (!$user->save()) {
-                return false;
-            }
-
-            $user->tokens()->delete();
-            $user->increment('auth_version');
-
-            return true;
-        });
+        $passwordHash = password_hash($password, PASSWORD_DEFAULT);
+        $saved = (new AuthService($user))->revokeAllSessionsAndBumpAuthVersion(
+            fn (User $lockedUser) => $lockedUser->forceFill([
+                'password' => $passwordHash,
+                'password_algo' => null,
+                'password_salt' => null,
+            ])->save()
+        );
 
         if (!$saved) {
             return [false, [500, __('Reset failed')]];
         }
 
-        HookManager::call('user.password.reset.after', $user);
+        HookManager::call('user.password.reset.after', $user->refresh());
 
         // 清除邮箱验证码
         Cache::forget(CacheKey::get('EMAIL_VERIFY_CODE', $email));
