@@ -302,7 +302,9 @@ class EnterpriseRelayKitBuilderService
         $relayRule = RelayRule::find($binding->relay_rule_id);
         if (!$relayRule || (int) $relayRule->machine_id !== $binding->relay_machine_id
             || (int) $relayRule->listen_port !== $binding->ingress_port || $relayRule->target_type !== RelayRule::TARGET_NODE
-            || (int) $relayRule->target_node_id !== $binding->server_id) {
+            || (int) $relayRule->target_node_id !== $binding->server_id
+            || $relayRule->target_host !== $inventoryRule->target_ip
+            || (int) $relayRule->target_port !== (int) $inventoryRule->target_port) {
             return 'Relay rule disagrees with binding';
         }
 

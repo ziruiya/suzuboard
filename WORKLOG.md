@@ -33,3 +33,10 @@
 - PHP lint passed for all three changed PHP files, and `git diff --check` passed.
 - Serial Enterprise filter in `lab-php:8.2` reported `OK (228 tests, 1702 assertions)`.
 - Serial full suite in the same environment with the joint LOG3 fixture mounted reported `Tests: 1023, Assertions: 65654, Errors: 36, Failures: 7, Skipped: 22.` The combined error and failure name set matched the pristine 43-name baseline exactly, with zero additions or omissions.
+
+## R3 targeted review fix on `364e731`
+
+- M-04-R1 checks the relay rule's forwarding host and integer port against the validated inventory rule. Two drift cases verify that advance fails the binding before sending any Cloudflare request.
+- PHP lint passed for both touched PHP files, and `git diff --check` passed.
+- Serial Enterprise filter in `lab-php:8.2` reported `OK (230 tests, 1718 assertions)`.
+- Serial full suite in the same environment with the joint LOG3 fixture mounted reported `Tests: 1025, Assertions: 65670, Errors: 36, Failures: 7, Skipped: 22.` The combined error and failure name set matched the pristine 43-name baseline exactly.

@@ -528,6 +528,8 @@ class EnterpriseRelayKitBuilderTest extends EnterpriseTestCase
             'server landing port' => [Server::class, 'server_port', 9999, 'Server'],
             'node landing port' => [Node::class, 'landing_port', 9999, 'Inventory rule'],
             'relay rule target node' => [RelayRule::class, 'target_node_id', 0, 'Relay rule'],
+            'relay rule target host' => [RelayRule::class, 'target_host', '192.0.2.99', 'Relay rule'],
+            'relay rule target port' => [RelayRule::class, 'target_port', 9999, 'Relay rule'],
             'snapshot entry port' => [Snapshot::class, 'entry_port', 9999, 'Current contract snapshot'],
         ];
     }
