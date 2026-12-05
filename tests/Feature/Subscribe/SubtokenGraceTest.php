@@ -393,6 +393,70 @@ class SubtokenGraceTest extends TestCase
         Bus::assertNotDispatched(SendEmailJob::class);
     }
 
+    public function test_migration_prompt_judgement_matches_issuance(): void
+    {
+        // 2026-12-05 migration-card fix: the prompt judgement lives server
+        // side and is fed by the same rotation path that issues links.
+        // Pre-announcement account (created before the 2026-11-06 subscribe
+        // address change, epoch 1793938597) that never rotated: needed.
+        $this->user->created_at = 1700000000;
+        $this->user->save();
+        Sanctum::actingAs($this->user->fresh());
+        $response = $this->getJson('/api/v1/user/getSubscribe');
+        $response->assertOk();
+        $response->assertJsonPath('data.token_migration.needed', true);
+        $this->assertNull($response->json('data.token_migration.migrated_at'));
+
+        // The real user flow: secure reset through the API endpoint. The
+        // rotation must stamp token_migrated_at, and the very next
+        // getSubscribe (the "refresh" in the bug report) must stop asking.
+        $this->getJson('/api/v1/user/resetSecurity')->assertOk();
+        $this->assertNotNull($this->user->fresh()->token_migrated_at);
+        $response = $this->getJson('/api/v1/user/getSubscribe');
+        $response->assertOk();
+        $response->assertJsonPath('data.token_migration.needed', false);
+        $this->assertGreaterThan(0, (int) $response->json('data.token_migration.migrated_at'));
+    }
+
+    public function test_migration_prompt_not_shown_for_post_announcement_accounts(): void
+    {
+        // Accounts created after the address change received the new
+        // address from day one (setUp user has created_at = now).
+        Sanctum::actingAs($this->user);
+        $response = $this->getJson('/api/v1/user/getSubscribe');
+        $response->assertOk();
+        $response->assertJsonPath('data.token_migration.needed', false);
+    }
+
+    public function test_grace_migration_also_satisfies_the_prompt_and_keeps_grace(): void
+    {
+        $this->user->created_at = 1700000000;
+        $this->user->save();
+        Sanctum::actingAs($this->user->fresh());
+        $this->getJson('/api/v1/user/resetSecurity?mode=grace')->assertOk();
+        $response = $this->getJson('/api/v1/user/getSubscribe');
+        $response->assertOk();
+        $response->assertJsonPath('data.token_migration.needed', false);
+        // ...while the 7-day grace state itself is untouched (R-01/R-11).
+        $response->assertJsonPath('data.token_grace.active', true);
+        // Old link still pulls the current config during grace.
+        $this->subscribeWith($this->tokenA)->assertOk();
+    }
+
+    public function test_admin_rotation_stamps_migrated_at_too(): void
+    {
+        $this->user->created_at = 1700000000;
+        $this->user->save();
+        $this->service()->resetForAdmin($this->user->fresh(), 1);
+        $this->assertNotNull($this->user->fresh()->token_migrated_at);
+        Sanctum::actingAs($this->user->fresh());
+        $response = $this->getJson('/api/v1/user/getSubscribe');
+        $response->assertOk();
+        $response->assertJsonPath('data.token_migration.needed', false);
+        // The admin notice still shows until the user's own reset (R-13).
+        $response->assertJsonPath('data.token_notice.type', 'admin_reset');
+    }
+
     private function jobParams(SendEmailJob $job): array
     {
         $property = new \ReflectionProperty($job, 'params');

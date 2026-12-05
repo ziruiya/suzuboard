@@ -305,6 +305,13 @@ class SubscriptionTokenService
                 $user->prev_token = null;
                 $user->prev_token_expires_at = null;
             }
+            // 2026-12-05 migration-card fix: EVERY rotation through this
+            // service means the user's live link was freshly issued by the
+            // current system - record it in the same transaction so the
+            // "needs migration" judgement (getSubscribe) and issuance can
+            // never disagree again (previously no such state existed and
+            // the migration card re-prompted forever after a reset).
+            $user->token_migrated_at = time();
             $user->save();
             $this->recordEvent($user->id, $eventType, $actorType, $actorId,
                 $mode, $prevExpiresAt, $reason, $requestId);

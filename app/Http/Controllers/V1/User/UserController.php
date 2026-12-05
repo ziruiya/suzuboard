@@ -146,7 +146,9 @@ class UserController extends Controller
                 'device_limit',
                 'speed_limit',
                 'next_reset_at',
-                'prev_token_expires_at'
+                'prev_token_expires_at',
+                'token_migrated_at',
+                'created_at'
             ])
             ->first();
         if (!$user) {
@@ -166,6 +168,21 @@ class UserController extends Controller
         // visible to the user at next login, not only via email. (The
         // authenticated user carries the id; the select() above does not.)
         $user['token_notice'] = app(SubscriptionTokenService::class)->adminResetNotice($request->user());
+        // 2026-12-05 migration-card fix: the migration prompt's judgement.
+        // A user still "needs migration" only while no rotation through
+        // SubscriptionTokenService has ever issued their current link
+        // (token_migrated_at empty) AND the account predates the subscribe
+        // address change announced 2026-11-06 13:16:37 JST (epoch
+        // 1793938597) - accounts created after the announcement received
+        // the new address from day one. A missing/zero created_at is
+        // treated as pre-announcement (prompt shows: the safe direction).
+        $migratedAt = $user->token_migrated_at ? (int) $user->token_migrated_at : null;
+        $createdRaw = $user->created_at;
+        $createdAt = $createdRaw ? (is_numeric($createdRaw) ? (int) $createdRaw : (int) $createdRaw->getTimestamp()) : 0;
+        $user['token_migration'] = [
+            'needed' => $migratedAt === null && $createdAt < 1793938597,
+            'migrated_at' => $migratedAt,
+        ];
         if ($user->plan_id) {
             $user['plan'] = Plan::find($user->plan_id);
             if (!$user['plan']) {

@@ -21,6 +21,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property string $token 邀请码
  * @property string|null $prev_token 上一代订阅 token（宽限中，凭据，永不外泄）
  * @property int|null $prev_token_expires_at 上一代 token 宽限截止（unix 秒）
+ * @property int|null $token_migrated_at token migrated at (unix seconds, via SubscriptionTokenService)
  * @property string $uuid
  * @property int|null $invite_user_id 邀请人
  * @property int|null $plan_id 订阅ID
@@ -80,6 +81,7 @@ class User extends Authenticatable
         'next_reset_at' => 'timestamp',
         'last_reset_at' => 'timestamp',
         'prev_token_expires_at' => 'integer',
+        'token_migrated_at' => 'integer',
     ];
     // prev_token (subtoken-grace) is a live credential: it must never leak
     // into any serialized user payload (user API, admin fetch, exports).
