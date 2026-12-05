@@ -43,6 +43,7 @@
   var newUrl = '';
   var busy = false;
   var failed = false;
+  var loadedFor = null;    // auth value token_migration was last fetched for
 
   function sessionToken() {
     try {
@@ -192,13 +193,18 @@
 
   function load() {
     var ticket = authHeader;
+    loadedFor = ticket;
     api('/user/getSubscribe').then(function (res) {
       if (sessionToken() !== ticket || ticket !== authHeader) return; // context moved on
       if (res && res.status === 'success') {
         armed = parseMigration(res.data).needed;
         if (armed) apply();
       }
-    }).catch(function () { /* leave the stock page untouched on failure */ });
+    }).catch(function () {
+      // Leave the stock page untouched on failure, but allow a later
+      // navigation/mutation to retry the fetch.
+      if (loadedFor === ticket) loadedFor = null;
+    });
   }
 
   function sync() {
@@ -209,10 +215,15 @@
       resetDone = false;
       newUrl = '';
       failed = false;
+      loadedFor = null;
       removeBlocks();
       var list = findImportList();
       if (list) list.style.display = '';
       if (authHeader && currentRoute() === '/dashboard') load();
+      return;
+    }
+    if (authHeader && currentRoute() === '/dashboard' && loadedFor !== authHeader) {
+      load();
       return;
     }
     apply();
