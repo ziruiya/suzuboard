@@ -30,6 +30,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 class EnterpriseRelayKitBuilderTest extends EnterpriseTestCase
 {
@@ -114,12 +115,13 @@ class EnterpriseRelayKitBuilderTest extends EnterpriseTestCase
 
     private function fakeDns(array $extraRecords = [], bool $failFirstReadback = false): void
     {
-        $records = $extraRecords;
+        $records = [];
         foreach ($this->bindings($this->template) as $role => $binding) {
             $records[$binding->dns_alias] = [
                 'id' => "template-{$role}", 'type' => 'A', 'name' => $binding->dns_alias, 'content' => self::RELAY_IPS[$role],
             ];
         }
+        $records = array_replace($records, $extraRecords);
         Http::fake(function (Request $request) use (&$records, &$failFirstReadback) {
             $path = parse_url($request->url(), PHP_URL_PATH);
             if (str_ends_with($path, '/zones')) {
@@ -143,7 +145,7 @@ class EnterpriseRelayKitBuilderTest extends EnterpriseTestCase
                 return Http::response([], 500);
             }
             foreach ($records as $record) {
-                if ($record['id'] === basename($path)) {
+                if (($record['id'] ?? null) === basename($path)) {
                     return Http::response(['result' => $record]);
                 }
             }
@@ -348,7 +350,11 @@ class EnterpriseRelayKitBuilderTest extends EnterpriseTestCase
     {
         $kit = $this->builder->buildRelayKit($this->purpose);
         $this->ack($kit);
-        $binding = $this->bindings($kit)['primary'];
+        $bindings = $this->bindings($kit);
+        $binding = $bindings['primary'];
+        $backup = $bindings['backup'];
+        $backupRule = $backup->relayRule;
+        $backup->relayMachine->update(['relay_applied_version' => 0]);
         $binding->relayRule->update(['status' => RelayRule::STATUS_BROKEN]);
         $this->fakeDns();
         $this->assertSame('failed', $this->builder->advanceKit($kit)['state']);
@@ -360,6 +366,14 @@ class EnterpriseRelayKitBuilderTest extends EnterpriseTestCase
         $this->assertSame('INCOMPLETE', $result['verdict']);
         $this->assertContains('KIT_BINDING_FAILED', $result['reasons']);
         $this->assertFalse($evaluator->buildGate($this->purpose)['passes']);
+        $backupStatus = $backup->refresh()->status;
+        $this->assertSame(Binding::STATUS_RULE_CREATED, $backupStatus);
+        $backup->relayMachine->update(['relay_applied_version' => $backupRule->config_version]);
+        $this->assertSame('failed', $this->builder->advanceKit($kit)['state']);
+        $this->assertSame($backupStatus, $backup->refresh()->status);
+        $this->assertSame(1, $this->builder->advanceInFlightKits()['failed']);
+        $this->assertSame($backupStatus, $backup->refresh()->status);
+        $this->assertSame(Kit::STATUS_BUILDING, $kit->refresh()->status);
         Http::assertNothingSent();
     }
 
@@ -383,6 +397,182 @@ class EnterpriseRelayKitBuilderTest extends EnterpriseTestCase
         } catch (EnterpriseKitBuildException) {
             $this->assertSame($counts, $this->rowCounts());
         }
+    }
+
+    public function test_cross_role_alias_letter_collision_blocks_build_without_writes(): void
+    {
+        $bindings = $this->bindings($this->template);
+        $backup = $bindings['backup'];
+        $alias = $bindings['primary']->dns_alias;
+        $backup->update(['dns_alias' => $alias]);
+        Node::findOrFail($backup->inventory_node_id)->update(['dns_alias' => $alias]);
+        Server::findOrFail($backup->server_id)->update(['host' => $alias]);
+        Snapshot::where('kit_id', $this->template->id)->where('server_id', $backup->server_id)
+            ->update(['entry_address' => $alias, 'dns_alias' => $alias]);
+
+        $evaluator = app(EnterpriseBlueprintEvaluator::class);
+        $this->assertTrue($evaluator->buildGate($this->purpose)['passes']);
+        $this->assertFalse($evaluator->evaluate($this->purpose)['eligibility']['factors']['R']);
+        $counts = $this->rowCounts();
+        try {
+            app(EnterpriseKitBuilderService::class)->buildKit($this->purpose);
+            $this->fail('Cross-role alias letter collision was accepted');
+        } catch (EnterpriseKitBuildException $e) {
+            $this->assertStringContainsString('No consistent relay template', $e->getMessage());
+            $this->assertSame($counts, $this->rowCounts());
+        }
+    }
+
+    public function test_missing_reference_record_fails_even_with_configured_relay_address(): void
+    {
+        $reference = $this->bindings($this->template)['primary'];
+        $reference->relayMachine->update(['public_address' => self::RELAY_IPS['primary']]);
+        $this->fakeDns([$reference->dns_alias => null]);
+
+        $this->assertPrimaryDnsTargetFails();
+    }
+
+    public function test_conflicting_reference_records_fail(): void
+    {
+        $other = $this->builder->buildRelayKit($this->purpose);
+        $reference = $this->bindings($other)['primary'];
+        $reference->update(['status' => Binding::STATUS_COMPLETE, 'dns_record_id' => 'other-primary']);
+        $alias = $reference->dns_alias;
+        $this->fakeDns([$alias => [
+            'id' => 'other-primary', 'name' => $alias, 'type' => 'A', 'content' => '192.0.2.90',
+        ]]);
+
+        $this->assertPrimaryDnsTargetFails();
+        Http::assertSent(fn (Request $request) => str_contains($request->url(), 'name=' . $alias));
+    }
+
+    public function test_configured_relay_address_conflicting_with_reference_fails(): void
+    {
+        $this->relays['primary']->update(['public_address' => '192.0.2.90']);
+        $this->fakeDns();
+
+        $this->assertPrimaryDnsTargetFails();
+    }
+
+    public static function malformedReferenceRecords(): array
+    {
+        return [
+            'wrong name' => ['name', 'wrong.example.com'],
+            'wrong type' => ['type', 'AAAA'],
+            'non-IPv4 content' => ['content', '2001:db8::1'],
+        ];
+    }
+
+    #[DataProvider('malformedReferenceRecords')]
+    public function test_malformed_reference_record_fails(string $field, string $value): void
+    {
+        $alias = $this->bindings($this->template)['primary']->dns_alias;
+        $this->relays['primary']->update(['public_address' => self::RELAY_IPS['primary']]);
+        $record = ['id' => 'primary', 'name' => $alias, 'type' => 'A', 'content' => self::RELAY_IPS['primary']];
+        $record[$field] = $value;
+        $this->fakeDns([$alias => $record]);
+
+        $this->assertPrimaryDnsTargetFails();
+    }
+
+    private function assertPrimaryDnsTargetFails(): void
+    {
+        $kit = $this->builder->buildRelayKit($this->purpose);
+        $this->ack($kit);
+        $this->assertSame('failed', $this->builder->advanceKit($kit)['state']);
+        $binding = $this->bindings($kit)['primary'];
+        $this->assertSame(Binding::STATUS_FAILED, $binding->status);
+        $this->assertStringContainsString('No consistent relay A record target', $binding->last_error);
+        Http::assertNotSent(fn (Request $request) => $request->method() === 'POST');
+    }
+
+    public function test_failed_reference_lookups_wait_and_retry_to_completion(): void
+    {
+        $kit = $this->builder->buildRelayKit($this->purpose);
+        $this->ack($kit);
+        $unavailable = true;
+        $this->fakeUnavailableDnsLookups($unavailable);
+        $this->fakeDns();
+
+        $this->assertSame('waiting_dns', $this->builder->advanceKit($kit)['state']);
+        foreach ($this->bindings($kit) as $binding) {
+            $this->assertSame(Binding::STATUS_SNAPSHOT_DONE, $binding->status);
+            $this->assertStringContainsString('Cloudflare record lookup failed', $binding->last_error);
+        }
+        Http::assertNotSent(fn (Request $request) => $request->method() === 'POST');
+
+        $unavailable = false;
+        $this->assertSame('ready', $this->builder->advanceKit($kit)['state']);
+        foreach ($this->bindings($kit) as $binding) {
+            $this->assertSame(Binding::STATUS_COMPLETE, $binding->status);
+        }
+    }
+
+    private function fakeUnavailableDnsLookups(bool &$unavailable): void
+    {
+        Http::fake(function (Request $request) use (&$unavailable) {
+            if ($unavailable && str_ends_with(parse_url($request->url(), PHP_URL_PATH), '/dns_records')
+                && str_contains($request->url(), 'type=A')) {
+                return Http::response([], 500);
+            }
+
+            return null;
+        });
+    }
+
+    public static function bindingFactDrifts(): array
+    {
+        return [
+            'inventory rule target port' => [InventoryRule::class, 'target_port', 9999, 'Inventory rule'],
+            'inventory rule provider' => [InventoryRule::class, 'provider', 'csmzzmb', 'Inventory rule'],
+            'server landing port' => [Server::class, 'server_port', 9999, 'Server'],
+            'node landing port' => [Node::class, 'landing_port', 9999, 'Inventory rule'],
+            'relay rule target node' => [RelayRule::class, 'target_node_id', 0, 'Relay rule'],
+            'snapshot entry port' => [Snapshot::class, 'entry_port', 9999, 'Current contract snapshot'],
+        ];
+    }
+
+    #[DataProvider('bindingFactDrifts')]
+    public function test_applied_binding_fact_drift_blocks_dns(string $model, string $field, mixed $value, string $detail): void
+    {
+        $kit = $this->builder->buildRelayKit($this->purpose);
+        $this->ack($kit);
+        $binding = $this->bindings($kit)['backup'];
+        $binding->update(['status' => Binding::STATUS_APPLIED]);
+        $row = match ($model) {
+            InventoryRule::class => InventoryRule::whereKey($binding->inventory_rule_id),
+            Server::class => Server::whereKey($binding->server_id),
+            Node::class => Node::whereKey($binding->inventory_node_id),
+            RelayRule::class => RelayRule::whereKey($binding->relay_rule_id),
+            Snapshot::class => Snapshot::where('kit_id', $kit->id)->where('server_id', $binding->server_id),
+        };
+        $this->assertSame(1, $row->update([$field => $value]));
+        $this->fakeDns();
+
+        $this->assertSame('failed', $this->builder->advanceKit($kit)['state']);
+        $this->assertSame(Binding::STATUS_FAILED, $binding->refresh()->status);
+        $this->assertStringContainsString($detail, $binding->last_error);
+        Http::assertNothingSent();
+    }
+
+    public function test_dns_retry_revalidates_snapshot_done_binding_facts_before_dns(): void
+    {
+        $kit = $this->builder->buildRelayKit($this->purpose);
+        $this->ack($kit);
+        $unavailable = true;
+        $this->fakeUnavailableDnsLookups($unavailable);
+        $this->fakeDns();
+
+        $this->assertSame('waiting_dns', $this->builder->advanceKit($kit)['state']);
+        $binding = $this->bindings($kit)['backup'];
+        $this->assertSame(Binding::STATUS_SNAPSHOT_DONE, $binding->status);
+        InventoryRule::findOrFail($binding->inventory_rule_id)->update(['target_ip' => '192.0.2.90']);
+        $unavailable = false;
+
+        $this->assertSame('failed', $this->builder->advanceKit($kit)['state']);
+        $this->assertSame(Binding::STATUS_FAILED, $binding->refresh()->status);
+        $this->assertStringContainsString('Inventory rule', $binding->last_error);
+        Http::assertNotSent(fn (Request $request) => $request->method() === 'POST');
     }
 
     public function test_existing_conflicting_dns_record_is_never_modified(): void

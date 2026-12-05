@@ -37,7 +37,8 @@ class EnterpriseRelayTemplateResolver
 
         $primary = $template[Node::ROLE_PRIMARY] ?? null;
         $backup = $template[Node::ROLE_BACKUP] ?? null;
-        if (!$primary || !$backup || $primary['machine_id'] === $backup['machine_id']) {
+        if (!$primary || !$backup || $primary['machine_id'] === $backup['machine_id']
+            || $primary['alias_letter'] === $backup['alias_letter']) {
             return null;
         }
 

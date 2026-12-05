@@ -197,10 +197,11 @@ class EnterpriseRelayKitBuilderService
         if ($bindings->isEmpty()) {
             return ['state' => 'noop', 'bindings' => []];
         }
-        $hasFailed = $bindings->contains('status', Binding::STATUS_FAILED);
-        if ($bindings->every(fn (Binding $binding) => in_array($binding->status, self::TERMINAL, true))) {
+        if ($bindings->contains('status', Binding::STATUS_FAILED)) {
+            return ['state' => 'failed', 'bindings' => []];
+        }
+        if ($bindings->every(fn (Binding $binding) => $binding->status === Binding::STATUS_COMPLETE)) {
             $state = match (true) {
-                $hasFailed => 'failed',
                 $kit->status === Kit::STATUS_READY => 'ready',
                 $kit->status === Kit::STATUS_VERIFYING => 'verifying',
                 default => 'noop',
@@ -213,10 +214,6 @@ class EnterpriseRelayKitBuilderService
 
         $newFailure = false;
         foreach ($bindings as $binding) {
-            if ($binding->status === Binding::STATUS_FAILED) {
-                $outcomes[$binding->node_role] = 'failed';
-                continue;
-            }
             $outcome = $this->advanceToDns($kit, $binding);
             $outcomes[$binding->node_role] = $outcome;
             $newFailure = $newFailure || $outcome === 'failed';
@@ -233,7 +230,6 @@ class EnterpriseRelayKitBuilderService
         }
 
         $state = match (true) {
-            $hasFailed => 'failed',
             in_array('waiting_dns', $outcomes, true) => 'waiting_dns',
             in_array('waiting_ack', $outcomes, true) => 'waiting_ack',
             default => 'verifying',
@@ -259,25 +255,15 @@ class EnterpriseRelayKitBuilderService
             }
             $binding->update(['status' => Binding::STATUS_APPLIED]);
         }
+        // Check all bindings before the DNS phase, including those resuming a retry.
+        if (in_array($binding->status, [Binding::STATUS_APPLIED, Binding::STATUS_SYNCED, Binding::STATUS_SNAPSHOT_DONE], true)
+            && ($detail = $this->assertBindingFacts($kit, $binding)) !== null) {
+            return $this->failBinding($binding, $detail);
+        }
         if ($binding->status === Binding::STATUS_APPLIED) {
-            $inventoryRule = InventoryRule::find($binding->inventory_rule_id);
-            $server = Server::find($binding->server_id);
-            $node = Node::find($binding->inventory_node_id);
-            if (!$inventoryRule || $inventoryRule->relay_rule_id !== $binding->relay_rule_id
-                || $inventoryRule->kit_id !== (int) $kit->id || $inventoryRule->node_role !== $binding->node_role
-                || !$node || $node->kit_id !== (int) $kit->id || $node->node_role !== $binding->node_role
-                || $node->server_id !== $binding->server_id
-                || $server?->host !== $binding->dns_alias || (int) $server?->port !== $binding->ingress_port
-                || $node->dns_alias !== $binding->dns_alias || $node->port !== $binding->ingress_port) {
-                return $this->failBinding($binding, 'Inventory rule, server or node disagrees with binding');
-            }
             $binding->update(['status' => Binding::STATUS_SYNCED]);
         }
         if ($binding->status === Binding::STATUS_SYNCED) {
-            if (!Snapshot::where('kit_id', $kit->id)->where('contract_version', $kit->current_contract_version)
-                ->where('server_id', $binding->server_id)->where('entry_address', $binding->dns_alias)->exists()) {
-                return $this->failBinding($binding, 'Current contract snapshot is missing the binding alias');
-            }
             $binding->update(['status' => Binding::STATUS_SNAPSHOT_DONE]);
         }
         return match ($binding->status) {
@@ -287,8 +273,56 @@ class EnterpriseRelayKitBuilderService
         };
     }
 
+    private function assertBindingFacts(Kit $kit, Binding $binding): ?string
+    {
+        $node = Node::find($binding->inventory_node_id);
+        if (!$node || $node->kit_id !== (int) $kit->id || $node->node_role !== $binding->node_role
+            || $node->server_id !== $binding->server_id || $node->dns_alias !== $binding->dns_alias
+            || $node->port !== $binding->ingress_port || $node->landing_port <= 0) {
+            return 'Inventory node disagrees with binding';
+        }
+
+        $purpose = $kit->purpose()->first();
+        $target = trim((string) ServerMachine::find($purpose?->machine_id)?->public_address);
+        $inventoryRule = InventoryRule::find($binding->inventory_rule_id);
+        if (!$inventoryRule || $inventoryRule->kit_id !== (int) $kit->id || $inventoryRule->purpose_id !== $kit->purpose_id
+            || $inventoryRule->node_role !== $binding->node_role || $inventoryRule->provider !== 'relay'
+            || $inventoryRule->public_entry_port !== $binding->ingress_port
+            || $inventoryRule->relay_rule_id !== $binding->relay_rule_id || $target === ''
+            || $inventoryRule->target_ip !== $target || $inventoryRule->target_port !== $node->landing_port) {
+            return 'Inventory rule disagrees with binding or landing machine';
+        }
+
+        $server = Server::find($binding->server_id);
+        if (!$server || $server->host !== $binding->dns_alias || (int) $server->port !== $binding->ingress_port
+            || (int) $server->server_port !== $node->landing_port || $server->machine_id !== $purpose->machine_id) {
+            return 'Server disagrees with binding or landing node';
+        }
+
+        $relayRule = RelayRule::find($binding->relay_rule_id);
+        if (!$relayRule || (int) $relayRule->machine_id !== $binding->relay_machine_id
+            || (int) $relayRule->listen_port !== $binding->ingress_port || $relayRule->target_type !== RelayRule::TARGET_NODE
+            || (int) $relayRule->target_node_id !== $binding->server_id) {
+            return 'Relay rule disagrees with binding';
+        }
+
+        $snapshot = Snapshot::where('kit_id', $kit->id)->where('contract_version', $kit->current_contract_version)
+            ->where('server_id', $binding->server_id)->first();
+        if (!$snapshot || $snapshot->entry_address !== $binding->dns_alias || $snapshot->entry_port !== $binding->ingress_port
+            || $snapshot->dns_alias !== $binding->dns_alias || $snapshot->target_ip !== $inventoryRule->target_ip
+            || $snapshot->target_port !== $inventoryRule->target_port) {
+            return 'Current contract snapshot disagrees with binding or inventory rule';
+        }
+
+        return null;
+    }
+
     private function advanceDns(Kit $kit, Binding $binding): string
     {
+        if (($detail = $this->assertBindingFacts($kit, $binding)) !== null) {
+            return $this->failBinding($binding, $detail);
+        }
+
         try {
             $ip = $this->dnsTarget($binding);
             if ($ip === null) {
@@ -337,17 +371,27 @@ class EnterpriseRelayKitBuilderService
             ->where('status', Binding::STATUS_COMPLETE)
             ->whereHas('kit', fn ($query) => $query->where('status', '!=', Kit::STATUS_RETIRED))
             ->orderBy('id')->pluck('dns_alias')->unique();
+        $ips = [];
+        $malformed = false;
         foreach ($references as $alias) {
             $record = $this->dns->findRecord($alias, 'A');
             if ($record === null) {
                 continue;
             }
-            $ip = $record['content'] ?? '';
-            return ($record['name'] ?? null) === $alias && ($record['type'] ?? null) === 'A'
-                && filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
-                && ($configured === '' || $configured === $ip) ? $ip : null;
+            $ip = $record['content'] ?? null;
+            if (($record['name'] ?? null) !== $alias || ($record['type'] ?? null) !== 'A'
+                || !is_string($ip) || !filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                $malformed = true;
+                continue;
+            }
+            $ips[$ip] = $ip;
         }
-        return filter_var($configured, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ? $configured : null;
+
+        if ($malformed || count($ips) !== 1) {
+            return null;
+        }
+        $ip = reset($ips);
+        return $configured === '' || $configured === $ip ? $ip : null;
     }
 
     private function failBinding(Binding $binding, string $detail): string

@@ -23,3 +23,13 @@
 - Made the oldest-first in-flight sweep include VERIFYING kits with completed bindings only. These kits now retry verification and refresh the inventory level through the advance path. Added a regression test that starts before verification, reaches READY, and confirms a second sweep has no work.
 - The first Enterprise run caught a direct status write in the regression fixture. Switched the fixture to the guarded inventory transition and reran the Enterprise filter serially in `lab-php:8.2`. Result was `OK (213 tests, 1579 assertions)`.
 - PHP lint passed for both touched PHP files, and `git diff --check` passed.
+
+## R2 targeted review fixes on `91c1507`
+
+- M-01 rejects a shared primary and backup alias letter. The regression fixture verifies evaluator factor R is false, the public builder throws, and all row counts remain unchanged.
+- M-02 checks every eligible reference alias and requires one consistent IPv4 address. Missing or malformed records, conflicting references, and a configured relay address mismatch fail before DNS creation. HTTP 500 lookup responses leave bindings waiting, and the next healthy pass completes them.
+- M-03 returns immediately when a kit starts a pass with a failed binding. The broken primary ACK test verifies that direct retries and the in-flight sweep leave the backup binding at RULE_CREATED even after its ACK arrives, with zero DNS requests.
+- M-04 validates inventory rule, server, node, relay rule, and current snapshot facts at APPLIED and again before each DNS attempt. The pass checks all DNS candidates before processing any of them. Six fact drift cases and a SNAPSHOT_DONE retry with landing target drift verify that no DNS records are created.
+- PHP lint passed for all three changed PHP files, and `git diff --check` passed.
+- Serial Enterprise filter in `lab-php:8.2` reported `OK (228 tests, 1702 assertions)`.
+- Serial full suite in the same environment with the joint LOG3 fixture mounted reported `Tests: 1023, Assertions: 65654, Errors: 36, Failures: 7, Skipped: 22.` The combined error and failure name set matched the pristine 43-name baseline exactly, with zero additions or omissions.
