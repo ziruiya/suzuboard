@@ -8,7 +8,7 @@
   <script src="/theme/{{$theme}}/assets/suzu-enterprise.js?v=20261203r2" defer></script>
   <script type="module" crossorigin src="/theme/{{$theme}}/assets/umi.js?v=20261107d"></script>
   <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-login.css?v=20261121a" />
-  <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-enterprise.css?v=20261203r2" />
+  <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-enterprise.css?v=20261205s1" />
 </head>
 
 <body>

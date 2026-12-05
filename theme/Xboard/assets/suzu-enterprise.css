@@ -61,3 +61,17 @@
 .suzu-human-service:not(.suzu-ent-card) .suzu-ent-plan { color: inherit; opacity: 0.8; }
 
 .suzu-period-note { display: block; font-size: 12px; line-height: 1.4; color: #ea580c; margin-top: 2px; }
+
+/* ---------- app shell fit (2026-12-05 mobile scroll fix) ----------
+   Theme-layer scripts (suzu-subgrace.js, suzu-enterprise.js) mount cards as
+   direct children of #app, ahead of .n-config-provider. The stock shell
+   chain (html,body height:100% + overflow:hidden, #app height:100%,
+   .n-config-provider height:inherit) assumes the provider is the only
+   child: a card pushed the whole shell down by its own height and the
+   lower part of every page was clipped off-screen, unreachable by
+   scrolling (iPhone dashboard freeze, 2026-12-05).
+   Making #app a flex column lets the provider take the space that is
+   actually left, so the shell always fits the viewport exactly. With no
+   card mounted the provider simply fills #app, as before. */
+body #app { display: flex; flex-direction: column; }
+body #app > .n-config-provider { flex: 1 1 auto; min-height: 0; height: auto; }
