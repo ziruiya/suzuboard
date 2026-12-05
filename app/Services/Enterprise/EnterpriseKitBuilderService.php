@@ -38,18 +38,15 @@ class EnterpriseKitBuilderService
 
     public function buildKit(EnterprisePurpose $purpose, string $reason = 'replenish'): EnterpriseInventoryKit
     {
-        // ENT-R2 M-08-R1: gate at the builder entry itself, so NO
-        // caller (replenishment today, any future direct caller) can
-        // build legacy-blueprint stock for a purpose whose inventory
-        // has been migrated to own-relay entries.
-        if (EnterpriseBlueprintEvaluator::purposeMigrated($purpose)) {
-            throw new \RuntimeException("purpose {$purpose->code} has stock migrated to own-relay entries (ENT-R2); the legacy builder must not build further kits for it");
-        }
         $gate = app(EnterpriseBlueprintEvaluator::class)->buildGate($purpose);
         if (!$gate['passes']) {
             EnterpriseInventoryAlert::raise($purpose->id, null, EnterpriseInventoryAlert::TYPE_BLUEPRINT_INCOMPLETE,
                 EnterpriseBlueprintEvaluator::summary($purpose, $gate));
             throw new \RuntimeException("Blueprint incomplete for purpose {$purpose->code}");
+        }
+
+        if (EnterpriseBlueprintEvaluator::purposeMigrated($purpose)) {
+            return app(EnterpriseRelayKitBuilderService::class)->buildRelayKit($purpose, $reason);
         }
 
         $kit = DB::transaction(function () use ($purpose, $reason) {
@@ -135,11 +132,7 @@ class EnterpriseKitBuilderService
     }
 
     /**
-     * ENT-R2 M-08 temporary gate: a kit that has been migrated to
-     * own-relay entries (it has entry bindings) must never be rebuilt
-     * or re-matched by the legacy csmzzmb-blueprint builder. The
-     * binding-aware builder is a later batch; until it lands this
-     * guard keeps the legacy path from taking over migrated stock.
+     * Own-relay kits cannot be rebuilt or re-matched by the legacy builder.
      */
     public static function assertKitNotRelayMigrated(EnterpriseInventoryKit $kit): void
     {
@@ -287,6 +280,11 @@ class EnterpriseKitBuilderService
         } else {
             $this->inventory->transition($kit, EnterpriseInventoryKit::STATUS_VERIFYING, 'kit.verifying', 'nodes materialized');
         }
+        $this->verifyKit($kit);
+    }
+
+    public function verifyKit(EnterpriseInventoryKit $kit): void
+    {
         // READY requires three consecutive full passes (health service).
         // A failed attempt usually means the agent has not picked up the
         // brand-new nodes yet, not that the kit is bad: retry failures
@@ -313,7 +311,8 @@ class EnterpriseKitBuilderService
         }
     }
 
-    private function createNodeServer(EnterprisePurpose $purpose, EnterpriseInventoryKit $kit, EnterpriseInventoryRule $rule, string $role, string $alias): Server
+    /** Materialize a stock server with the entry alias selected by the caller. */
+    public function createNodeServer(EnterprisePurpose $purpose, EnterpriseInventoryKit $kit, EnterpriseInventoryRule $rule, string $role, string $alias): Server
     {
         // R05: kit nodes are a node-assignment write path. The purpose's
         // configured machine must still be a landing machine at build
@@ -460,7 +459,7 @@ class EnterpriseKitBuilderService
         ];
     }
 
-    private function captureSnapshot(EnterprisePurpose $purpose, EnterpriseInventoryKit $kit, Server $server, EnterpriseInventoryRule $rule, string $alias): void
+    public function captureSnapshot(EnterprisePurpose $purpose, EnterpriseInventoryKit $kit, Server $server, EnterpriseInventoryRule $rule, string $alias): void
     {
         $settings = $server->protocol_settings ?? [];
         $isSw1 = $purpose->protocol === EnterprisePurpose::PROTOCOL_SW1;
