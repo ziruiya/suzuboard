@@ -50,7 +50,8 @@ class EnterpriseBlueprintAlertService
 
     private function evaluatePurpose(EnterprisePurpose $purpose, bool $dryRun): array
     {
-        $structure = $this->evaluator->evaluate($purpose)['structure'];
+        $evaluation = $this->evaluator->evaluate($purpose);
+        $structure = $evaluation['structure'];
         $verdict = $structure['verdict'];
         $reasons = $structure['reasons'];
         $query = $this->openAlerts()->where('purpose_id', $purpose->id)->orderBy('id');
@@ -84,7 +85,7 @@ class EnterpriseBlueprintAlertService
             }
         }
 
-        return ['verdict' => $verdict, 'reasons' => $reasons, 'action' => $action, 'replenishment_action' => 'NONE'];
+        return ['verdict' => $verdict, 'reasons' => $reasons, 'action' => $action, 'replenishment_action' => $evaluation['eligibility']['allowed'] ? 'ELIGIBLE' : 'NONE'];
     }
 
     private function audit(string $event, array $detail): void

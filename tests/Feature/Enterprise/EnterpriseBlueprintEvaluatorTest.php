@@ -58,7 +58,8 @@ class EnterpriseBlueprintEvaluatorTest extends EnterpriseTestCase
         ]);
         foreach ($roles as $role) {
             $port = $this->port++;
-            $alias = "kit-{$kit->id}-{$role}.example.test";
+            $letter = $role === 'primary' ? 'b' : 'a';
+            $alias = "kit-{$kit->id}{$letter}.example.test";
             $legacyAlias = "kit-{$kit->id}.example.test";
             $machine = $role === 'primary' ? $this->relay : $this->backupRelay;
             $server = $this->makePlainServer([$group->id], ['host' => $alias]);
@@ -136,8 +137,8 @@ class EnterpriseBlueprintEvaluatorTest extends EnterpriseTestCase
         $this->assertSame(array_fill_keys(['C-01', 'C-02', 'C-03', 'C-04', 'C-05', 'C-06', 'C-07', 'C-08', 'C-09', 'C-10'], true),
             $result['structure']['kits'][$kit->id]['checks']);
         $this->assertTrue($this->purpose->blueprintComplete());
-        $this->assertFalse($result['eligibility']['factors']['R']);
-        $this->assertContains('NO_LEGAL_PATH', $result['eligibility']['reasons']);
+        $this->assertTrue($result['eligibility']['factors']['R']);
+        $this->assertNotContains('NO_LEGAL_PATH', $result['eligibility']['reasons']);
     }
 
     public function test_t02_missing_backup_binding_keeps_alert_open_and_audits_reason(): void
@@ -397,15 +398,14 @@ class EnterpriseBlueprintEvaluatorTest extends EnterpriseTestCase
         $this->assertSame($before, $this->tableState($models));
     }
 
-    public function test_m08_pauses_replenishment_without_raising_an_alert_and_builder_still_throws(): void
+    public function test_migrated_replenishment_is_eligible_only_while_a_gap_exists(): void
     {
         $this->kit();
+        $this->assertSame('ELIGIBLE', $this->evaluateAlerts()[$this->purpose->id]['replenishment_action']);
+        EnterpriseInventoryConfig::where('purpose_id', $this->purpose->id)->update(['target_level' => 1]);
+        $this->assertSame('NONE', $this->evaluateAlerts()[$this->purpose->id]['replenishment_action']);
         $this->assertNull(app(EnterpriseReplenishmentService::class)->replenishIfNeeded($this->purpose));
         $this->assertSame(0, Alert::where('alert_type', Alert::TYPE_BLUEPRINT_INCOMPLETE)->count());
-
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('stock migrated to own-relay entries (ENT-R2)');
-        app(EnterpriseKitBuilderService::class)->buildKit($this->purpose);
     }
 
     public function test_t19_empty_legacy_purpose_can_build_its_first_kit(): void
@@ -484,7 +484,7 @@ class EnterpriseBlueprintEvaluatorTest extends EnterpriseTestCase
         $this->assertNull(app(EnterpriseReplenishmentService::class)->replenishIfNeeded($this->purpose));
 
         $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage("purpose {$this->purpose->code} has stock migrated to own-relay entries (ENT-R2); the legacy builder must not build further kits for it");
+        $this->expectExceptionMessage("Blueprint incomplete for purpose {$this->purpose->code}");
         app(EnterpriseKitBuilderService::class)->buildKit($this->purpose);
     }
 

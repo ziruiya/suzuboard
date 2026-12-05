@@ -1124,16 +1124,16 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         $this->assertStringContainsString('entry facts', implode(' ', $verify['problems']));
     }
 
-    public function test_builder_gates_cover_buildkit_and_attachrules(): void
+    public function test_builder_rejects_partial_migration_and_attachrules_still_rejects_migrated_kits(): void
     {
         $this->migration()->phaseBindings(self::BATCH);
         $purpose = EnterprisePurpose::where('code', 'JP_TIKTOK')->first();
         $builder = app(\App\Services\Enterprise\EnterpriseKitBuilderService::class);
         try {
             $builder->buildKit($purpose);
-            $this->fail('buildKit must refuse a migrated purpose');
+            $this->fail('buildKit must refuse stock while the migration is structurally incomplete');
         } catch (\RuntimeException $e) {
-            $this->assertStringContainsString('own-relay entries', $e->getMessage());
+            $this->assertSame("Blueprint incomplete for purpose {$purpose->code}", $e->getMessage());
         }
         try {
             $builder->attachRules(EnterpriseInventoryKit::find(1), []);

@@ -30,6 +30,7 @@ class EnterpriseBlueprintEvaluator
     public function __construct(
         private EnterpriseInventoryService $inventory,
         private EnterpriseRelayMigrationService $migration,
+        private ?EnterpriseRelayTemplateResolver $templates = null,
     ) {
     }
 
@@ -331,8 +332,8 @@ class EnterpriseBlueprintEvaluator
     private function eligibility(EnterprisePurpose $purpose, string $verdict, bool $migrated, Collection $bindings, array $stock): array
     {
         $capacity = !$migrated || $bindings->isNotEmpty();
-        $hasPath = false;
         if ($migrated) {
+            $hasPath = ($this->templates ?? app(EnterpriseRelayTemplateResolver::class))->forPurpose($purpose) !== null;
             foreach ($bindings->pluck('relay_machine_id')->unique() as $machineId) {
                 $limit = (int) ServerMachine::find($machineId)?->relay_rules_limit;
                 if ($limit <= 0 || $limit - RelayRule::where('machine_id', $machineId)->count() < 2) {

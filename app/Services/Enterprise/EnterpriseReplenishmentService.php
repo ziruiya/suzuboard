@@ -2,17 +2,19 @@
 
 namespace App\Services\Enterprise;
 
+use App\Models\EnterpriseEntryBinding;
 use App\Models\EnterpriseInventoryAlert;
 use App\Models\EnterpriseInventoryKit;
+use App\Models\EnterpriseInventoryLog;
 use App\Models\EnterprisePurpose;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 /**
  * Event-driven replenishment (D04): when a kit is claimed the stock drops
- * below target and exactly one replacement kit is started. There is no
- * in-system patrol timer; the 12h external patrol calls the same entry
- * point as a backstop.
+ * below target and one replacement kit is started. Own-relay kits use
+ * the binding-aware builder, with post-commit advancement and a lifecycle
+ * sweep for work waiting on relay ACK or DNS.
  */
 class EnterpriseReplenishmentService
 {
@@ -28,10 +30,6 @@ class EnterpriseReplenishmentService
         if (!$purpose->is_active) {
             return null;
         }
-        // M-08 keeps migrated purposes paused while there is no legal binding creation path.
-        if (EnterpriseBlueprintEvaluator::purposeMigrated($purpose)) {
-            return null;
-        }
         $gate = app(EnterpriseBlueprintEvaluator::class)->buildGate($purpose);
         if (!$gate['passes']) {
             EnterpriseInventoryAlert::raise($purpose->id, null, EnterpriseInventoryAlert::TYPE_BLUEPRINT_INCOMPLETE,
@@ -41,7 +39,8 @@ class EnterpriseReplenishmentService
         // Capacity guardrail surfacing (D06 §6.3): replenishment runs are a
         // natural checkpoint for the csmzzmb occupancy alerts. Read-only —
         // building consumes registered rules and never changes occupancy.
-        if ($purpose->entry_provider === EnterprisePurpose::PROVIDER_CSMZZMB) {
+        if ($purpose->entry_provider === EnterprisePurpose::PROVIDER_CSMZZMB
+            && !EnterpriseBlueprintEvaluator::purposeMigrated($purpose)) {
             ($this->capacity ?? app(EnterpriseCapacityService::class))->evaluate();
         }
         // ENT-R1-R1 M-6: the gap check and the build it triggers are
@@ -57,10 +56,19 @@ class EnterpriseReplenishmentService
             return null; // another replenishment for this purpose is in flight
         }
         try {
-            return $this->replenishUnderLock($purpose);
+            $kit = $this->replenishUnderLock($purpose);
         } finally {
             $lock->release();
         }
+        if ($kit && EnterpriseEntryBinding::where('kit_id', $kit->id)
+            ->whereNotIn('status', [EnterpriseEntryBinding::STATUS_COMPLETE, EnterpriseEntryBinding::STATUS_FAILED])->exists()) {
+            try {
+                app(EnterpriseRelayKitBuilderService::class)->advanceKit($kit);
+            } catch (\Throwable $e) {
+                EnterpriseInventoryLog::record($kit->id, 'kit.advance_error', $e->getMessage());
+            }
+        }
+        return $kit;
     }
 
     private function replenishUnderLock(EnterprisePurpose $purpose): ?EnterpriseInventoryKit
@@ -90,6 +98,12 @@ class EnterpriseReplenishmentService
         // in failure cooldown do not count as supply.
         if ($this->inventory->replenishmentGap($purpose->id) <= 0) {
             return null; // a replacement is already being built/verified
+        }
+        if (EnterpriseBlueprintEvaluator::purposeMigrated($purpose)) {
+            $factors = app(EnterpriseBlueprintEvaluator::class)->evaluate($purpose)['eligibility']['factors'];
+            if (!$factors['C'] || !$factors['R'] || !$factors['L']) {
+                return null;
+            }
         }
         try {
             $kit = $this->builder->buildKit($purpose, 'replenish');
