@@ -4,6 +4,7 @@
 // H0 is shadow-only: nothing in this config can enable a real write.
 return [
     'shadow_only' => true,
+    'dedicated_identity_mode' => env('AUTOHEAL_DEDICATED_IDENTITY', false),
 
     // Debounce: consecutive rounds required to upgrade / recover.
     'debounce' => [

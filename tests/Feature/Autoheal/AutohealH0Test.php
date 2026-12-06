@@ -586,9 +586,11 @@ class AutohealH0Test extends TestCase
         }
         $this->engine->recordObservation($id, 'probe', 'probe.handshake',
             ['ok' => true, 'probe_point' => 'overseas-hk'], $t->addMinutes(2));
-        // One clean failing point is not a dual-mainland PATH verdict.
-        $this->assertSame('UNKNOWN', $this->engine->evaluate($id, $t->addMinutes(2)));
-        $this->assertNotSame('DOWN', $this->state($id)->health_state);
+        // The clean failing point raises an unattributed suspicion.
+        $this->assertSame('SUSPECT', $this->engine->evaluate($id, $t->addMinutes(2)));
+        $this->assertSame('UNKNOWN', $this->state($id)->fault_domain);
+        $evaluation = DB::table('autoheal_evaluations')->where('object_id', $id)->latest('id')->first();
+        $this->assertEquals(['cn-alt' => 3, 'overseas-hk' => 0], json_decode($evaluation->evidence, true)['failure_rounds_by_point']);
         // Minutes 3-5: shanghai healthy again (canary ok) and failing for
         // real - those rounds count, and the PATH verdict lands.
         for ($i = 3; $i < 6; $i++) {
@@ -842,6 +844,69 @@ class AutohealH0Test extends TestCase
         $distinct = DB::table('autoheal_probe_runs')->where('entry_id', $eid)
             ->distinct()->count('scheduled_at');
         $this->assertSame($total, $distinct);
+    }
+
+    public function test_retired_disabled_and_closed_mapping_entries_stop_planning_at_cutoff(): void
+    {
+        $now = $this->now->addMinutes(10);
+        foreach (['active', 'retired', 'disabled', 'closed', 'both', 'open', 'unsynced'] as $key) {
+            $entries[$key] = DB::table('log_entries')->insertGetId([
+                'provider' => 'test', 'entry_key' => $key, 'hostname' => $key . '.example',
+                'kind' => 'direct', 'created_at' => $this->now, 'updated_at' => $this->now,
+            ], 'entry_id');
+        }
+        $this->object('entry', 'entry:' . $entries['active']);
+        $this->travelTo($this->now->addMinutes(5));
+        foreach (['retired' => 'RETIRED', 'disabled' => 'DISABLED', 'both' => 'RETIRED'] as $key => $lifecycle) {
+            $oid = $this->object('entry', 'entry:' . $entries[$key]);
+            $this->registry->setLifecycle($oid, $lifecycle);
+        }
+        foreach (['closed', 'open', 'both'] as $key) {
+            $mapping = [
+                'entry_id' => $entries[$key], 'entry_ip' => '192.0.2.1',
+                'backend_node_id' => 1, 'backend_port' => 443,
+                'valid_from' => $this->now->subHour(), 'valid_to' => $this->now,
+                'provenance' => 'manual_check', 'mapping_confidence' => 'VERIFIED_DIRECT',
+                'created_by' => 'test', 'created_at' => $this->now,
+            ];
+            DB::table('log_entry_mappings')->insert($mapping);
+            if ($key === 'open') {
+                DB::table('log_entry_mappings')->insert(array_replace($mapping, [
+                    'valid_from' => $this->now, 'valid_to' => null,
+                ]));
+            }
+        }
+        $runs = DB::table('autoheal_probe_runs');
+        $history = [];
+        foreach (['11:56:00' => 'planned', '11:57:00' => 'missed', '12:05:00' => 'planned'] as $time => $status) {
+            $history[] = $runs->insertGetId([
+                'entry_id' => $entries['retired'], 'probe_point' => 'cn-shanghai',
+                'scheduled_at' => '2026-11-29 ' . $time, 'status' => $status,
+            ]);
+        }
+        $snapshot = (clone $runs)->whereIn('id', $history)->orderBy('id')->get()->toJson();
+        DB::table('log_probe_results')->insert([
+            'entry_id' => $entries['retired'], 'probe_point' => 'cn-shanghai',
+            'checked_at' => '2026-11-29 11:57:30', 'target_ip' => '192.0.2.1',
+            'dns_state' => 'ok', 'tcp_state' => 'ok', 'handshake_state' => 'ok',
+            'report_digest' => str_repeat('d', 64), 'received_at' => $this->now,
+        ]);
+        $checks = new SystemChecks();
+        $checks->reconcileProbeRuns($now);
+        $checks->reconcileProbeRuns($now->addMinutes(5));
+
+        foreach (['active', 'open', 'unsynced'] as $key) {
+            $this->assertTrue((clone $runs)->where('entry_id', $entries[$key])
+                ->where('scheduled_at', '2026-11-29 12:15:00')->exists(), $key);
+        }
+        foreach (['retired' => '12:05:00', 'disabled' => '12:05:00', 'closed' => '12:00:00', 'both' => '12:00:00'] as $key => $end) {
+            $entryRuns = (clone $runs)->where('entry_id', $entries[$key]);
+            $cutoff = CarbonImmutable::parse('2026-11-29 ' . $end, 'UTC');
+            $this->assertTrue((clone $entryRuns)->where('scheduled_at', $cutoff->subMinutes(5))->exists(), $key);
+            $this->assertFalse($entryRuns->where('scheduled_at', '>=', $cutoff)->whereNotIn('id', $history)->exists(), $key);
+        }
+        $this->assertSame($snapshot, (clone $runs)->whereIn('id', $history)->orderBy('id')->get()->toJson());
+        $this->assertFalse((clone $runs)->where('entry_id', $entries['retired'])->where('status', 'done')->exists());
     }
 
     public function test_m12r4_five_minute_attribution_is_not_reopened_by_later_suspect(): void

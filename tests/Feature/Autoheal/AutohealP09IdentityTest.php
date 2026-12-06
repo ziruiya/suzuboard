@@ -7,6 +7,7 @@ use App\Services\Autoheal\RuntimeIdentityCheck;
 use App\Services\Autoheal\ShadowAudit;
 use App\Services\Autoheal\SystemChecks;
 use Carbon\CarbonImmutable;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
@@ -20,6 +21,68 @@ use Tests\TestCase;
  */
 class AutohealP09IdentityTest extends TestCase
 {
+    use RefreshDatabase;
+
+    public function test_dedicated_mode_requires_runtime_for_runtime_connection(): void
+    {
+        config([
+            'autoheal.dedicated_identity_mode' => true,
+            'database.connections.autoheal.username' => null,
+            'database.connections.autoheal_maintenance.username' => null,
+        ]);
+        $this->expectException(\RuntimeException::class);
+        AutohealDb::connection();
+    }
+
+    public function test_dedicated_mode_rejects_maintenance_when_both_identities_are_missing(): void
+    {
+        config([
+            'autoheal.dedicated_identity_mode' => true,
+            'database.connections.autoheal.username' => '',
+            'database.connections.autoheal_maintenance.username' => '',
+        ]);
+        $this->expectException(\RuntimeException::class);
+        AutohealDb::maintenanceConnection();
+    }
+
+    public function test_dedicated_mode_uses_runtime_when_maintenance_identity_is_missing(): void
+    {
+        config([
+            'autoheal.dedicated_identity_mode' => true,
+            'database.connections.autoheal' => [
+                'driver' => 'sqlite', 'database' => ':memory:', 'username' => 'test-runtime',
+            ],
+            'database.connections.autoheal_maintenance.username' => null,
+        ]);
+        $this->assertSame(DB::connection('autoheal'), AutohealDb::maintenanceConnection());
+        $this->assertNotSame(DB::connection(), AutohealDb::maintenanceConnection());
+    }
+
+    public function test_dedicated_mode_runtime_rejects_maintenance_only_configuration(): void
+    {
+        config([
+            'autoheal.dedicated_identity_mode' => true,
+            'database.connections.autoheal.username' => null,
+            'database.connections.autoheal_maintenance' => [
+                'driver' => 'sqlite', 'database' => ':memory:', 'username' => 'test-maintenance',
+            ],
+        ]);
+        $this->assertSame(DB::connection('autoheal_maintenance'), AutohealDb::maintenanceConnection());
+        $this->expectException(\RuntimeException::class);
+        AutohealDb::connection();
+    }
+
+    public function test_disabled_dedicated_mode_falls_back_with_both_identities_missing(): void
+    {
+        config([
+            'autoheal.dedicated_identity_mode' => false,
+            'database.connections.autoheal.username' => null,
+            'database.connections.autoheal_maintenance.username' => null,
+        ]);
+        $this->assertSame(DB::connection(), AutohealDb::connection());
+        $this->assertSame(DB::connection(), AutohealDb::maintenanceConnection());
+    }
+
     public function test_autoheal_connection_is_registered_and_distinct(): void
     {
         $connections = config('database.connections');

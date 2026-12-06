@@ -244,6 +244,28 @@ class SystemChecks
         if (!$pairs) {
             return $counts;
         }
+        $cutoffs = [];
+        foreach (AutohealDb::table('autoheal_objects')->where('object_type', 'entry')
+            ->whereIn('lifecycle_state', ['RETIRED', 'DISABLED'])->get(['object_key', 'updated_at']) as $row) {
+            $entryId = (int) substr($row->object_key, strlen('entry:'));
+            $cutoffs[$entryId] = CarbonImmutable::parse($row->updated_at, 'UTC');
+        }
+        if (\Illuminate\Support\Facades\Schema::hasTable('log_entry_mappings')) {
+            $closedMappings = DB::table('log_entry_mappings as mapping')->whereNotNull('mapping.valid_to')
+                ->whereNotExists(function ($query) {
+                    $query->selectRaw('1')->from('log_entry_mappings as other')
+                        ->whereColumn('other.entry_id', 'mapping.entry_id')
+                        ->where(function ($query) {
+                            $query->whereNull('other.valid_to')
+                                ->orWhereColumn('other.valid_from', '>', 'mapping.valid_from');
+                        });
+                })->get(['mapping.entry_id', 'mapping.valid_to']);
+            foreach ($closedMappings as $mapping) {
+                $end = CarbonImmutable::parse($mapping->valid_to, 'UTC');
+                $cutoffs[$mapping->entry_id] = isset($cutoffs[$mapping->entry_id])
+                    ? $end->min($cutoffs[$mapping->entry_id]) : $end;
+            }
+        }
         // SUSPECT entries and WHEN each became suspect (M-12-R3): the
         // 1-minute cadence is planned from the moment the SUSPECT state
         // actually took effect (state_since), never earlier.
@@ -293,6 +315,9 @@ class SystemChecks
                     $slots[$s->toDateTimeString()] = [$s, 1]; // finer cadence wins the shared timestamp
                 }
             }
+            if (isset($cutoffs[$entryId])) {
+                $slots = array_filter($slots, fn ($slot) => $slot[0]->lt($cutoffs[$entryId]));
+            }
             ksort($slots);
             $plan[$point . '|' . $entryId] = ['point' => $point, 'entry' => $entryId, 'slots' => $slots];
         }
@@ -323,6 +348,9 @@ class SystemChecks
                 continue;
             }
             $slot = CarbonImmutable::parse($ts, 'UTC');
+            if (isset($cutoffs[$row->entry_id]) && $slot->gte($cutoffs[$row->entry_id])) {
+                continue;
+            }
             $isBoundary = $slot->second === 0 && $slot->minute % 5 === 0;
             $cadence = !$isBoundary ? 1 : (isset($suspectSince[(int) $row->entry_id]) ? 1 : 5);
             $plan[$pairKey]['slots'][$ts] = [$slot, $cadence];
@@ -359,6 +387,10 @@ class SystemChecks
             foreach ($pairPlan['slots'] as [$slot, $cadenceMin]) {
                 $key = $pairKey . '|' . $slot->toDateTimeString();
                 $row = $existing[$key] ?? null;
+                // Keep materialised history immutable once the entry's cutoff takes effect.
+                if ($row && isset($cutoffs[$entryId]) && $cutoffs[$entryId]->lte($now)) {
+                    continue;
+                }
                 if (!$row) {
                     $id = ShadowAudit::insert('autoheal_probe_runs', [
                         'probe_point' => $point, 'entry_id' => $entryId,

@@ -1012,7 +1012,8 @@ class JudgementEngine
         // M-14-R1: an overseas FAILURE verdict requires explicit failing
         // rounds AND no overseas point reporting success - contradictory
         // evidence can never ground an attribution.
-        $overseasFail = ($pointFails('overseas-hk') || $pointFails('overseas-jp')) && !$overseasOk;
+        $overseasFailureRounds = $pointFails('overseas-hk') || $pointFails('overseas-jp');
+        $overseasFail = $overseasFailureRounds && !$overseasOk;
 
         if (!$ambiguous) {
             // PATH: dual-mainland fail + overseas OK + backend HEALTHY (M-02).
@@ -1048,7 +1049,9 @@ class JudgementEngine
         // window (M-11-R3): persist its moment here too - this path does
         // not reach recoveryStep(), and the observation expires long
         // before the window it restarted.
-        if ($state->health_state === 'RECOVERING') {
+        $failureDetected = collect(array_keys($byPoint))->contains($pointFails);
+        $unattributed = $failureDetected && !in_array($state->health_state, ['DOWN', 'DEGRADED'], true);
+        if ($state->health_state === 'RECOVERING' || $unattributed) {
             $latestNeg = null;
             foreach ($allProbes as $o) {
                 if (($o['value']['ok'] ?? true) === false) {
@@ -1060,8 +1063,31 @@ class JudgementEngine
             }
             if ($latestNeg !== null) {
                 $dom = $state->fault_domain;
-                $this->noteFailure($state, $latestNeg, ($dom !== null && $dom !== 'UNKNOWN') ? $dom : null);
+                $this->noteFailure($state, $latestNeg, (!$unattributed && $dom !== 'UNKNOWN') ? $dom : null);
             }
+        }
+        if ($unattributed) {
+            if ($state->health_state !== 'SUSPECT') {
+                $failureRounds = [];
+                foreach ($byPoint as $point => $rows) {
+                    $failureRounds[$point] = 0;
+                    foreach ($rows as $row) {
+                        if (($row['value']['ok'] ?? true) !== false) {
+                            break;
+                        }
+                        $failureRounds[$point]++;
+                    }
+                }
+                $this->transition($object, $state, 'SUSPECT', 'UNKNOWN', 'failure_evidence_unattributed', [
+                    'failure_rounds_by_point' => $failureRounds,
+                    'backend' => $this->backendHealth($object, $now),
+                    'overseas_ok' => $overseasOk,
+                    'overseas_failure_rounds' => $overseasFailureRounds,
+                    'ambiguous' => $ambiguous,
+                ], $now);
+            }
+            $this->alert($object->id, 'evidence_insufficient', 'Probe failure detected, but evidence is insufficient to attribute the fault.');
+            return 'SUSPECT';
         }
         return $state->health_state;
     }

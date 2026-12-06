@@ -17,12 +17,12 @@ use Illuminate\Support\Facades\DB;
  * Panel business tables (v2_*, log_*, suzu_*) are NOT routed here:
  * those reads stay on the default connection, unchanged.
  *
- * Availability fallback (documented in the grants script, section 6):
- * when AUTOHEAL_DB_USERNAME is not configured, routing falls back to
- * the default connection so the panel keeps working — but
- * RuntimeIdentityCheck then reports FAIL. Fallback is an availability
- * state, never a silent privilege claim: the dedicated identity is
- * "in effect" only when the check verifies it against live grants.
+ * With AUTOHEAL_DEDICATED_IDENTITY enabled, routing fails closed:
+ * runtime requires its dedicated identity, and maintenance requires
+ * either the maintenance or runtime identity. Missing identities throw
+ * RuntimeException as required by the route. With the mode disabled,
+ * the availability fallback uses the default connection and
+ * RuntimeIdentityCheck reports FAIL when runtime is unconfigured.
  */
 class AutohealDb
 {
@@ -32,8 +32,10 @@ class AutohealDb
 
     public static function connection(): ConnectionInterface
     {
-        $username = config('database.connections.autoheal.username');
-        if ($username === null || $username === '') {
+        if (!self::dedicatedConfigured()) {
+            if (config('autoheal.dedicated_identity_mode')) {
+                throw new \RuntimeException('Autoheal dedicated runtime identity is not configured.');
+            }
             return DB::connection();
         }
         return DB::connection(self::CONNECTION);
@@ -78,22 +80,19 @@ class AutohealDb
      * inside the SCHEDULED autoheal:sync, so it is a runtime-reachable
      * path that must never execute DELETE as autoheal_runtime).
      *
-     * Resolution order, never silently the panel identity:
+     * Resolution order:
      * - maintenance identity configured -> the maintenance connection;
      * - else, when the dedicated runtime identity is configured, the
      *   runtime connection itself: it holds no DELETE grant, so the
      *   delete fails closed and visibly instead of borrowing panel
      *   privileges;
-     * - else (no dedicated identity provisioned at all, e.g. tests)
-     *   the documented availability fallback of connection().
+     * - else connection() applies the mode: fail closed or use the
+     *   documented availability fallback.
      */
     public static function maintenanceConnection(): ConnectionInterface
     {
         if (self::maintenanceConfigured()) {
             return DB::connection(self::MAINTENANCE_CONNECTION);
-        }
-        if (self::dedicatedConfigured()) {
-            return DB::connection(self::CONNECTION);
         }
         return self::connection();
     }
