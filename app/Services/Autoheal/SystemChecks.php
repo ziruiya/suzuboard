@@ -47,7 +47,23 @@ class SystemChecks
         // Runtime identity readback (M-16-R1): P-09 evidence is the ACTUAL
         // grant set of the database identity this code executes as,
         // read back from the server - never a self-declared scope string.
-        $identity = $this->runtimeIdentity();
+        // P-09 dedicated identity (coordinator adoption of the WS-P09EVID
+        // patch): ok only when the dedicated least-privilege identity is
+        // verified in effect on the autoheal connection; fallback to the
+        // panel identity or any over-matrix grant fails this check.
+        $dedicated = (new RuntimeIdentityCheck())->verify();
+        // R-04 (GPT SC review 2026-12-06): layered status vocabulary.
+        // RuntimeIdentityCheck::verify() proves the CONNECTION layer
+        // only (dedicated connection in effect + grants inside the
+        // frozen matrix). It does NOT prove full identity isolation:
+        // credential/process isolation (O-06) is unproven, the
+        // four-identity duty separation is incomplete, V18 is PARTIAL
+        // and the H1 identity precondition is unmet. The status word
+        // therefore says exactly what was verified and the check row
+        // stays 'warning' - never 'ok' - until those layers close.
+        $identity = $dedicated['status'] === RuntimeIdentityCheck::STATUS_OK
+            ? ['status' => 'dedicated_connection_verified', 'detail' => $dedicated['detail']]
+            : ['status' => 'dedicated_identity_not_in_effect', 'detail' => $dedicated['detail']];
         // Column enums are narrower than the identity vocabulary: the
         // system_checks status enum is ok/warning/failed/unknown and the
         // credential_checks enum is ok/expiring/expired/overprivileged/
@@ -55,21 +71,33 @@ class SystemChecks
         // inside the detail payload (found on MySQL strict mode during
         // G4 replica verification; SQLite does not enforce enums).
         $checkStatus = match ($identity['status']) {
-            'least_privilege_verified' => 'ok',
+            // Connection layer verified, isolation layers unproven:
+            // 'warning' by design (R-04), not 'ok'.
+            'dedicated_connection_verified' => 'warning',
             'code_guard_only' => 'warning',
+            'dedicated_identity_not_in_effect' => 'failed',
             default => 'unknown',
         };
         $detail = $identity['detail'];
         $detail['identity_status'] = $identity['status'];
+        if ($identity['status'] === 'dedicated_connection_verified') {
+            $detail['scope'] = 'connection_only';
+            $detail['unproven_layers'] = [
+                'credential_and_process_isolation_o06_unproven',
+                'four_identity_duty_separation_incomplete',
+                'v18_partial',
+                'h1_identity_precondition_unmet',
+            ];
+        }
         ShadowAudit::insert('autoheal_system_checks', [
             'check_name' => 'p09_runtime_identity', 'status' => $checkStatus,
             'detail' => json_encode($detail), 'checked_at' => $now->toDateTimeString(),
         ], 'checks');
 
         $out = ['runtime_identity' => $identity['status']];
-        foreach (DB::table('autoheal_credential_checks')->get() as $cred) {
+        foreach (AutohealDb::table('autoheal_credential_checks')->get() as $cred) {
             $status = match ($identity['status']) {
-                'least_privilege_verified' => 'ok',
+                'dedicated_connection_verified' => 'ok',
                 'code_guard_only' => 'overprivileged',
                 default => 'unknown',
             };
@@ -91,8 +119,9 @@ class SystemChecks
     /**
      * Read back the effective privileges of the runtime DB identity.
      * Statuses:
-     * - least_privilege_verified: a dedicated identity whose grants do
-     *   not include write access outside autoheal_* tables.
+     * - dedicated_connection_verified: a dedicated identity whose grants
+     *   do not include write access outside autoheal_* tables (connection
+     *   layer only, R-04 - not full identity isolation).
      * - code_guard_only: the runtime identity is broader (e.g. the panel
      *   application user); in H0 the binding control is the ShadowAudit
      *   code-level guard, and provisioning a dedicated least-privilege
@@ -121,7 +150,7 @@ class SystemChecks
                         || str_contains($g, 'autoheal_');
                 });
                 return [
-                    'status' => $autohealOnly ? 'least_privilege_verified' : 'code_guard_only',
+                    'status' => $autohealOnly ? 'dedicated_connection_verified' : 'code_guard_only',
                     'detail' => [
                         'driver' => 'mysql', 'current_user' => $user,
                         'grants' => array_slice($grants, 0, 8), 'global_all_privileges' => $globalAll,
@@ -143,7 +172,7 @@ class SystemChecks
     /** Register AUTOHEAL's own minimal credential identity (idempotent). */
     public function registerOwnCredential(): void
     {
-        $exists = DB::table('autoheal_credential_checks')->where('name', 'autoheal-shadow')->exists();
+        $exists = AutohealDb::table('autoheal_credential_checks')->where('name', 'autoheal-shadow')->exists();
         if (!$exists) {
             ShadowAudit::insert('autoheal_credential_checks', [
                 'name' => 'autoheal-shadow', 'kind' => 'panel-internal',
@@ -177,9 +206,14 @@ class SystemChecks
      *   the plan (M-12-R4), so attribution never changes when an
      *   entry's health state changes between cycles.
      * - Plan SOURCE: the effective sampling plan of the LOG-0 design -
-     *   every LIVE probe point (one that reported within 7 days) probes
-     *   EVERY published entry each cycle (the probe fetches the full
-     *   published entry list from the panel). Pairs are therefore
+     *   every LIVE probe point (one that reported within 7 days) is
+     *   EXPECTED to probe EVERY published entry each cycle. NOTE
+     *   (SC-01 root cause, 2026-12-06): probe hosts execute only the
+     *   entries configured in their local /etc/log0/probe.json - the
+     *   panel does NOT push the published list. Registering an entry
+     *   therefore requires a matching probe-host config rollout;
+     *   pairs planned here but never executed surface as missed,
+     *   which is exactly how the entry:2-5 gap was detected. Pairs are therefore
      *   live-points x published-entries, derived from panel state, not
      *   from which samples happened to arrive.
      * - Cadence: 5-minute slots normally; entries whose health state is
@@ -215,7 +249,7 @@ class SystemChecks
         // actually took effect (state_since), never earlier.
         $suspectSince = [];
         if (\Illuminate\Support\Facades\Schema::hasTable('autoheal_health_states')) {
-            foreach (DB::table('autoheal_objects as o')
+            foreach (AutohealDb::table('autoheal_objects as o')
                 ->join('autoheal_health_states as hs', 'hs.object_id', '=', 'o.id')
                 ->where('o.object_type', 'entry')->where('hs.health_state', 'SUSPECT')
                 ->select('o.object_key', 'hs.state_since')->get() as $row) {
@@ -228,7 +262,7 @@ class SystemChecks
         // Successive runs keep advancing until caught up - the window is
         // never re-anchored to "now", so a 72h outage leaves no
         // permanent hole in the plan denominator.
-        $watermark = DB::table('autoheal_probe_runs')->max('scheduled_at');
+        $watermark = AutohealDb::table('autoheal_probe_runs')->max('scheduled_at');
         $windowFrom = $watermark
             ? CarbonImmutable::parse($watermark, 'UTC')->subMinutes(10)
             : $now->subHours(2);
@@ -264,7 +298,7 @@ class SystemChecks
         }
 
         $existing = [];
-        foreach (DB::table('autoheal_probe_runs')->whereBetween('scheduled_at', [$windowFrom->toDateTimeString(), $windowTo])->get() as $row) {
+        foreach (AutohealDb::table('autoheal_probe_runs')->whereBetween('scheduled_at', [$windowFrom->toDateTimeString(), $windowTo])->get() as $row) {
             $existing[$row->probe_point . '|' . $row->entry_id . '|' . $row->scheduled_at] = $row;
         }
         // Materialised history is part of the plan (M-12-R4): a slot
@@ -357,7 +391,7 @@ class SystemChecks
     /** G2 sampling accounting: completeness over planned probe runs. */
     public function samplingCompleteness(CarbonImmutable $from, CarbonImmutable $to): array
     {
-        $q = DB::table('autoheal_probe_runs')->whereBetween('scheduled_at', [$from->toDateTimeString(), $to->toDateTimeString()]);
+        $q = AutohealDb::table('autoheal_probe_runs')->whereBetween('scheduled_at', [$from->toDateTimeString(), $to->toDateTimeString()]);
         $planned = (clone $q)->count();
         $done = (clone $q)->where('status', 'done')->count();
         $missed = (clone $q)->where('status', 'missed')->count();

@@ -17,7 +17,7 @@ class SimTransactions
     public static function ensureForRootEvent(int $rootEventId, int $objectId, string $actionClass): int
     {
         $key = 'sim:root:' . $rootEventId . ':' . $actionClass;
-        $existing = DB::table('autoheal_sim_transactions')->where('idempotency_key', $key)->first();
+        $existing = AutohealDb::table('autoheal_sim_transactions')->where('idempotency_key', $key)->first();
         if ($existing) {
             return (int) $existing->id;
         }
@@ -40,14 +40,14 @@ class SimTransactions
      */
     public function advance(int $id, bool $evidenceRecorded): string
     {
-        $tx = DB::table('autoheal_sim_transactions')->find($id);
+        $tx = AutohealDb::table('autoheal_sim_transactions')->find($id);
         if (!$tx) {
             return 'missing';
         }
         if (!$evidenceRecorded) {
             return $tx->status;
         }
-        $event = $tx->root_event_id ? DB::table('autoheal_root_events')->find($tx->root_event_id) : null;
+        $event = $tx->root_event_id ? AutohealDb::table('autoheal_root_events')->find($tx->root_event_id) : null;
         $next = match ($tx->status) {
             'PLANNED' => 'VERIFYING',
             'VERIFYING' => ($event && $event->status === 'RESOLVED') ? 'DONE' : 'VERIFYING',
@@ -66,7 +66,7 @@ class SimTransactions
     /** P-05 recovery check: list UNKNOWN/stuck transactions; never re-executes. */
     public function stuck(): array
     {
-        return DB::table('autoheal_sim_transactions')
+        return AutohealDb::table('autoheal_sim_transactions')
             ->whereIn('status', ['UNKNOWN', 'PLANNED', 'VERIFYING'])
             ->where('updated_at', '<', CarbonImmutable::now('UTC')->subMinutes(30)->toDateTimeString())
             ->pluck('id')->map(fn ($i) => (int) $i)->all();

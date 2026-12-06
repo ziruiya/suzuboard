@@ -39,10 +39,10 @@ class HealthIngest
     public function receive(array $payload, CarbonImmutable $received): int
     {
         $machineId = (int) ($payload['machine_id'] ?? 0);
-        $machineObj = DB::table('autoheal_objects')->where('object_type', 'machine')
+        $machineObj = AutohealDb::table('autoheal_objects')->where('object_type', 'machine')
             ->where('machine_id', $machineId)->first();
         if (!$machineObj) {
-            $machineObj = DB::table('autoheal_objects')->find(
+            $machineObj = AutohealDb::table('autoheal_objects')->find(
                 (new ObjectRegistry())->upsertObject('machine', 'machine:' . $machineId, ['machine_id' => $machineId])
             );
         }
@@ -163,14 +163,14 @@ class HealthIngest
 
         $targets = [];
         if (!empty($report['relay_rule_id'])) {
-            $leg = DB::table('autoheal_objects')->where('object_type', 'leg')
+            $leg = AutohealDb::table('autoheal_objects')->where('object_type', 'leg')
                 ->where('relay_rule_id', (string) $report['relay_rule_id'])
                 ->where('machine_id', $machineId)->first();
             if ($leg) {
                 $targets[] = (int) $leg->id;
             }
         } elseif (!empty($report['node_id'])) {
-            $inbound = DB::table('autoheal_objects')->where('object_type', 'inbound')
+            $inbound = AutohealDb::table('autoheal_objects')->where('object_type', 'inbound')
                 ->where('node_id', (int) $report['node_id'])
                 ->where('machine_id', $machineId)->first();
             if ($inbound) {

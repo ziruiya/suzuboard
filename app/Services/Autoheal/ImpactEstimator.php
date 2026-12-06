@@ -23,7 +23,7 @@ class ImpactEstimator
 {
     public function estimate(int $rootEventId, array $nodeIds, CarbonImmutable $now): int
     {
-        $event = DB::table('autoheal_root_events')->find($rootEventId);
+        $event = AutohealDb::table('autoheal_root_events')->find($rootEventId);
         $firstSeen = $event ? CarbonImmutable::parse($event->first_seen_at, 'UTC') : $now;
 
         $assigned = null;

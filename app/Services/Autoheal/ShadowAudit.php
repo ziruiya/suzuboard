@@ -23,7 +23,7 @@ class ShadowAudit
     public static function record(string $table, ?int $rowId, string $action, string $actor = 'autoheal'): void
     {
         self::assertAutohealTable($table);
-        DB::table('autoheal_shadow_audit')->insert([
+        AutohealDb::table('autoheal_shadow_audit')->insert([
             'table_name' => $table,
             'row_id' => $rowId,
             'action' => $action,
@@ -36,8 +36,8 @@ class ShadowAudit
     public static function insert(string $table, array $row, string $actor = 'autoheal'): int
     {
         self::assertAutohealTable($table);
-        return DB::transaction(function () use ($table, $row, $actor) {
-            $id = (int) DB::table($table)->insertGetId($row);
+        return AutohealDb::transaction(function () use ($table, $row, $actor) {
+            $id = (int) AutohealDb::table($table)->insertGetId($row);
             self::record($table, $id, 'insert', $actor);
             return $id;
         });
@@ -53,14 +53,14 @@ class ShadowAudit
     public static function insertIgnore(string $table, array $row, string $actor = 'autoheal'): ?int
     {
         self::assertAutohealTable($table);
-        return DB::transaction(function () use ($table, $row, $actor) {
-            $inserted = DB::table($table)->insertOrIgnore($row);
+        return AutohealDb::transaction(function () use ($table, $row, $actor) {
+            $inserted = AutohealDb::table($table)->insertOrIgnore($row);
             if (!$inserted) {
                 return null;
             }
             $id = isset($row['dedupe_key'])
-                ? (int) DB::table($table)->where('dedupe_key', $row['dedupe_key'])->value('id')
-                : (int) DB::getPdo()->lastInsertId();
+                ? (int) AutohealDb::table($table)->where('dedupe_key', $row['dedupe_key'])->value('id')
+                : (int) AutohealDb::pdo()->lastInsertId();
             self::record($table, $id, 'insert', $actor);
             return $id;
         });
@@ -69,22 +69,36 @@ class ShadowAudit
     public static function update(string $table, int $id, array $row, string $actor = 'autoheal'): void
     {
         self::assertAutohealTable($table);
-        DB::transaction(function () use ($table, $id, $row, $actor) {
-            DB::table($table)->where('id', $id)->update($row);
+        AutohealDb::transaction(function () use ($table, $id, $row, $actor) {
+            AutohealDb::table($table)->where('id', $id)->update($row);
             self::record($table, $id, 'update', $actor);
         });
     }
 
-    /** Audited bulk delete (retention). Only autoheal tables, checked first. */
+    /**
+     * Audited bulk delete (retention / registry maintenance). Only
+     * autoheal tables, checked first. R-03: the DELETE and its audit
+     * row run on the MAINTENANCE connection (autoheal_maintenance
+     * identity, frozen matrix 2026-11-30 section 2.3) - the runtime
+     * identity holds no DELETE grant anywhere, and this path never
+     * falls back to the panel identity (see
+     * AutohealDb::maintenanceConnection()).
+     */
     public static function deleteWhere(string $table, callable $scope, string $actor = 'autoheal'): int
     {
         self::assertAutohealTable($table);
-        return DB::transaction(function () use ($table, $scope, $actor) {
-            $q = DB::table($table);
+        return AutohealDb::maintenanceTransaction(function () use ($table, $scope, $actor) {
+            $q = AutohealDb::maintenanceTable($table);
             $scope($q);
             $n = $q->delete();
             if ($n > 0) {
-                self::record($table, null, 'delete_bulk', $actor);
+                AutohealDb::maintenanceTable('autoheal_shadow_audit')->insert([
+                    'table_name' => $table,
+                    'row_id' => null,
+                    'action' => 'delete_bulk',
+                    'actor' => $actor,
+                    'created_at' => CarbonImmutable::now('UTC')->toDateTimeString(),
+                ]);
             }
             return $n;
         });

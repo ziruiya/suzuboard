@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers\V2\Diagnostics;
 
+use App\Services\Autoheal\AutohealDb;
+
 use App\Http\Controllers\Controller;
 use App\Models\LogEntry;
 use App\Models\LogEntryDnsHistory;
@@ -109,7 +111,7 @@ class Log0IngestController extends Controller
                 || !\Illuminate\Support\Facades\Schema::hasTable('autoheal_observations')) {
                 return;
             }
-            $object = DB::table('autoheal_objects')->where('object_type', 'entry')
+            $object = AutohealDb::table('autoheal_objects')->where('object_type', 'entry')
                 ->where('object_key', 'entry:' . (int) $result['entry_id'])->first();
             if (!$object) {
                 return;
@@ -160,7 +162,7 @@ class Log0IngestController extends Controller
                 'entry_id' => $result['entry_id'] ?? null, 'error' => $e->getMessage(),
             ]);
             try {
-                $panelObj = DB::table('autoheal_objects')->where('object_key', 'panel:self')->first();
+                $panelObj = AutohealDb::table('autoheal_objects')->where('object_key', 'panel:self')->first();
                 if ($panelObj) {
                     (new \App\Services\Autoheal\JudgementEngine(config('autoheal')))->alert(
                         (int) $panelObj->id, 'evidence_bridge_failure',

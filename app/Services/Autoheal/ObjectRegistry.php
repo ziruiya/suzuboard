@@ -23,7 +23,7 @@ class ObjectRegistry
     public function upsertObject(string $type, string $key, array $attrs = []): int
     {
         $now = CarbonImmutable::now('UTC')->toDateTimeString();
-        $existing = DB::table('autoheal_objects')->where('object_type', $type)->where('object_key', $key)->first();
+        $existing = AutohealDb::table('autoheal_objects')->where('object_type', $type)->where('object_key', $key)->first();
         $row = array_merge([
             'display_name' => null, 'parent_object_id' => null, 'machine_id' => null,
             'node_id' => null, 'relay_rule_id' => null, 'lifecycle_state' => 'ACTIVE',
@@ -65,7 +65,7 @@ class ObjectRegistry
 
     public function addEdge(int $from, int $to, string $type = 'depends_on'): void
     {
-        $exists = DB::table('autoheal_object_edges')
+        $exists = AutohealDb::table('autoheal_object_edges')
             ->where('from_object_id', $from)->where('to_object_id', $to)->where('edge_type', $type)->exists();
         if (!$exists) {
             ShadowAudit::insert('autoheal_object_edges', [
@@ -88,7 +88,7 @@ class ObjectRegistry
         foreach ($desired as [$to, $type]) {
             $want[$to . '|' . $type] = [$to, $type];
         }
-        foreach (DB::table('autoheal_object_edges')->where('from_object_id', $from)->get() as $edge) {
+        foreach (AutohealDb::table('autoheal_object_edges')->where('from_object_id', $from)->get() as $edge) {
             if (!isset($want[$edge->to_object_id . '|' . $edge->edge_type])) {
                 ShadowAudit::deleteWhere('autoheal_object_edges',
                     fn ($q) => $q->where('id', $edge->id), 'registry');
@@ -137,12 +137,17 @@ class ObjectRegistry
         foreach (DB::table('v2_server')->get() as $n) {
             $parent = isset($n->machine_id) && isset($machineObject[(int) $n->machine_id])
                 ? $machineObject[(int) $n->machine_id] : null;
+            $name = $n->name ?? ('node ' . $n->id);
+            $metadata = ['host' => $n->host ?? null, 'port' => $n->port ?? null, 'type' => $n->type ?? null];
+            if (stripos($name, '[STOCK]') !== false) {
+                $metadata += ['stock' => true, 'instance_expected' => false, 'monitoring_profile' => 'stock_no_instance'];
+            }
             $id = $this->upsertObject('inbound', 'inbound:' . $n->id, [
-                'display_name' => $n->name ?? ('node ' . $n->id),
+                'display_name' => $name,
                 'parent_object_id' => $parent,
                 'machine_id' => $n->machine_id ? (int) $n->machine_id : null,
                 'node_id' => (int) $n->id,
-                'metadata' => ['host' => $n->host ?? null, 'port' => $n->port ?? null, 'type' => $n->type ?? null],
+                'metadata' => $metadata,
             ]);
             $this->syncEdges($id, $parent ? [[$parent, 'depends_on']] : []);
             $counts['inbound']++;
@@ -168,7 +173,7 @@ class ObjectRegistry
             }
         }
         $inboundByNode = [];
-        foreach (DB::table('autoheal_objects')->where('object_type', 'inbound')->whereNotNull('node_id')->get() as $o) {
+        foreach (AutohealDb::table('autoheal_objects')->where('object_type', 'inbound')->whereNotNull('node_id')->get() as $o) {
             $inboundByNode[(int) $o->node_id] = (int) $o->id;
         }
         if (\Illuminate\Support\Facades\Schema::hasTable('log_entries')) {
@@ -255,7 +260,7 @@ class ObjectRegistry
         // Also dedupe against machine objects already carrying the IP in
         // metadata (e.g. learned from another source table): one box,
         // one identity.
-        foreach (DB::table('autoheal_objects')->where('object_type', 'machine')->get() as $o) {
+        foreach (AutohealDb::table('autoheal_objects')->where('object_type', 'machine')->get() as $o) {
             $meta = json_decode($o->metadata ?? 'null', true) ?: [];
             if (!empty($meta['ip'])) {
                 $sourceIps[$meta['ip']] = true;
@@ -271,6 +276,16 @@ class ObjectRegistry
             ]);
             $this->setLifecycle($id, 'RETIRED', 'registry-seed');
         }
+    }
+
+    public static function instanceExpected(object $object): bool
+    {
+        $meta = json_decode($object->metadata ?? 'null', true) ?: [];
+        return in_array($object->object_type, ['machine', 'inbound'], true)
+            && ($meta['instance_expected'] ?? null) !== false
+            && ($meta['stock'] ?? null) !== true
+            && ($meta['monitoring_profile'] ?? null) !== 'stock_no_instance'
+            && stripos($object->display_name ?? '', '[STOCK]') === false;
     }
 
     /** RETIRED/DISABLED objects are excluded from availability + action candidates. */

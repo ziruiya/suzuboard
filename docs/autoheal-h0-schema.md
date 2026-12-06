@@ -125,3 +125,29 @@ checks` (15 min), `autoheal:maintain cert` (daily 01:10 CST),
   docs/autoheal-h0-v-matrix.md for the full V01–V18 / M-01–M-16 matrix.
 - vxPing stays in place during the shadow run (retired only after H0
   acceptance, per brief).
+
+### SC-02 — Instance applicability and historical corrections
+
+Instance death applies to machines and inbounds that expect a deployed
+instance. Inbounds marked `[STOCK]` or excluded by instance metadata stay
+`UNKNOWN` with reason `stock_no_instance_deployment`.
+
+`autoheal_corrections` records each corrected root event, simulated
+transaction, and health state with its target, actor, timestamp, and details.
+`autoheal:sc02-remediate --dry-run` reports the eligible counts.
+`autoheal:sc02-remediate --actor=<actor>` marks eligible BACKEND events and
+pending simulated transactions `CORRECTED`, resets member states to
+`UNKNOWN`, and appends evaluations while preserving history.
+
+### SC-04 — Resource judgement coverage
+
+| Object type | Signals | Judgement path | UNKNOWN reasons |
+| --- | --- | --- | --- |
+| `relay_rule` | Parent machine `panel.relay_applied_state` and `panel.config_drift` | Applied and drift-free rounds count toward health. Two consecutive BROKEN rounds or three consecutive CONFLICT rounds yield BACKEND DEGRADED. | `relay_applied_state_not_collected` |
+| `leg` | Own `agent.leg_check` | Successful checks count toward health and recovery. The existing consecutive-failure threshold yields BACKEND DOWN. | `leg_check_not_reported` |
+| `dns_alias` | Own `panel.dns_recursive` with registered expectation and fresh authoritative metadata when available | Matching recursive answers count toward health. Empty and divergent answers are neutral. Divergence is tracked through the external-event path. | `dns_recursive_not_collected`, `dns_no_recursive_answer`, `dns_authoritative_recursive_divergence` |
+| `external_resource` | Own `panel.subscription_reach` or dependent entry `probe.handshake` | Any successful endpoint or entry check makes that minute positive. | `subscription_reach_not_collected`, `no_probe_evidence_from_dependent_entries` |
+
+The approved D2/D3 gaps in the deviations section remain registered-not-built.
+The machine-layer agent signals that report unknown are excluded from
+coverage.

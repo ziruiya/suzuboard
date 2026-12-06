@@ -22,7 +22,7 @@ class PanelSignals
     public function collect(CarbonImmutable $now): array
     {
         $out = ['machine_seen_age' => 0, 'config_drift' => 0, 'relay_state' => 0, 'dns_events' => 0, 'subscription_reach' => 0];
-        $machines = DB::table('autoheal_objects')->where('object_type', 'machine')->whereNotNull('machine_id')->get();
+        $machines = AutohealDb::table('autoheal_objects')->where('object_type', 'machine')->whereNotNull('machine_id')->get();
         foreach ($machines as $obj) {
             $m = DB::table('v2_server_machine')->find($obj->machine_id);
             if (!$m) {
@@ -53,7 +53,7 @@ class PanelSignals
         // expectation comes from the registry entry; a confirmed
         // authoritative-vs-recursive divergence is an EVENT (V09), and
         // plain TTL cache lag (authoritative not yet confirmed) is not.
-        foreach (DB::table('autoheal_objects')->where('object_type', 'dns_alias')->get() as $obj) {
+        foreach (AutohealDb::table('autoheal_objects')->where('object_type', 'dns_alias')->get() as $obj) {
             $domain = $obj->display_name;
             if (!$domain) {
                 continue;
@@ -96,7 +96,7 @@ class PanelSignals
             $this->engine->recordObservation((int) $obj->id, 'panel', 'panel.dns_recursive', ['ips' => $ips], $now, null, $domain);
             // Judge divergence on the FRESHLY WRITTEN metadata (M-06-R2:
             // the pre-update object carried last round's measurement).
-            $fresh = DB::table('autoheal_objects')->find($obj->id);
+            $fresh = AutohealDb::table('autoheal_objects')->find($obj->id);
             if ($this->dnsDivergence($fresh, $ips, $now)) {
                 $out['dns_events']++;
             }
@@ -104,9 +104,9 @@ class PanelSignals
 
         // subscription_reach: REAL HTTPS requests to the five subscription
         // domains, with status / latency / error class recorded.
-        $panelObj = DB::table('autoheal_objects')->where('object_key', 'panel:self')->first();
+        $panelObj = AutohealDb::table('autoheal_objects')->where('object_key', 'panel:self')->first();
         if (!$panelObj) {
-            $panelObj = DB::table('autoheal_objects')->find(
+            $panelObj = AutohealDb::table('autoheal_objects')->find(
                 (new ObjectRegistry())->upsertObject('external_resource', 'panel:self', ['display_name' => 'panel self'])
             );
         }
@@ -161,7 +161,7 @@ class PanelSignals
             return false;
         }
         $auth = $measured[0];
-        $already = DB::table('autoheal_external_events')->where('object_id', $obj->id)
+        $already = AutohealDb::table('autoheal_external_events')->where('object_id', $obj->id)
             ->where('detected_at', '>', $now->subHour()->toDateTimeString())->exists();
         if ($already) {
             return false;
@@ -178,7 +178,7 @@ class PanelSignals
     public function certScan(CarbonImmutable $now): int
     {
         $alerts = 0;
-        foreach (DB::table('autoheal_cert_registry')->get() as $row) {
+        foreach (AutohealDb::table('autoheal_cert_registry')->get() as $row) {
             if (!$row->expires_at) {
                 continue;
             }
@@ -193,7 +193,7 @@ class PanelSignals
             if ($tier === null) {
                 continue;
             }
-            $obj = DB::table('autoheal_objects')->where('object_type', 'dns_alias')
+            $obj = AutohealDb::table('autoheal_objects')->where('object_type', 'dns_alias')
                 ->where('object_key', 'dns_alias:' . $row->domain)->first();
             (new JudgementEngine(config('autoheal')))->alert(
                 $obj?->id, 'cert_expiry_' . $tier . 'd',

@@ -72,6 +72,60 @@ return [
             ],
         ],
 
+        'autoheal' => [
+            'driver' => 'mysql',
+            'url' => env('AUTOHEAL_DATABASE_URL'),
+            'host' => env('AUTOHEAL_DB_HOST', env('DB_HOST', '127.0.0.1')),
+            'port' => env('AUTOHEAL_DB_PORT', env('DB_PORT', '3306')),
+            'database' => env('AUTOHEAL_DB_DATABASE', env('DB_DATABASE', 'forge')),
+            // P-09: dedicated least-privilege identity (autoheal_runtime).
+            // Deliberately NO fallback to DB_USERNAME/DB_PASSWORD: when
+            // AUTOHEAL_DB_* is unset the identity check fails closed
+            // instead of silently running as the panel identity.
+            'username' => env('AUTOHEAL_DB_USERNAME'),
+            'password' => env('AUTOHEAL_DB_PASSWORD'),
+            'unix_socket' => env('AUTOHEAL_DB_SOCKET', env('DB_SOCKET', '')),
+            'charset' => 'utf8mb4',
+            'collation' => 'utf8mb4_unicode_ci',
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'strict' => true,
+            'engine' => null,
+            'options' => (extension_loaded('pdo_mysql') ? array_filter([
+                PDO::MYSQL_ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),
+                PDO::ATTR_PERSISTENT => false,
+            ]) : []),
+        ],
+
+        // R-03 (GPT SC review 2026-12-06): dedicated maintenance identity
+        // (autoheal_maintenance, frozen matrix 2026-11-30 section 2.3).
+        // Used ONLY for DELETE-bearing maintenance paths (retention
+        // cleanup, registry edge reconciliation) via
+        // AutohealDb::maintenanceTable()/maintenanceTransaction().
+        // Deliberately NO fallback to DB_USERNAME/DB_PASSWORD: when
+        // AUTOHEAL_MAINT_DB_* is unset the maintenance paths fail closed
+        // instead of silently running as the panel identity.
+        'autoheal_maintenance' => [
+            'driver' => 'mysql',
+            'url' => env('AUTOHEAL_MAINT_DATABASE_URL'),
+            'host' => env('AUTOHEAL_MAINT_DB_HOST', env('AUTOHEAL_DB_HOST', env('DB_HOST', '127.0.0.1'))),
+            'port' => env('AUTOHEAL_MAINT_DB_PORT', env('AUTOHEAL_DB_PORT', env('DB_PORT', '3306'))),
+            'database' => env('AUTOHEAL_MAINT_DB_DATABASE', env('AUTOHEAL_DB_DATABASE', env('DB_DATABASE', 'forge'))),
+            'username' => env('AUTOHEAL_MAINT_DB_USERNAME'),
+            'password' => env('AUTOHEAL_MAINT_DB_PASSWORD'),
+            'unix_socket' => env('AUTOHEAL_MAINT_DB_SOCKET', env('AUTOHEAL_DB_SOCKET', env('DB_SOCKET', ''))),
+            'charset' => 'utf8mb4',
+            'collation' => 'utf8mb4_unicode_ci',
+            'prefix' => '',
+            'prefix_indexes' => true,
+            'strict' => true,
+            'engine' => null,
+            'options' => (extension_loaded('pdo_mysql') ? array_filter([
+                PDO::MYSQL_ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),
+                PDO::ATTR_PERSISTENT => false,
+            ]) : []),
+        ],
+
         'pgsql' => [
             'driver' => 'pgsql',
             'url' => env('DATABASE_URL'),

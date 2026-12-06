@@ -57,11 +57,8 @@ class JudgementEngine
      */
     public function validObservations(int $objectId, string $signal, CarbonImmutable $now, ?string $expectedIdentity = null): array
     {
-        $rows = DB::table('autoheal_observations')
+        $rows = $this->currentObservationRows($now)
             ->where('object_id', $objectId)->where('signal', $signal)
-            ->where('evidence_expires_at', '>', $now->toDateTimeString())
-            ->where('observed_at', '>=', $now->subSeconds((int) $this->cfg['evidence_ttl_seconds'])->toDateTimeString())
-            ->where('observed_at', '<=', $now->addSeconds(120)->toDateTimeString())
             ->orderByDesc('observed_at')->limit(60)->get();
         // Per-point config currency (M-04-R2): once a probe point has
         // reported under a config version, only that version's evidence
@@ -82,7 +79,7 @@ class JudgementEngine
         $seenRound = [];
         foreach ($rows as $r) {
             $v = json_decode($r->value, true) ?: [];
-            if (isset($v['clock_offset_ms']) && abs((int) $v['clock_offset_ms']) > (int) $this->cfg['clock_skew_degrade_ms']) {
+            if (!$this->clockIsValid($v)) {
                 continue;
             }
             if ($signal === 'probe.handshake') {
@@ -113,6 +110,78 @@ class JudgementEngine
         return $out;
     }
 
+    private function currentObservationRows(CarbonImmutable $now): \Illuminate\Database\Query\Builder
+    {
+        return AutohealDb::table('autoheal_observations')
+            ->where('evidence_expires_at', '>', $now->toDateTimeString())
+            ->where('observed_at', '>=', $now->subSeconds((int) $this->cfg['evidence_ttl_seconds'])->toDateTimeString())
+            ->where('observed_at', '<=', $now->addSeconds(120)->toDateTimeString());
+    }
+
+    private function clockIsValid(array $value): bool
+    {
+        return abs((int) ($value['clock_offset_ms'] ?? 0)) <= (int) $this->cfg['clock_skew_degrade_ms'];
+    }
+
+    private function latestEvidenceAt(object $object, CarbonImmutable $now): ?string
+    {
+        $rows = $this->currentObservationRows($now)->where(function ($query) use ($object) {
+            $query->where('object_id', $object->id);
+            if ($object->object_type === 'machine') {
+                $query->orWhere(function ($children) use ($object) {
+                    $children->whereIn('object_id', AutohealDb::table('autoheal_objects')->select('id')
+                        ->where('parent_object_id', $object->id))
+                        ->whereIn('signal', ['agent.instance', 'agent.leg_check']);
+                });
+            }
+        });
+
+        $latest = null;
+        foreach ($rows->cursor() as $row) {
+            $value = json_decode($row->value, true) ?: [];
+            if (!$this->clockIsValid($value)) {
+                continue;
+            }
+            $at = $row->observed_at;
+            if ($row->signal === 'panel.machine_seen_age') {
+                $seconds = (int) ($value['seconds'] ?? 999999);
+                if ($seconds >= 999999) {
+                    continue;
+                }
+                $at = CarbonImmutable::parse($at, 'UTC')->subSeconds($seconds)->toDateTimeString();
+            }
+            if ($latest === null || $at > $latest) {
+                $latest = $at;
+            }
+        }
+        return $latest;
+    }
+
+    private function touchLastEvidence(object $object, object $state, CarbonImmutable $now): void
+    {
+        $latest = $this->latestEvidenceAt($object, $now);
+        if ($latest !== null && ($state->last_evidence_at === null || $latest > $state->last_evidence_at)) {
+            ShadowAudit::update('autoheal_health_states', (int) $state->id, [
+                'last_evidence_at' => $latest, 'updated_at' => $now->toDateTimeString(),
+            ], 'engine');
+        }
+    }
+
+    private function noteUnknownReason(object $object, string $reason, CarbonImmutable $now): void
+    {
+        $meta = json_decode($object->metadata ?? 'null', true) ?: [];
+        if (($meta['unknown_reason'] ?? null) === $reason && isset($meta['unknown_since'])) {
+            return;
+        }
+        $at = $now->toDateTimeString();
+        $meta['unknown_reason'] = $reason;
+        $meta['unknown_reason_at'] = $at;
+        $meta['unknown_since'] ??= $at;
+        ShadowAudit::update('autoheal_objects', (int) $object->id, [
+            'metadata' => json_encode($meta), 'updated_at' => $at,
+        ], 'engine');
+    }
+
     private function transition(object $object, object $state, string $to, ?string $domain, string $rule, array $evidence, CarbonImmutable $now, ?int $rootEventId = null): void
     {
         ShadowAudit::insert('autoheal_evaluations', [
@@ -123,7 +192,6 @@ class JudgementEngine
         $update = [
             'health_state' => $to, 'fault_domain' => $domain,
             'root_event_id' => $rootEventId ?? $state->root_event_id,
-            'last_evidence_at' => $now->toDateTimeString(),
             'state_since' => $to !== $state->health_state ? $now->toDateTimeString() : $state->state_since,
             'version' => ((int) $state->version) + 1, 'updated_at' => $now->toDateTimeString(),
         ];
@@ -163,7 +231,7 @@ class JudgementEngine
 
     public function alert(?int $objectId, string $kind, string $message, string $severity = 'warning', ?int $rootEventId = null): void
     {
-        $recent = DB::table('autoheal_alerts')->where('object_id', $objectId)->where('kind', $kind)
+        $recent = AutohealDb::table('autoheal_alerts')->where('object_id', $objectId)->where('kind', $kind)
             ->where('created_at', '>', CarbonImmutable::now('UTC')->subMinutes(10)->toDateTimeString())->exists();
         if ($recent) {
             return;
@@ -312,7 +380,7 @@ class JudgementEngine
         $backendTypes = ['machine', 'inbound', 'relay_rule', 'leg'];
         $candidates = [];
         foreach ($this->dependencyIds((int) $object->id) as $oid) {
-            $o = DB::table('autoheal_objects')->find($oid);
+            $o = AutohealDb::table('autoheal_objects')->find($oid);
             if ($o && in_array($o->object_type, $backendTypes, true)) {
                 $candidates[] = $oid;
             }
@@ -336,11 +404,11 @@ class JudgementEngine
     /** One backend dependency's own-evidence verdict. */
     private function dependencyVerdict(int $oid, CarbonImmutable $now): string
     {
-        $st = DB::table('autoheal_health_states')->where('object_id', $oid)->first();
+        $st = AutohealDb::table('autoheal_health_states')->where('object_id', $oid)->first();
         if ($st && $st->health_state === 'DOWN' && $st->fault_domain === 'BACKEND') {
             return 'unhealthy';
         }
-        $obj = DB::table('autoheal_objects')->find($oid);
+        $obj = AutohealDb::table('autoheal_objects')->find($oid);
         $instances = $this->validObservations($oid, 'agent.instance', $now);
         if ($instances) {
             $alive = $instances[0]['value']['alive'] ?? null;
@@ -371,7 +439,7 @@ class JudgementEngine
         // yield 'healthy' - a machine with only APPLIED evidence stays
         // 'unknown'.
         if ($obj && $obj->object_type === 'machine') {
-            foreach (DB::table('autoheal_objects')->where('parent_object_id', $oid)->pluck('id') as $childId) {
+            foreach (AutohealDb::table('autoheal_objects')->where('parent_object_id', $oid)->pluck('id') as $childId) {
                 $childInstances = $this->validObservations((int) $childId, 'agent.instance', $now);
                 if ($childInstances && ($childInstances[0]['value']['alive'] ?? null) === true) {
                     return 'healthy';
@@ -389,12 +457,12 @@ class JudgementEngine
         $guard = 0;
         while ($queue && $guard++ < 64) {
             $cur = array_shift($queue);
-            $obj = DB::table('autoheal_objects')->find($cur);
+            $obj = AutohealDb::table('autoheal_objects')->find($cur);
             if ($obj && $obj->parent_object_id && !isset($ids[(int) $obj->parent_object_id])) {
                 $ids[(int) $obj->parent_object_id] = true;
                 $queue[] = (int) $obj->parent_object_id;
             }
-            foreach (DB::table('autoheal_object_edges')->where('from_object_id', $cur)->pluck('to_object_id') as $to) {
+            foreach (AutohealDb::table('autoheal_object_edges')->where('from_object_id', $cur)->pluck('to_object_id') as $to) {
                 if (!isset($ids[(int) $to])) {
                     $ids[(int) $to] = true;
                     $queue[] = (int) $to;
@@ -406,11 +474,11 @@ class JudgementEngine
 
     public function evaluate(int $objectId, CarbonImmutable $now): string
     {
-        $object = DB::table('autoheal_objects')->find($objectId);
+        $object = AutohealDb::table('autoheal_objects')->find($objectId);
         if (!$object) {
             return 'UNKNOWN';
         }
-        $state = DB::table('autoheal_health_states')->where('object_id', $objectId)->first();
+        $state = AutohealDb::table('autoheal_health_states')->where('object_id', $objectId)->first();
         if (!$state) {
             return 'UNKNOWN';
         }
@@ -421,6 +489,32 @@ class JudgementEngine
             return 'UNKNOWN';
         }
 
+        $this->touchLastEvidence($object, $state, $now);
+
+        // SC-02 evidence override (GPT SC review 2026-12-06): the
+        // stock_no_instance exemption is a NAME/metadata classification,
+        // never a permanent exemption. A valid agent.instance observation with
+        // alive=true is positive proof an instance is actually deployed
+        // for this object, so instance judgement automatically resumes
+        // (and a subsequent death is judged DOWN while the live
+        // evidence is inside its TTL). alive=false alone is NOT such
+        // proof - the agent reports it for never-deployed nodes too,
+        // which is exactly the original SC-02 false-positive shape.
+        $instances = $this->validObservations($objectId, 'agent.instance', $now);
+        $hasLiveInstanceEvidence = collect($instances)->contains(
+            fn ($o) => ($o['value']['alive'] ?? null) === true
+        );
+        $instanceExpected = ObjectRegistry::instanceExpected($object) || $hasLiveInstanceEvidence;
+        if ($object->object_type === 'inbound' && !$instanceExpected) {
+            if ($state->health_state !== 'UNKNOWN') {
+                $this->transition($object, $state, 'UNKNOWN', null, 'stock_no_instance_evidence', [
+                    'reason' => 'no_agent_instance_deployed', 'seen_age' => null, 'data_plane' => 'unknown',
+                ], $now);
+            }
+            $this->noteUnknownReason($object, 'stock_no_instance_deployment', $now);
+            return 'UNKNOWN';
+        }
+
         $metering = $this->validObservations($objectId, 'agent.metering_age', $now);
         if ($metering && (int) ($metering[0]['value']['seconds'] ?? 0) > 600) {
             $this->alert($objectId, 'metering_ack_timeout', 'metering ACK age exceeds threshold; alert only, never a repoint basis');
@@ -428,9 +522,9 @@ class JudgementEngine
 
         $seen = $this->validObservations($objectId, 'panel.machine_seen_age', $now);
         $seenAge = $seen ? (int) ($seen[0]['value']['seconds'] ?? 0) : null;
-        $instances = $this->validObservations($objectId, 'agent.instance', $now);
+        // $instances was already loaded above (SC-02 evidence override).
         $instanceRounds = (int) $this->cfg['debounce']['instance_rounds'];
-        $instanceDead = count($instances) >= $instanceRounds
+        $instanceDead = $instanceExpected && count($instances) >= $instanceRounds
             && collect(array_slice($instances, 0, $instanceRounds))->every(fn ($o) => ($o['value']['alive'] ?? true) === false);
         $legs = $this->validObservations($objectId, 'agent.leg_check', $now);
         $legDead = $legs && (int) ($legs[0]['value']['consecutive_fails'] ?? 0) >= (int) $this->cfg['leg_fail_rounds'];
@@ -456,10 +550,14 @@ class JudgementEngine
                 ['seen_age' => $seenAge, 'data_plane' => $dataPlane], $now);
             return 'DOWN';
         }
-        if ($seenDead && $dataPlane === 'unknown' && !$instanceDead) {
+        $machineCycles = $object->object_type === 'machine' ? $this->machineCycles($objectId, $seen, $now) : [];
+        $machineHasFreshEvidence = $machineCycles && reset($machineCycles) === 1;
+        if ($seenDead && $dataPlane === 'unknown' && !$instanceDead && !$machineHasFreshEvidence) {
             // Heartbeat lost and NO data-plane evidence: suspect, not dead.
             if ($state->health_state !== 'SUSPECT') {
                 $this->transition($object, $state, 'SUSPECT', 'UNKNOWN', 'seen_age_evidence_insufficient', ['seen_age' => $seenAge], $now);
+            } else {
+                $this->noteUnknownReason($object, 'heartbeat_stale_no_dataplane', $now);
             }
             $this->alert($objectId, 'evidence_insufficient', 'heartbeat lost with no data-plane evidence; not judged DOWN');
             return 'SUSPECT';
@@ -474,7 +572,262 @@ class JudgementEngine
             return 'UNKNOWN';
         }
 
-        return $this->recoveryStep($object, $state, $now, $instances, $dataPlane);
+        if (in_array($object->object_type, ['relay_rule', 'leg', 'dns_alias', 'external_resource'], true)) {
+            return $this->evaluateResource($object, $state, $now, $instances, $dataPlane);
+        }
+
+        if ($object->object_type === 'machine') {
+            // SC-03 (GPT SC review 2026-12-06): a fresh heartbeat
+            // (panel.machine_seen_age) proves CONTROL-PLANE reachability
+            // only. It may end the SUSPECT evidence-insufficient state,
+            // but it must never by itself promote a machine to
+            // RECOVERING/HEALTHY - that requires data-plane evidence
+            // (child/self agent.instance or agent.leg_check cycles).
+            $dataCycles = $this->machineDataCycles($objectId, $now);
+            $heartbeatOnly = $machineHasFreshEvidence && $dataCycles === [] && $instances === [];
+            if ($heartbeatOnly) {
+                if ($state->health_state === 'SUSPECT') {
+                    $this->transition($object, $state, 'UNKNOWN', 'UNKNOWN', 'heartbeat_only_control_plane_unproven', ['seen_age' => $seenAge], $now);
+                }
+                if (in_array($state->health_state, ['SUSPECT', 'UNKNOWN'], true)) {
+                    $this->noteUnknownReason($object, 'heartbeat_only_control_plane_unproven', $now);
+                    return 'UNKNOWN';
+                }
+                return $state->health_state;
+            }
+            return $this->recoveryStep($object, $state, $now, $instances, $dataPlane, $dataCycles);
+        }
+
+        return $this->recoveryStep($object, $state, $now, $instances, $dataPlane, $machineCycles);
+    }
+
+    private function evaluateResource(object $object, object $state, CarbonImmutable $now, array $instances, string $dataPlane): string
+    {
+        $cycles = [];
+        $id = (int) $object->id;
+        switch ($object->object_type) {
+            case 'leg':
+                $reason = 'leg_check_not_reported';
+                foreach ($this->validObservations($id, 'agent.leg_check', $now) as $row) {
+                    $ok = $row['value']['ok'] ?? null;
+                    if (is_bool($ok)) {
+                        $this->mergeCycle($cycles, $row['observed_at'], $ok ? 1 : -1);
+                    }
+                }
+                break;
+            case 'relay_rule':
+                // SC-04 (GPT SC review 2026-12-06): panel.relay_applied_state
+                // is a MACHINE-level signal (one relay_config_version /
+                // relay_applied_version pair per machine in PanelSignals).
+                // APPLIED therefore proves only that the machine's relay
+                // config bundle is in sync - it must NEVER be used as
+                // positive evidence that THIS specific relay_rule is
+                // healthy. Positive evidence for a rule is data-plane
+                // only: agent.leg_check results reported for the rule's
+                // own leg object(s). Machine-level BROKEN/CONFLICT stay
+                // as negative evidence: an apply failure breaks the
+                // machine-wide bundle every rule on that machine shares,
+                // so the fault legitimately attributes to all of them.
+                $reason = 'relay_no_rule_level_evidence';
+                if ($object->parent_object_id !== null) {
+                    $parent = (int) $object->parent_object_id;
+                    $applyCycles = [];
+                    foreach ($this->validObservations($parent, 'panel.relay_applied_state', $now) as $row) {
+                        $value = match ($row['value']['state'] ?? null) {
+                            'BROKEN' => -1,
+                            'CONFLICT' => 0,
+                            default => null, // APPLIED: neutral, see above
+                        };
+                        if ($value !== null) {
+                            $this->mergeCycle($applyCycles, $row['observed_at'], $value);
+                        }
+                    }
+                    krsort($applyCycles);
+                    $head = reset($applyCycles);
+                    $rounds = 0;
+                    foreach ($applyCycles as $value) {
+                        if ($value !== $head) {
+                            break;
+                        }
+                        $rounds++;
+                    }
+                    $rule = match (true) {
+                        $head === -1 && $rounds >= (int) $this->cfg['debounce']['instance_rounds'] => 'relay_apply_broken_rounds',
+                        $head === 0 && $rounds >= 3 => 'relay_config_conflict_rounds',
+                        default => null,
+                    };
+                    if ($rule !== null) {
+                        if ($state->health_state !== 'DEGRADED' || $state->fault_domain !== 'BACKEND') {
+                            $this->transition($object, $state, 'DEGRADED', 'BACKEND', $rule, ['rounds' => $rounds], $now);
+                        }
+                        return 'DEGRADED';
+                    }
+                    foreach ($this->validObservations($parent, 'panel.config_drift', $now) as $row) {
+                        // Drift is machine-level too: drift=true is a
+                        // neutral cycle; drift=false proves nothing
+                        // about this specific rule and adds no cycle.
+                        if (($row['value']['drift'] ?? null) === true) {
+                            $this->mergeCycle($cycles, $row['observed_at'], 0);
+                        }
+                    }
+                }
+                // Rule-level data-plane evidence: leg_check results on
+                // this rule's own leg object(s) (parent = this rule).
+                foreach (AutohealDb::table('autoheal_objects')->where('parent_object_id', $id)->where('object_type', 'leg')->pluck('id') as $legId) {
+                    foreach ($this->validObservations((int) $legId, 'agent.leg_check', $now) as $row) {
+                        $ok = $row['value']['ok'] ?? null;
+                        if (is_bool($ok)) {
+                            $this->mergeCycle($cycles, $row['observed_at'], $ok ? 1 : -1);
+                        }
+                    }
+                }
+                break;
+            case 'dns_alias':
+                [$cycles, $reason] = $this->dnsCycles($object, $now);
+                break;
+            case 'external_resource':
+                [$cycles, $reason] = $this->externalCycles($id, $now);
+                break;
+        }
+
+        $result = $this->recoveryStep($object, $state, $now, $instances, $dataPlane, $cycles, $cycles !== [], $reason);
+        if ($result === 'UNKNOWN' && in_array($reason, [
+            'dns_no_recursive_answer', 'dns_authoritative_recursive_divergence',
+        ], true)) {
+            $this->noteUnknownReason($object, $reason, $now);
+        }
+        return $result;
+    }
+
+    private function dnsCycles(object $object, CarbonImmutable $now): array
+    {
+        $meta = json_decode($object->metadata ?? 'null', true) ?: [];
+        $expected = $meta['registered_expectation'] ?? $meta['expected_authoritative'] ?? null;
+        $measured = $meta['authoritative_measured'] ?? $meta['authoritative_all'] ?? [];
+        $fresh = ($meta['authoritative_confirmed'] ?? false) && $measured !== []
+            && isset($meta['authoritative_checked_at'])
+            && abs(CarbonImmutable::parse($meta['authoritative_checked_at'], 'UTC')->diffInSeconds($now)) <= 1200;
+
+        $cycles = [];
+        $hasAnswer = $diverged = false;
+        foreach ($this->validObservations((int) $object->id, 'panel.dns_recursive', $now) as $row) {
+            $ips = $row['value']['ips'] ?? [];
+            $value = 0;
+            if ($ips !== []) {
+                $hasAnswer = true;
+                $mismatch = $fresh
+                    ? (($expected !== null && !in_array($expected, $measured, true)) || array_intersect($ips, $measured) === [])
+                    : ($expected !== null && !in_array($expected, $ips, true));
+                $diverged = $diverged || $mismatch;
+                $value = $mismatch ? 0 : 1;
+            }
+            $this->mergeCycle($cycles, $row['observed_at'], $value);
+        }
+        $reason = match (true) {
+            $cycles === [] => 'dns_recursive_not_collected',
+            !$hasAnswer => 'dns_no_recursive_answer',
+            $diverged => 'dns_authoritative_recursive_divergence',
+            default => 'dns_recursive_not_collected',
+        };
+        return [$cycles, $reason];
+    }
+
+    private function externalCycles(int $id, CarbonImmutable $now): array
+    {
+        $rows = $this->validObservations($id, 'panel.subscription_reach', $now);
+        $reason = 'subscription_reach_not_collected';
+        if ($rows === []) {
+            $reason = 'no_probe_evidence_from_dependent_entries';
+            $entries = AutohealDb::table('autoheal_object_edges')->where('to_object_id', $id)
+                ->where('edge_type', 'depends_on_external')->pluck('from_object_id');
+            foreach ($entries as $entry) {
+                $rows = array_merge($rows, $this->usableHandshakes((int) $entry, $now));
+            }
+        }
+
+        // SC-04 (GPT SC review 2026-12-06): subscription_reach rows are
+        // recorded per subscription DOMAIN (PanelSignals stores the
+        // domain in the value and as target_identity). They must be
+        // attributed per domain: one domain's success must not prove
+        // another domain reachable. A minute bucket is positive only
+        // when EVERY domain that reported in it succeeded; any domain
+        // failure makes the bucket negative. Rows without a domain
+        // identity (dependent-entry handshakes proving a shared
+        // provider) keep the any-success aggregation semantics, but a
+        // per-domain negative verdict for the bucket dominates them.
+        $domainVerdict = []; // bucket => per-domain [domain => ok] (newest row per domain wins)
+        $otherCycles = [];
+        foreach ($rows as $row) {
+            $ok = $row['value']['ok'] ?? null;
+            if (!is_bool($ok)) {
+                continue;
+            }
+            $bucket = substr($row['observed_at'], 0, 16);
+            $domain = $row['value']['domain'] ?? null;
+            if (is_string($domain) && $domain !== '') {
+                $domainVerdict[$bucket][$domain] ??= $ok;
+            } else {
+                $otherCycles[$bucket] = max($otherCycles[$bucket] ?? -1, $ok ? 1 : -1);
+            }
+        }
+        $cycles = $otherCycles;
+        foreach ($domainVerdict as $bucket => $perDomain) {
+            $cycles[$bucket] = in_array(false, $perDomain, true) ? -1 : 1;
+        }
+        krsort($cycles);
+        return [$cycles, $reason];
+    }
+
+    private function machineCycles(int $objectId, array $seen, CarbonImmutable $now): array
+    {
+        $cycles = [];
+        foreach ($seen as $row) {
+            $seconds = (int) ($row['value']['seconds'] ?? 999999);
+            $this->mergeCycle($cycles, $row['observed_at'], $seconds <= (int) $this->cfg['machine_seen_down_seconds'] ? 1 : -1);
+        }
+        foreach (AutohealDb::table('autoheal_objects')->where('parent_object_id', $objectId)->pluck('id') as $childId) {
+            foreach (['agent.instance' => 'alive', 'agent.leg_check' => 'ok'] as $signal => $field) {
+                foreach ($this->validObservations((int) $childId, $signal, $now) as $row) {
+                    $value = $row['value'][$field] ?? null;
+                    if (is_bool($value)) {
+                        $this->mergeCycle($cycles, $row['observed_at'], $value ? 1 : -1);
+                    }
+                }
+            }
+        }
+        krsort($cycles);
+        return $cycles;
+    }
+
+    /**
+     * SC-03: data-plane cycles for a machine - ONLY evidence produced
+     * by measuring the backend itself (agent.instance / agent.leg_check
+     * reported for the machine's child inbounds), never the panel
+     * heartbeat (panel.machine_seen_age, control plane).
+     */
+    private function machineDataCycles(int $objectId, CarbonImmutable $now): array
+    {
+        $cycles = [];
+        foreach (AutohealDb::table('autoheal_objects')->where('parent_object_id', $objectId)->pluck('id') as $childId) {
+            foreach (['agent.instance' => 'alive', 'agent.leg_check' => 'ok'] as $signal => $field) {
+                foreach ($this->validObservations((int) $childId, $signal, $now) as $row) {
+                    $value = $row['value'][$field] ?? null;
+                    if (is_bool($value)) {
+                        $this->mergeCycle($cycles, $row['observed_at'], $value ? 1 : -1);
+                    }
+                }
+            }
+        }
+        krsort($cycles);
+        return $cycles;
+    }
+
+    private function mergeCycle(array &$cycles, string $at, int $value): void
+    {
+        $bucket = substr($at, 0, 16);
+        if (!isset($cycles[$bucket]) || $value === -1 || $cycles[$bucket] === 0) {
+            $cycles[$bucket] = $value;
+        }
     }
 
     /**
@@ -487,7 +840,7 @@ class JudgementEngine
      * A fresh negative evidence event during RECOVERING resets the
      * stability window. All evidence expired decays state to UNKNOWN.
      */
-    private function recoveryStep(object $object, object $state, CarbonImmutable $now, array $instances, string $dataPlane): string
+    private function recoveryStep(object $object, object $state, CarbonImmutable $now, array $instances, string $dataPlane, array $extraCycles = [], bool $extraEvidence = false, string $noEvidenceReason = 'evidence_expired'): string
     {
         $oid = (int) $object->id;
         $meta = json_decode($object->metadata ?? 'null', true) ?: [];
@@ -500,28 +853,17 @@ class JudgementEngine
         // signals reported inside it. A cycle is negative when ANY
         // evidence in it is negative (failure dominates), positive when
         // it holds positive evidence and no negative.
-        $cycles = [];
-        $push = function (string $t, int $v) use (&$cycles) {
-            $key = substr($t, 0, 16);
-            if (!isset($cycles[$key])) {
-                $cycles[$key] = 0;
-            }
-            if ($v === -1) {
-                $cycles[$key] = -1;
-            } elseif ($cycles[$key] === 0) {
-                $cycles[$key] = $v;
-            }
-        };
+        $cycles = $extraCycles;
         foreach ($instances as $o) {
             $alive = $o['value']['alive'] ?? null;
             if ($alive === true) {
-                $push((string) $o['observed_at'], 1);
+                $this->mergeCycle($cycles, (string) $o['observed_at'], 1);
             } elseif ($alive === false) {
-                $push((string) $o['observed_at'], -1);
+                $this->mergeCycle($cycles, (string) $o['observed_at'], -1);
             }
         }
         foreach ($probes as $o) {
-            $push((string) $o['observed_at'], (($o['value']['ok'] ?? false) === true) ? 1 : -1);
+            $this->mergeCycle($cycles, (string) $o['observed_at'], (($o['value']['ok'] ?? false) === true) ? 1 : -1);
         }
         krsort($cycles);
         // Persist the newest negative cycle (M-11-R3): while RECOVERING,
@@ -537,12 +879,15 @@ class JudgementEngine
                 }
             }
         }
-        $hasAnyEvidence = count($cycles) > 0
+        $hasAnyEvidence = $extraEvidence || $cycles !== []
             || count($this->validObservations($oid, 'panel.machine_seen_age', $now)) > 0;
 
         if (!$hasAnyEvidence) {
             if ($state->health_state !== 'UNKNOWN') {
                 $this->transition($object, $state, 'UNKNOWN', 'UNKNOWN', 'evidence_expired', [], $now);
+            }
+            if ($state->health_state !== 'UNKNOWN' || $noEvidenceReason !== 'evidence_expired') {
+                $this->noteUnknownReason($object, $noEvidenceReason, $now);
             }
             return 'UNKNOWN';
         }
@@ -558,7 +903,7 @@ class JudgementEngine
             // UNKNOWN reached by evidence EXPIRY after a fault is not
             // "never faulted" (M-11-R2): with a fault history the object
             // re-enters through RECOVERING like any other recovery.
-            $faultHistory = DB::table('autoheal_evaluations')->where('object_id', $oid)
+            $faultHistory = AutohealDb::table('autoheal_evaluations')->where('object_id', $oid)
                 ->whereIn('to_state', ['DOWN', 'DEGRADED'])->exists();
             if (!$faultHistory) {
                 $this->transition($object, $state, 'HEALTHY', null, 'initial_healthy_evidence', [], $now);
@@ -688,8 +1033,8 @@ class JudgementEngine
             // success, and the backend PROVEN healthy - an unknown backend
             // has not excluded a backend cause.
             $externalDependent = in_array($meta['kind'] ?? '', ['third_party_forward', 'vx_forward'], true)
-                || DB::table('autoheal_object_edges')->where('from_object_id', $object->id)
-                    ->whereIn('to_object_id', DB::table('autoheal_objects')->where('object_type', 'external_resource')->pluck('id'))->exists();
+                || AutohealDb::table('autoheal_object_edges')->where('from_object_id', $object->id)
+                    ->whereIn('to_object_id', AutohealDb::table('autoheal_objects')->where('object_type', 'external_resource')->pluck('id'))->exists();
             if ($cnA && $cnB && $overseasFail && $externalDependent && $this->backendHealth($object, $now) === 'healthy') {
                 $this->transition($object, $state, 'DOWN', 'EXTERNAL', 'all_points_fail_external_dependency', [], $now);
                 return 'DOWN';
@@ -732,7 +1077,7 @@ class JudgementEngine
     {
         $summary = ['evaluated' => 0, 'down' => 0, 'root_events' => 0];
         $downObjects = [];
-        foreach (DB::table('autoheal_objects')->orderBy('id')->get() as $object) {
+        foreach (AutohealDb::table('autoheal_objects')->orderBy('id')->get() as $object) {
             $result = $this->evaluate((int) $object->id, $now);
             $summary['evaluated']++;
             if ($result === 'DOWN') {
@@ -759,13 +1104,13 @@ class JudgementEngine
             $guard = 0;
             while ($queue && $guard++ < 128) {
                 $cur = array_shift($queue);
-                foreach (DB::table('autoheal_object_edges')->where('to_object_id', $cur)->pluck('from_object_id') as $from) {
+                foreach (AutohealDb::table('autoheal_object_edges')->where('to_object_id', $cur)->pluck('from_object_id') as $from) {
                     if (!in_array((int) $from, $affected, true)) {
                         $affected[] = (int) $from;
                         $queue[] = (int) $from;
                     }
                 }
-                foreach (DB::table('autoheal_objects')->where('parent_object_id', $cur)->pluck('id') as $child) {
+                foreach (AutohealDb::table('autoheal_objects')->where('parent_object_id', $cur)->pluck('id') as $child) {
                     if (!in_array((int) $child, $affected, true)) {
                         $affected[] = (int) $child;
                         $queue[] = (int) $child;
@@ -774,7 +1119,7 @@ class JudgementEngine
             }
             $nodeIds = [];
             foreach ($affected as $oid) {
-                $o = DB::table('autoheal_objects')->find($oid);
+                $o = AutohealDb::table('autoheal_objects')->find($oid);
                 if ($o && $o->node_id) {
                     $nodeIds[] = (int) $o->node_id;
                 }
@@ -801,11 +1146,11 @@ class JudgementEngine
         while ($queue) {
             $cur = array_shift($queue);
             $ups = [];
-            $obj = DB::table('autoheal_objects')->find($cur);
+            $obj = AutohealDb::table('autoheal_objects')->find($cur);
             if ($obj && $obj->parent_object_id) {
                 $ups[] = (int) $obj->parent_object_id;
             }
-            foreach (DB::table('autoheal_object_edges')->where('from_object_id', $cur)->pluck('to_object_id') as $to) {
+            foreach (AutohealDb::table('autoheal_object_edges')->where('from_object_id', $cur)->pluck('to_object_id') as $to) {
                 $ups[] = (int) $to;
             }
             foreach ($ups as $up) {
@@ -832,17 +1177,17 @@ class JudgementEngine
      */
     private function closeResolvedEvents(CarbonImmutable $now): void
     {
-        foreach (DB::table('autoheal_root_events')->where('status', 'OPEN')->get() as $event) {
-            $members = DB::table('autoheal_root_event_objects')->where('root_event_id', $event->id)->pluck('object_id')->all();
+        foreach (AutohealDb::table('autoheal_root_events')->where('status', 'OPEN')->get() as $event) {
+            $members = AutohealDb::table('autoheal_root_event_objects')->where('root_event_id', $event->id)->pluck('object_id')->all();
             if (!$members) {
                 continue;
             }
-            $states = DB::table('autoheal_health_states')->whereIn('object_id', $members)->pluck('health_state')->all();
+            $states = AutohealDb::table('autoheal_health_states')->whereIn('object_id', $members)->pluck('health_state')->all();
             if (count($states) === count($members) && collect($states)->every(fn ($s) => $s === 'HEALTHY')) {
                 ShadowAudit::update('autoheal_root_events', (int) $event->id, [
                     'status' => 'RESOLVED', 'last_seen_at' => $now->toDateTimeString(),
                 ], 'engine');
-                foreach (DB::table('autoheal_sim_transactions')->where('root_event_id', $event->id)->pluck('id') as $txId) {
+                foreach (AutohealDb::table('autoheal_sim_transactions')->where('root_event_id', $event->id)->pluck('id') as $txId) {
                     (new SimTransactions())->advance((int) $txId, true);
                 }
             }
@@ -851,7 +1196,7 @@ class JudgementEngine
 
     private function openRootEvent(int $rootObjectId, array $objectIds, CarbonImmutable $now): int
     {
-        $existing = DB::table('autoheal_root_event_objects as reo')
+        $existing = AutohealDb::table('autoheal_root_event_objects as reo')
             ->join('autoheal_root_events as re', 're.id', '=', 'reo.root_event_id')
             ->where('reo.object_id', $rootObjectId)->where('re.status', 'OPEN')
             ->orderBy('re.id')->value('re.id');
@@ -859,8 +1204,8 @@ class JudgementEngine
             $eventId = (int) $existing;
             ShadowAudit::update('autoheal_root_events', $eventId, ['last_seen_at' => $now->toDateTimeString()], 'engine');
         } else {
-            $root = DB::table('autoheal_objects')->find($rootObjectId);
-            $st = DB::table('autoheal_health_states')->where('object_id', $rootObjectId)->first();
+            $root = AutohealDb::table('autoheal_objects')->find($rootObjectId);
+            $st = AutohealDb::table('autoheal_health_states')->where('object_id', $rootObjectId)->first();
             $eventId = ShadowAudit::insert('autoheal_root_events', [
                 'title' => 'root cause: ' . ($root->display_name ?? $root->object_key),
                 'fault_domain' => $st->fault_domain ?? 'UNKNOWN', 'status' => 'OPEN',
@@ -868,14 +1213,14 @@ class JudgementEngine
             ], 'engine');
         }
         foreach ($objectIds as $oid) {
-            $link = DB::table('autoheal_root_event_objects')->where('root_event_id', $eventId)->where('object_id', $oid)->exists();
+            $link = AutohealDb::table('autoheal_root_event_objects')->where('root_event_id', $eventId)->where('object_id', $oid)->exists();
             if (!$link) {
                 ShadowAudit::insert('autoheal_root_event_objects', [
                     'root_event_id' => $eventId, 'object_id' => $oid, 'is_root_cause' => $oid === $rootObjectId,
                 ], 'engine');
             }
             ShadowAudit::update('autoheal_health_states',
-                (int) DB::table('autoheal_health_states')->where('object_id', $oid)->value('id'),
+                (int) AutohealDb::table('autoheal_health_states')->where('object_id', $oid)->value('id'),
                 ['root_event_id' => $eventId], 'engine');
         }
         return $eventId;
