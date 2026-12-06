@@ -190,9 +190,9 @@ class SubscribeUpdateIntervalTest extends TestCase
         $this->assertSame(6, app(SubscribeUpdateIntervalService::class)->hours());
 
         // Valid value: saved, visible via fetch, effective immediately.
-        $this->postJson($base . '/save', [
+        $this->postJson($base . '/save?token=legacy-query-secret&mode=update', [
             SubscribeUpdateIntervalService::SETTING_KEY => 12,
-        ])->assertOk();
+        ], ['X-Machine-Token' => 'auth-header-secret'])->assertOk();
         $this->getJson($base . '/fetch?key=subscribe')
             ->assertOk()
             ->assertJsonPath('data.subscribe.subscribe_update_interval_hours', 12);
@@ -203,6 +203,11 @@ class SubscribeUpdateIntervalTest extends TestCase
         $audit = AdminAuditLog::where('action', 'config.subscribe_update_interval')
             ->latest('id')->first();
         $this->assertNotNull($audit);
+        foreach (AdminAuditLog::all() as $entry) {
+            $this->assertStringNotContainsString('legacy-query-secret', $entry->uri . $entry->request_data);
+            $this->assertStringNotContainsString('auth-header-secret', $entry->uri . $entry->request_data);
+        }
+        $this->assertStringContainsString('mode=update', $audit->uri);
         $this->assertSame($admin->id, (int) $audit->admin_id);
         $payload = json_decode($audit->request_data, true);
         $this->assertSame(6, $payload['old_value']);

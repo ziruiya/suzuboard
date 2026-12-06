@@ -4,8 +4,10 @@ namespace App\Exceptions;
 
 use App\Helpers\ApiResponse;
 use App\Services\Plugin\InterceptResponseException;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Exceptions\Handler as ExceptionHandler;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\Log;
 use Illuminate\View\ViewException;
 use Throwable;
 
@@ -43,6 +45,11 @@ class Handler extends ExceptionHandler
      */
     public function report(Throwable $exception)
     {
+        if ($this->containsServerSettings($exception)) {
+            Log::error('Server protocol settings database query failed', ['code' => $exception->getCode()]);
+            return;
+        }
+
         parent::report($exception);
     }
 
@@ -57,6 +64,10 @@ class Handler extends ExceptionHandler
      */
     public function render($request, Throwable $exception)
     {
+        if (config('app.debug') && $this->containsServerSettings($exception)) {
+            return $this->fail([500, __("Uh-oh, we've had some problems, we're working on it.")]);
+        }
+
         if ($exception instanceof ViewException) {
             return $this->fail([500, '主题渲染失败。如更新主题，参数可能发生变化请重新配置主题后再试。']);
         }
@@ -97,5 +108,12 @@ class Handler extends ExceptionHandler
         ] : [
             'message' => $this->isHttpException($e) ? $e->getMessage() : __("Uh-oh, we've had some problems, we're working on it."),
         ];
+    }
+
+    private function containsServerSettings(Throwable $exception): bool
+    {
+        return $exception instanceof QueryException
+            && str_contains(strtolower($exception->getSql()), 'v2_server')
+            && str_contains(strtolower($exception->getSql()), 'protocol_settings');
     }
 }

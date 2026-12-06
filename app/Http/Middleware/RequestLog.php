@@ -12,9 +12,9 @@ class RequestLog
      * payloads (node cert_config with private keys, reality key pairs,
      * auth_data, per-user subscribe URLs, …) were written to the audit
      * log in plaintext. Redaction is now recursive: any key whose name
-     * contains one of these fragments has its whole value masked, at any
-     * depth. Non-sensitive fields (ids, hosts, ports, paths, flags) are
-     * kept verbatim so the log stays useful for troubleshooting.
+     * contains one of these fragments has every leaf masked, at any
+     * depth. Only positional indices and known schema fields retain
+     * their keys within sensitive arrays.
      */
     private const SENSITIVE_KEY_FRAGMENTS = [
         'password',
@@ -25,6 +25,7 @@ class RequestLog
         'key',
         'cert',
         'private',
+        'decryption',
         'uuid',
         'credential',
         'auth',
@@ -32,11 +33,22 @@ class RequestLog
         'webhook_url',
     ];
 
+    private const SAFE_SENSITIVE_SUBTREE_KEYS = [
+        // Certificate configuration, including DNS issuance fields.
+        'domain', 'private_key', 'cert', 'cert_mode', 'dns_provider', 'dns_env', 'email',
+        // Payment configuration.
+        'credentials', 'key', 'url',
+        // Protocol settings defined by the Server model.
+        'reality_settings', 'server_name', 'server_port', 'public_key', 'short_id', 'allow_insecure',
+        'tls', 'tls_settings', 'ech', 'enabled', 'config', 'query_server_name', 'key_path',
+        'config_path', 'encryption', 'decryption',
+    ];
+
     private const REDACTED = '***';
 
     public function handle($request, Closure $next)
     {
-        if ($request->method() !== 'POST') {
+        if (!in_array($request->method(), ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
             return $next($request);
         }
 
@@ -55,6 +67,7 @@ class RequestLog
                 'admin_id' => $admin->id,
                 'action' => $action,
                 'method' => $request->method(),
+                'response_status' => $response->getStatusCode(),
                 'uri' => $this->sanitizeUri($request->getRequestUri()),
                 'request_data' => json_encode($data, JSON_UNESCAPED_UNICODE),
                 'ip' => $request->getClientIp(),
@@ -62,7 +75,7 @@ class RequestLog
                 'updated_at' => time(),
             ]);
         } catch (\Throwable $e) {
-            \Log::warning('Audit log write failed: ' . $e->getMessage());
+            \Log::warning('Audit log write failed', ['exception_type' => $e::class]);
         }
 
         return $response;
@@ -70,18 +83,15 @@ class RequestLog
 
     private function sanitize(mixed $value, ?string $key = null): mixed
     {
-        // Container values are walked so that non-secret siblings (a
-        // cert_config's domain, an auth block's type) stay visible for
-        // troubleshooting; leaf values under a sensitive key are masked.
+        if ($key !== null && $this->isSensitiveKey($key)) {
+            return $this->maskLeaves($value);
+        }
         if (is_array($value)) {
             $out = [];
             foreach ($value as $k => $v) {
                 $out[$k] = $this->sanitize($v, is_string($k) ? $k : null);
             }
             return $out;
-        }
-        if ($key !== null && $this->isSensitiveKey($key)) {
-            return self::REDACTED;
         }
         if (is_string($value) && strtolower($key ?? '') === 'config') {
             $decoded = json_decode($value, true);
@@ -91,6 +101,26 @@ class RequestLog
             return self::REDACTED;
         }
         return $value;
+    }
+
+    private function maskLeaves(mixed $value): array|string
+    {
+        if (!is_array($value)) {
+            return self::REDACTED;
+        }
+
+        $out = [];
+        $placeholderIndex = 0;
+        foreach ($value as $key => $child) {
+            if (is_string($key) && !in_array($key, self::SAFE_SENSITIVE_SUBTREE_KEYS, true)) {
+                do {
+                    $key = 'redacted_key_' . ++$placeholderIndex;
+                } while (array_key_exists($key, $value));
+            }
+            $out[$key] = $this->maskLeaves($child);
+        }
+
+        return $out;
     }
 
     private function urlHasCredentials(string $value): bool
@@ -119,7 +149,7 @@ class RequestLog
         return false;
     }
 
-    private function sanitizeUri(string $uri): string
+    public function sanitizeUri(string $uri): string
     {
         $qpos = strpos($uri, '?');
         if ($qpos === false) {

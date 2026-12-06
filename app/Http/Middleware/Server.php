@@ -5,6 +5,8 @@ namespace App\Http\Middleware;
 use App\Exceptions\ApiException;
 use App\Models\Server as ServerModel;
 use App\Services\ServerService;
+use App\Support\AuthTransport;
+use App\Support\TokenMatcher;
 use Closure;
 use Illuminate\Http\Request;
 
@@ -15,11 +17,16 @@ class Server
 {
     public function handle(Request $request, Closure $next, ?string $nodeType = null)
     {
-        $request->validate([
+        if (!AuthTransport::apply($request)) {
+            throw new ApiException('Invalid token', 401);
+        }
+
+        $machineAuth = $request->headers->has('x-machine-id');
+        $rules = [
             'token' => [
                 'string', 'required',
                 function ($attribute, $value, $fail) {
-                    if ($value !== admin_setting('server_token')) {
+                    if (!TokenMatcher::matches(admin_setting('server_token'), $value)) {
                         $fail("Invalid {$attribute}");
                     }
                 },
@@ -38,14 +45,24 @@ class Server
                     $request->merge([$attribute => ServerModel::normalizeType($value)]);
                 },
             ]
-        ]);
+        ];
+        if ($machineAuth) {
+            unset($rules['token']);
+        }
+        $request->validate($rules);
 
         $nodeType = $request->input('node_type', $nodeType);
         $normalizedNodeType = ServerModel::normalizeType($nodeType);
-        $serverInfo = ServerService::getServer(
-            $request->input('node_id'),
-            $normalizedNodeType
-        );
+        if ($machineAuth) {
+            app(ServerV2::class)->authenticateByMachine($request);
+            $serverInfo = $request->attributes->get('node_info');
+            if ($serverInfo && (!ServerService::isAgentDeliverable($serverInfo)
+                || ($normalizedNodeType && $serverInfo->type !== $normalizedNodeType))) {
+                $serverInfo = null;
+            }
+        } else {
+            $serverInfo = ServerService::getServer($request->input('node_id'), $normalizedNodeType);
+        }
         if (!$serverInfo) {
             throw new ApiException('Server does not exist');
         }

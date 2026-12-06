@@ -6,6 +6,8 @@ use App\Exceptions\ApiException;
 use App\Models\Server as ServerModel;
 use App\Models\ServerMachine;
 use App\Services\ServerService;
+use App\Support\AuthTransport;
+use App\Support\TokenMatcher;
 use Closure;
 use Illuminate\Http\Request;
 
@@ -16,7 +18,11 @@ class ServerV2
 {
     public function handle(Request $request, Closure $next)
     {
-        if ($request->filled('machine_id')) {
+        if (!AuthTransport::apply($request)) {
+            throw new ApiException('Invalid token', 401);
+        }
+
+        if ($request->headers->has('x-machine-id') || $request->filled('machine_id')) {
             $this->authenticateByMachine($request);
         } else {
             $this->authenticateByServerToken($request);
@@ -33,7 +39,7 @@ class ServerV2
             'token' => [
                 'string', 'required',
                 function ($attribute, $value, $fail) {
-                    if ($value !== admin_setting('server_token')) {
+                    if (!TokenMatcher::matches(admin_setting('server_token'), $value)) {
                         $fail("Invalid {$attribute}");
                     }
                 },
@@ -54,21 +60,19 @@ class ServerV2
         $request->attributes->set('node_info', $serverInfo);
     }
 
-    private function authenticateByMachine(Request $request): void
+    public function authenticateByMachine(Request $request): void
     {
         $isHandshake = $request->is('*/server/handshake') || $request->is('api/v2/server/handshake');
 
         $request->validate([
             'machine_id' => 'required|integer',
-            'token' => 'required|string',
             'node_id' => $isHandshake ? 'nullable|integer' : 'required|integer',
         ]);
 
         $machine = ServerMachine::where('id', $request->input('machine_id'))
-            ->where('token', $request->input('token'))
             ->first();
 
-        if (!$machine) {
+        if (!TokenMatcher::matches($machine?->token, $request->input('token'))) {
             throw new ApiException('Machine not found or invalid token', 401);
         }
 

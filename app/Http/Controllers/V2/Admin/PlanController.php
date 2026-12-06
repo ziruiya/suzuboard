@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\V2\Admin;
 
+use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\PlanSave;
 use App\Jobs\NodeUserSyncJob;
@@ -134,15 +135,23 @@ class PlanController extends Controller
         ]);
 
         try {
-            DB::beginTransaction();
-            foreach ($params['ids'] as $k => $v) {
-                if (!Plan::find($v)->update(['sort' => $k + 1])) {
-                    throw new \Exception();
+            DB::transaction(function () use ($params): void {
+                foreach ($params['ids'] as $position => $id) {
+                    if (!is_int($position) || !(is_int($id) || (is_string($id) && ctype_digit($id)))) {
+                        throw new ApiException('参数有误');
+                    }
+                    $record = Plan::query()->lockForUpdate()->find($id);
+                    if (!$record) {
+                        throw new ApiException('参数有误');
+                    }
+                    if (!$record->update(['sort' => $position + 1])) {
+                        throw new \RuntimeException('保存失败');
+                    }
                 }
-            }
-            DB::commit();
+            });
+        } catch (ApiException $e) {
+            throw $e;
         } catch (\Exception $e) {
-            DB::rollBack();
             Log::error($e);
             return $this->fail([500, '保存失败']);
         }

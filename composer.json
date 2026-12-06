@@ -28,6 +28,7 @@
         "php-curl-class/php-curl-class": "^8.6",
         "spatie/db-dumper": "^3.4",
         "stripe/stripe-php": "^7.36.1",
+        "symfony/html-sanitizer": "^7.4.12",
         "symfony/http-client": "^7.0",
         "symfony/mailgun-mailer": "^7.0",
         "symfony/yaml": "*",

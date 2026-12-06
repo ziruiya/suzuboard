@@ -15,6 +15,7 @@ use App\Services\NodeSyncService;
 use App\Services\Plugin\HookManager;
 use App\Services\UserService;
 use App\Traits\QueryOperators;
+use App\Utils\AdminSorting;
 use App\Utils\Helper;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Query\Builder as QueryBuilder;
@@ -55,10 +56,10 @@ class UserController extends Controller
     }
 
     // Apply filters and sorts to the query builder.
-    private function applyFiltersAndSorts(Request $request, Builder|QueryBuilder $builder): void
+    private function applyFiltersAndSorts(Request $request, Builder|QueryBuilder $builder, array $aliases = [], array|string $defaultSort = []): void
     {
         $this->applyFilters($request, $builder);
-        $this->applySorting($request, $builder);
+        $this->applySorting($request, $builder, $aliases, $defaultSort);
     }
 
     // Apply filters to the query builder.
@@ -152,17 +153,18 @@ class UserController extends Controller
     }
 
     // Apply sorting rules to the query builder.
-    private function applySorting(Request $request, Builder|QueryBuilder $builder): void
+    private function applySorting(Request $request, Builder|QueryBuilder $builder, array $aliases, array|string $defaultSort): void
     {
-        if (!$request->has('sort')) {
-            return;
-        }
+        $sorts = AdminSorting::normalize(
+            $request->input('sort', $defaultSort),
+            $request->input('sort_type', 'DESC'),
+            $builder instanceof Builder ? $builder->getModel() : new User(),
+            $aliases
+        );
 
-        collect($request->input('sort'))->each(function ($sort) use ($builder) {
-            $field = $sort['id'];
-            $direction = $sort['desc'] ? 'DESC' : 'ASC';
+        foreach ($sorts as [$field, $direction]) {
             $builder->orderBy($field, $direction);
-        });
+        }
     }
 
     // Resolve bulk operation scope and normalize user_ids.
@@ -212,7 +214,7 @@ class UserController extends Controller
 
         $userModel = HookManager::filter('admin.user.fetch.query', $userModel, $request);
 
-        $this->applyFiltersAndSorts($request, $userModel);
+        $this->applyFiltersAndSorts($request, $userModel, ['total_used']);
 
         $users = $userModel->orderBy('id', 'desc')
             ->paginate($pageSize, ['*'], 'page', $current);
@@ -350,10 +352,24 @@ class UserController extends Controller
             $params['group_id'] = $plan->group_id;
         }
         // 处理邀请用户
-        if ($request->input('invite_user_email') && $inviteUser = User::byEmail($request->input('invite_user_email'))->first()) {
-            $params['invite_user_id'] = $inviteUser->id;
-        } else {
-            $params['invite_user_id'] = null;
+        if ($request->has('invite_user_email')) {
+            $email = $request->input('invite_user_email');
+            if ($email === null || (is_string($email) && trim($email) === '')) {
+                $params['invite_user_id'] = null;
+            } else {
+                if (!is_string($email)
+                    || validator(['email' => User::normalizeEmail($email)], ['email' => 'email:strict'])->fails()) {
+                    return $this->fail([422, '邀请人邮箱无效']);
+                }
+                $inviteUser = User::byEmail($email)->first();
+                if (!$inviteUser) {
+                    return $this->fail([422, '邀请人邮箱无效']);
+                }
+                if ($inviteUser->id === $user->id) {
+                    return $this->fail([422, '不能设置自己为邀请人']);
+                }
+                $params['invite_user_id'] = $inviteUser->id;
+            }
         }
 
         if (isset($params['balance'])) {
@@ -698,17 +714,12 @@ class UserController extends Controller
             }
         }
 
-        $sortType = in_array($request->input('sort_type'), ['ASC', 'DESC']) ? $request->input('sort_type') : 'DESC';
-        $sort = $request->input('sort') ? $request->input('sort') : 'created_at';
-
         $builder = User::query()
             ->with('plan:id,name')
             ->orderBy('id', 'desc');
 
         if ($scope === 'filtered') {
-            // filtered: apply filters/sort
-            $builder->orderBy($sort, $sortType);
-            $this->applyFiltersAndSorts($request, $builder);
+            $this->applyFiltersAndSorts($request, $builder, defaultSort: 'created_at');
         } elseif ($scope === 'selected') {
             $builder->whereIn('id', $userIds);
         } // all: ignore filter/sort
@@ -768,15 +779,10 @@ class UserController extends Controller
             }
         }
 
-        $sortType = in_array($request->input('sort_type'), ['ASC', 'DESC']) ? $request->input('sort_type') : 'DESC';
-        $sort = $request->input('sort') ? $request->input('sort') : 'created_at';
-
         $builder = User::query()->orderBy('id', 'desc');
 
         if ($scope === 'filtered') {
-            // filtered: keep current semantics
-            $builder->orderBy($sort, $sortType);
-            $this->applyFiltersAndSorts($request, $builder);
+            $this->applyFiltersAndSorts($request, $builder, defaultSort: 'created_at');
         } elseif ($scope === 'selected') {
             $builder->whereIn('id', $userIds);
         } // all: ignore filter/sort

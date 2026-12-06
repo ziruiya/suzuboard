@@ -86,6 +86,10 @@ docker compose up -d
 #### 3.4 Configure Reverse Proxy
 Add the following content to your site configuration:
 ```nginx
+# Set at site (server block) scope. Request logs can contain credentials.
+access_log off;
+error_log /dev/null;
+
 location ^~ / {
     proxy_pass http://127.0.0.1:7001;
     proxy_http_version 1.1;

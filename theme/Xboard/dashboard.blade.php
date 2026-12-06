@@ -37,7 +37,7 @@
     }
   </script>
   <div id="app"></div>
-  {!! $theme_config['custom_html'] !!}
+  {!! $theme_config['custom_html'] ?? '' !!}
   <script src="/theme/{{$theme}}/assets/suzu-login.js?v=20261121a" defer></script>
   <script src="/theme/{{$theme}}/assets/suzu-subreset.js?v=20261205r1" defer></script>
 </body>

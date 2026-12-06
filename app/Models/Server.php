@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Support\Arr;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -114,6 +115,17 @@ class Server extends Model
     protected $table = 'v2_server';
 
     protected $guarded = ['id'];
+    public const PRIVATE_PROTOCOL_FIELDS = [
+        'reality_settings.private_key',
+        'encryption.decryption',
+        'tls_settings.ech.key',
+        'tls_settings.ech.key_path',
+        'tls.ech.key',
+        'tls.ech.key_path',
+    ];
+
+    protected $hidden = ['password'];
+
     protected $casts = [
         'group_ids' => 'array',
         'route_ids' => 'array',
@@ -358,6 +370,31 @@ class Server extends Model
         $settings = json_decode($value, true) ?? [];
         $configs = self::PROTOCOL_CONFIGURATIONS[$this->type] ?? [];
         return $this->castSettingsWithConfig($settings, $configs);
+    }
+
+    public function attributesToArray()
+    {
+        $attributes = parent::attributesToArray();
+
+        if (isset($attributes['protocol_settings'])) {
+            Arr::forget($attributes['protocol_settings'], self::PRIVATE_PROTOCOL_FIELDS);
+            $attributes['protocol_settings'] = self::withoutNestedPrivateKeys($attributes['protocol_settings']);
+        }
+
+        return $attributes;
+    }
+
+    private static function withoutNestedPrivateKeys(array $settings): array
+    {
+        foreach ($settings as $field => $value) {
+            if (is_string($field) && strtolower(str_replace(['_', '-'], '', $field)) === 'privatekey') {
+                unset($settings[$field]);
+            } elseif (is_array($value)) {
+                $settings[$field] = self::withoutNestedPrivateKeys($value);
+            }
+        }
+
+        return $settings;
     }
 
     public function setProtocolSettingsAttribute($value)

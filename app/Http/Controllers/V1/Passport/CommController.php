@@ -56,7 +56,7 @@ class CommController extends Controller
             return $this->fail([429, __('Sending frequently, please try again after :minute minute', ['minute' => 60])]);
         }
 
-        $code = rand(100000, 999999);
+        $code = random_int(100000, 999999);
         $subject = admin_setting('app_name', 'XBoard') . __('Email verification code');
 
         SendEmailJob::dispatch([

@@ -65,7 +65,7 @@ class GiftCardController extends Controller
             ];
         })->values();
 
-        return $this->paginate( $templates);
+        return $this->paginate($templates->setCollection($data));
     }
 
     /**
@@ -383,7 +383,7 @@ class GiftCardController extends Controller
             ];
         })->values();
 
-        return $this->paginate($codes);
+        return $this->paginate($codes->setCollection($data));
     }
 
     /**

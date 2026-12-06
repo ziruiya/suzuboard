@@ -59,17 +59,23 @@ class CouponController extends Controller
             'id.numeric' => '优惠券ID必须为数字'
         ]);
         try {
-            DB::beginTransaction();
-            $coupon = Coupon::find($request->input('id'));
-            if (!$coupon) {
-                throw new ApiException(400201, '优惠券不存在');
-            }
-            $coupon->update($params);
-            DB::commit();
+            DB::transaction(function () use ($params): void {
+                $coupon = Coupon::find($params['id']);
+                if (!$coupon) {
+                    throw new ApiException('优惠券不存在', 400201);
+                }
+                if (!$coupon->update($params)) {
+                    throw new \RuntimeException('保存失败');
+                }
+            });
+        } catch (ApiException $e) {
+            throw $e;
         } catch (\Exception $e) {
             \Log::error($e);
             return $this->fail([500, '保存失败']);
         }
+
+        return $this->success(true);
     }
 
     public function show(Request $request)

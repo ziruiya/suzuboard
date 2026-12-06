@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers\V1\User;
 
-use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\ComissionLogResource;
 use App\Http\Resources\InviteCodeResource;
@@ -12,18 +11,26 @@ use App\Models\Order;
 use App\Models\User;
 use App\Utils\Helper;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class InviteController extends Controller
 {
     public function save(Request $request)
     {
-        if (InviteCode::where('user_id', $request->user()->id)->where('status', 0)->count() >= admin_setting('invite_gen_limit', 5)) {
-            return $this->fail([400,__('The maximum number of creations has been reached')]);
-        }
-        $inviteCode = new InviteCode();
-        $inviteCode->user_id = $request->user()->id;
-        $inviteCode->code = Helper::randomChar(8);
-        return $this->success($inviteCode->save());
+        $userId = $request->user()->id;
+        $limit = admin_setting('invite_gen_limit', 5);
+
+        return DB::transaction(function () use ($userId, $limit) {
+            $user = User::query()->lockForUpdate()->findOrFail($userId);
+            if ($user->codes()->where('status', InviteCode::STATUS_UNUSED)->count() >= $limit) {
+                return $this->fail([400, __('The maximum number of creations has been reached')]);
+            }
+
+            $inviteCode = new InviteCode();
+            $inviteCode->user_id = $user->id;
+            $inviteCode->code = Helper::randomChar(8);
+            return $this->success($inviteCode->save());
+        });
     }
 
     public function details(Request $request)

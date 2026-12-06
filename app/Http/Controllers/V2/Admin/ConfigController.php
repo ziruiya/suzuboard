@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\V2\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Http\Middleware\RequestLog;
 use App\Http\Requests\Admin\ConfigSave;
 use App\Models\AdminAuditLog;
 use App\Models\SubscribeTemplate;
@@ -57,10 +58,15 @@ class ConfigController extends Controller
         if (blank($hookUrl)) {
             return $this->fail([422, 'Telegram Webhook地址未配置']);
         }
-        $hookUrl .= '?' . http_build_query([
-            'access_token' => md5(admin_setting('telegram_bot_token', $request->input('telegram_bot_token')))
-        ]);
-        $telegramService = new TelegramService($request->input('telegram_bot_token'));
+        $token = $request->has('telegram_bot_token')
+            ? $request->input('telegram_bot_token')
+            : admin_setting('telegram_bot_token');
+        if (!is_string($token) || trim($token) === '') {
+            return $this->fail([422, 'Telegram Bot Token 未配置']);
+        }
+
+        $hookUrl .= '?' . http_build_query(['access_token' => md5($token)]);
+        $telegramService = new TelegramService($token);
         $telegramService->getMe();
         $telegramService->setWebhook(url: $hookUrl);
         $telegramService->registerBotCommands();
@@ -251,7 +257,7 @@ class ConfigController extends Controller
                     'admin_id' => $request->user()?->id,
                     'action' => 'config.subscribe_update_interval',
                     'method' => $request->method(),
-                    'uri' => $request->getRequestUri(),
+                    'uri' => app(RequestLog::class)->sanitizeUri($request->getRequestUri()),
                     'request_data' => json_encode([
                         'key' => SubscribeUpdateIntervalService::SETTING_KEY,
                         'old_value' => $intervalOldValue,
@@ -263,7 +269,7 @@ class ConfigController extends Controller
                     'updated_at' => time(),
                 ]);
             } catch (\Throwable $e) {
-                \Log::warning('Subscribe interval audit write failed: ' . $e->getMessage());
+                \Log::warning('Subscribe interval audit write failed', ['exception_type' => $e::class]);
             }
         }
 

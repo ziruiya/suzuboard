@@ -141,7 +141,10 @@ class EmailVerifyGuardTest extends TestCase
         $this->send('a@one.example')->assertOk();
 
         Queue::assertPushed(SendEmailJob::class, 1);
-        $this->assertNotNull(Cache::get(CacheKey::get('EMAIL_VERIFY_CODE', 'a@one.example')));
+        $code = Cache::get(CacheKey::get('EMAIL_VERIFY_CODE', 'a@one.example'));
+        $this->assertIsInt($code);
+        $this->assertGreaterThanOrEqual(100000, $code);
+        $this->assertLessThanOrEqual(999999, $code);
         $this->assertSame(1, Cache::get(CacheKey::get('APP_EMAIL_VERIFY_GLOBAL_RATE_LIMIT', 'ALL')));
         $this->assertSame(1, Cache::get(CacheKey::get('APP_EMAIL_VERIFY_DOMAIN_RATE_LIMIT', 'one.example')));
         $this->assertSame(1, Cache::get(CacheKey::get('APP_EMAIL_VERIFY_ANOMALY_RATE_LIMIT', 'ALL')));

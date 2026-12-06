@@ -15,7 +15,7 @@ class Log0Route
         $router->group([
             'prefix' => admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/log0',
             // The general audit middleware captures request bodies and client IPs.
-            'middleware' => ['admin'],
+            'middleware' => ['admin', 'log'],
         ], function ($router) {
             $router->post('entries', [Log0Controller::class, 'createEntry']);
             $router->patch('entries/{entry}', [Log0Controller::class, 'updateEntry']);

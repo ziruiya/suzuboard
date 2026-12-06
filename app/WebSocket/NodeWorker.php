@@ -9,9 +9,12 @@ use App\Services\DeviceStateService;
 use App\Services\MachineAuthEpoch;
 use App\Services\NodeRegistry;
 use App\Services\ServerService;
+use App\Support\AuthTransport;
+use App\Support\TokenMatcher;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 use Workerman\Connection\TcpConnection;
+use Workerman\Protocols\Http\Request;
 use Workerman\Timer;
 use Workerman\Worker;
 
@@ -138,11 +141,18 @@ class NodeWorker
 
     public function onWebSocketConnect(TcpConnection $conn, $httpMessage): void
     {
+        $headers = [];
         $queryString = '';
         if (is_string($httpMessage)) {
             $queryString = parse_url($httpMessage, PHP_URL_QUERY) ?? '';
-        } elseif ($httpMessage instanceof \Workerman\Protocols\Http\Request) {
+        } elseif ($httpMessage instanceof Request) {
             $queryString = $httpMessage->queryString();
+            foreach (AuthTransport::HEADERS as $field => $name) {
+                $value = $httpMessage->header($name);
+                if ($value !== null) {
+                    $headers[$field] = $value;
+                }
+            }
         }
 
         parse_str($queryString, $params);
@@ -151,8 +161,17 @@ class NodeWorker
             Timer::del($conn->authTimer);
         }
 
+        $params = AuthTransport::resolve($headers, array_intersect_key($params, AuthTransport::HEADERS));
+        if ($params === null || (isset($headers['machine_id']) && !ctype_digit($headers['machine_id']))) {
+            $conn->close(json_encode([
+                'event' => 'error',
+                'data' => ['message' => 'invalid credentials'],
+            ]));
+            return;
+        }
+
         // 判断认证模式
-        if (!empty($params['machine_id'])) {
+        if (isset($headers['machine_id']) || !empty($params['machine_id'])) {
             $this->authenticateMachine($conn, $params);
         } else {
             $this->authenticateNode($conn, $params);
@@ -168,7 +187,7 @@ class NodeWorker
         $requestedNodeId = (int) ($params['node_id'] ?? 0);
 
         $serverToken = admin_setting('server_token', '');
-        if ($token === '' || $serverToken === '' || !hash_equals($serverToken, $token)) {
+        if (!TokenMatcher::matches($serverToken, $token)) {
             $conn->close(json_encode([
                 'event' => 'error',
                 'data' => ['message' => 'invalid token'],
@@ -213,13 +232,12 @@ class NodeWorker
     private function authenticateMachine(TcpConnection $conn, array $params): void
     {
         $machineId = (int) ($params['machine_id'] ?? 0);
-        $token = $params['token'] ?? '';
+        $token = $params['token'] ?? null;
 
         $machine = ServerMachine::query()->useWritePdo()->where('id', $machineId)
-            ->where('token', $token)
             ->first();
 
-        if (!$machine || !$machine->is_active) {
+        if (!TokenMatcher::matches($machine?->token, $token) || !$machine->is_active) {
             $conn->close(json_encode([
                 'event' => 'error',
                 'data' => ['message' => 'invalid machine credentials'],

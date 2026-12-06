@@ -17,7 +17,7 @@ class TelegramService
 
     public function __construct(?string $token = null)
     {
-        $botToken = admin_setting('telegram_bot_token', $token);
+        $botToken = $token ?? admin_setting('telegram_bot_token');
         $this->apiUrl = "https://api.telegram.org/bot{$botToken}/";
 
         $this->http = Http::timeout(30)
@@ -62,6 +62,9 @@ class TelegramService
     public function setWebhook(string $url): object
     {
         $result = $this->request('setWebhook', ['url' => $url]);
+        if (($result->result ?? null) !== true) {
+            throw new ApiException('Telegram Webhook 注册失败');
+        }
         return $result;
     }
 

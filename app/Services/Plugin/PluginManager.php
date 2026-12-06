@@ -3,6 +3,7 @@
 namespace App\Services\Plugin;
 
 use App\Models\Plugin;
+use App\Services\Archive\SafeZipExtractor;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -323,12 +324,12 @@ class PluginManager
         }
 
         // 验证插件代码格式
-        if (!preg_match('/^[a-z0-9_]+$/', $config['code'])) {
+        if (!is_string($config['code']) || !preg_match('/\A[A-Za-z0-9_-]+\z/', $config['code'])) {
             return false;
         }
 
         // 验证版本号格式
-        if (!preg_match('/^\d+\.\d+\.\d+$/', $config['version'])) {
+        if (!is_string($config['version']) || !preg_match('/^\d+\.\d+\.\d+$/', $config['version'])) {
             return false;
         }
 
@@ -528,68 +529,56 @@ class PluginManager
      */
     public function upload($file): bool
     {
-        $tmpPath = storage_path('tmp/plugins');
-        if (!File::exists($tmpPath)) {
-            File::makeDirectory($tmpPath, 0755, true);
-        }
+        $extractor = app(SafeZipExtractor::class);
 
-        $extractPath = $tmpPath . '/' . uniqid();
-        $zip = new \ZipArchive();
-
-        if ($zip->open($file->path()) !== true) {
-            throw new \Exception('无法打开插件包文件');
-        }
-
-        $zip->extractTo($extractPath);
-        $zip->close();
-
-        $configFile = File::glob($extractPath . '/*/config.json');
-        if (empty($configFile)) {
-            $configFile = File::glob($extractPath . '/config.json');
-        }
-
-        if (empty($configFile)) {
-            File::deleteDirectory($extractPath);
-            throw new \Exception('插件包格式错误：缺少配置文件');
-        }
-
-        $pluginPath = dirname(reset($configFile));
-        $config = json_decode(File::get($pluginPath . '/config.json'), true);
-
-        if (!$this->validateConfig($config)) {
-            File::deleteDirectory($extractPath);
-            throw new \Exception('插件配置文件格式错误');
-        }
-
-        $targetPath = $this->getUserPluginPath($config['code']);
-        if (File::exists($targetPath)) {
-            $installedConfigPath = $targetPath . '/config.json';
-            if (!File::exists($installedConfigPath)) {
-                throw new \Exception('已安装插件缺少配置文件，无法判断是否可升级');
-            }
-            $installedConfig = json_decode(File::get($installedConfigPath), true);
-
-            $oldVersion = $installedConfig['version'] ?? null;
-            $newVersion = $config['version'] ?? null;
-            if (!$oldVersion || !$newVersion) {
-                throw new \Exception('插件缺少版本号，无法判断是否可升级');
-            }
-            if (version_compare($newVersion, $oldVersion, '<=')) {
-                throw new \Exception('上传插件版本不高于已安装版本，无法升级');
+        return $extractor->stage($file->path(), $this->pluginPath, function (string $contents) use ($extractor) {
+            $configFiles = File::glob($contents . '/*/config.json') ?: [$contents . '/config.json'];
+            $configFile = reset($configFiles);
+            if (!is_file($configFile)) {
+                throw new \Exception('插件包格式错误：缺少配置文件');
             }
 
-            File::deleteDirectory($targetPath);
-        }
+            $config = json_decode(File::get($configFile), true);
+            if (!is_array($config) || !$this->validateConfig($config)) {
+                throw new \Exception('插件配置文件格式错误');
+            }
 
-        File::copyDirectory($pluginPath, $targetPath);
-        File::deleteDirectory($pluginPath);
-        File::deleteDirectory($extractPath);
+            $code = $config['code'];
+            $source = dirname($configFile);
+            $target = $this->getUserPluginPath($code);
+            $corePath = $this->corePluginPath . '/' . basename($target);
+            if (dirname($target) !== $this->pluginPath || is_link($target)
+                || is_link($corePath) || file_exists($corePath)) {
+                throw new \Exception('插件安装路径不可用');
+            }
 
-        if (Plugin::where('code', $config['code'])->exists()) {
-            return $this->update($config['code']);
-        }
+            $upgrade = file_exists($target);
+            if ($upgrade) {
+                $installedConfigPath = $target . '/config.json';
+                if (!is_file($installedConfigPath) || is_link($installedConfigPath)) {
+                    throw new \Exception('已安装插件缺少配置文件，无法判断是否可升级');
+                }
+                $installedConfig = json_decode(File::get($installedConfigPath), true);
+                if (($installedConfig['code'] ?? null) !== $code) {
+                    throw new \Exception('插件安装路径已由其他插件使用');
+                }
+                $oldVersion = $installedConfig['version'] ?? null;
+                if (!is_string($oldVersion) || $oldVersion === '') {
+                    throw new \Exception('插件缺少版本号，无法判断是否可升级');
+                }
+                if (version_compare($config['version'], $oldVersion, '<=')) {
+                    throw new \Exception('上传插件版本不高于已安装版本，无法升级');
+                }
+            }
 
-        return true;
+            $registered = Plugin::where('code', $code)->exists();
+            if ($registered && !is_file($source . '/Plugin.php')) {
+                throw new \Exception('Plugin class file not found');
+            }
+
+            return $extractor->publish($source, $target, $upgrade, $contents,
+                fn () => !$registered || $this->update($code));
+        });
     }
 
     /**

@@ -264,7 +264,7 @@ class MailService
             }
         }
 
-        if ($contentMode === 'text' && is_array($templateValue) && isset($templateValue['content']) && is_string($templateValue['content'])) {
+        if ($templateName !== 'notify' && $contentMode === 'text' && is_array($templateValue) && isset($templateValue['content']) && is_string($templateValue['content'])) {
             $templateValue['content'] = e($templateValue['content']);
         }
 
@@ -283,7 +283,7 @@ class MailService
 
         try {
             if ($dbTemplate) {
-                $renderVars = self::buildSafeVars($templateValue);
+                $renderVars = self::buildSafeVars($templateValue, $templateName === 'notify');
                 $renderedSubject = self::renderPlaceholders($dbTemplate->subject, $renderVars);
                 $renderedContent = self::renderPlaceholders($dbTemplate->content, $renderVars);
                 $subject = $renderedSubject ?: $subject;
@@ -321,7 +321,7 @@ class MailService
     /**
      * Build HTML-escaped vars for DB template rendering.
      */
-    private static function buildSafeVars(array $templateValue): array
+    private static function buildSafeVars(array $templateValue, bool $notify): array
     {
         $safe = [];
         foreach ($templateValue as $key => $value) {
@@ -329,13 +329,14 @@ class MailService
                 $safe[$key] = e((string) $value);
             }
         }
-        // 'content' may be pre-escaped text or admin-authored HTML.
-        // For text mode, apply nl2br so line breaks survive in DB templates
-        // (Blade templates handle this with {!! nl2br($content) !!}).
         if (isset($templateValue['content'])) {
             $content = (string) $templateValue['content'];
             $contentMode = $templateValue['content_mode'] ?? null;
-            $safe['content'] = ($contentMode === 'text') ? nl2br($content) : $content;
+            $safe['content'] = match (true) {
+                $notify => nl2br(e($content)),
+                $contentMode === 'text' => nl2br($content),
+                default => $content,
+            };
         }
         return $safe;
     }

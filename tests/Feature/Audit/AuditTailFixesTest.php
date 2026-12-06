@@ -54,12 +54,13 @@ class AuditTailFixesTest extends EnterpriseTestCase
 
         $request = Request::create(
             '/api/v2/secure/server/manage/save?token=topsecret&foo=bar',
-            'POST',
+            'PUT',
             [
                 'id' => 5,
                 'name' => 'node-x',
                 'host' => '203.0.113.7',
-                'password' => 'plainpw',
+                'PassWord' => 'plainpw',
+                'access_TOKEN' => ['list-secret-one', 'list-secret-two'],
                 'cert_config' => [
                     'domain' => 'x.example.test',
                     'private_key' => 'PRIVATE-KEY-DATA',
@@ -71,7 +72,7 @@ class AuditTailFixesTest extends EnterpriseTestCase
                         'public_key' => 'REALITY-PUB',
                     ],
                 ],
-                'auth_data' => ['uuid' => 'user-uuid-1'],
+                'Authorization' => (object) ['value' => 'object-secret'],
                 'subscribe_url' => 'https://example.test/s/usertoken',
             ]
         );
@@ -87,15 +88,24 @@ class AuditTailFixesTest extends EnterpriseTestCase
         $this->assertSame(5, $data['id']);
         $this->assertSame('node-x', $data['name']);
         $this->assertSame('203.0.113.7', $data['host']);
-        $this->assertSame('x.example.test', $data['cert_config']['domain']);
+        $this->assertSame('PUT', $row->method);
+        $this->assertSame(200, (int) $row->response_status);
 
         // Secrets are masked at any depth.
-        $this->assertSame('***', $data['password']);
-        $this->assertSame('***', $data['cert_config']['private_key']);
-        $this->assertSame('***', $data['cert_config']['cert']);
+        $this->assertSame('***', $data['PassWord']);
+        $this->assertSame(['***', '***'], $data['access_TOKEN']);
+        $this->assertSame([
+            'domain' => '***',
+            'private_key' => '***',
+            'cert' => '***',
+        ], $data['cert_config']);
+        $this->assertStringNotContainsString('list-secret-one', $row->request_data);
+        $this->assertStringNotContainsString('list-secret-two', $row->request_data);
+        $this->assertStringNotContainsString('x.example.test', $row->request_data);
+        $this->assertStringNotContainsString('CERT-DATA', $row->request_data);
         $this->assertSame('***', $data['protocol_settings']['reality_settings']['private_key']);
         $this->assertSame('***', $data['protocol_settings']['reality_settings']['public_key']);
-        $this->assertSame('***', $data['auth_data']['uuid']);
+        $this->assertSame('***', $data['Authorization']);
         $this->assertSame('***', $data['subscribe_url']);
         $this->assertStringNotContainsString('PRIVATE-KEY-DATA', $row->request_data);
         $this->assertStringNotContainsString('usertoken', $row->request_data);
@@ -104,6 +114,45 @@ class AuditTailFixesTest extends EnterpriseTestCase
         $this->assertStringContainsString('token=%2A%2A%2A', $row->uri);
         $this->assertStringContainsString('foo=bar', $row->uri);
         $this->assertStringContainsString('/server/manage/save', $row->uri);
+    }
+
+    public function test_audit_log_redacts_dynamic_keys_in_sensitive_body_and_query_subtrees(): void
+    {
+        $admin = $this->makeUser(['is_admin' => 1]);
+        $query = http_build_query([
+            'token' => ['DYNAMICKEYSECRET-QUERY' => 'query-secret-value'],
+            'page' => '2',
+        ]);
+        $request = Request::create('/api/v2/secure/server/manage/save?' . $query, 'PUT', [
+            'name' => 'node-x',
+            'cert_config' => [
+                'domain' => 'body-secret-domain',
+                'DYNAMICKEYSECRET-BODY' => [4 => 'body-secret-value'],
+                'redacted_key_1' => ['DYNAMICKEYSECRET-NESTED' => 'nested-secret-value'],
+            ],
+        ]);
+        $request->setUserResolver(fn () => $admin);
+
+        (new RequestLog())->handle($request, fn () => new Response('ok'));
+
+        $row = AdminAuditLog::latest('id')->firstOrFail();
+        $data = json_decode($row->request_data, true, flags: JSON_THROW_ON_ERROR);
+        $this->assertSame('node-x', $data['name']);
+        $this->assertSame('2', $data['page']);
+        $this->assertSame([
+            'domain' => '***',
+            'redacted_key_2' => [4 => '***'],
+            'redacted_key_3' => ['redacted_key_1' => '***'],
+        ], $data['cert_config']);
+        $this->assertSame(['redacted_key_1' => '***'], $data['token']);
+
+        $uri = rawurldecode($row->uri);
+        $this->assertStringContainsString('token[redacted_key_1]=***', $uri);
+        $this->assertStringContainsString('page=2', $uri);
+        foreach (['DYNAMICKEYSECRET', 'body-secret-domain', 'body-secret-value', 'nested-secret-value', 'query-secret-value'] as $secret) {
+            $this->assertStringNotContainsString($secret, $row->request_data);
+            $this->assertStringNotContainsString($secret, $uri);
+        }
     }
 
     // -----------------------------------------------------------------

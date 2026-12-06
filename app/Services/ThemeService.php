@@ -2,12 +2,12 @@
 
 namespace App\Services;
 
+use App\Services\Archive\SafeZipExtractor;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\View;
 use Illuminate\Http\UploadedFile;
 use Exception;
-use ZipArchive;
 
 class ThemeService
 {
@@ -102,83 +102,68 @@ class ThemeService
      */
     public function upload(UploadedFile $file): bool
     {
-        $zip = new ZipArchive;
-        $tmpPath = storage_path('tmp/' . uniqid());
+        $extractor = app(SafeZipExtractor::class);
+        $userThemePath = base_path(self::USER_THEME_DIR);
 
-        try {
-            if ($zip->open($file->path()) !== true) {
-                throw new Exception('Invalid theme package');
-            }
-
-            $configEntry = collect(range(0, $zip->numFiles - 1))
-                ->map(fn($i) => $zip->getNameIndex($i))
-                ->first(fn($name) => basename($name) === self::CONFIG_FILE);
-
-            if (!$configEntry) {
+        return $extractor->stage($file->path(), $userThemePath, function (string $contents, array $paths) use ($extractor, $userThemePath) {
+            $configFile = collect($paths)
+                ->search(fn ($directory, $path) => !$directory && basename((string) $path) === self::CONFIG_FILE);
+            if ($configFile === false) {
                 throw new Exception('Theme config file not found');
             }
 
-            $zip->extractTo($tmpPath);
-            $zip->close();
-
-            $sourcePath = $tmpPath . '/' . rtrim(dirname($configEntry), '.');
-            $configFile = $sourcePath . '/' . self::CONFIG_FILE;
-
-            if (!File::exists($configFile)) {
-                throw new Exception('Theme config file not found');
-            }
-
+            $configFile = $contents . '/' . $configFile;
+            $source = dirname($configFile);
             $config = json_decode(File::get($configFile), true);
-            if (empty($config['name'])) {
-                throw new Exception('Theme name not configured');
+            $name = $config['name'] ?? null;
+            if (!is_string($name) || !preg_match('/\A[A-Za-z0-9_-]+\z/', $name)) {
+                throw new Exception('Invalid theme name');
             }
 
-            if (in_array($config['name'], self::SYSTEM_THEMES)) {
+            $systemPath = base_path(self::SYSTEM_THEME_DIR . $name);
+            if (in_array($name, self::SYSTEM_THEMES, true) || is_link($systemPath) || file_exists($systemPath)) {
                 throw new Exception('Cannot upload theme with same name as system theme');
             }
 
-            if (!File::exists($sourcePath . '/dashboard.blade.php')) {
+            if (!is_file($source . '/dashboard.blade.php')) {
                 throw new Exception('Missing required theme file: dashboard.blade.php');
             }
 
-            $userThemePath = base_path(self::USER_THEME_DIR);
-            if (!File::exists($userThemePath)) {
-                File::makeDirectory($userThemePath, 0755, true);
+            $newVersion = $config['version'] ?? '0.0.0';
+            if (!is_string($newVersion)) {
+                throw new Exception('Invalid theme version');
             }
+            $defaults = $this->configDefaults($config);
 
-            $targetPath = $userThemePath . $config['name'];
-            if (File::exists($targetPath)) {
-                $oldConfigFile = $targetPath . '/config.json';
-                if (!File::exists($oldConfigFile)) {
+            $target = $userThemePath . $name;
+            if (is_link($target)) {
+                throw new Exception('Invalid theme installation path');
+            }
+            $upgrade = file_exists($target);
+            if ($upgrade) {
+                $oldConfigFile = $target . '/' . self::CONFIG_FILE;
+                if (!is_file($oldConfigFile) || is_link($oldConfigFile)) {
                     throw new Exception('Existing theme missing config file');
                 }
                 $oldConfig = json_decode(File::get($oldConfigFile), true);
+                if (($oldConfig['name'] ?? null) !== $name) {
+                    throw new Exception('Theme installation path belongs to another theme');
+                }
                 $oldVersion = $oldConfig['version'] ?? '0.0.0';
-                $newVersion = $config['version'] ?? '0.0.0';
-                if (version_compare($newVersion, $oldVersion, '>')) {
-                    $this->cleanupThemeFiles($config['name']);
-                    File::deleteDirectory($targetPath);
-                    File::copyDirectory($sourcePath, $targetPath);
-                    // 更新主题时保留用户配置
-                    $this->initConfig($config['name'], true);
-                    return true;
-                } else {
+                if (!is_string($oldVersion) || version_compare($newVersion, $oldVersion, '<=')) {
                     throw new Exception('Theme exists and not a newer version');
                 }
+                $defaults = array_merge($defaults, admin_setting(self::SETTING_PREFIX . $name) ?? []);
             }
 
-            File::copyDirectory($sourcePath, $targetPath);
-            $this->initConfig($config['name']);
-
-            return true;
-
-        } catch (Exception $e) {
-            throw $e;
-        } finally {
-            if (File::exists($tmpPath)) {
-                File::deleteDirectory($tmpPath);
-            }
-        }
+            return $extractor->publish($source, $target, $upgrade, $contents, function () use ($name, $defaults, $upgrade) {
+                admin_setting([self::SETTING_PREFIX . $name => $defaults]);
+                if ($upgrade) {
+                    $this->cleanupThemeFiles($name);
+                }
+                return true;
+            });
+        });
     }
 
     /**
@@ -281,6 +266,16 @@ class ThemeService
      */
     public function getConfig(string $theme): ?array
     {
+        $config = $this->getStoredConfig($theme);
+        if ($config !== null && array_key_exists('custom_html', $config)) {
+            $config['custom_html'] = app(CustomHtmlSanitizer::class)->sanitize($config['custom_html']);
+        }
+
+        return $config;
+    }
+
+    private function getStoredConfig(string $theme): ?array
+    {
         $config = admin_setting(self::SETTING_PREFIX . $theme);
         if ($config === null) {
             $this->initConfig($theme);
@@ -309,7 +304,11 @@ class ThemeService
                 ->only($validFields)
                 ->toArray();
 
-            $currentConfig = $this->getConfig($theme) ?? [];
+            if (array_key_exists('custom_html', $validConfig)) {
+                $validConfig['custom_html'] = app(CustomHtmlSanitizer::class)->sanitize($validConfig['custom_html']);
+            }
+
+            $currentConfig = $this->getStoredConfig($theme) ?? [];
             $newConfig = array_merge($currentConfig, $validConfig);
 
             admin_setting([self::SETTING_PREFIX . $theme => $newConfig]);
@@ -396,29 +395,37 @@ class ThemeService
         }
     }
 
+    private function configDefaults(array $config): array
+    {
+        $fields = $config['configs'] ?? [];
+        if (!is_array($fields)) {
+            throw new Exception('Invalid theme configuration fields');
+        }
+
+        $defaults = [];
+        foreach ($fields as $field) {
+            if (!is_string($field['field_name'] ?? null) && !is_int($field['field_name'] ?? null)) {
+                throw new Exception('Invalid theme configuration field name');
+            }
+            $defaults[$field['field_name']] = $field['default_value'] ?? '';
+        }
+        if (array_key_exists('custom_html', $defaults)) {
+            $defaults['custom_html'] = app(CustomHtmlSanitizer::class)->sanitize($defaults['custom_html']);
+        }
+
+        return $defaults;
+    }
+
     /**
      * Initialize theme config
-     * 
-     * @param string $theme 主题名称
-     * @param bool $preserveExisting 是否保留现有配置（更新主题时使用）
      */
-    private function initConfig(string $theme, bool $preserveExisting = false): void
+    private function initConfig(string $theme): void
     {
         $config = $this->readConfigFile($theme);
         if (!$config) {
             return;
         }
 
-        $defaults = collect($config['configs'] ?? [])
-            ->mapWithKeys(fn($col) => [$col['field_name'] => $col['default_value'] ?? ''])
-            ->toArray();
-
-        if ($preserveExisting) {
-            $existingConfig = admin_setting(self::SETTING_PREFIX . $theme) ?? [];
-            $mergedConfig = array_merge($defaults, $existingConfig);
-            admin_setting([self::SETTING_PREFIX . $theme => $mergedConfig]);
-        } else {
-            admin_setting([self::SETTING_PREFIX . $theme => $defaults]);
-        }
+        admin_setting([self::SETTING_PREFIX . $theme => $this->configDefaults($config)]);
     }
 }

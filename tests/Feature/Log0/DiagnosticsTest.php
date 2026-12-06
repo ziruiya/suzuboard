@@ -77,7 +77,13 @@ class DiagnosticsTest extends TestCase
         $this->getJson($this->admin . '/mappings/resolve?' . http_build_query([
             'backend_node_id' => 1, 'at' => '2026-11-28T02:05:00Z',
         ]))->assertOk()->assertJsonPath('mapping_confidence', 'AMBIGUOUS')->assertJsonCount(2, 'candidates');
-        $this->assertDatabaseCount('v2_admin_audit_log', 0);
+        $this->assertDatabaseHas('v2_admin_audit_log', [
+            'method' => 'POST', 'uri' => $this->admin . '/entries', 'response_status' => 201,
+        ]);
+        $this->assertDatabaseHas('v2_admin_audit_log', [
+            'method' => 'PATCH', 'uri' => $this->admin . "/entries/$registered", 'response_status' => 200,
+        ]);
+        $this->assertDatabaseMissing('v2_admin_audit_log', ['method' => 'GET']);
     }
 
     public function test_ingest_auth_allowlist_utc_and_repeat_ack(): void

@@ -403,6 +403,11 @@ class Log3DestlogEvidenceTest extends TestCase
             ->assertOk();
         $this->assertDatabaseHas('log3_access_audit', ['action' => 'delete']);
         $this->assertDatabaseMissing('log3_evidence_rows', ['slice_id' => $sliceId]);
+        $attempt = ['admin_id' => $admin->id, 'method' => 'DELETE', 'uri' => $base . '/slices/' . $sliceId];
+        $this->assertDatabaseHas('v2_admin_audit_log', $attempt + ['response_status' => 200]);
+        $this->deleteJson($attempt['uri'])->assertNotFound();
+        $this->assertDatabaseHas('v2_admin_audit_log', $attempt + ['response_status' => 404]);
+        $this->assertSame(1, DB::table('log3_access_audit')->where('action', 'delete')->count());
         $this->postJson($base . '/slices/' . $sliceId . '/extend', [
             'extension_hours' => 24, 'necessity_reason' => 'cannot resurrect',
         ])->assertNotFound();

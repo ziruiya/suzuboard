@@ -12,6 +12,7 @@ use App\Services\Relay\MachineRoleService;
 use App\Services\Relay\RelayValidationException;
 use App\Services\ServerService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
@@ -74,7 +75,19 @@ class ManageController extends Controller
                     MachineRoleService::assertAssignableLocked((int) $params['machine_id']);
                 }
                 if ($request->input('id')) {
-                    $server = Server::findOrFail($request->input('id'));
+                    $server = Server::query()->lockForUpdate()->findOrFail($request->input('id'));
+                    if (isset($params['protocol_settings']) && $params['type'] === $server->type) {
+                        // List responses omit these fields. Keep them when an edit does too.
+                        $storedSettings = $server->protocol_settings;
+                        foreach (Server::PRIVATE_PROTOCOL_FIELDS as $field) {
+                            $stored = data_get($storedSettings, $field);
+                            $parent = substr($field, 0, strrpos($field, '.'));
+                            if ($stored !== null && is_array(data_get($params['protocol_settings'], $parent))
+                                && !Arr::has($params['protocol_settings'], $field)) {
+                                Arr::set($params['protocol_settings'], $field, $stored);
+                            }
+                        }
+                    }
                     $server->update($params);
                 } else {
                     $server = Server::create($params);
@@ -97,7 +110,8 @@ class ManageController extends Controller
         } catch (RelayValidationException $e) {
             return $this->fail([400210, $e->getMessage()]);
         } catch (\Throwable $e) {
-            Log::error($e);
+            // Database exceptions can interpolate the submitted protocol settings.
+            Log::error('Server settings save failed', ['id' => $request->input('id'), 'exception_type' => $e::class]);
             return $this->fail([500, '保存失败']);
         }
     }

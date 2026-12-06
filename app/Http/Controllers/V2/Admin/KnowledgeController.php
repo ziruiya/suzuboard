@@ -72,22 +72,31 @@ class KnowledgeController extends Controller
 
     public function sort(Request $request)
     {
-        $request->validate([
+        $params = $request->validate([
             'ids' => 'required|array'
         ], [
             'ids.required' => '参数有误',
             'ids.array' => '参数有误'
         ]);
         try {
-            DB::beginTransaction();
-            foreach ($request->input('ids') as $k => $v) {
-                $knowledge = Knowledge::find($v);
-                $knowledge->timestamps = false;
-                $knowledge->update(['sort' => $k + 1]);
-            }
-            DB::commit();
+            DB::transaction(function () use ($params): void {
+                foreach ($params['ids'] as $position => $id) {
+                    if (!is_int($position) || !(is_int($id) || (is_string($id) && ctype_digit($id)))) {
+                        throw new ApiException('参数有误');
+                    }
+                    $record = Knowledge::query()->lockForUpdate()->find($id);
+                    if (!$record) {
+                        throw new ApiException('参数有误');
+                    }
+                    $record->timestamps = false;
+                    if (!$record->update(['sort' => $position + 1])) {
+                        throw new \RuntimeException('保存失败');
+                    }
+                }
+            });
+        } catch (ApiException $e) {
+            throw $e;
         } catch (\Exception $e) {
-            DB::rollBack();
             throw new ApiException('保存失败');
         }
         return $this->success(true);

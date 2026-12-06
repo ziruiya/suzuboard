@@ -73,7 +73,7 @@ class NodeStateSnapshot
         // Read these alongside the node state, including from long-lived workers.
         $intervals = Setting::query()->whereIn('name', ['server_push_interval', 'server_pull_interval'])
             ->pluck('value', 'name');
-        return ServerService::buildNodeConfig($node) + [
+        return NodeConfigProjection::project($node) + [
             'base_config' => [
                 'push_interval' => (int) ($intervals['server_push_interval'] ?? config('v2board.server_push_interval') ?? 60),
                 'pull_interval' => (int) ($intervals['server_pull_interval'] ?? config('v2board.server_pull_interval') ?? 60),

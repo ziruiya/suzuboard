@@ -84,8 +84,12 @@ sh init.sh
 
 #### 3.3 Configure Site
 1. Set running directory to `/public`
-2. Add rewrite rules:
+2. Add these directives at site (`server` block) scope, followed by the rewrite rules:
 ```nginx
+# Request logs can contain legacy query tokens and authentication headers.
+access_log off;
+error_log /dev/null;
+
 location /downloads {
 }
 
@@ -96,8 +100,6 @@ location / {
 location ~ .*\.(js|css)?$
 {
     expires      1h;
-    error_log off;
-    access_log /dev/null; 
 }
 ```
 
@@ -124,7 +126,7 @@ location ~ .*\.(js|css)?$
 - Name: Octane
 - Run User: www
 - Running Directory: Site directory
-- Start Command: `/www/server/php/82/bin/php artisan octane:start --port 7010`
+- Start Command: `/www/server/php/82/bin/php artisan octane:start --env=production --port 7010`
 - Process Count: 1
 
 #### 3.2 Octane-specific Rewrite Rules

@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Services\OrderService;
 use App\Services\PlanService;
 use App\Services\UserService;
+use App\Utils\AdminSorting;
 use App\Utils\Helper;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -100,6 +101,16 @@ class OrderController extends Controller
         }
 
         [$operator, $filterValue] = explode(':', $value, 2);
+        $operator = strtolower($operator);
+
+        if ($operator === 'null' || $operator === 'notnull') {
+            if ($operator === 'null') {
+                $query->whereNull($field);
+            } else {
+                $query->whereNotNull($field);
+            }
+            return;
+        }
 
         // Convert numeric strings to appropriate type
         if (is_numeric($filterValue)) {
@@ -109,7 +120,7 @@ class OrderController extends Controller
         }
 
         // Apply operator
-        $query->where($field, match (strtolower($operator)) {
+        $query->where($field, match ($operator) {
             'eq' => '=',
             'gt' => '>',
             'gte' => '>=',
@@ -117,27 +128,24 @@ class OrderController extends Controller
             'lte' => '<=',
             'like' => 'like',
             'notlike' => 'not like',
-            'null' => static fn($q) => $q->whereNull($field),
-            'notnull' => static fn($q) => $q->whereNotNull($field),
             default => 'like'
-        }, match (strtolower($operator)) {
+        }, match ($operator) {
             'like', 'notlike' => "%{$filterValue}%",
-            'null', 'notnull' => null,
             default => $filterValue
         });
     }
 
     private function applySorting(Request $request, Builder $builder): void
     {
-        if (!$request->has('sort')) {
-            return;
-        }
+        $sorts = AdminSorting::normalize(
+            $request->input('sort', []),
+            $request->input('sort_type', 'DESC'),
+            $builder->getModel()
+        );
 
-        collect($request->input('sort'))->each(function ($sort) use ($builder) {
-            $field = $sort['id'];
-            $direction = $sort['desc'] ? 'DESC' : 'ASC';
+        foreach ($sorts as [$field, $direction]) {
             $builder->orderBy($field, $direction);
-        });
+        }
     }
 
     public function paid(Request $request)

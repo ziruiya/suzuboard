@@ -6,6 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Models\ServerMachine;
 use App\Models\ServerMachineLoadHistory;
 use App\Services\ServerService;
+use App\Support\AuthTransport;
+use App\Support\TokenMatcher;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -119,16 +121,18 @@ class MachineController extends Controller
 
     private function authenticateMachine(Request $request): ServerMachine
     {
+        if (!AuthTransport::apply($request)) {
+            abort(403, 'Machine not found or disabled');
+        }
+
         $request->validate([
             'machine_id' => 'required|integer',
-            'token' => 'required|string',
         ]);
 
         $machine = ServerMachine::where('id', $request->input('machine_id'))
-            ->where('token', $request->input('token'))
             ->first();
 
-        if (!$machine || !$machine->is_active) {
+        if (!TokenMatcher::matches($machine?->token, $request->input('token')) || !$machine->is_active) {
             abort(403, 'Machine not found or disabled');
         }
 

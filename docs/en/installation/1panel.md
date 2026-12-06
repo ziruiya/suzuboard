@@ -35,6 +35,10 @@ sudo bash quick_start.sh
 
 2. Configure Reverse Proxy:
 ```nginx
+# Set at site (server block) scope. Request logs can contain credentials.
+access_log off;
+error_log /dev/null;
+
 location ^~ / {
     proxy_pass http://127.0.0.1:7001;
     proxy_http_version 1.1;

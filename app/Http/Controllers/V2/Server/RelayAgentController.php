@@ -6,12 +6,14 @@ use App\Http\Controllers\Controller;
 use App\Models\ServerMachine;
 use App\Services\Relay\RelayConfigService;
 use App\Services\Relay\RelayTrafficService;
+use App\Support\AuthTransport;
+use App\Support\TokenMatcher;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 /**
  * SB-RELAY-01 agent channel (relay.config.v1). Same machine-token auth as
- * the other server/machine endpoints: machine_id + token in the request,
+ * the other server/machine endpoints: machine credentials in headers or legacy input,
  * machine must be active. Three verbs:
  *  - config:  pull the latest published full config document;
  *  - ack:     report a version applied (or failed) — the persistent ACK;
@@ -83,16 +85,18 @@ class RelayAgentController extends Controller
 
     private function authenticateMachine(Request $request): ServerMachine
     {
+        if (!AuthTransport::apply($request)) {
+            abort(403, 'Machine not found or disabled');
+        }
+
         $request->validate([
             'machine_id' => 'required|integer',
-            'token' => 'required|string',
         ]);
 
         $machine = ServerMachine::where('id', $request->input('machine_id'))
-            ->where('token', $request->input('token'))
             ->first();
 
-        if (!$machine || !$machine->is_active) {
+        if (!TokenMatcher::matches($machine?->token, $request->input('token')) || !$machine->is_active) {
             abort(403, 'Machine not found or disabled');
         }
 

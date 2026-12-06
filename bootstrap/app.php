@@ -1,5 +1,8 @@
 <?php
 
+// Octane and Workerman can log exception traces from request handling.
+ini_set('zend.exception_ignore_args', '1');
+
 /*
 |--------------------------------------------------------------------------
 | Create The Application
