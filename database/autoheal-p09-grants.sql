@@ -119,6 +119,15 @@ GRANT UPDATE (expires_at, source, last_checked_at, updated_at)
     ON `__PANEL_DB__`.`autoheal_cert_registry`
     TO 'autoheal_runtime'@'__APP_HOST__';
 
+-- 1l. SC-02 correction audit ledger (migration 2026_12_06_000001):
+--     SELECT, INSERT only - append-only audit written by
+--     autoheal:sc02-remediate via ShadowAudit::insert. No UPDATE /
+--     DELETE: correction rows are immutable evidence. Added by the
+--     R-05 grants fix (GRANT-BLOCKER-2, WS-R05: without this grant
+--     SC-02 fails with 1142 INSERT denied on autoheal_corrections).
+GRANT SELECT, INSERT ON `__PANEL_DB__`.`autoheal_corrections`
+    TO 'autoheal_runtime'@'__APP_HOST__';
+
 -- ---------------------------------------------------------------------
 -- 2. Business read-only surface for the runtime identity (frozen
 --    matrix §2.2): column-level SELECT on exactly the sources AUTOHEAL
@@ -159,9 +168,16 @@ GRANT SELECT (id, entry_id, probe_point, checked_at, received_at, target_ip,
 -- LOG-1 activity projection (node + de-dup user identifiers only)
 GRANT SELECT (window_start_utc, window_end_utc, node_id, user_id, agent_generation)
     ON `__PANEL_DB__`.`log_user_node_activity_5m` TO 'autoheal_runtime'@'__APP_HOST__';
--- User<->node assignment (de-dup estimation)
-GRANT SELECT (server_id, user_id)
-    ON `__PANEL_DB__`.`v2_server_user` TO 'autoheal_runtime'@'__APP_HOST__';
+-- User<->node assignment (de-dup estimation): NO GRANT issued.
+-- The table v2_server_user does NOT exist in the production schema
+-- (verified WS-R05 2026-12-06: 127 tables, no such table; the
+-- user<->node relation is carried by v2_server.group_ids, already
+-- granted above). Its only code reader, ImpactEstimator, guards
+-- with Schema::hasTable() and falls back when the table is absent.
+-- The phantom GRANT that stood here aborted this script with
+-- ERROR 1146 (GRANT-BLOCKER-1, WS-R05) before the REVOKE block and
+-- the maintenance section could run; removed by the R-05 grants fix.
+-- De-dup estimation reads log_user_node_activity_5m (granted above).
 -- Patrol account (uid 429) validity ONLY: existence / banned / expiry.
 -- No email, password, token or uuid columns are granted.
 GRANT SELECT (id, banned, expired_at)
