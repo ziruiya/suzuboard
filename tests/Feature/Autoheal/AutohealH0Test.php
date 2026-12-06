@@ -909,6 +909,42 @@ class AutohealH0Test extends TestCase
         $this->assertFalse((clone $runs)->where('entry_id', $entries['retired'])->where('status', 'done')->exists());
     }
 
+    public function test_lifecycle_cutoff_survives_registry_sync(): void
+    {
+        $entryId = DB::table('log_entries')->insertGetId([
+            'provider' => 'test', 'entry_key' => 'retired-sync', 'hostname' => 'retired-sync.example',
+            'kind' => 'direct', 'created_at' => $this->now, 'updated_at' => $this->now,
+        ], 'entry_id');
+        $key = 'entry:' . $entryId;
+        $objectId = $this->object('entry', $key);
+        $cutoff = $this->now->addMinutes(5);
+        $this->travelTo($cutoff);
+        $this->registry->setLifecycle($objectId, 'RETIRED');
+
+        foreach ([10, 15] as $minutes) {
+            $syncAt = $this->now->addMinutes($minutes);
+            $this->travelTo($syncAt);
+            $this->registry->upsertObject('entry', $key);
+            $row = DB::table('autoheal_objects')->find($objectId);
+            $this->assertSame($syncAt->toDateTimeString(), $row->updated_at);
+            $this->assertSame($cutoff->toDateTimeString(), $row->lifecycle_effective_at);
+        }
+
+        DB::table('log_probe_results')->insert([
+            'entry_id' => $entryId, 'probe_point' => 'cn-shanghai',
+            'checked_at' => $this->now->subMinutes(3)->addSeconds(30), 'target_ip' => '192.0.2.1',
+            'dns_state' => 'ok', 'tcp_state' => 'ok', 'handshake_state' => 'ok',
+            'report_digest' => str_repeat('d', 64), 'received_at' => $this->now,
+        ]);
+        $checks = new SystemChecks();
+        $runs = DB::table('autoheal_probe_runs')->where('entry_id', $entryId);
+        foreach ([20, 25] as $minutes) {
+            $checks->reconcileProbeRuns($this->now->addMinutes($minutes));
+            $this->assertFalse((clone $runs)->where('scheduled_at', '>=', $cutoff)->exists());
+            $this->assertTrue((clone $runs)->where('scheduled_at', $cutoff->subMinutes(5))->exists());
+        }
+    }
+
     public function test_m12r4_five_minute_attribution_is_not_reopened_by_later_suspect(): void
     {
         // First-come attribution is final: a sample that completed the

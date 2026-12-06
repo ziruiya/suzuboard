@@ -36,7 +36,10 @@ class ObjectRegistry
             // Sync NEVER changes lifecycle on update (M-05): RETIRED,
             // DISABLED and MAINTENANCE are all preserved; lifecycle moves
             // only via setLifecycle().
-            unset($row['lifecycle_state']);
+            unset($row['lifecycle_state'], $row['lifecycle_effective_at']);
+            if (!self::isActionable($existing) && $existing->lifecycle_effective_at === null) {
+                $row['lifecycle_effective_at'] = $existing->updated_at;
+            }
             // Metadata MERGES (M-05-R1): a sync that carries no metadata
             // must not erase collector-written keys (last_recursive,
             // authoritative expectations), and a partial metadata update
@@ -51,6 +54,7 @@ class ObjectRegistry
             ShadowAudit::update('autoheal_objects', (int) $existing->id, $row + ['updated_at' => $now], 'registry');
             return (int) $existing->id;
         }
+        $row['lifecycle_effective_at'] = in_array($row['lifecycle_state'], ['RETIRED', 'DISABLED'], true) ? $now : null;
         $id = ShadowAudit::insert('autoheal_objects', $row + [
             'object_type' => $type, 'object_key' => $key,
             'created_at' => $now, 'updated_at' => $now,
@@ -104,9 +108,23 @@ class ObjectRegistry
         if (!in_array($lifecycle, ['ACTIVE', 'MAINTENANCE', 'RETIRED', 'DISABLED'], true)) {
             throw new \InvalidArgumentException("bad lifecycle {$lifecycle}");
         }
+        $existing = AutohealDb::table('autoheal_objects')->find($objectId);
+        if ($existing === null) {
+            return;
+        }
+        if ($existing->lifecycle_state === $lifecycle) {
+            if ($existing->lifecycle_effective_at === null) {
+                ShadowAudit::update('autoheal_objects', $objectId, [
+                    'lifecycle_effective_at' => $existing->updated_at,
+                ], $actor);
+            }
+            return;
+        }
+        $now = CarbonImmutable::now('UTC')->toDateTimeString();
         ShadowAudit::update('autoheal_objects', $objectId, [
             'lifecycle_state' => $lifecycle,
-            'updated_at' => CarbonImmutable::now('UTC')->toDateTimeString(),
+            'lifecycle_effective_at' => $now,
+            'updated_at' => $now,
         ], $actor);
     }
 

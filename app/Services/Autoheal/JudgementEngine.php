@@ -1027,6 +1027,7 @@ class JudgementEngine
                 if ($state->health_state !== 'SUSPECT') {
                     $this->transition($object, $state, 'SUSPECT', 'UNKNOWN', 'path_backend_not_proven_healthy', ['backend' => $backend], $now);
                 }
+                $this->alert($object->id, 'evidence_insufficient', 'Backend health is unproven, so the probe failures cannot be attributed to PATH.');
                 return 'SUSPECT';
             }
             // EXTERNAL (M-14/M-14-R1): only for external-dependent
@@ -1041,17 +1042,12 @@ class JudgementEngine
                 return 'DOWN';
             }
         }
-        // Recovery path stays available even for AMBIGUOUS entries.
-        if ($pointOk('cn-shanghai') || $pointOk('cn-alt')) {
-            return $this->recoveryStep($object, $state, $now, [], 'ok');
-        }
-        // While RECOVERING, a fresh failing round restarts the stability
-        // window (M-11-R3): persist its moment here too - this path does
-        // not reach recoveryStep(), and the observation expires long
-        // before the window it restarted.
+        $mainlandOk = $pointOk('cn-shanghai') || $pointOk('cn-alt');
         $failureDetected = collect(array_keys($byPoint))->contains($pointFails);
         $unattributed = $failureDetected && !in_array($state->health_state, ['DOWN', 'DEGRADED'], true);
-        if ($state->health_state === 'RECOVERING' || $unattributed) {
+        // Pin unattributed failures and preserve the recovery stability
+        // window when no mainland success reaches recoveryStep() (M-11-R3).
+        if ($unattributed || (!$mainlandOk && $state->health_state === 'RECOVERING')) {
             $latestNeg = null;
             foreach ($allProbes as $o) {
                 if (($o['value']['ok'] ?? true) === false) {
@@ -1065,6 +1061,13 @@ class JudgementEngine
                 $dom = $state->fault_domain;
                 $this->noteFailure($state, $latestNeg, (!$unattributed && $dom !== 'UNKNOWN') ? $dom : null);
             }
+        }
+        // Recovery path stays available even for AMBIGUOUS entries.
+        if ($mainlandOk) {
+            if ($unattributed) {
+                $this->alert($object->id, 'evidence_insufficient', 'Some probe points continue to fail while others succeed, and the fault remains unattributed.');
+            }
+            return $this->recoveryStep($object, $state, $now, [], 'ok');
         }
         if ($unattributed) {
             if ($state->health_state !== 'SUSPECT') {

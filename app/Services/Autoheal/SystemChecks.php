@@ -245,10 +245,11 @@ class SystemChecks
             return $counts;
         }
         $cutoffs = [];
+        // Registry sync can refresh updated_at. Use it only for legacy rows without a lifecycle snapshot.
         foreach (AutohealDb::table('autoheal_objects')->where('object_type', 'entry')
-            ->whereIn('lifecycle_state', ['RETIRED', 'DISABLED'])->get(['object_key', 'updated_at']) as $row) {
+            ->whereIn('lifecycle_state', ['RETIRED', 'DISABLED'])->get(['object_key', 'lifecycle_effective_at', 'updated_at']) as $row) {
             $entryId = (int) substr($row->object_key, strlen('entry:'));
-            $cutoffs[$entryId] = CarbonImmutable::parse($row->updated_at, 'UTC');
+            $cutoffs[$entryId] = CarbonImmutable::parse($row->lifecycle_effective_at ?? $row->updated_at, 'UTC');
         }
         if (\Illuminate\Support\Facades\Schema::hasTable('log_entry_mappings')) {
             $closedMappings = DB::table('log_entry_mappings as mapping')->whereNotNull('mapping.valid_to')

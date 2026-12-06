@@ -89,6 +89,28 @@ class AutohealSc05ReplayTest extends TestCase
             'object_id' => $entry, 'from_state' => 'HEALTHY', 'to_state' => 'SUSPECT',
             'rule' => 'path_backend_not_proven_healthy',
         ]);
+        $this->engine->cycle($at);
+        $this->assertSame(1, DB::table('autoheal_alerts')->where('object_id', $entry)
+            ->where('kind', 'evidence_insufficient')->count());
+    }
+
+    public function test_partial_point_failure_alerts_even_when_other_mainland_point_ok(): void
+    {
+        [$entry] = $this->healthyEntry();
+        for ($round = 1; $round <= $this->rounds; $round++) {
+            $at = $this->now->addMinutes($round);
+            foreach (self::POINTS as $point) {
+                $this->engine->recordObservation($entry, 'probe', 'probe.handshake', [
+                    'probe_point' => $point, 'ok' => $point !== 'cn-shanghai',
+                ], $at);
+            }
+        }
+        $this->engine->cycle($at);
+
+        $this->assertSame(1, DB::table('autoheal_alerts')->where('object_id', $entry)
+            ->where('kind', 'evidence_insufficient')->count());
+        $this->assertNotSame('DOWN', $this->state($entry)->health_state);
+        $this->assertSame($at->toDateTimeString(), $this->state($entry)->last_failure_at);
     }
 
     public function test_replay_single_failed_round_keeps_healthy_state(): void
