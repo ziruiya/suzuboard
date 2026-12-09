@@ -110,7 +110,12 @@ class GovSpeedEnforcementService
             ->where('status', 'LIMITED')->orderBy('user_id')->get();
         $limitedByUser = $limitedRows->keyBy('user_id');
 
+        // Rule v2 R2 (GPT M-02): enforcement sums verified-raw events
+        // only. Unverified amounts (bytes_basis = BASIS_UNVERIFIED) are
+        // never evidence — they cannot trigger, extend, or sustain a
+        // limit, in either direction.
         $overThreshold = DB::table('suzu_gov_usage_events')
+            ->where('bytes_basis', GovUsageService::BASIS_RAW)
             ->where('collected_to', '>', $now - $window)
             ->where('collected_to', '<=', $now)
             ->groupBy('user_id')
@@ -120,6 +125,7 @@ class GovSpeedEnforcementService
 
         $relevantIds = $overThreshold->keys()->merge($limitedRows->pluck('user_id'))->unique()->values();
         $totals = $relevantIds->isEmpty() ? collect() : DB::table('suzu_gov_usage_events')
+            ->where('bytes_basis', GovUsageService::BASIS_RAW)
             ->whereIn('user_id', $relevantIds)
             ->where('collected_to', '>', $now - $window)
             ->where('collected_to', '<=', $now)
@@ -404,6 +410,7 @@ class GovSpeedEnforcementService
                 return 'released_exempt';
             }
             $total = (int) DB::table('suzu_gov_usage_events')
+                ->where('bytes_basis', GovUsageService::BASIS_RAW)
                 ->where('user_id', $row->user_id)
                 ->where('collected_to', '>', $now - $window)
                 ->where('collected_to', '<=', $now)
@@ -512,6 +519,7 @@ class GovSpeedEnforcementService
             // Re-verify the trigger against current data, inside
             // the transaction (residual B).
             $total = (int) DB::table('suzu_gov_usage_events')
+                ->where('bytes_basis', GovUsageService::BASIS_RAW)
                 ->where('user_id', $userId)
                 ->where('collected_to', '>', $now - $window)
                 ->where('collected_to', '<=', $now)

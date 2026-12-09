@@ -10,9 +10,12 @@ return [
     // the terms of service are published and effective.
     'enforcement_enabled' => env('SUZU_GOV_ENFORCEMENT_ENABLED', false),
 
-    // Rolling-window usage threshold in bytes: 10 GiB (10 * 1024^3).
-    // Enforcement triggers only when usage is strictly greater.
-    'threshold_bytes' => 10737418240,
+    // Rolling-window usage threshold in bytes: 20 GiB (20 * 1024^3).
+    // Owner ruling 2026-12-09: the window usage is REAL traffic (raw
+    // bytes carried, before the node rate multiplier), and the
+    // threshold is 20 GiB. Enforcement triggers only when usage is
+    // strictly greater.
+    'threshold_bytes' => 21474836480,
 
     // Governance speed limit in bytes per second: 100 KiB/s.
     // The speed_limit_bps protocol field is bytes/sec in the panel,
@@ -45,5 +48,6 @@ return [
     // retries: its window anchor can never be older than this.
     'decision_validity_seconds' => 120,
 
-    'rule_version' => 1,
+    // v2 = 2026-12-09 owner ruling: raw-traffic basis, 20 GiB threshold.
+    'rule_version' => 2,
 ];

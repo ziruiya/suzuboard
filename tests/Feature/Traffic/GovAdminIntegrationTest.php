@@ -5,6 +5,7 @@ namespace Tests\Feature\Traffic;
 use App\Models\Server;
 use App\Models\User;
 use App\Services\GovSpeedEnforcementService;
+use App\Services\GovUsageService;
 use App\Services\ServerService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
@@ -41,7 +42,7 @@ class GovAdminIntegrationTest extends TestCase
     public function test_exempt_plan_user_over_threshold_is_never_limited(): void
     {
         $user = $this->user(1);
-        $this->usage($user, $this->now - 30, 10737418241);
+        $this->usage($user, $this->now - 30, 21474836481);
 
         $summary = app(GovSpeedEnforcementService::class)->evaluate($this->now);
 
@@ -50,10 +51,27 @@ class GovAdminIntegrationTest extends TestCase
         $this->assertDatabaseMissing('suzu_gov_speed_audit', ['user_id' => $user->id, 'event' => 'limited']);
     }
 
+    /** R2/M-04: every exempt plan (1, 6, 7) is individually proven over threshold. */
+    public function test_exempt_plans_6_and_7_over_threshold_are_never_limited(): void
+    {
+        // Mirrors the production panel.env (SUZU_GOV_EXEMPT_PLAN_IDS=1,6,7,
+        // set 2026-12-08); the code default is plan 1 only.
+        config()->set('gov.exempt_plan_ids', [1, 6, 7]);
+        foreach ([6, 7] as $planId) {
+            $user = $this->user($planId);
+            $this->usage($user, $this->now - 30, 26843545600); // 25 GiB verified
+
+            $summary = app(GovSpeedEnforcementService::class)->evaluate($this->now);
+
+            $this->assertSame(0, $summary['limited_new'], "plan {$planId} must stay exempt");
+            $this->assertDatabaseMissing('suzu_gov_speed_overrides', ['user_id' => $user->id]);
+        }
+    }
+
     public function test_limit_user_refuses_exempt_user(): void
     {
         $user = $this->user(1);
-        $this->usage($user, $this->now - 30, 10737418241);
+        $this->usage($user, $this->now - 30, 21474836481);
 
         $this->assertFalse(app(GovSpeedEnforcementService::class)->limitUser($user->id, $this->now));
         $this->assertDatabaseMissing('suzu_gov_speed_overrides', ['user_id' => $user->id]);
@@ -63,7 +81,7 @@ class GovAdminIntegrationTest extends TestCase
     public function test_non_exempt_control_still_limited(): void
     {
         $user = $this->user(5);
-        $this->usage($user, $this->now - 30, 10737418241);
+        $this->usage($user, $this->now - 30, 21474836481);
 
         $summary = app(GovSpeedEnforcementService::class)->evaluate($this->now);
 
@@ -88,7 +106,7 @@ class GovAdminIntegrationTest extends TestCase
         $this->assertNotNull($audit);
         $this->assertSame('LIMITED', $audit->from_status);
         $this->assertSame('RELEASED', $audit->to_status);
-        $this->assertSame(10737418241, (int) $audit->observed_24h_bytes);
+        $this->assertSame(21474836481, (int) $audit->observed_24h_bytes);
         $this->assertSame(['reason' => 'exempt_plan', 'plan_id' => 1], json_decode($audit->detail, true));
         $this->assertGovLimitDetached($user, $node);
     }
@@ -111,7 +129,7 @@ class GovAdminIntegrationTest extends TestCase
         $this->assertSame('LIMITED', $audit->from_status);
         $this->assertSame('RELEASED', $audit->to_status);
         $this->assertSame(1, (int) $audit->generation);
-        $this->assertSame(10737418241, (int) $audit->observed_24h_bytes);
+        $this->assertSame(21474836481, (int) $audit->observed_24h_bytes);
         $this->assertSame(['admin_id' => 99, 'suppressed_until' => $expiresAt, 'generation' => 1], json_decode($audit->detail, true));
         $this->assertGovLimitDetached($user, $node);
     }
@@ -131,7 +149,7 @@ class GovAdminIntegrationTest extends TestCase
         $this->assertSame(1, DB::table('suzu_gov_speed_audit')->where('event', 'limited')->count());
 
         $this->assertNull($service->suppressionUntil($user->id, $expiresAt));
-        $this->usage($user, $expiresAt, 10737418241);
+        $this->usage($user, $expiresAt, 21474836481);
         $this->assertSame(1, $this->evaluateAt($service, $expiresAt + 1)['limited_new']);
         $this->assertDatabaseHas('suzu_gov_speed_overrides', ['user_id' => $user->id, 'status' => 'LIMITED', 'generation' => 2]);
         $this->assertDatabaseHas('suzu_gov_speed_audit', ['user_id' => $user->id, 'event' => 'limited', 'generation' => 2]);
@@ -147,7 +165,7 @@ class GovAdminIntegrationTest extends TestCase
         $this->assertDatabaseHas('suzu_gov_speed_audit', ['user_id' => $user->id, 'event' => 'released']);
         $this->assertNull($service->suppressionUntil($user->id, $expiresAt));
 
-        $this->usage($user, $expiresAt + 1, 10737418241);
+        $this->usage($user, $expiresAt + 1, 21474836481);
         $this->assertSame(1, $this->evaluateAt($service, $expiresAt + 1)['limited_new']);
         $this->assertDatabaseHas('suzu_gov_speed_overrides', ['user_id' => $user->id, 'status' => 'LIMITED', 'generation' => 2]);
         $this->assertDatabaseHas('suzu_gov_speed_audit', ['user_id' => $user->id, 'event' => 'limited', 'generation' => 2]);
@@ -208,7 +226,7 @@ class GovAdminIntegrationTest extends TestCase
         $user = $this->limitedUser($service);
         $expiresAt = $this->now + 86400;
         $this->assertSame(1, $this->evaluateAt($service, $expiresAt)['released']);
-        $this->usage($user, $expiresAt + 1, 10737418241);
+        $this->usage($user, $expiresAt + 1, 21474836481);
         $this->assertSame(1, $this->evaluateAt($service, $expiresAt + 1)['limited_new']);
 
         $this->travelTo(now()->setTimestamp($expiresAt + 1), function () use ($user, $expiresAt) {
@@ -221,7 +239,7 @@ class GovAdminIntegrationTest extends TestCase
         $service = app(GovSpeedEnforcementService::class);
         $user = $this->limitedUser($service);
         $expiresAt = $this->now + 86400;
-        $this->usage($user, $expiresAt - 1, 10737418241);
+        $this->usage($user, $expiresAt - 1, 21474836481);
         $this->assertSame(1, $this->evaluateAt($service, $expiresAt)['extended']);
         $this->assertDatabaseHas('suzu_gov_speed_overrides', [
             'user_id' => $user->id, 'generation' => 1, 'expires_at' => $expiresAt + 86400,
@@ -243,7 +261,7 @@ class GovAdminIntegrationTest extends TestCase
         };
         $user = $this->limitedUser($service);
         $expiresAt = $this->now + 86400;
-        $this->usage($user, $expiresAt - 1, 10737418242);
+        $this->usage($user, $expiresAt - 1, 21474836482);
 
         $summary = $this->evaluateAt($service, $expiresAt);
         $this->assertSame(1, $summary['released']);
@@ -257,7 +275,7 @@ class GovAdminIntegrationTest extends TestCase
         $this->assertNotNull($audit);
         $this->assertSame('LIMITED', $audit->from_status);
         $this->assertSame('RELEASED', $audit->to_status);
-        $this->assertSame(10737418241, (int) $audit->observed_24h_bytes);
+        $this->assertSame(21474836481, (int) $audit->observed_24h_bytes);
         $this->assertSame(['reason' => 'exempt_plan', 'plan_id' => 1], json_decode($audit->detail, true));
     }
 
@@ -303,7 +321,7 @@ class GovAdminIntegrationTest extends TestCase
     private function limitedUser(GovSpeedEnforcementService $service): User
     {
         $user = $this->user();
-        $this->usage($user, $this->now - 30, 10737418241);
+        $this->usage($user, $this->now - 30, 21474836481);
         $this->assertTrue($service->limitUser($user->id, $this->now));
         return $user;
     }
@@ -346,6 +364,7 @@ class GovAdminIntegrationTest extends TestCase
             'collected_to' => $collectedTo,
             'bytes_up' => 0,
             'bytes_down' => $bytes,
+            'bytes_basis' => GovUsageService::BASIS_RAW,
             'accounted_at' => $collectedTo,
             'projected_at' => $collectedTo,
         ]);

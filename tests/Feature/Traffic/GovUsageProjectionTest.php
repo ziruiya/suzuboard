@@ -12,6 +12,7 @@ use App\Services\TrafficBatchGuard;
 use App\Services\UserService;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
@@ -90,7 +91,7 @@ class GovUsageProjectionTest extends TestCase
         $newerApplied = DB::table('suzu_gov_applied_batches')->where('batch_identity', $newer)->first();
         $this->assertNotNull($newerApplied->accounted_at);
         $this->artisan('suzu:gov-project')->assertSuccessful();
-        $this->assertUsage($alice, $now, 2, 4, 1);
+        $this->assertUsage($alice, $now, 1, 2, 1);
         $this->assertSame(TrafficBatchGuard::STATUS_RECEIVED, $this->inbox()->where('batch_hash', $late)->value('status'));
 
         $this->job(TrafficFetchJob::class, 0)->handle();
@@ -99,14 +100,14 @@ class GovUsageProjectionTest extends TestCase
         $this->assertSame([10, 20], json_decode($completed->payload, true)['data'][$alice]);
         $this->artisan('suzu:gov-project')->assertSuccessful();
         $this->artisan('suzu:gov-project')->assertSuccessful();
-        $this->assertUsage($alice, $now, 22, 44, 2);
+        $this->assertUsage($alice, $now, 11, 22, 2);
         $this->assertUsage($reset, $now, 0, 0, 0);
         $this->assertUsage($missing, $now, 0, 0, 0);
         $lateAccountedAt = DB::table('suzu_gov_applied_batches')->where('batch_identity', $late)->value('accounted_at');
         $this->assertNotNull($lateAccountedAt);
         $this->assertDatabaseHas('suzu_gov_usage_events', [
             'batch_identity' => $late, 'accounted_at' => $lateAccountedAt,
-            'user_id' => $alice, 'bytes_up' => 20, 'bytes_down' => 40,
+            'user_id' => $alice, 'bytes_up' => 10, 'bytes_down' => 20,
         ]);
     }
 
@@ -269,6 +270,277 @@ class GovUsageProjectionTest extends TestCase
         $this->artisan('reset:log')->assertSuccessful();
         $this->assertDatabaseMissing('suzu_traffic_batches', ['batch_hash' => $receipt->receipt_hash]);
         $this->assertDatabaseMissing('suzu_traffic_batches', ['batch_hash' => $fallback]);
+    }
+
+    /** Rule v2: a rate-3 batch projects its real bytes, not the billed deltas. */
+    public function test_projects_real_bytes_not_rate_multiplied_deltas(): void
+    {
+        $now = now()->timestamp;
+        $user = $this->user();
+        $node = $this->node(3);
+        $this->receive($node, 'raw-1', [$user => [100, 200]], $now - 30);
+
+        $summary = app(GovUsageProjector::class)->run($now);
+        $this->assertSame(1, $summary['raw_projected']);
+        $this->assertSame(0, $summary['raw_fallback']);
+        // Billing still charges the multiplied amounts (300/600)...
+        $this->assertSame(300, (int) DB::table('v2_user')->where('id', $user)->value('u'));
+        $this->assertSame(600, (int) DB::table('v2_user')->where('id', $user)->value('d'));
+        // ...but governance usage is the real traffic (100/200).
+        $this->assertUsage($user, $now, 100, 200, 1);
+        // Payload-sourced events are stamped verified-raw (R2, GPT M-02).
+        $this->assertSame(GovUsageService::BASIS_RAW, (int) DB::table('suzu_gov_usage_events')->where('user_id', $user)->value('bytes_basis'));
+        $this->assertSame(300, app(GovUsageService::class)->rolling24HoursVerified($user, $now)['bytes_total']);
+    }
+
+    /** Rule v2: without an inbox payload the projector falls back to the applied deltas. */
+    public function test_batch_without_inbox_payload_falls_back_to_applied_deltas(): void
+    {
+        $now = now()->timestamp;
+        $user = $this->user();
+        $this->applied('orphan', $now - 30, [$user => [50, 60]]);
+
+        $summary = app(GovUsageProjector::class)->run($now);
+        $this->assertSame(0, $summary['raw_projected']);
+        $this->assertSame(1, $summary['raw_fallback']);
+        $this->assertUsage($user, $now, 50, 60, 1);
+        // R2 (GPT M-02): fallback amounts stay on the books for reporting
+        // but are stamped unverified, so the enforcement-grade total is 0.
+        $this->assertSame(GovUsageService::BASIS_UNVERIFIED, (int) DB::table('suzu_gov_usage_events')->where('user_id', $user)->value('bytes_basis'));
+        $this->assertSame(0, app(GovUsageService::class)->rolling24HoursVerified($user, $now)['bytes_total']);
+    }
+
+    /** Rule v2 backfill: multiplied events are rewritten to raw bytes in place, idempotently. */
+    public function test_raw_backfill_rewrites_window_events_from_payload(): void
+    {
+        $now = now()->timestamp;
+        $user = $this->user();
+        $node = $this->node(2);
+        $identity = $this->receive($node, 'backfill-1', [$user => [70, 30]], $now - 30);
+        // Simulate a pre-v2 event: billed (multiplied) bytes in place.
+        DB::table('suzu_gov_usage_events')->insert([
+            'user_id' => $user, 'node_id' => $node->id, 'batch_identity' => $identity,
+            'collected_from' => $now - 40, 'collected_to' => $now - 30,
+            'bytes_up' => 140, 'bytes_down' => 60, 'accounted_at' => $now, 'projected_at' => $now,
+        ]);
+
+        $this->artisan('suzu:gov-raw-backfill', ['--hours' => 1])->assertSuccessful();
+        $row = DB::table('suzu_gov_usage_events')->where('batch_identity', $identity)->first();
+        $this->assertSame(70, (int) $row->bytes_up);
+        $this->assertSame(30, (int) $row->bytes_down);
+        // The rewrite also verifies the event for enforcement (R2, M-02).
+        $this->assertSame(GovUsageService::BASIS_RAW, (int) $row->bytes_basis);
+        // Second run is a no-op (values already raw).
+        $this->artisan('suzu:gov-raw-backfill', ['--hours' => 1])->assertSuccessful();
+        $row = DB::table('suzu_gov_usage_events')->where('batch_identity', $identity)->first();
+        $this->assertSame(70, (int) $row->bytes_up);
+        $this->assertSame(30, (int) $row->bytes_down);
+    }
+
+    /** R2/M-04: a user missing from the payload falls back (unverified); the batchmate present in it projects raw. */
+    public function test_payload_missing_user_falls_back_while_batchmate_uses_raw(): void
+    {
+        $now = now()->timestamp;
+        $userA = $this->user();
+        $userB = $this->user();
+        $node = $this->node(2);
+        $identity = $this->receive($node, 'partial-1', [$userA => [10, 20]], $now - 30);
+        // The accounting applied deltas also carry user B, whom the
+        // payload never mentioned: B's membership stands (SB-TA-004) but
+        // B's amounts are unverified.
+        DB::table('suzu_gov_applied_batches')->where('batch_identity', $identity)
+            ->update(['applied_deltas' => json_encode([$userA => [20, 40], $userB => [50, 60]], JSON_THROW_ON_ERROR)]);
+
+        $summary = app(GovUsageProjector::class)->run($now);
+        $this->assertSame(1, $summary['raw_projected']);
+        $this->assertSame(1, $summary['raw_fallback']);
+        $eventA = DB::table('suzu_gov_usage_events')->where('user_id', $userA)->first();
+        $this->assertSame([10, 20, GovUsageService::BASIS_RAW], [(int) $eventA->bytes_up, (int) $eventA->bytes_down, (int) $eventA->bytes_basis]);
+        $eventB = DB::table('suzu_gov_usage_events')->where('user_id', $userB)->first();
+        $this->assertSame([50, 60, GovUsageService::BASIS_UNVERIFIED], [(int) $eventB->bytes_up, (int) $eventB->bytes_down, (int) $eventB->bytes_basis]);
+    }
+
+    /** R2/M-04: payload bytes of exactly zero are data, not a missing payload. */
+    public function test_payload_zero_bytes_count_as_raw_not_fallback(): void
+    {
+        $now = now()->timestamp;
+        $user = $this->user();
+        DB::table('suzu_traffic_batches')->insert([
+            'batch_hash' => hash('sha256', 'zero-key'), 'server_id' => 1,
+            'processor' => TrafficBatchGuard::PROCESSOR_INBOX,
+            'payload' => json_encode(['data' => [$user => [0, 0]]], JSON_THROW_ON_ERROR),
+            'created_at' => $now,
+        ]);
+        $this->applied('zero-key', $now - 30, [$user => [0, 0]]);
+
+        $summary = app(GovUsageProjector::class)->run($now);
+        $this->assertSame(1, $summary['raw_projected']);
+        $this->assertSame(0, $summary['raw_fallback']);
+        $event = DB::table('suzu_gov_usage_events')->where('user_id', $user)->first();
+        $this->assertSame(GovUsageService::BASIS_RAW, (int) $event->bytes_basis);
+    }
+
+    /** R2/M-04: a corrupt payload degrades to the counted fallback, never to an exception. */
+    public function test_corrupt_payload_falls_back_without_error(): void
+    {
+        $now = now()->timestamp;
+        $user = $this->user();
+        DB::table('suzu_traffic_batches')->insert([
+            'batch_hash' => hash('sha256', 'corrupt-key'), 'server_id' => 1,
+            'processor' => TrafficBatchGuard::PROCESSOR_INBOX,
+            'payload' => '{not-json',
+            'created_at' => $now,
+        ]);
+        $this->applied('corrupt-key', $now - 30, [$user => [50, 60]]);
+
+        $summary = app(GovUsageProjector::class)->run($now);
+        $this->assertSame(0, $summary['raw_projected']);
+        $this->assertSame(1, $summary['raw_fallback']);
+        $event = DB::table('suzu_gov_usage_events')->where('user_id', $user)->first();
+        $this->assertSame(GovUsageService::BASIS_UNVERIFIED, (int) $event->bytes_basis);
+    }
+
+    /** R2/M-04: a payload user with no applied delta gets no event (membership comes from accounting). */
+    public function test_payload_extra_user_creates_no_event(): void
+    {
+        $now = now()->timestamp;
+        $userA = $this->user();
+        $userC = $this->user();
+        DB::table('suzu_traffic_batches')->insert([
+            'batch_hash' => hash('sha256', 'extra-key'), 'server_id' => 1,
+            'processor' => TrafficBatchGuard::PROCESSOR_INBOX,
+            'payload' => json_encode(['data' => [$userA => [10, 20], $userC => [999, 999]]], JSON_THROW_ON_ERROR),
+            'created_at' => $now,
+        ]);
+        $this->applied('extra-key', $now - 30, [$userA => [10, 20]]);
+
+        app(GovUsageProjector::class)->run($now);
+        $this->assertSame(1, DB::table('suzu_gov_usage_events')->count());
+        $this->assertDatabaseMissing('suzu_gov_usage_events', ['user_id' => $userC]);
+    }
+
+    /** R2/M-04: --dry-run performs zero writes (proven by query log, not just values). */
+    public function test_backfill_dry_run_performs_no_writes(): void
+    {
+        $now = now()->timestamp;
+        $user = $this->user();
+        $node = $this->node(2);
+        $identity = $this->receive($node, 'dryrun-1', [$user => [70, 30]], $now - 30);
+        DB::table('suzu_gov_usage_events')->insert([
+            'user_id' => $user, 'node_id' => $node->id, 'batch_identity' => $identity,
+            'collected_from' => $now - 40, 'collected_to' => $now - 30,
+            'bytes_up' => 140, 'bytes_down' => 60, 'accounted_at' => $now, 'projected_at' => $now,
+        ]);
+
+        $updates = $this->countEventUpdates(function () {
+            $this->artisan('suzu:gov-raw-backfill', ['--hours' => 1, '--dry-run' => true])->assertSuccessful();
+        });
+        $this->assertSame(0, $updates);
+        $row = DB::table('suzu_gov_usage_events')->where('batch_identity', $identity)->first();
+        $this->assertSame([140, 60, GovUsageService::BASIS_UNVERIFIED], [(int) $row->bytes_up, (int) $row->bytes_down, (int) $row->bytes_basis]);
+    }
+
+    /** R2/M-04: once converged, a second backfill run executes no UPDATE at all. */
+    public function test_backfill_second_run_executes_no_update(): void
+    {
+        $now = now()->timestamp;
+        $user = $this->user();
+        $node = $this->node(2);
+        $identity = $this->receive($node, 'idem-1', [$user => [70, 30]], $now - 30);
+        DB::table('suzu_gov_usage_events')->insert([
+            'user_id' => $user, 'node_id' => $node->id, 'batch_identity' => $identity,
+            'collected_from' => $now - 40, 'collected_to' => $now - 30,
+            'bytes_up' => 140, 'bytes_down' => 60, 'accounted_at' => $now, 'projected_at' => $now,
+        ]);
+
+        $this->artisan('suzu:gov-raw-backfill', ['--hours' => 1])->assertSuccessful();
+        $updates = $this->countEventUpdates(function () {
+            $this->artisan('suzu:gov-raw-backfill', ['--hours' => 1])->assertSuccessful();
+        });
+        $this->assertSame(0, $updates);
+    }
+
+    /** R2/M-04: events outside the backfill window are left byte-for-byte untouched. */
+    public function test_backfill_ignores_events_outside_the_window(): void
+    {
+        $now = now()->timestamp;
+        $user = $this->user();
+        $node = $this->node(2);
+        $old = $now - 49 * 3600;
+        $identity = $this->receive($node, 'old-1', [$user => [70, 30]], $old);
+        DB::table('suzu_gov_usage_events')->insert([
+            'user_id' => $user, 'node_id' => $node->id, 'batch_identity' => $identity,
+            'collected_from' => $old - 10, 'collected_to' => $old,
+            'bytes_up' => 140, 'bytes_down' => 60, 'accounted_at' => $now, 'projected_at' => $now,
+        ]);
+
+        $this->artisan('suzu:gov-raw-backfill', ['--hours' => 48])->assertSuccessful();
+        $row = DB::table('suzu_gov_usage_events')->where('batch_identity', $identity)->first();
+        $this->assertSame([140, 60, GovUsageService::BASIS_UNVERIFIED], [(int) $row->bytes_up, (int) $row->bytes_down, (int) $row->bytes_basis]);
+    }
+
+    /** R2/M-04: amounts already equal to the payload only gain the verified stamp. */
+    public function test_backfill_stamps_verified_when_amounts_already_raw(): void
+    {
+        $now = now()->timestamp;
+        $user = $this->user();
+        $node = $this->node(2);
+        $identity = $this->receive($node, 'stamp-1', [$user => [70, 30]], $now - 30);
+        DB::table('suzu_gov_usage_events')->insert([
+            'user_id' => $user, 'node_id' => $node->id, 'batch_identity' => $identity,
+            'collected_from' => $now - 40, 'collected_to' => $now - 30,
+            'bytes_up' => 70, 'bytes_down' => 30, 'accounted_at' => $now, 'projected_at' => $now,
+        ]);
+
+        Artisan::call('suzu:gov-raw-backfill', ['--hours' => 1]);
+        $report = json_decode(trim(Artisan::output()), true);
+        $this->assertSame(0, $report['updated']);
+        $this->assertSame(1, $report['verified']);
+        $row = DB::table('suzu_gov_usage_events')->where('batch_identity', $identity)->first();
+        $this->assertSame(GovUsageService::BASIS_RAW, (int) $row->bytes_basis);
+    }
+
+    /** R2/M-04: an interrupted backfill (half the events already rewritten) converges on re-run. */
+    public function test_backfill_converges_a_partially_rewritten_window(): void
+    {
+        $now = now()->timestamp;
+        $user = $this->user();
+        $node = $this->node(2);
+        $done = $this->receive($node, 'resume-done', [$user => [70, 30]], $now - 30);
+        $pending = $this->receive($node, 'resume-pending', [$user => [70, 30]], $now - 30);
+        DB::table('suzu_gov_usage_events')->insert([
+            'user_id' => $user, 'node_id' => $node->id, 'batch_identity' => $done,
+            'collected_from' => $now - 40, 'collected_to' => $now - 30,
+            'bytes_up' => 70, 'bytes_down' => 30, 'bytes_basis' => GovUsageService::BASIS_RAW,
+            'accounted_at' => $now, 'projected_at' => $now,
+        ]);
+        DB::table('suzu_gov_usage_events')->insert([
+            'user_id' => $user, 'node_id' => $node->id, 'batch_identity' => $pending,
+            'collected_from' => $now - 40, 'collected_to' => $now - 30,
+            'bytes_up' => 140, 'bytes_down' => 60, 'accounted_at' => $now, 'projected_at' => $now,
+        ]);
+
+        Artisan::call('suzu:gov-raw-backfill', ['--hours' => 1]);
+        $report = json_decode(trim(Artisan::output()), true);
+        $this->assertSame(1, $report['updated']);
+        $this->assertSame(1, $report['unchanged']);
+        foreach (DB::table('suzu_gov_usage_events')->get() as $row) {
+            $this->assertSame([70, 30, GovUsageService::BASIS_RAW], [(int) $row->bytes_up, (int) $row->bytes_down, (int) $row->bytes_basis]);
+        }
+    }
+
+    private function countEventUpdates(callable $run): int
+    {
+        $updates = 0;
+        DB::listen(function ($query) use (&$updates) {
+            if (str_starts_with(strtolower(ltrim($query->sql)), 'update')
+                && str_contains($query->sql, 'suzu_gov_usage_events')) {
+                $updates++;
+            }
+        });
+        $run();
+
+        return $updates;
     }
 
     private function assertUsage(int $user, int $now, int $up, int $down, int $count): void
