@@ -44,7 +44,7 @@ class GovUsageProjector
             })->orderBy('id');
 
             $cutoff = $now - self::RETENTION_SECONDS;
-            $summary = ['rebuild' => $rebuild, 'scanned' => 0, 'inserted' => 0, 'missing_time' => 0, 'expired' => 0];
+            $summary = ['rebuild' => $rebuild, 'scanned' => 0, 'inserted' => 0, 'missing_time' => 0, 'expired' => 0, 'raw_projected' => 0, 'raw_fallback' => 0];
             while ($rebuild || $summary['scanned'] < self::MAX_BATCHES_PER_RUN) {
                 $rows = $pending->limit(self::CHUNK_SIZE)->get();
                 foreach ($rows as $row) {
@@ -58,7 +58,7 @@ class GovUsageProjector
                     } elseif ($row->collected_to < $cutoff) {
                         $summary['expired']++;
                     } else {
-                        $summary['inserted'] += $this->projectBatch($row, $now);
+                        $summary['inserted'] += $this->projectBatch($row, $now, $summary);
                     }
                     $checkpoints->insert(['source_id' => $row->id]);
                 }
@@ -94,10 +94,32 @@ class GovUsageProjector
         return $summary;
     }
 
-    private function projectBatch(object $batch, int $now): int
+    private function projectBatch(object $batch, int $now, array &$summary): int
     {
+        // Rule v2: event bytes are the batch's REAL (pre-multiplier)
+        // bytes from the inbox payload; the applied deltas decide only
+        // which users get an event. Batches without a usable payload
+        // fall back to their applied deltas, counted as raw_fallback.
+        // No per-batch log line for the fallback: it is an expected
+        // legacy path (pre-inbox accounting), and the run summary's
+        // raw_fallback counter - logged and persisted every run -
+        // keeps it observable without spamming the log contract.
+        $usageService = app(GovUsageService::class);
+        $rawData = $usageService->rawBatchData($batch->batch_identity);
         $events = [];
         foreach (json_decode($batch->applied_deltas, true, 512, JSON_THROW_ON_ERROR) as $userId => [$up, $down]) {
+            $rawBytes = $rawData !== null ? $usageService->rawUserBytes($rawData, (int) $userId) : null;
+            if ($rawBytes !== null) {
+                [$up, $down] = $rawBytes;
+                $basis = GovUsageService::BASIS_RAW;
+                $summary['raw_projected']++;
+            } else {
+                // Fallback amounts are stored for reporting continuity
+                // but stamped unverified: enforcement never sums them
+                // (rule v2 R2, GPT M-02).
+                $basis = GovUsageService::BASIS_UNVERIFIED;
+                $summary['raw_fallback']++;
+            }
             $events[] = [
                 'user_id' => $userId,
                 'node_id' => $batch->node_id,
@@ -108,6 +130,7 @@ class GovUsageProjector
                 'collected_to' => $batch->collected_to,
                 'bytes_up' => $up,
                 'bytes_down' => $down,
+                'bytes_basis' => $basis,
                 'accounted_at' => $batch->accounted_at,
                 'projected_at' => $now,
             ];
