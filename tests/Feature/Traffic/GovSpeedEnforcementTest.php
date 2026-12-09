@@ -5,6 +5,7 @@ namespace Tests\Feature\Traffic;
 use App\Models\Server;
 use App\Models\User;
 use App\Services\GovSpeedEnforcementService;
+use App\Services\GovUsageService;
 use App\Services\ServerService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
@@ -46,7 +47,7 @@ class GovSpeedEnforcementTest extends TestCase
     {
         config()->set('gov.enforcement_enabled', false);
         $user = $this->user();
-        $this->usage($user, $this->now - 60, 10737418241);
+        $this->usage($user, $this->now - 60, 21474836481);
 
         $this->artisan('suzu:gov-enforce')->expectsOutput('{"status":"disabled"}')->assertSuccessful();
         $this->assertSame(0, DB::table('suzu_gov_speed_overrides')->count());
@@ -59,12 +60,12 @@ class GovSpeedEnforcementTest extends TestCase
     {
         $user = $this->user(['speed_limit' => 10]);
         // Inside the window edge (now-86399) counts; outside (now-86401) does not.
-        $this->usage($user, $this->now - 86399, 6000000000, nodeId: 11);
-        $this->usage($user, $this->now - 30, 4737418241, nodeId: 12);
+        $this->usage($user, $this->now - 86399, 12000000000, nodeId: 11);
+        $this->usage($user, $this->now - 30, 9474836481, nodeId: 12);
         $this->usage($user, $this->now - 86401, 999999999999, nodeId: 11);
         // Exactly at the threshold must not trigger (strictly greater only).
         $exact = $this->user();
-        $this->usage($exact, $this->now - 30, 10737418240);
+        $this->usage($exact, $this->now - 30, 21474836480);
 
         $summary = app(GovSpeedEnforcementService::class)->evaluate($this->now);
         $this->assertSame(1, $summary['limited_new']);
@@ -75,7 +76,7 @@ class GovSpeedEnforcementTest extends TestCase
         $this->assertSame(102400, (int) $row->limit_bps);
         $this->assertSame($this->now, (int) $row->started_at);
         $this->assertSame($this->now + 86400, (int) $row->expires_at);
-        $this->assertSame(10737418241, (int) $row->observed_24h_bytes);
+        $this->assertSame(21474836481, (int) $row->observed_24h_bytes);
         $this->assertSame(1, (int) $row->generation);
         $this->assertSame(0, DB::table('suzu_gov_speed_overrides')->where('user_id', $exact->id)->count());
         $this->assertSame('limited', DB::table('suzu_gov_speed_audit')->where('user_id', $user->id)->value('event'));
@@ -93,7 +94,7 @@ class GovSpeedEnforcementTest extends TestCase
     public function test_sync_assembly_attaches_effective_bps(): void
     {
         $user = $this->user(['speed_limit' => 1]); // 1 Mbps = 125000 B/s > 102400
-        $this->usage($user, $this->now - 30, 10737418241);
+        $this->usage($user, $this->now - 30, 21474836481);
         app(GovSpeedEnforcementService::class)->evaluate($this->now);
 
         $users = ServerService::getAvailableUsers($this->node([2]));
@@ -111,7 +112,7 @@ class GovSpeedEnforcementTest extends TestCase
     public function test_expiry_releases_when_window_under_threshold(): void
     {
         $user = $this->user();
-        $this->usage($user, $this->now - 90000, 10737418241);
+        $this->usage($user, $this->now - 90000, 21474836481);
         $this->override($user, $this->now - 86400, $this->now - 10);
 
         $summary = app(GovSpeedEnforcementService::class)->evaluate($this->now);
@@ -125,11 +126,71 @@ class GovSpeedEnforcementTest extends TestCase
         $this->assertFalse(isset($users->firstWhere('id', $user->id)->speed_limit_bps));
     }
 
+    /**
+     * R2 (GPT M-02) negative case: 30 GiB of UNVERIFIED bytes (the old
+     * multiplied fallback at rate x2 over 15 GiB real) must not limit.
+     */
+    public function test_unverified_bytes_never_limit(): void
+    {
+        $user = $this->user();
+        $this->usageUnverified($user, $this->now - 60, 32212254720);
+
+        $summary = app(GovSpeedEnforcementService::class)->evaluate($this->now);
+        $this->assertSame(0, $summary['limited_new']);
+        $this->assertSame(0, DB::table('suzu_gov_speed_overrides')->count());
+    }
+
+    /** R2 (GPT M-02): only the verified side of a mixed window counts. */
+    public function test_only_verified_bytes_count_toward_the_threshold(): void
+    {
+        $user = $this->user();
+        $this->usage($user, $this->now - 60, 16106127360);          // 15 GiB verified
+        $this->usageUnverified($user, $this->now - 60, 32212254720); // 30 GiB unverified
+
+        $summary = app(GovSpeedEnforcementService::class)->evaluate($this->now);
+        $this->assertSame(0, $summary['limited_new']);
+
+        $this->usage($user, $this->now - 30, 6442450944); // +6 GiB verified = 21 GiB
+        $summary = app(GovSpeedEnforcementService::class)->evaluate($this->now);
+        $this->assertSame(1, $summary['limited_new']);
+    }
+
+    /** R2/M-04: overrides created under rule v2 carry rule_version 2. */
+    public function test_new_override_records_rule_version_2(): void
+    {
+        $user = $this->user();
+        $this->usage($user, $this->now - 60, 21474836481);
+
+        app(GovSpeedEnforcementService::class)->evaluate($this->now);
+        $row = DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->first();
+        $this->assertNotNull($row);
+        $this->assertSame(2, (int) $row->rule_version);
+    }
+
+    /**
+     * R2/M-04: a v1-era override expiring under v2 is decided on verified
+     * totals only — unverified bytes must not extend it.
+     */
+    public function test_v1_override_expiry_uses_verified_totals_only(): void
+    {
+        $user = $this->user();
+        $this->usage($user, $this->now - 60, 5368709120);            // 5 GiB verified
+        $this->usageUnverified($user, $this->now - 60, 32212254720); // 30 GiB unverified
+        $this->override($user, $this->now - 86400, $this->now - 10); // rule_version 1, expired
+
+        $summary = app(GovSpeedEnforcementService::class)->evaluate($this->now);
+        $this->assertSame(1, $summary['released']);
+        $this->assertSame(0, $summary['extended']);
+        $row = DB::table('suzu_gov_speed_overrides')->where('user_id', $user->id)->first();
+        $this->assertSame('RELEASED', $row->status);
+        $this->assertSame('released', DB::table('suzu_gov_speed_audit')->where('user_id', $user->id)->value('event'));
+    }
+
     /** G7: expiry while still over extends seamlessly by whole periods. */
     public function test_expiry_extends_without_recovery_gap(): void
     {
         $user = $this->user();
-        $this->usage($user, $this->now - 30, 20737418241);
+        $this->usage($user, $this->now - 30, 30737418241);
         $oldExpiry = $this->now - 90000; // 2.5 periods stale: missed rounds converge
         $this->override($user, $oldExpiry - 86400, $oldExpiry);
 
@@ -146,7 +207,7 @@ class GovSpeedEnforcementTest extends TestCase
     public function test_recheck_during_limited_never_extends(): void
     {
         $user = $this->user();
-        $this->usage($user, $this->now - 30, 20737418241);
+        $this->usage($user, $this->now - 30, 30737418241);
         $this->override($user, $this->now - 3600, $this->now + 82800);
 
         app(GovSpeedEnforcementService::class)->evaluate($this->now);
@@ -159,7 +220,7 @@ class GovSpeedEnforcementTest extends TestCase
     {
         DB::table('suzu_gov_projection_state')->where('id', 1)->update(['last_run_at' => $this->now - 1000]);
         $user = $this->user();
-        $this->usage($user, $this->now - 30, 10737418241);
+        $this->usage($user, $this->now - 30, 21474836481);
 
         $service = app(GovSpeedEnforcementService::class);
         $summary = $service->evaluate($this->now);
@@ -182,7 +243,7 @@ class GovSpeedEnforcementTest extends TestCase
             'applied_deltas' => '{}',
         ]);
         $user = $this->user();
-        $this->usage($user, $this->now - 30, 10737418241);
+        $this->usage($user, $this->now - 30, 21474836481);
 
         $summary = app(GovSpeedEnforcementService::class)->evaluate($this->now);
         $this->assertSame('skipped', $summary['status']);
@@ -196,7 +257,7 @@ class GovSpeedEnforcementTest extends TestCase
         Notification::fake();
         Mail::fake();
         $user = $this->user();
-        $this->usage($user, $this->now - 30, 10737418241);
+        $this->usage($user, $this->now - 30, 21474836481);
 
         app(GovSpeedEnforcementService::class)->evaluate($this->now);
 
@@ -211,7 +272,7 @@ class GovSpeedEnforcementTest extends TestCase
     {
         config()->set('cache.default', 'array');
         $user = $this->user();
-        $this->usage($user, $this->now - 30, 10737418241);
+        $this->usage($user, $this->now - 30, 21474836481);
         $node = $this->node([2]);
 
         Cache::put(\App\Utils\CacheKey::get('SERVER_VLESS_METRICS', $node->id), ['speed_limiter' => ['has_limits' => false]], 600);
@@ -233,7 +294,7 @@ class GovSpeedEnforcementTest extends TestCase
     public function test_expired_undecided_override_still_governs_assembly(): void
     {
         $user = $this->user(['speed_limit' => 1]);
-        $this->usage($user, $this->now - 90000, 10737418241); // outside the window by decision time
+        $this->usage($user, $this->now - 90000, 21474836481); // outside the window by decision time
         $this->override($user, $this->now - 86410, $this->now - 10); // expired 10s ago, undecided
 
         // No evaluate() has run since expiry: assembly must NOT fall
@@ -308,7 +369,7 @@ class GovSpeedEnforcementTest extends TestCase
     {
         $service = app(GovSpeedEnforcementService::class);
         $user = $this->user();
-        $this->usage($user, $this->now - 30, 10737418241);
+        $this->usage($user, $this->now - 30, 21474836481);
 
         $this->assertTrue($service->limitUser($user->id, $this->now));
         $this->assertFalse($service->limitUser($user->id, $this->now));
@@ -348,7 +409,7 @@ class GovSpeedEnforcementTest extends TestCase
     {
         $service = app(GovSpeedEnforcementService::class);
         $user = $this->user();
-        $this->usage($user, $this->now - 30, 10737418241);
+        $this->usage($user, $this->now - 30, 21474836481);
 
         // At a later decision time the usage has left the window:
         // the stale conclusion must not create a limitation.
@@ -391,7 +452,7 @@ class GovSpeedEnforcementTest extends TestCase
         // the user over threshold must not re-limit carrying an
         // older decision time.
         $user2 = $this->user();
-        $this->usage($user2, $this->now - 1830, 10737418241);
+        $this->usage($user2, $this->now - 1830, 21474836481);
         $this->assertTrue($service->limitUser($user2->id, $this->now));
         DB::table('suzu_gov_speed_overrides')->where('user_id', $user2->id)->update([
             'status' => 'RELEASED',
@@ -417,7 +478,7 @@ class GovSpeedEnforcementTest extends TestCase
     {
         $service = app(GovSpeedEnforcementService::class);
         $user = $this->user();
-        $this->usage($user, $this->now - 30, 10737418241);
+        $this->usage($user, $this->now - 30, 21474836481);
 
         // The executor decided at $now, but its transaction only
         // runs 10000s later (injected clock): the round is expired.
@@ -451,6 +512,17 @@ class GovSpeedEnforcementTest extends TestCase
 
     private function usage(User $user, int $collectedTo, int $bytes, int $nodeId = 11): void
     {
+        $this->usageWithBasis($user, $collectedTo, $bytes, GovUsageService::BASIS_RAW, $nodeId);
+    }
+
+    /** R2 (GPT M-02): unverified amounts — the fallback/legacy byte basis. */
+    private function usageUnverified(User $user, int $collectedTo, int $bytes, int $nodeId = 11): void
+    {
+        $this->usageWithBasis($user, $collectedTo, $bytes, GovUsageService::BASIS_UNVERIFIED, $nodeId);
+    }
+
+    private function usageWithBasis(User $user, int $collectedTo, int $bytes, int $basis, int $nodeId = 11): void
+    {
         DB::table('suzu_gov_usage_events')->insert([
             'user_id' => $user->id,
             'node_id' => $nodeId,
@@ -459,6 +531,7 @@ class GovSpeedEnforcementTest extends TestCase
             'collected_to' => $collectedTo,
             'bytes_up' => 0,
             'bytes_down' => $bytes,
+            'bytes_basis' => $basis,
             'accounted_at' => $collectedTo,
             'projected_at' => $collectedTo,
         ]);
@@ -473,7 +546,7 @@ class GovSpeedEnforcementTest extends TestCase
             'started_at' => $startedAt,
             'expires_at' => $expiresAt,
             'evaluated_at' => $startedAt,
-            'observed_24h_bytes' => 10737418241,
+            'observed_24h_bytes' => 21474836481,
             'generation' => 1,
             'rule_version' => 1,
             'created_at' => now(),
