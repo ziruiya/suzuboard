@@ -10,6 +10,7 @@ use App\Http\Controllers\V1\User\NoticeController;
 use App\Http\Controllers\V1\User\OrderController;
 use App\Http\Controllers\V1\User\EnterpriseLineController;
 use App\Http\Controllers\V1\User\PlanController;
+use App\Http\Controllers\V1\User\PoolDistributionController;
 use App\Http\Controllers\V1\User\ServerController;
 use App\Http\Controllers\V1\User\StatController;
 use App\Http\Controllers\V1\User\TelegramController;
@@ -44,6 +45,8 @@ class UserRoute
             $router->post('/changePassword', [UserController::class, 'changePassword']);
             $router->post('/update', [UserController::class, 'update']);
             $router->get('/getSubscribe', [UserController::class, 'getSubscribe']);
+            // S6: APK remote name list - only the caller's own cohort labels (PoolIssuanceGuard), no full-pool fallback.
+            $router->get('/pool/names', [PoolDistributionController::class, 'names']);
             $router->get('/getStat', [UserController::class, 'getStat']);
             $router->get('/checkLogin', [UserController::class, 'checkLogin']);
             $router->post('/transfer', [UserController::class, 'transfer']);

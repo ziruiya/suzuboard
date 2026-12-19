@@ -1,0 +1,109 @@
+# Jump layer (SPA-G2 staging) — front proxy in front of the panel upstream.
+# Host classes:
+#   distribution names (default + dist host): subscription endpoints + whitelist only, all else neutral 404 (SPA-G2-01-C candidate A / U-3 fallback = 404)
+#   panel placeholder name: full panel, gated by X-Panel-Key header; gate failure = neutral 404, never a redirect
+#   cb name: payment callback paths only, all else neutral 404
+worker_processes 1;
+events { worker_connections 256; }
+http {
+  server_tokens off;
+  access_log /dev/stdout;
+  error_log /dev/stderr warn;
+  proxy_hide_header Server;
+  proxy_hide_header Via;
+  proxy_hide_header X-Powered-By;
+
+  upstream panel_upstream { server 127.0.0.1:28080; }
+
+  map $http_x_panel_key $panel_gate_ok {
+    default 0;
+    "__PANEL_KEY__" 1;
+  }
+
+  # ---------- shared neutral responders ----------
+  # (defined per-server via locations below)
+
+  # ---------- distribution形态 (default for any unknown host) ----------
+  server {
+    listen 127.0.0.1:28090 default_server;
+    server_name dist.staging.test _;
+
+    location ~ "^/s/[A-Za-z0-9]{16,64}$" {
+      proxy_pass http://panel_upstream;
+      proxy_set_header Host $host;
+      proxy_set_header X-Real-IP $remote_addr;
+      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      add_header profile-title "www.suzu.party" always;
+    }
+    location = /api/v1/client/subscribe {
+      proxy_pass http://panel_upstream;
+      proxy_set_header Host $host;
+      proxy_set_header X-Real-IP $remote_addr;
+      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      add_header profile-title "www.suzu.party" always;
+    }
+    location ^~ /api/v1/server/ {
+      proxy_pass http://panel_upstream;
+      proxy_set_header Host $host;
+      proxy_set_header X-Real-IP $remote_addr;
+      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+    location = /app/domains.txt {
+      root /srv/app-static;
+      try_files /domains.txt =404;
+      types { }
+      default_type text/plain;
+    }
+    location = /app/version.json {
+      root /srv/app-static;
+      try_files /version.json =404;
+      default_type application/json;
+    }
+    location ^~ /api/ {
+      default_type application/json;
+      return 404 '{"status":"fail","message":"\u6ca1\u6709\u627e\u5230\u8be5\u9875\u9762","data":null,"error":null}';
+    }
+    error_page 404 /404.html;
+    location / { return 404; }
+    location = /404.html { internal; root /srv/neutral; }
+  }
+
+  # ---------- panel专名形态 (placeholder专名, gated) ----------
+  server {
+    listen 127.0.0.1:28090;
+    server_name __PANEL_HOST__;
+
+    error_page 404 /404.html;
+    location / {
+      if ($panel_gate_ok = 0) { return 404; }
+      proxy_pass http://panel_upstream;
+      proxy_set_header Host $host;
+      proxy_set_header X-Real-IP $remote_addr;
+      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+      proxy_http_version 1.1;
+      proxy_set_header Upgrade $http_upgrade;
+      proxy_set_header Connection "upgrade";
+    }
+    location = /404.html { internal; root /srv/neutral; }
+  }
+
+  # ---------- cb形态: payment callbacks only ----------
+  server {
+    listen 127.0.0.1:28090;
+    server_name cb.staging.test;
+
+    location ~ ^/api/v1/guest/payment/notify/ {
+      proxy_pass http://panel_upstream;
+      proxy_set_header Host $host;
+      proxy_set_header X-Real-IP $remote_addr;
+      proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+    location /api/ {
+      default_type application/json;
+      return 404 '{"status":"fail","message":"\u6ca1\u6709\u627e\u5230\u8be5\u9875\u9762","data":null,"error":null}';
+    }
+    error_page 404 /404.html;
+    location / { return 404; }
+    location = /404.html { internal; root /srv/neutral; }
+  }
+}

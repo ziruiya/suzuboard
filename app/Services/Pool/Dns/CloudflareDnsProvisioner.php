@@ -1,0 +1,201 @@
+<?php
+
+namespace App\Services\Pool\Dns;
+
+use App\Models\PoolLabel;
+use App\Models\PoolParentDomain;
+use App\Services\Pool\DnsProvisioner;
+use RuntimeException;
+
+/**
+ * Production per-label DNS provisioner for Cloudflare-hosted parent
+ * domains (S5 seat-2, 2026-12-19; implements the S2 DnsProvisioner
+ * boundary).
+ *
+ * One individual CNAME per label (verdict 2.2: no wildcard DNS;
+ * unregistered labels must stay unanswered). The record reference
+ * returned by createRecord() is the Cloudflare record id, stored on
+ * the label as dns_record_ref and used by deleteRecord().
+ *
+ * Credentials: the Cloudflare API token is read from the constructor
+ * argument, config('pool.dns.cloudflare.api_token') or the
+ * POOL_CF_API_TOKEN env var — never hard-coded, never logged.
+ * The CNAME target (pool Pull Zone edge name) likewise comes from
+ * config('pool.dns.target') / POOL_DNS_TARGET. The zone id is taken
+ * from config('pool.dns.cloudflare.zones') when mapped, otherwise
+ * resolved once through GET /zones?name=<domain>.
+ *
+ * The HTTP transport is injectable so unit tests can run against a
+ * fake transport with fictitious data and no network or credential.
+ */
+final class CloudflareDnsProvisioner implements DnsProvisioner
+{
+    private const API_BASE = 'https://api.cloudflare.com/client/v4';
+
+    /** @var callable(string, string, ?array, string): array */
+    private $transport;
+
+    private ?string $zoneIdCache = null;
+
+    public function __construct(
+        ?callable $transport = null,
+        private readonly ?string $apiToken = null,
+        private readonly ?string $target = null,
+        private readonly ?string $zoneId = null,
+    ) {
+        $this->transport = $transport ?? self::curlTransport();
+    }
+
+    public function createRecord(PoolParentDomain $domain, string $label): string
+    {
+        $fqdn = $label . '.' . $domain->domain;
+        $zoneId = $this->zoneIdFor($domain->domain);
+        $target = $this->target();
+
+        // Idempotent: an existing record for this label is reused when
+        // it already points at the pool edge name.
+        $existing = $this->request('GET', "/zones/{$zoneId}/dns_records?name=" . urlencode($fqdn));
+        foreach ($existing as $record) {
+            if (($record['type'] ?? null) === 'CNAME' && ($record['name'] ?? null) === $fqdn) {
+                if (($record['content'] ?? null) !== $target) {
+                    throw new RuntimeException("CloudflareDnsProvisioner: {$fqdn} exists with unexpected target");
+                }
+                return (string) $record['id'];
+            }
+        }
+
+        $created = $this->request('POST', "/zones/{$zoneId}/dns_records", [
+            'type' => 'CNAME',
+            'name' => $fqdn,
+            'content' => $target,
+            'proxied' => false,
+            'ttl' => 60,
+        ]);
+        $id = $created['id'] ?? null;
+        if (!is_string($id) || $id === '') {
+            throw new RuntimeException("CloudflareDnsProvisioner: create for {$fqdn} returned no record id");
+        }
+        return $id;
+    }
+
+    public function deleteRecord(PoolLabel $label): void
+    {
+        $ref = (string) ($label->dns_record_ref ?? '');
+        if ($ref === '' || str_starts_with($ref, 'null-dns:')) {
+            return; // Nothing external was ever created for this label.
+        }
+        $domain = $label->parentDomain;
+        if ($domain === null) {
+            throw new RuntimeException('CloudflareDnsProvisioner: label has no parent domain loaded');
+        }
+        $zoneId = $this->zoneIdFor($domain->domain);
+        $this->request('DELETE', "/zones/{$zoneId}/dns_records/{$ref}", null, allowMissing: true);
+    }
+
+    private static function configValue(string $key): mixed
+    {
+        if (!function_exists('config')) {
+            return null;
+        }
+        try {
+            return config($key);
+        } catch (\Throwable) {
+            return null; // No application instance (unit tests): env/constructor only.
+        }
+    }
+
+    private function target(): string
+    {
+        $target = $this->target;
+        if ($target === null) {
+            $target = self::configValue('pool.dns.target');
+        }
+        $target ??= getenv('POOL_DNS_TARGET') ?: null;
+        if (!is_string($target) || $target === '') {
+            throw new RuntimeException('CloudflareDnsProvisioner: pool DNS target not configured (pool.dns.target / POOL_DNS_TARGET)');
+        }
+        return $target;
+    }
+
+    private function token(): string
+    {
+        $token = $this->apiToken;
+        if ($token === null) {
+            $token = self::configValue('pool.dns.cloudflare.api_token');
+        }
+        $token ??= getenv('POOL_CF_API_TOKEN') ?: null;
+        if (!is_string($token) || $token === '') {
+            throw new RuntimeException('CloudflareDnsProvisioner: API token not configured (pool.dns.cloudflare.api_token / POOL_CF_API_TOKEN)');
+        }
+        return $token;
+    }
+
+    private function zoneIdFor(string $domain): string
+    {
+        if ($this->zoneId !== null) {
+            return $this->zoneId;
+        }
+        if ($this->zoneIdCache !== null) {
+            return $this->zoneIdCache;
+        }
+        {
+            $mapped = self::configValue("pool.dns.cloudflare.zones.{$domain}");
+            if (is_string($mapped) && $mapped !== '') {
+                return $this->zoneIdCache = $mapped;
+            }
+        }
+        $zones = $this->request('GET', '/zones?name=' . urlencode($domain));
+        foreach ($zones as $zone) {
+            if (($zone['name'] ?? null) === $domain && isset($zone['id'])) {
+                return $this->zoneIdCache = (string) $zone['id'];
+            }
+        }
+        throw new RuntimeException("CloudflareDnsProvisioner: zone not found for {$domain}");
+    }
+
+    /**
+     * @return array<int|string, mixed> the decoded `result` payload
+     */
+    private function request(string $method, string $path, ?array $body = null, bool $allowMissing = false): array
+    {
+        [$status, $json] = ($this->transport)($method, self::API_BASE . $path, $body, $this->token());
+        if ($allowMissing && $status === 404) {
+            return [];
+        }
+        if ($status >= 400 || ($json['success'] ?? false) !== true) {
+            $errors = json_encode($json['errors'] ?? $json, JSON_UNESCAPED_SLASHES);
+            throw new RuntimeException("CloudflareDnsProvisioner: {$method} {$path} failed (HTTP {$status}): {$errors}");
+        }
+        $result = $json['result'] ?? [];
+        return is_array($result) ? $result : [$result];
+    }
+
+    /** @return callable(string, string, ?array, string): array */
+    private static function curlTransport(): callable
+    {
+        return static function (string $method, string $url, ?array $body, string $token): array {
+            $ch = curl_init($url);
+            curl_setopt_array($ch, [
+                CURLOPT_CUSTOMREQUEST => $method,
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_TIMEOUT => 30,
+                CURLOPT_FOLLOWLOCATION => false,
+                CURLOPT_HTTPHEADER => [
+                    'Authorization: Bearer ' . $token,
+                    'Content-Type: application/json',
+                ],
+            ]);
+            if ($body !== null) {
+                curl_setopt($ch, CURLOPT_POSTFIELDS, json_encode($body));
+            }
+            $raw = curl_exec($ch);
+            if ($raw === false) {
+                throw new RuntimeException('CloudflareDnsProvisioner: curl error: ' . curl_error($ch));
+            }
+            $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+            curl_close($ch);
+            $json = json_decode((string) $raw, true);
+            return [$status, is_array($json) ? $json : []];
+        };
+    }
+}

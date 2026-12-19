@@ -159,12 +159,25 @@ class Helper
         }
     }
 
-    public static function getSubscribeUrl(string $token, $subscribeUrl = null)
+    public static function getSubscribeUrl(string $token, $subscribeUrl = null, $user = null)
     {
         $path = route('client.subscribe', ['token' => $token], false);
-        
+
         if ($subscribeUrl) {
             $finalUrl = rtrim($subscribeUrl, '/') . $path;
+            return HookManager::filter('subscribe.url', $finalUrl);
+        }
+
+        // S4 (council3 verdict 2026-12-19 section 2.2): render the
+        // subscribe host from the domain-pool registry by the user's
+        // cohort (PRIMARY ACTIVE label only, cache TTL <= 60s inside
+        // SubscribeUrlRenderer). Explicit fallback contract: no user,
+        // no cohort, no issuable registry name, or any registry error
+        // falls through to the legacy subscribe_url behaviour below —
+        // this path never throws and never blanks the link.
+        $poolBase = self::poolSubscribeBaseUrl($token, $user);
+        if ($poolBase !== null) {
+            $finalUrl = rtrim(self::replaceByPattern($poolBase), '/') . $path;
             return HookManager::filter('subscribe.url', $finalUrl);
         }
         
@@ -179,6 +192,33 @@ class Helper
         $finalUrl = rtrim($selectedUrl, '/') . $path;
         
         return HookManager::filter('subscribe.url', $finalUrl);
+    }
+
+
+    /**
+     * Pool-registry subscribe base URL for a token's owner, or null
+     * when the legacy fallback applies. $user may be a User model, a
+     * user id, or null (resolved from the token).
+     */
+    private static function poolSubscribeBaseUrl(string $token, $user = null): ?string
+    {
+        try {
+            $userId = null;
+            if (is_int($user)) {
+                $userId = $user;
+            } elseif (is_object($user) && isset($user->id)) {
+                $userId = (int) $user->id;
+            } else {
+                $found = \App\Models\User::query()->where('token', $token)->first();
+                $userId = $found ? (int) $found->id : null;
+            }
+            if ($userId === null) {
+                return null;
+            }
+            return app(\App\Services\Pool\SubscribeUrlRenderer::class)->baseUrlForUser($userId);
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     public static function randomPort($range): int {

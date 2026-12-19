@@ -177,6 +177,7 @@ return [
         App\Providers\SettingServiceProvider::class,
         App\Providers\OctaneServiceProvider::class,
         App\Providers\PluginServiceProvider::class,
+        App\Providers\PoolServiceProvider::class,
         App\Providers\ProtocolServiceProvider::class,
         App\Providers\EnterpriseServiceProvider::class,
 

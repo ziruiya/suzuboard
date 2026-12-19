@@ -1,0 +1,38 @@
+# S4 CONFIG PROPOSAL — NOT DEPLOYED. Requires separate review + authorization.
+# TARGET ENVIRONMENT (updated 2026-12-19 20:45, user order): Xboard is
+# migrating to Sakura with new domains; this proposal targets the NEW
+# Sakura home and is to be applied once, together with the migration
+# cutover. The current panel host is FROZEN — do not apply there.
+#
+# App server block change for pool parent domains: add ONE wildcard
+# server_name per IN_USE parent domain next to the existing explicit
+# names, so any minted label under a pool parent domain reaches the app
+# (wildcard server_name + wildcard certificate was verified working in
+# the S3/feasibility isolation tests). Explicit legacy names stay as
+# they are; nothing is removed.
+#
+# IMPORTANT: reaching the app is not authorization. Subscribe renders
+# are gated app-side by SubscribeHostValidator (suffix + registry
+# ACTIVE exact match, fail-closed); an unregistered or QUARANTINED
+# label gets no subscribe title stamp (see pool-subscribe-cd-map) and
+# no pool-issued link.
+
+server {
+    listen 443 ssl;
+    # Existing explicit names stay; pool parents are added as wildcards.
+    server_name panel.example.invalid
+                *.alpha-example.com
+                *.bravo-example.net
+                *.charlie-example.org;
+
+    # One wildcard certificate per parent domain (DNS-01), separate
+    # private key per domain — never a single key shared across parents
+    # (verdict 2.2). Certificate paths are per-domain in the real file.
+    ssl_certificate     /etc/letsencrypt/live/alpha-example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/alpha-example.com/privkey.pem;
+
+    # Body identical to the current production app server block
+    # (root, /s/ + subscribe locations incl. subscribe-title.conf
+    # stamping, payment notify allowlist, SPA fallback). This proposal
+    # changes server_name and certificate selection ONLY.
+}

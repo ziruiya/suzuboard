@@ -1,0 +1,10 @@
+services:
+  jump-layer:
+    image: nginx:stable-alpine
+    container_name: jump-layer-staging
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./neutral:/srv/neutral:ro
+      - ./app-static:/srv/app-static:ro

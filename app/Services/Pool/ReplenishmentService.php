@@ -1,0 +1,271 @@
+<?php
+
+namespace App\Services\Pool;
+
+use App\Models\PoolCohortMember;
+use App\Models\PoolLabel;
+use App\Models\PoolLabelEvent;
+use App\Models\PoolMintBatch;
+use App\Models\PoolParentDomain;
+use App\Models\PoolWorkOrder;
+use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * Reserve replenishment (verdict 2.2):
+ *  - Trigger: a domain's RESERVE stock < 6, or < 20% of its in-service
+ *    labels -> auto-mint back up to the reserve target.
+ *  - Throttle: at most one RUNNING mint batch per parent domain.
+ *  - Hot-spare domains whose total stock (reserve + active) falls to
+ *    <= 1 also raise a manual DOMAIN_PURCHASE work order (minting
+ *    cannot fix a missing domain; the order is raised in addition to
+ *    any minting the water levels call for - Filing-3 wording fix).
+ *  - Cold-spare domains are not minted until enabled (enabling one
+ *    requires its wildcard certificate and DNS hosting to be placed
+ *    first; that is an S5 checklist item, surfaced via status()).
+ *
+ * Minting creates the registry row and the label's individual DNS
+ * record through the DnsProvisioner boundary. There is no public
+ * minting endpoint by design.
+ */
+final class ReplenishmentService
+{
+    public const RESULT_MINTED = 'MINTED';
+    public const RESULT_NOT_TRIGGERED = 'NOT_TRIGGERED';
+    public const RESULT_SKIPPED_CONCURRENT = 'SKIPPED_CONCURRENT_BATCH';
+    public const RESULT_DOMAIN_DISABLED = 'DOMAIN_DISABLED';
+
+    public function __construct(
+        private readonly LabelGenerator $generator,
+        private readonly DnsProvisioner $dns,
+    ) {
+    }
+
+    public function evaluateDomain(PoolParentDomain $domain, ?CarbonImmutable $at = null): string
+    {
+        $at ??= CarbonImmutable::now();
+        if (!$domain->enabled) {
+            return self::RESULT_DOMAIN_DISABLED;
+        }
+
+        $reserve = $domain->reserveLabels()->count();
+        $inService = $domain->activeLabels()->count();
+
+        if ($domain->role === PoolParentDomain::ROLE_HOT_SPARE && ($reserve + $inService) <= PoolParams::HOT_SPARE_STOCK_ALERT) {
+            PoolWorkOrder::firstOrCreate(
+                [
+                    'type' => PoolWorkOrder::TYPE_DOMAIN_PURCHASE,
+                    'parent_domain_id' => $domain->id,
+                    'status' => PoolWorkOrder::STATUS_OPEN,
+                ],
+                ['payload' => ['stock' => $reserve + $inService, 'raised_at' => $at->toIso8601String()]]
+            );
+        }
+
+        if (!PoolParams::replenishmentTriggered($reserve, $inService)) {
+            return self::RESULT_NOT_TRIGGERED;
+        }
+
+        $running = PoolMintBatch::query()
+            ->where('parent_domain_id', $domain->id)
+            ->where('status', PoolMintBatch::STATUS_RUNNING)
+            ->exists();
+        if ($running) {
+            return self::RESULT_SKIPPED_CONCURRENT;
+        }
+
+        $target = PoolParams::reserveTarget($inService);
+        $toMint = max(0, $target - $reserve);
+        if ($toMint === 0) {
+            return self::RESULT_NOT_TRIGGERED;
+        }
+
+        $batch = PoolMintBatch::create([
+            'parent_domain_id' => $domain->id,
+            'requested_count' => $toMint,
+            'minted_count' => 0,
+            'status' => PoolMintBatch::STATUS_RUNNING,
+            'started_at' => $at,
+        ]);
+
+        try {
+            $minted = DB::transaction(function () use ($domain, $batch, $toMint, $at) {
+                $count = 0;
+                for ($i = 0; $i < $toMint; $i++) {
+                    $label = $this->mintLabel($domain, $at);
+                    $batch->minted_count++;
+                    $count++;
+                }
+                return $count;
+            });
+            $batch->status = PoolMintBatch::STATUS_COMPLETED;
+            $batch->finished_at = CarbonImmutable::now();
+            $batch->save();
+            return self::RESULT_MINTED;
+        } catch (\Throwable $e) {
+            $batch->status = PoolMintBatch::STATUS_FAILED;
+            $batch->finished_at = CarbonImmutable::now();
+            $batch->save();
+            throw $e;
+        }
+    }
+
+    /** @return array<int, string> domain id => evaluateDomain() result */
+    public function evaluateAll(?CarbonImmutable $at = null): array
+    {
+        $results = [];
+        foreach (PoolParentDomain::query()->orderBy('id')->get() as $domain) {
+            $results[$domain->id] = $this->evaluateDomain($domain, $at);
+        }
+        return $results;
+    }
+
+    /**
+     * Whole-pool status snapshot for ops surfaces: per-domain reserve
+     * vs target, whole-pool reserve vs the >= 108 target, and the
+     * diversity floor check (>= 2 TLDs / registrars / DNS providers
+     * among enabled domains).
+     *
+     * @return array<string, mixed>
+     */
+    public function status(): array
+    {
+        $domains = PoolParentDomain::query()->where('enabled', true)->get();
+        $perDomain = [];
+        $poolReserve = 0;
+        foreach ($domains as $domain) {
+            $reserve = $domain->reserveLabels()->count();
+            $inService = $domain->activeLabels()->count();
+            $poolReserve += $reserve;
+            // Chief ruling 2, condition (a): expose each domain's
+            // primary-carried user share so the 40% hard cap can be
+            // reconciled from the ops surface (and any bootstrap
+            // overage is a visible number, not a hidden state).
+            $primaryCohortIds = PoolLabel::query()
+                ->where('state', PoolLabel::STATE_ACTIVE)
+                ->where('slot_role', PoolLabel::SLOT_PRIMARY)
+                ->where('parent_domain_id', $domain->id)
+                ->pluck('cohort_id');
+            $primaryUsers = PoolCohortMember::query()
+                ->whereNull('left_at')
+                ->whereIn('cohort_id', $primaryCohortIds)
+                ->count();
+            $totalUsers = PoolCohortMember::query()->whereNull('left_at')->count();
+            $perDomain[$domain->domain] = [
+                'role' => $domain->role,
+                'reserve' => $reserve,
+                'in_service' => $inService,
+                'reserve_target' => PoolParams::reserveTarget($inService),
+                'triggered' => PoolParams::replenishmentTriggered($reserve, $inService),
+                'primary_users' => $primaryUsers,
+                'total_users' => $totalUsers,
+                'primary_user_share' => $totalUsers > 0 ? $primaryUsers / $totalUsers : 0.0,
+                'primary_user_share_cap' => PoolParams::DOMAIN_USER_SHARE_CAP,
+                'primary_user_share_within_cap' => $totalUsers === 0
+                    || ($primaryUsers / $totalUsers) <= PoolParams::DOMAIN_USER_SHARE_CAP + 1e-9,
+            ];
+        }
+
+        return [
+            'per_domain' => $perDomain,
+            'pool_reserve' => $poolReserve,
+            'pool_reserve_target' => PoolParams::POOL_RESERVE_TARGET,
+            'pool_reserve_ok' => $poolReserve >= PoolParams::POOL_RESERVE_TARGET,
+            'diversity' => [
+                'tlds' => $domains->pluck('tld')->unique()->count(),
+                'registrars' => $domains->pluck('registrar')->unique()->count(),
+                'dns_providers' => $domains->pluck('dns_provider')->unique()->count(),
+                'ok' => $domains->pluck('tld')->unique()->count() >= PoolParams::DOMAIN_MIN_TLDS
+                    && $domains->pluck('registrar')->unique()->count() >= PoolParams::DOMAIN_MIN_REGISTRARS
+                    && $domains->pluck('dns_provider')->unique()->count() >= PoolParams::DOMAIN_MIN_DNS_PROVIDERS,
+            ],
+        ];
+    }
+
+    /**
+     * Force-mint an exact count into RESERVE (ops / E2E entry point used
+     * by the pool:mint command). Bypasses the water-level trigger but
+     * keeps the mint-batch bookkeeping of evaluateDomain().
+     *
+     * @return list<PoolLabel>
+     */
+    public function forceMint(PoolParentDomain $domain, int $count, ?CarbonImmutable $at = null): array
+    {
+        $at ??= CarbonImmutable::now();
+        // Filing-4 (chief review): forceMint is a manual ops entry
+        // point only. It still bypasses the water-level trigger, but
+        // it no longer bypasses the enabled gate or the per-domain
+        // single-running-batch throttle, and it must never be wired
+        // into a scheduled path.
+        if (!$domain->enabled) {
+            throw new InvalidPoolTransitionException("forceMint refused: parent domain {$domain->domain} is disabled");
+        }
+        $running = PoolMintBatch::query()
+            ->where('parent_domain_id', $domain->id)
+            ->where('status', PoolMintBatch::STATUS_RUNNING)
+            ->exists();
+        if ($running) {
+            throw new InvalidPoolTransitionException("forceMint refused: a mint batch is already RUNNING for {$domain->domain}");
+        }
+        $batch = PoolMintBatch::create([
+            'parent_domain_id' => $domain->id,
+            'requested_count' => $count,
+            'minted_count' => 0,
+            'status' => PoolMintBatch::STATUS_RUNNING,
+            'started_at' => $at,
+        ]);
+        try {
+            $labels = DB::transaction(function () use ($domain, $batch, $count, $at) {
+                $out = [];
+                for ($i = 0; $i < $count; $i++) {
+                    $out[] = $this->mintLabel($domain, $at);
+                    $batch->minted_count++;
+                }
+                return $out;
+            });
+            $batch->status = PoolMintBatch::STATUS_COMPLETED;
+            $batch->finished_at = CarbonImmutable::now();
+            $batch->save();
+            return $labels;
+        } catch (\Throwable $e) {
+            $batch->status = PoolMintBatch::STATUS_FAILED;
+            $batch->finished_at = CarbonImmutable::now();
+            $batch->save();
+            throw $e;
+        }
+    }
+
+    private function mintLabel(PoolParentDomain $domain, CarbonImmutable $at): PoolLabel
+    {
+        // Collision retry: the (domain, label) unique index is the
+        // authority; 2^60 space makes retries vanishingly rare.
+        for ($attempt = 0; $attempt < 5; $attempt++) {
+            $value = $this->generator->generate();
+            $exists = PoolLabel::query()
+                ->where('parent_domain_id', $domain->id)
+                ->where('label', $value)
+                ->exists();
+            if ($exists) {
+                continue;
+            }
+            $label = PoolLabel::create([
+                'label' => $value,
+                'parent_domain_id' => $domain->id,
+                'fqdn' => $value . '.' . $domain->domain,
+                'state' => PoolLabel::STATE_RESERVE,
+                'dns_record_ref' => $this->dns->createRecord($domain, $value),
+                'minted_at' => $at,
+            ]);
+            PoolLabelEvent::create([
+                'label_id' => $label->id,
+                'event' => PoolLabelEvent::EVENT_MINTED,
+                'from_state' => null,
+                'to_state' => PoolLabel::STATE_RESERVE,
+                'actor_type' => PoolLabelEvent::ACTOR_SYSTEM,
+                'created_at' => $at,
+            ]);
+            return $label;
+        }
+        throw new InvalidPoolTransitionException("could not mint a unique label for domain {$domain->domain} after 5 attempts");
+    }
+}
