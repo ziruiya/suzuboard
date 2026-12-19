@@ -1,0 +1,374 @@
+<?php
+
+namespace Tests\Feature\Enterprise;
+
+use App\Models\EnterpriseInventoryKit;
+use App\Models\EnterpriseKitContractSnapshot;
+use App\Models\Order;
+use App\Models\Plan;
+use App\Models\User;
+use App\Services\OrderService;
+
+/**
+ * ENT-R4-01 regression: assignment-time contract snapshots.
+ *
+ * Production shape after the ENT-R2 relay migration: every kit's v1
+ * snapshot rows describe the RETIRED seller entry, and the migration
+ * already carried the live own-relay facts forward to a new version
+ * (v2 for most kits; v3 for kit 1, which had a v2 from a pre-migration
+ * test assignment). The old captureAssignmentSnapshot blindly copied
+ * v1 -> v2, so the first real plan-6 order for ANY kit died on the
+ * (kit_id, server_id, contract_version) unique key and open() rolled
+ * back — paid order stuck in PROCESSING, nothing delivered (proven on
+ * a production-copy replica before this fix). The fix copies the
+ * kit's CURRENT version forward to max+1 with the buyer's uuid.
+ */
+class EntR4SnapshotTest extends EnterpriseTestCase
+{
+    private function purchaseAndPay(User $user): Order
+    {
+        $order = OrderService::createFromRequest(
+            $user,
+            $this->enterprisePlan,
+            Plan::PERIOD_MONTHLY,
+            null,
+            'JP_TIKTOK'
+        );
+        (new OrderService($order))->paid('CB-R4SNAP-' . $order->trade_no);
+        return $order->fresh();
+    }
+
+    /** Carry the latest snapshot rows forward one version, migration-style. */
+    private function carryForward(EnterpriseInventoryKit $kit, int $entryPort, ?string $uuid): int
+    {
+        $max = (int) EnterpriseKitContractSnapshot::where('kit_id', $kit->id)->max('contract_version');
+        $source = EnterpriseKitContractSnapshot::where('kit_id', $kit->id)
+            ->where('contract_version', $max)->get();
+        foreach ($source as $row) {
+            $copy = $row->replicate();
+            $copy->contract_version = $max + 1;
+            $copy->revision = $max + 1;
+            $copy->entry_port = $entryPort;
+            $copy->uuid = $uuid;
+            $copy->captured_at = now();
+            $copy->save();
+        }
+        $kit->current_contract_version = $max + 1;
+        $kit->save();
+        // The real ENT-R2 migration moved the node entry ports
+        // together with the snapshots (nodes, bindings and snapshots
+        // describe the same frozen entry facts); mirror that here so
+        // the fixture stays internally consistent under R4-M03-R1.
+        \App\Models\EnterpriseInventoryNode::where('kit_id', $kit->id)
+            ->update(['port' => $entryPort]);
+        return $max + 1;
+    }
+
+    public function test_assignment_after_relay_migration_binds_current_facts_at_new_version(): void
+    {
+        $kit = $this->buildReadyKit();
+        // Post-R2 production shape: v2 rows carry the own-relay entry
+        // (port 21101), uuid still unbound; v1 keeps the stale entry.
+        $this->carryForward($kit, 21101, '');
+        $this->assertSame(2, (int) $kit->fresh()->current_contract_version);
+
+        $buyer = $this->makeUser();
+        $order = $this->purchaseAndPay($buyer);
+
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $order->status, 'paid order must complete, not stick in PROCESSING');
+        $kit = $kit->fresh();
+        $this->assertSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->status);
+        $this->assertSame(3, (int) $kit->current_contract_version);
+        $v3 = EnterpriseKitContractSnapshot::where('kit_id', $kit->id)->where('contract_version', 3)->get();
+        $this->assertCount(2, $v3);
+        foreach ($v3 as $row) {
+            $this->assertSame($buyer->uuid, $row->uuid, 'assignment snapshot binds the buyer credential');
+            $this->assertSame(21101, (int) $row->entry_port, 'snapshot must carry the CURRENT entry facts, not the retired v1 entry');
+        }
+    }
+
+    public function test_assignment_for_kit_with_pre_migration_assignment_history(): void
+    {
+        $kit = $this->buildReadyKit();
+        // Kit-1 production shape: a pre-migration assignment wrote v2
+        // (old customer, stale facts), the migration then wrote v3
+        // carrying that uuid forward with the live entry facts.
+        $this->carryForward($kit, 31009, 'old-customer-uuid');
+        $this->carryForward($kit, 21101, 'old-customer-uuid');
+        $this->assertSame(3, (int) $kit->fresh()->current_contract_version);
+
+        $buyer = $this->makeUser();
+        $order = $this->purchaseAndPay($buyer);
+
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $order->status);
+        $kit = $kit->fresh();
+        $this->assertSame(4, (int) $kit->current_contract_version);
+        $v4 = EnterpriseKitContractSnapshot::where('kit_id', $kit->id)->where('contract_version', 4)->get();
+        $this->assertCount(2, $v4);
+        foreach ($v4 as $row) {
+            $this->assertSame($buyer->uuid, $row->uuid);
+            $this->assertSame(21101, (int) $row->entry_port);
+        }
+    }
+
+    public function test_assignment_without_any_snapshot_baseline_fails_closed(): void
+    {
+        $kit = $this->buildReadyKit();
+        EnterpriseKitContractSnapshot::where('kit_id', $kit->id)->delete();
+
+        $buyer = $this->makeUser();
+        $order = $this->purchaseAndPay($buyer);
+
+        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status, 'a kit with no contract baseline must not be delivered silently');
+        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+    }
+
+    public function test_assignment_with_incomplete_current_version_fails_closed(): void
+    {
+        $kit = $this->buildReadyKit();
+        $this->carryForward($kit, 21101, '');
+        // R4-M03: the current version must carry BOTH node snapshots.
+        // Losing one (backup) makes the set incomplete — fail closed.
+        EnterpriseKitContractSnapshot::where('kit_id', $kit->id)
+            ->where('contract_version', 2)
+            ->limit(1)
+            ->delete();
+
+        $buyer = $this->makeUser();
+        $order = $this->purchaseAndPay($buyer);
+
+        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status, 'incomplete current snapshot set must not be bound to a customer');
+        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+    }
+
+    public function test_assignment_with_foreign_server_in_current_version_fails_closed(): void
+    {
+        $kit = $this->buildReadyKit();
+        $this->carryForward($kit, 21101, '');
+        // R4-M03: a current-version row pointing at a server that is
+        // not one of the kit's two nodes is an identity inconsistency.
+        $row = EnterpriseKitContractSnapshot::where('kit_id', $kit->id)
+            ->where('contract_version', 2)
+            ->firstOrFail();
+        $row->server_id = (int) $row->server_id + 100000;
+        $row->save();
+
+        $buyer = $this->makeUser();
+        $order = $this->purchaseAndPay($buyer);
+
+        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status, 'identity-inconsistent current snapshot set must fail closed');
+        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+    }
+
+    public function test_assignment_with_missing_backup_node_fails_closed(): void
+    {
+        $kit = $this->buildReadyKit();
+        // R4-M03-R1: the raw node set must be exactly primary+backup.
+        \App\Models\EnterpriseInventoryNode::where('kit_id', $kit->id)
+            ->where('node_role', \App\Models\EnterpriseInventoryNode::ROLE_BACKUP)
+            ->delete();
+
+        $buyer = $this->makeUser();
+        $order = $this->purchaseAndPay($buyer);
+
+        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status);
+        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+    }
+
+    public function test_assignment_with_unbound_node_server_fails_closed(): void
+    {
+        $kit = $this->buildReadyKit();
+        \App\Models\EnterpriseInventoryNode::where('kit_id', $kit->id)
+            ->where('node_role', \App\Models\EnterpriseInventoryNode::ROLE_BACKUP)
+            ->update(['server_id' => null]);
+
+        $buyer = $this->makeUser();
+        $order = $this->purchaseAndPay($buyer);
+
+        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status);
+        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+    }
+
+    public function test_assignment_with_snapshot_entry_port_drift_fails_closed(): void
+    {
+        $kit = $this->buildReadyKit();
+        $this->carryForward($kit, 21101, '');
+        // R4-M03-R1: current snapshot entry facts must match the node.
+        $row = EnterpriseKitContractSnapshot::where('kit_id', $kit->id)
+            ->where('contract_version', 2)
+            ->firstOrFail();
+        $row->entry_port = (int) $row->entry_port + 1;
+        $row->save();
+
+        $buyer = $this->makeUser();
+        $order = $this->purchaseAndPay($buyer);
+
+        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status, 'entry-port drift in the current snapshot must fail closed');
+        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+    }
+
+    public function test_assignment_with_snapshot_protocol_field_missing_fails_closed(): void
+    {
+        $kit = $this->buildReadyKit();
+        $this->carryForward($kit, 21101, '');
+        // R4-M03-R1: delivery-necessary protocol fields must be
+        // present (Reality kits cannot be delivered without the
+        // public key material).
+        EnterpriseKitContractSnapshot::where('kit_id', $kit->id)
+            ->where('contract_version', 2)
+            ->update(['public_key' => null]);
+
+        $buyer = $this->makeUser();
+        $order = $this->purchaseAndPay($buyer);
+
+        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status, 'missing protocol fields in the current snapshot must fail closed');
+        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+    }
+
+    public function test_assignment_with_binding_drift_fails_closed(): void
+    {
+        $kit = $this->buildReadyKit();
+        $this->carryForward($kit, 21101, '');
+        // R4-M03-R1: where a COMPLETE frozen entry binding exists,
+        // the current snapshot must agree with it.
+        $node = $kit->nodes()->where('node_role', \App\Models\EnterpriseInventoryNode::ROLE_PRIMARY)->firstOrFail();
+        \App\Models\EnterpriseEntryBinding::create([
+            'kit_id' => $kit->id,
+            'node_role' => $node->node_role,
+            'inventory_node_id' => $node->id,
+            'inventory_rule_id' => 1,
+            'server_id' => $node->server_id,
+            'relay_machine_id' => 22,
+            'relay_rule_id' => null,
+            'ingress_port' => (int) $node->port + 555,
+            'dns_alias' => $node->dns_alias,
+            'legacy_dns_alias' => 'legacy.invalid',
+            'status' => \App\Models\EnterpriseEntryBinding::STATUS_COMPLETE,
+        ]);
+
+        $buyer = $this->makeUser();
+        $order = $this->purchaseAndPay($buyer);
+
+        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status, 'snapshot/binding entry drift must fail closed');
+        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+    }
+
+    /** Create a frozen entry binding row for one of the kit's nodes. */
+    private function createBinding(EnterpriseInventoryKit $kit, string $role, array $overrides = []): void
+    {
+        $node = $kit->nodes()->where('node_role', $role)->firstOrFail();
+        \App\Models\EnterpriseEntryBinding::create(array_merge([
+            'kit_id' => $kit->id,
+            'node_role' => $node->node_role,
+            'inventory_node_id' => $node->id,
+            'inventory_rule_id' => 1,
+            'server_id' => $node->server_id,
+            // Primary and backup live on different relays in
+            // production (LisaHost 22 / DMIT 20) and may share the
+            // ingress port number; the binding table is unique per
+            // (relay_machine_id, ingress_port).
+            'relay_machine_id' => $role === 'primary' ? 22 : 20,
+            'relay_rule_id' => null,
+            'ingress_port' => (int) $node->port,
+            'dns_alias' => $node->dns_alias,
+            'legacy_dns_alias' => 'legacy.invalid',
+            'status' => \App\Models\EnterpriseEntryBinding::STATUS_COMPLETE,
+        ], $overrides));
+    }
+
+    /** Mirror the R2 snapshots phase: entry_address = binding dns_alias. */
+    private function freezeEntryAddresses(EnterpriseInventoryKit $kit, int $version): void
+    {
+        foreach (EnterpriseKitContractSnapshot::where('kit_id', $kit->id)->where('contract_version', $version)->get() as $row) {
+            $row->entry_address = $row->dns_alias;
+            $row->save();
+        }
+    }
+
+    public function test_assignment_with_complete_consistent_bindings_succeeds(): void
+    {
+        $kit = $this->buildReadyKit();
+        $this->carryForward($kit, 21101, '');
+        $this->freezeEntryAddresses($kit, 2);
+        $this->createBinding($kit, 'primary');
+        $this->createBinding($kit, 'backup');
+
+        $buyer = $this->makeUser();
+        $order = $this->purchaseAndPay($buyer);
+
+        // R4-M03-R2 positive control: a migrated kit whose bindings
+        // are complete and fully consistent must still be delivered.
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $order->status);
+        $this->assertSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+        $this->assertSame(3, (int) $kit->fresh()->current_contract_version);
+    }
+
+    public function test_assignment_with_incomplete_binding_fails_closed(): void
+    {
+        $kit = $this->buildReadyKit();
+        $this->carryForward($kit, 21101, '');
+        $this->freezeEntryAddresses($kit, 2);
+        $this->createBinding($kit, 'primary');
+        $this->createBinding($kit, 'backup', ['status' => \App\Models\EnterpriseEntryBinding::STATUS_APPLIED]);
+
+        $buyer = $this->makeUser();
+        $order = $this->purchaseAndPay($buyer);
+
+        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status, 'a non-COMPLETE binding must fail closed on the migrated track');
+        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+    }
+
+    public function test_assignment_with_missing_binding_fails_closed(): void
+    {
+        $kit = $this->buildReadyKit();
+        $this->carryForward($kit, 21101, '');
+        $this->freezeEntryAddresses($kit, 2);
+        $this->createBinding($kit, 'primary');
+
+        $buyer = $this->makeUser();
+        $order = $this->purchaseAndPay($buyer);
+
+        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status, 'a migrated kit missing one binding must fail closed');
+        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+    }
+
+    public function test_assignment_with_entry_address_drift_fails_closed(): void
+    {
+        $kit = $this->buildReadyKit();
+        $this->carryForward($kit, 21101, '');
+        $this->freezeEntryAddresses($kit, 2);
+        $this->createBinding($kit, 'primary');
+        $this->createBinding($kit, 'backup');
+        // R4-M03-R2: entry_address must equal the frozen binding
+        // address; a non-empty but stale address is drift.
+        $row = EnterpriseKitContractSnapshot::where('kit_id', $kit->id)
+            ->where('contract_version', 2)
+            ->firstOrFail();
+        $row->entry_address = 'stale-entry.invalid';
+        $row->save();
+
+        $buyer = $this->makeUser();
+        $order = $this->purchaseAndPay($buyer);
+
+        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status, 'entry_address drift against the frozen binding must fail closed');
+        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+    }
+
+    public function test_assignment_with_missing_current_version_does_not_fall_back(): void
+    {
+        $kit = $this->buildReadyKit();
+        // R4-M03: current_contract_version is the sole source of
+        // truth. Point it at a version with no rows while complete
+        // older versions exist — the assignment must fail closed,
+        // never silently fall back to the latest existing version.
+        $kit->current_contract_version = 9;
+        $kit->save();
+
+        $buyer = $this->makeUser();
+        $order = $this->purchaseAndPay($buyer);
+
+        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status, 'missing current version must not fall back to another version');
+        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+        $this->assertSame(0, EnterpriseKitContractSnapshot::where('kit_id', $kit->id)->where('contract_version', '>', 1)->count());
+    }
+}

@@ -1,0 +1,200 @@
+<?php
+
+namespace App\Http\Controllers\V2\Admin;
+
+use App\Exceptions\ApiException;
+use App\Http\Controllers\Controller;
+use App\Models\Payment;
+use App\Services\PaymentService;
+use App\Services\Payment\PaymentSecretStore;
+use App\Utils\Helper;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+
+class PaymentController extends Controller
+{
+    public function getPaymentMethods()
+    {
+        $methods = [];
+
+        $pluginMethods = PaymentService::getAllPaymentMethodNames();
+        $methods = array_merge($methods, $pluginMethods);
+
+        return $this->success(array_unique($methods));
+    }
+
+    private function supports(string $method): bool
+    {
+        try {
+            return (new PaymentService($method))->supportsIndependentVerification();
+        } catch (ApiException) {
+            return false;
+        }
+    }
+
+    private function reviewed(string $method, array $config): bool
+    {
+        $ref = $config['verification_review_ref'] ?? null;
+        return $this->supports($method) || (is_string($ref) && trim($ref) !== '');
+    }
+
+    public function fetch()
+    {
+        $payments = Payment::orderBy('sort', 'ASC')->get()->makeVisible('config');
+        foreach ($payments as $k => $v) {
+            Log::info('Payment config read', ['admin_id' => auth('sanctum')->id(), 'payment_id' => $v->id]);
+            $config = PaymentSecretStore::config($v->config ?? []);
+            $referenced = array_key_exists('key_secret_ref', $config);
+            $secret = $referenced ? app(PaymentSecretStore::class)->read($config['key_secret_ref']) : $config;
+            unset($config['key']);
+            $config['key_fingerprint'] = isset($secret['key']) ? substr(hash('sha256', $secret['key']), 0, 8) : null;
+            $config['key_version'] = $referenced ? $secret['version'] : null;
+            $config['key_source'] = $referenced ? 'secret_ref' : 'db';
+            $v->config = $config;
+            $v->supports_independent_verification = $this->supports($v->payment);
+            $notifyUrl = url("/api/v1/guest/payment/notify/{$v->payment}/{$v->uuid}");
+            if ($v->notify_domain) {
+                $parseUrl = parse_url($notifyUrl);
+                $notifyUrl = $v->notify_domain . $parseUrl['path'];
+            }
+            $payments[$k]['notify_url'] = $notifyUrl;
+        }
+        return $this->success($payments);
+    }
+
+    public function getPaymentForm(Request $request)
+    {
+        try {
+            $paymentService = new PaymentService($request->input('payment'), $request->input('id'));
+            return $this->success(collect($paymentService->form()));
+        } catch (\Exception $e) {
+            return $this->fail([400, '支付方式不存在或未启用']);
+        }
+    }
+
+    public function show(Request $request)
+    {
+        $payment = Payment::find($request->input('id'));
+        if (!$payment)
+            return $this->fail([400202, '支付方式不存在']);
+        if (!$payment->enable && !$this->reviewed($payment->payment, PaymentSecretStore::config($payment->config ?? []))) {
+            return $this->fail([400, '支付插件未通过独立查单评审']);
+        }
+        $payment->enable = !$payment->enable;
+        if (!$payment->save())
+            return $this->fail([500, '保存失败']);
+        return $this->success(true);
+    }
+
+    public function save(Request $request)
+    {
+        if (!admin_setting('app_url')) {
+            return $this->fail([400, '请在站点配置中配置站点地址']);
+        }
+        $params = $request->validate([
+            'name' => 'required',
+            'icon' => 'nullable',
+            'payment' => 'required|string',
+            'config' => 'required',
+            'enable' => 'sometimes|boolean',
+            'notify_domain' => 'nullable|url',
+            'handling_fee_fixed' => 'nullable|integer',
+            'handling_fee_percent' => 'nullable|numeric|between:0,100'
+        ], [
+            'name.required' => '显示名称不能为空',
+            'payment.required' => '网关参数不能为空',
+            'config.required' => '配置参数不能为空',
+            'notify_domain.url' => '自定义通知域名格式有误',
+            'handling_fee_fixed.integer' => '固定手续费格式有误',
+            'handling_fee_percent.between' => '百分比手续费范围须在0-100之间'
+        ]);
+        $payment = $request->input('id') ? Payment::find($request->input('id')) : new Payment();
+        if (!$payment) {
+            return $this->fail([400202, '支付方式不存在']);
+        }
+        if (!$payment->exists) {
+            $params['uuid'] = Helper::randomChar(8);
+        }
+        try {
+            $config = PaymentSecretStore::config($params['config']);
+            $old = PaymentSecretStore::config($payment->config ?? []);
+        } catch (\InvalidArgumentException) {
+            return $this->fail([400, '配置参数有误']);
+        }
+        $params['enable'] = $params['enable'] ?? $payment->enable ?? false;
+        if ($params['enable'] && !$this->reviewed($params['payment'], $config)) {
+            return $this->fail([400, '支付插件未通过独立查单评审']);
+        }
+        $key = $config['key'] ?? '';
+        if (!is_string($key)) {
+            return $this->fail([400, '密钥格式有误']);
+        }
+        unset($config['key_fingerprint'], $config['key_source'], $config['key_version'], $config['key']);
+        if (array_key_exists('key_secret_ref', $old)) {
+            $config['key_secret_ref'] = $old['key_secret_ref'];
+        }
+        if (array_key_exists('key_secret_ref', $config)) {
+            $store = app(PaymentSecretStore::class);
+            if (trim($key) !== '') {
+                $store->rotate($config['key_secret_ref'], $key);
+            } else {
+                $store->read($config['key_secret_ref']);
+            }
+        } elseif (trim($key) !== '' || isset($old['key'])) {
+            $config['key'] = trim($key) !== '' ? $key : $old['key'];
+        }
+        $params['config'] = $config;
+        try {
+            $saved = $payment->fill($params)->save();
+        } catch (\Throwable $e) {
+            Log::error('Payment config persistence failed', ['payment_id' => $payment->id, 'exception' => $e::class]);
+            $saved = false;
+        }
+        if (!$saved) {
+            return $this->fail([500, '保存失败']);
+        }
+        return $this->success(true);
+    }
+
+    public function drop(Request $request)
+    {
+        $payment = Payment::find($request->input('id'));
+        if (!$payment)
+            return $this->fail([400202, '支付方式不存在']);
+        return $this->success($payment->delete());
+    }
+
+
+    public function sort(Request $request)
+    {
+        $params = $request->validate([
+            'ids' => 'required|array'
+        ], [
+            'ids.required' => '参数有误',
+            'ids.array' => '参数有误'
+        ]);
+        try {
+            DB::transaction(function () use ($params): void {
+                foreach ($params['ids'] as $position => $id) {
+                    if (!is_int($position) || !(is_int($id) || (is_string($id) && ctype_digit($id)))) {
+                        throw new ApiException('参数有误');
+                    }
+                    $record = Payment::query()->lockForUpdate()->find($id);
+                    if (!$record) {
+                        throw new ApiException('参数有误');
+                    }
+                    if (!$record->update(['sort' => $position + 1])) {
+                        throw new \RuntimeException('保存失败');
+                    }
+                }
+            });
+        } catch (ApiException $e) {
+            throw $e;
+        } catch (\Exception $e) {
+            return $this->fail([500, '保存失败']);
+        }
+
+        return $this->success(true);
+    }
+}

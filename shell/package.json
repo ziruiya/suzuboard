@@ -1,0 +1,10 @@
+{
+  "name": "suzu-shell",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node tests/contract.test.mjs",
+    "serve": "node server.mjs"
+  }
+}

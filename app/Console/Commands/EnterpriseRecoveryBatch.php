@@ -1,0 +1,68 @@
+<?php
+
+namespace App\Console\Commands;
+
+use App\Services\Enterprise\EnterpriseKitRecoveryService;
+use Illuminate\Console\Command;
+
+/**
+ * ENT-R1 one-time batch entry: register HEALTH_FAILURE sources for the
+ * frozen whitelist kits 1-24 from per-kit evidence references. The
+ * evidence file is a JSON object mapping kit id (as string) to the
+ * evidence reference for that kit (log ids / report reference /
+ * reviewer). Idempotent per batch id: re-running the same batch id
+ * prints the stored audit results without touching any kit.
+ *
+ * ENT-R1-R1 M-2: evidence is mandatory — a run whose evidence file
+ * lacks a non-blank reference for any listed kit refuses before any
+ * write (there is no placeholder stamping anymore), and --dry-run
+ * computes the outcomes with every write rolled back, which is the
+ * only form of this command allowed against production data before
+ * the real registration run.
+ */
+class EnterpriseRecoveryBatch extends Command
+{
+    protected $signature = 'enterprise:recovery-batch {batch_id} {--evidence=} {--admin=} {--kits=} {--dry-run}';
+    protected $description = 'Register quarantine sources for frozen-whitelist kits (ENT-R1)';
+
+    public function handle(EnterpriseKitRecoveryService $recovery): int
+    {
+        $evidence = [];
+        if ($path = $this->option('evidence')) {
+            $raw = file_get_contents((string) $path);
+            $decoded = $raw === false ? null : json_decode($raw, true);
+            if (!is_array($decoded)) {
+                $this->error('Evidence file must be a JSON object mapping kit id to evidence reference');
+                return self::FAILURE;
+            }
+            foreach ($decoded as $kitId => $ref) {
+                $evidence[(int) $kitId] = (string) $ref;
+            }
+        }
+        $kitIds = EnterpriseKitRecoveryService::FROZEN_KIT_IDS;
+        if ($kits = $this->option('kits')) {
+            $kitIds = array_map('intval', explode(',', (string) $kits));
+        }
+        $admin = $this->option('admin');
+        $dryRun = (bool) $this->option('dry-run');
+        try {
+            $results = $recovery->registerBatch(
+                (string) $this->argument('batch_id'),
+                $kitIds,
+                $evidence,
+                $admin !== null ? (int) $admin : null,
+                $dryRun
+            );
+        } catch (\RuntimeException $e) {
+            $this->error($e->getMessage());
+            return self::FAILURE;
+        }
+        foreach ($results as $row) {
+            $this->line("kit {$row['kit_id']}: {$row['outcome']} (was {$row['original_status']}/" . ($row['original_source'] ?? 'null') . ')');
+        }
+        if ($dryRun) {
+            $this->line('DRY-RUN: all writes rolled back, nothing was registered');
+        }
+        return self::SUCCESS;
+    }
+}

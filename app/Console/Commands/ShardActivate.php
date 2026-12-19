@@ -1,0 +1,96 @@
+<?php
+
+namespace App\Console\Commands;
+
+use App\Services\Shard\ShardActivationService;
+use App\Services\Shard\ShardPhaseService;
+use Illuminate\Console\Command;
+
+/**
+ * shard:activate — the INV-14 final switch sequence, executable form.
+ *
+ * Runs ONLY inside a go-live window whose operator has already
+ * paused new order acceptance (the --confirm-writes-paused flag is
+ * the recorded attestation of that window step; the command refuses
+ * to run without it). Sequence (contract section 3 stage rules /
+ * INV-14):
+ *
+ *   1. final catch-up: shard:backfill re-run (idempotent by design;
+ *      never overwrites an existing attribution) reconciles every
+ *      compatibility-phase business change into the attribution
+ *      tables;
+ *   2. gate: illegal attribution combinations (inspect classes
+ *      A/C/F/G) must read zero;
+ *   3. write: activation state = activated, and the three switches
+ *      set to 1 (autosign, boundary, move) - the design 5.3
+ *      activated-phase semantics;
+ *   4. live read-back of all four values, printed for the window
+ *      record; the operator then resumes writes and runs the
+ *      post-activation acceptance pulls.
+ *
+ * The command refuses to run twice: the activation transition is
+ * one-way (design 3.6), and a rollback afterwards is a code
+ * rollback under activated semantics, not a re-run of this command.
+ */
+class ShardActivate extends Command
+{
+    protected $signature = 'shard:activate
+        {--line-ids-file= : Backfill line-id file (the pre-migration 429 pull set), as for shard:backfill}
+        {--actor= : Operator identity recorded in the audit log}
+        {--confirm-writes-paused : Attest that new order acceptance is paused for the switch window}';
+
+    protected $description = 'Shard B5: INV-14 activation sequence (catch-up, gate, state + switches, read-back)';
+
+    public function handle(ShardActivationService $activation, ShardPhaseService $phase): int
+    {
+        $actor = (string) ($this->option('actor') ?: 'console');
+        if (!$this->option('confirm-writes-paused')) {
+            $this->error('REFUSED: the INV-14 sequence starts from paused writes; re-run with --confirm-writes-paused once the window has paused new order acceptance.');
+            return self::FAILURE;
+        }
+        if ($activation->isActivated()) {
+            $this->error('REFUSED: already activated (one-way transition, design 3.6).');
+            return self::FAILURE;
+        }
+        $lineFile = (string) ($this->option('line-ids-file') ?: '');
+        if ($lineFile === '') {
+            $this->error('REFUSED: --line-ids-file is required (same input as shard:backfill).');
+            return self::FAILURE;
+        }
+
+        $this->info('== step 1: final catch-up backfill');
+        $code = $this->call('shard:backfill', ['--line-ids-file' => $lineFile]);
+        if ($code !== self::SUCCESS) {
+            $this->error('ABORT: catch-up backfill failed; activation state untouched.');
+            return self::FAILURE;
+        }
+
+        $this->info('== step 2: illegal-attribution gate (inspect A/C/F/G)');
+        $counts = $activation->illegalAttributionCounts();
+        foreach ($counts as $class => $n) {
+            $this->info("  class {$class} = {$n}");
+        }
+        if (array_sum($counts) !== 0) {
+            $this->error('ABORT: illegal attributions remain after catch-up; activation state untouched.');
+            return self::FAILURE;
+        }
+
+        $this->info('== step 3: write activation state + three switches');
+        $activation->markActivated($actor);
+        $phase->setAutosignEnabled(true, $actor);
+        $phase->setBoundaryEnabled(true, $actor);
+        $phase->setMoveEnabled(true, $actor);
+
+        $this->info('== step 4: live read-back');
+        $this->info('  shard_activation_state = ' . $phase->activationState());
+        $this->info('  shard_autosign_enabled = ' . ($phase->autosignEnabled() ? '1' : '0'));
+        $this->info('  shard_boundary_enabled = ' . ($phase->boundaryEnabled() ? '1' : '0'));
+        $this->info('  shard_move_enabled     = ' . ($phase->moveEnabled() ? '1' : '0'));
+        $ok = $phase->isActivated() && $phase->autosignEnabled()
+            && $phase->boundaryEnabled() && $phase->moveEnabled();
+        $this->info($ok
+            ? 'ACTIVATED: resume writes and run the post-activation acceptance pulls.'
+            : 'WARNING: read-back does not show the full activated state; investigate before resuming writes.');
+        return $ok ? self::SUCCESS : self::FAILURE;
+    }
+}

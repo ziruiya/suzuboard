@@ -1,0 +1,52 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { test } = require('node:test');
+const { JSDOM } = require('jsdom');
+
+const script = fs.readFileSync(path.join(__dirname, '../../theme/suzu/assets/suzu-noticket.js'), 'utf8');
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+function setup(t, markup) {
+  const { window } = new JSDOM(markup, {
+    url: 'https://www.nopei.com/dashboard',
+    runScripts: 'outside-only',
+  });
+  t.after(() => window.close());
+  window.eval(script);
+  return window;
+}
+
+test('hides the ticket menu item and the home prompt bar, keeps other entries', async (t) => {
+  const window = setup(t, `
+    <ul class="menu">
+      <li id="m-dash"><a href="/dashboard">仪表盘</a></li>
+      <li id="m-ticket"><a href="/ticket">我的工单</a></li>
+      <li id="m-order"><a href="/order">我的订单</a></li>
+    </ul>
+    <div id="prompt"><a href="/ticket">3 条工单正在处理中 → 立即查看</a></div>
+    <div id="other"><a href="/ticketshop">周边</a></div>
+  `);
+  await flush();
+  const doc = window.document;
+  assert.equal(doc.getElementById('m-ticket').style.display, 'none');
+  assert.notEqual(doc.getElementById('m-dash').style.display, 'none');
+  assert.notEqual(doc.getElementById('m-order').style.display, 'none');
+  assert.equal(doc.getElementById('prompt').style.display, 'none');
+  assert.notEqual(doc.getElementById('other').style.display, 'none');
+});
+
+test('hides ticket anchors injected after load (SPA re-render)', async (t) => {
+  const window = setup(t, '<div id="root"></div>');
+  await flush();
+  const doc = window.document;
+  const li = doc.createElement('li');
+  li.id = 'late-ticket';
+  li.innerHTML = '<a href="/ticket/46">工单详情</a>';
+  doc.getElementById('root').appendChild(li);
+  await flush();
+  await flush();
+  assert.equal(li.style.display, 'none');
+});

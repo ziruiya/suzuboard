@@ -1,0 +1,76 @@
+<?php
+
+namespace App\Services\Shard;
+
+use App\Models\User;
+use App\Services\ServerService;
+
+/**
+ * Shard B3 delivery-boundary closure (INV-01 / design §1.3
+ * post-authorisation rewrite surface, 修-4; contract §3 B3 C10).
+ *
+ * getAvailableServers is the single authorisation point, but two
+ * paths can still rewrite its result afterwards:
+ *  - the HookManager filter 'client.subscribe.servers', applied in
+ *    ClientController::doSubscribe after authorisation;
+ *  - an explicit $servers argument injected into doSubscribe.
+ *
+ * While shard_boundary_enabled = 1 this guard constrains any such
+ * post-authorisation set back to the authorised set:
+ *  - entries whose server id is not in the authorised set are
+ *    dropped (a filter/injection cannot add unauthorised nodes);
+ *  - for retained entries every field is restored from the
+ *    authorised snapshot — a filter cannot rewrite the connection
+ *    configuration of an allowed node; the single exception is
+ *    'name', a presentation field the serving layer itself rewrites
+ *    (prefixes) before output;
+ *  - duplicate ids collapse to the first occurrence.
+ *
+ * While the switch is off the input is returned untouched, so the
+ * compatibility phase keeps byte-identical legacy behaviour
+ * (contract §3 B3: boundary off = predicate fully short-circuited).
+ *
+ * The $user argument accepts the array form too: doSubscribe has
+ * legacy callers (and tests) that pass user arrays; the guard must
+ * not break them while the switch is off OR on.
+ */
+final class ShardDeliveryGuard
+{
+    /**
+     * @param  array<int, array<string, mixed>>  $servers     candidate set (post-filter or injected)
+     * @param  array<int, array<string, mixed>>|null  $authorised  precomputed authorised set, if the caller has it
+     * @return array<int, array<string, mixed>>
+     */
+    public static function constrain(User|array $user, array $servers, ?array $authorised = null): array
+    {
+        if (!app(ShardPhaseService::class)->boundaryEnabled()) {
+            return $servers;
+        }
+
+        // doSubscribe has legacy callers that pass the user as an
+        // array; normalise to a model for the authorisation call.
+        $user = $user instanceof User ? $user : (new User())->forceFill((array) $user);
+
+        $authorised ??= ServerService::getAvailableServers($user);
+        $byId = [];
+        foreach ($authorised as $entry) {
+            $byId[(int) ($entry['id'] ?? 0)] = $entry;
+        }
+
+        $out = [];
+        $seen = [];
+        foreach ($servers as $entry) {
+            $id = (int) ($entry['id'] ?? 0);
+            if (!isset($byId[$id]) || isset($seen[$id])) {
+                continue;
+            }
+            $seen[$id] = true;
+            $clean = $byId[$id];
+            if (is_array($entry) && array_key_exists('name', $entry)) {
+                $clean['name'] = $entry['name'];
+            }
+            $out[] = $clean;
+        }
+        return $out;
+    }
+}

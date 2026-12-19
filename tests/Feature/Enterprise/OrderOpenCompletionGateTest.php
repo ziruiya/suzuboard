@@ -1,0 +1,678 @@
+<?php
+
+namespace Tests\Feature\Enterprise;
+
+use App\Jobs\EnterpriseDeliveryVerifyJob;
+use App\Models\EnterpriseInventoryKit;
+use App\Models\EnterpriseOrderIntent;
+use App\Models\MachineFulfillment;
+use App\Models\Order;
+use App\Models\Plan;
+use App\Models\TrafficResetLog;
+use App\Models\User;
+use App\Services\Enterprise\EnterpriseAssignmentService;
+use App\Services\Enterprise\EnterpriseLifecycleService;
+use App\Services\Machine\MachineFulfillmentService;
+use App\Services\OrderService;
+use Illuminate\Log\Events\MessageLogged;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Str;
+
+/**
+ * M13-M10-002 / FI-A01-2: explicit completion-whitelist gate in OrderService::open().
+ *
+ * Covers the full frozen acceptance matrix against real database rows:
+ *  - Enterprise E-1..E-7 (with E-4 verified in the same cell as M10-003 group restoration)
+ *  - Machine M-1..M-11 (including U-1 WAITING_PAYMENT launch-cap block & recovery)
+ *  - Dual-sided conjunction U-2 (both-pass, enterprise-pass/machine-fail, enterprise-fail/machine-pass)
+ *  - Ordinary & topup orders bypassing the business completion gate
+ *  - Single explicit constant whitelist & fail-closed behavior for unenumerated states
+ */
+class OrderOpenCompletionGateTest extends EnterpriseTestCase
+{
+    private function makeMachinePlan(array $overrides = []): Plan
+    {
+        return Plan::create(array_merge([
+            'group_id' => $this->templateGroup->id,
+            'transfer_enable' => 1024,
+            'name' => '业务-独享整机',
+            'speed_limit' => null,
+            'show' => 1,
+            'sort' => 7,
+            'renew' => 1,
+            'prices' => [Plan::PERIOD_MONTHLY => 299],
+            'reset_traffic_method' => Plan::RESET_TRAFFIC_MONTHLY,
+            'capacity_limit' => null,
+            'sell' => 1,
+            'device_limit' => 2,
+            'business_tier' => 'machine',
+            'machine_region_required' => 1,
+            'created_at' => time(),
+            'updated_at' => time(),
+        ], $overrides));
+    }
+
+    private function makeDualPlan(array $overrides = []): Plan
+    {
+        return Plan::create(array_merge([
+            'group_id' => $this->templateGroup->id,
+            'transfer_enable' => 1024,
+            'name' => '业务-双面测试套餐',
+            'speed_limit' => null,
+            'show' => 1,
+            'sort' => 8,
+            'renew' => 1,
+            'prices' => [Plan::PERIOD_MONTHLY => 399],
+            'reset_traffic_method' => Plan::RESET_TRAFFIC_MONTHLY,
+            'capacity_limit' => null,
+            'sell' => 1,
+            'device_limit' => 2,
+            'enterprise_purpose_required' => 1,
+            'machine_region_required' => 1,
+            'created_at' => time(),
+            'updated_at' => time(),
+        ], $overrides));
+    }
+
+    private function setLaunchCap(int $cap): void
+    {
+        admin_setting([MachineFulfillmentService::LAUNCH_CAP_SETTING => $cap]);
+    }
+
+    private function assertUserUntouched(User $user, ?int $expectedGroupId = null): void
+    {
+        $fresh = $user->fresh();
+        $this->assertNull($fresh->plan_id);
+        $this->assertSame($expectedGroupId, $fresh->group_id);
+        $this->assertSame(0, (int) $fresh->expired_at);
+        $this->assertSame(0, (int) $fresh->transfer_enable);
+        $this->assertSame(0, TrafficResetLog::where('user_id', $user->id)->count());
+    }
+
+    public function test_whitelist_constant_structure_and_fail_closed_defaults(): void
+    {
+        $this->assertSame([
+            'enterprise' => [
+                EnterpriseOrderIntent::STATUS_DELIVERED,
+                EnterpriseOrderIntent::STATUS_RESERVED,
+                EnterpriseOrderIntent::STATUS_PAID_WAITING_INVENTORY,
+            ],
+            'machine' => [
+                MachineFulfillment::STATUS_DELIVERED,
+                MachineFulfillment::STATUS_PAID_PENDING_PURCHASE,
+                MachineFulfillment::STATUS_PURCHASING,
+                MachineFulfillment::STATUS_WAITING_IP,
+                MachineFulfillment::STATUS_WAITING_INSTALL,
+                MachineFulfillment::STATUS_INSTALLING,
+                MachineFulfillment::STATUS_VERIFYING,
+            ],
+        ], OrderService::COMPLETION_STATUS_WHITELIST);
+
+        // Machine unenumerated status fails closed through the real MachineFulfillmentService.
+        $this->setLaunchCap(0);
+        $machinePlan = $this->makeMachinePlan();
+        $machineUser = $this->makeUser();
+        $machineOrder = OrderService::createFromRequest($machineUser, $machinePlan, Plan::PERIOD_MONTHLY, null, null, 'JP');
+        $fulfillment = MachineFulfillment::where('order_id', $machineOrder->id)->firstOrFail();
+        $fulfillment->status = 'FUTURE_UNENUMERATED_STATUS';
+        $fulfillment->save();
+
+        $this->assertTrue((new OrderService($machineOrder))->paid('CB-' . $machineOrder->trade_no));
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $machineOrder->fresh()->status);
+        $this->assertUserUntouched($machineUser);
+
+        // Enterprise unenumerated status fails closed (defensive check with persisted intent row).
+        $entUser = $this->makeUser();
+        $entOrder = OrderService::createFromRequest($entUser, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+        $intent = EnterpriseOrderIntent::where('order_id', $entOrder->id)->firstOrFail();
+        $intent->status = 'FUTURE_UNENUMERATED_STATUS';
+        $intent->save();
+
+        $persistedIntent = $intent->fresh();
+        $this->app->instance(EnterpriseAssignmentService::class, new class($persistedIntent) extends EnterpriseAssignmentService {
+            public function __construct(private EnterpriseOrderIntent $forcedIntent)
+            {
+            }
+            public function assignWithinOpen(Order $order, User $user, Plan $plan): ?array
+            {
+                return [
+                    'intent' => $this->forcedIntent,
+                    'delivery_kit_id' => null,
+                    'purpose_id' => $this->forcedIntent->purpose_id,
+                ];
+            }
+        });
+
+        $this->assertTrue((new OrderService($entOrder))->paid('CB-' . $entOrder->trade_no));
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $entOrder->fresh()->status);
+        $this->assertUserUntouched($entUser);
+    }
+
+    public function test_e1_enterprise_null_missing_intent_or_purpose_blocks_completion(): void
+    {
+        // E-1a: missing intent row -> assignWithinOpen returns null.
+        $userA = $this->makeUser();
+        $orderA = OrderService::createFromRequest($userA, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+        EnterpriseOrderIntent::where('order_id', $orderA->id)->delete();
+
+        $logs = [];
+        Log::listen(function (MessageLogged $event) use (&$logs) {
+            if ($event->message === 'order.open.blocked_by_completion_whitelist') {
+                $logs[] = $event->context;
+            }
+        });
+
+        $this->assertTrue((new OrderService($orderA))->paid('CB-' . $orderA->trade_no));
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $orderA->fresh()->status);
+        $this->assertUserUntouched($userA);
+        $this->assertCount(1, $logs);
+        $this->assertTrue($logs[0]['requires_enterprise']);
+        $this->assertNull($logs[0]['enterprise_status']);
+
+        // E-1b: intent exists, purpose missing -> assignWithinOpen returns null.
+        $userB = $this->makeUser();
+        $orderB = OrderService::createFromRequest($userB, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+        EnterpriseOrderIntent::where('order_id', $orderB->id)->update(['purpose_id' => 999999]);
+
+        $this->assertTrue((new OrderService($orderB))->paid('CB-' . $orderB->trade_no));
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $orderB->fresh()->status);
+        $this->assertUserUntouched($userB);
+    }
+
+    public function test_e2_enterprise_delivered_renewal_and_grace_restore_complete_order(): void
+    {
+        // E-2a: renewal of an ASSIGNED kit.
+        $kit = $this->buildReadyKit();
+        $this->registerRulePair();
+        $user = $this->makeUser();
+        $firstOrder = OrderService::createFromRequest($user, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+        $this->assertTrue((new OrderService($firstOrder))->paid('CB-' . $firstOrder->trade_no));
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $firstOrder->fresh()->status);
+        $this->assertSame(EnterpriseOrderIntent::STATUS_DELIVERED,
+            EnterpriseOrderIntent::where('order_id', $firstOrder->id)->firstOrFail()->status);
+
+        $renewal = OrderService::createFromRequest($user->fresh(), $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+        $this->assertTrue((new OrderService($renewal))->paid('CB-' . $renewal->trade_no));
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $renewal->fresh()->status);
+        $this->assertSame(EnterpriseOrderIntent::STATUS_DELIVERED,
+            EnterpriseOrderIntent::where('order_id', $renewal->id)->firstOrFail()->status);
+        $this->assertSame((int) $kit->stock_group_id, (int) $user->fresh()->group_id);
+
+        // E-2b: renewal of a GRACE_HELD kit restores ASSIGNED + intent DELIVERED.
+        $expiredUser = $user->fresh();
+        $expiredUser->expired_at = time() - 3600;
+        $expiredUser->save();
+        app(EnterpriseLifecycleService::class)->expireAssignedKits();
+        $this->assertSame(EnterpriseInventoryKit::STATUS_GRACE_HELD, $kit->fresh()->status);
+
+        $graceRenewal = OrderService::createFromRequest($user->fresh(), $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+        $this->assertTrue((new OrderService($graceRenewal))->paid('CB-' . $graceRenewal->trade_no));
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $graceRenewal->fresh()->status);
+        $this->assertSame(EnterpriseOrderIntent::STATUS_DELIVERED,
+            EnterpriseOrderIntent::where('order_id', $graceRenewal->id)->firstOrFail()->status);
+        $this->assertSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+    }
+
+    public function test_e3_enterprise_reserved_fresh_claim_completes_order(): void
+    {
+        Queue::fake([EnterpriseDeliveryVerifyJob::class]);
+        $kit = $this->buildReadyKit();
+        $user = $this->makeUser();
+
+        $order = OrderService::createFromRequest($user, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+        $this->assertTrue((new OrderService($order))->paid('CB-' . $order->trade_no));
+
+        $intent = EnterpriseOrderIntent::where('order_id', $order->id)->firstOrFail();
+        $this->assertSame(EnterpriseOrderIntent::STATUS_RESERVED, $intent->status);
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $order->fresh()->status);
+        $this->assertSame((int) $kit->stock_group_id, (int) $user->fresh()->group_id);
+        Queue::assertPushed(EnterpriseDeliveryVerifyJob::class);
+    }
+
+    public function test_e4_enterprise_waiting_inventory_restores_previous_group_and_completes_same_cell(): void
+    {
+        $longPlan = $this->enterprisePlan->replicate();
+        $longPlan->id = 3;
+        $longPlan->prices = [Plan::PERIOD_YEARLY => 199];
+        $longPlan->save();
+        $this->assertSame(2, config('plan_period_groups.overrides.3.yearly'));
+
+        // Same-cell verification of M10-003 + M10-002 (first purchase: null group preserved, order completed).
+        $firstUser = $this->makeUser(['group_id' => null]);
+        $firstOrder = OrderService::createFromRequest($firstUser, $longPlan, Plan::PERIOD_YEARLY, null, 'JP_TIKTOK');
+        $this->assertTrue((new OrderService($firstOrder))->paid('CB-' . $firstOrder->trade_no));
+        $this->assertSame(EnterpriseOrderIntent::STATUS_PAID_WAITING_INVENTORY,
+            EnterpriseOrderIntent::where('order_id', $firstOrder->id)->firstOrFail()->status);
+        $this->assertNull($firstUser->fresh()->group_id);
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $firstOrder->fresh()->status);
+
+        // Same-cell verification of M10-003 + M10-002 (existing group 4 preserved, order completed).
+        $existingUser = $this->makeUser(['group_id' => 4]);
+        $existingOrder = OrderService::createFromRequest($existingUser, $longPlan, Plan::PERIOD_YEARLY, null, 'JP_TIKTOK');
+        $this->assertTrue((new OrderService($existingOrder))->paid('CB-' . $existingOrder->trade_no));
+        $this->assertSame(EnterpriseOrderIntent::STATUS_PAID_WAITING_INVENTORY,
+            EnterpriseOrderIntent::where('order_id', $existingOrder->id)->firstOrFail()->status);
+        $this->assertSame(4, $existingUser->fresh()->group_id);
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $existingOrder->fresh()->status);
+    }
+
+    /**
+     * E-5 (FAILED) & E-6 (HELD) are defensive gate entries:
+     * EnterpriseAssignmentService::assignWithinOpen() unconditionally overwrites
+     * intent->status to DELIVERED / PAID_WAITING_INVENTORY / RESERVED in current
+     * code. Real FAILED (via releaseHold) and HELD (via holdForOrder) intent rows
+     * are returned through a thin stub to exercise OrderService's defensive gate.
+     */
+    public function test_e5_and_e6_enterprise_failed_and_held_defensive_gate_blocks_completion(): void
+    {
+        // E-5: real FAILED intent via releaseHold().
+        $kit = $this->buildReadyKit();
+        $userFailed = $this->makeUser();
+        $orderFailed = OrderService::createFromRequest($userFailed, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+        $failedIntent = EnterpriseOrderIntent::where('order_id', $orderFailed->id)->firstOrFail();
+        app(EnterpriseAssignmentService::class)->releaseHold($failedIntent, 'test release');
+        $failedIntent = $failedIntent->fresh();
+        $this->assertSame(EnterpriseOrderIntent::STATUS_FAILED, $failedIntent->status);
+
+        $this->app->instance(EnterpriseAssignmentService::class, new class($failedIntent) extends EnterpriseAssignmentService {
+            public function __construct(private EnterpriseOrderIntent $forcedIntent)
+            {
+            }
+            public function assignWithinOpen(Order $order, User $user, Plan $plan): ?array
+            {
+                return [
+                    'intent' => $this->forcedIntent,
+                    'delivery_kit_id' => null,
+                    'purpose_id' => $this->forcedIntent->purpose_id,
+                ];
+            }
+        });
+        $this->assertTrue((new OrderService($orderFailed))->paid('CB-' . $orderFailed->trade_no));
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $orderFailed->fresh()->status);
+        $this->assertUserUntouched($userFailed);
+
+        // E-6: real HELD intent created by holdForOrder() (create before swapping service stub).
+        $this->app->forgetInstance(EnterpriseAssignmentService::class);
+        $userHeld = $this->makeUser();
+        $orderHeld = OrderService::createFromRequest($userHeld, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+        $heldIntent = EnterpriseOrderIntent::where('order_id', $orderHeld->id)->firstOrFail();
+        $this->assertSame(EnterpriseOrderIntent::STATUS_HELD, $heldIntent->status);
+
+        $this->app->instance(EnterpriseAssignmentService::class, new class($heldIntent) extends EnterpriseAssignmentService {
+            public function __construct(private EnterpriseOrderIntent $forcedIntent)
+            {
+            }
+            public function assignWithinOpen(Order $order, User $user, Plan $plan): ?array
+            {
+                return [
+                    'intent' => $this->forcedIntent,
+                    'delivery_kit_id' => null,
+                    'purpose_id' => $this->forcedIntent->purpose_id,
+                ];
+            }
+        });
+        $this->assertTrue((new OrderService($orderHeld))->paid('CB-' . $orderHeld->trade_no));
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $orderHeld->fresh()->status);
+        $this->assertUserUntouched($userHeld);
+        $this->assertSame(EnterpriseInventoryKit::STATUS_HELD, $kit->fresh()->status);
+    }
+
+    public function test_e7_enterprise_exception_rolls_back_and_stays_processing(): void
+    {
+        $kit = $this->buildReadyKit();
+        $user = $this->makeUser();
+        $order = OrderService::createFromRequest($user, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+
+        // Corrupt kit contract version so real captureAssignmentSnapshot() throws inside open().
+        $kit->current_contract_version = 0;
+        $kit->save();
+
+        $order->status = Order::STATUS_PROCESSING;
+        $order->paid_at = time();
+        $order->save();
+
+        try {
+            (new OrderService($order))->open();
+            $this->fail('open() must propagate enterprise assignment exception and roll back');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('no current contract version', $e->getMessage());
+        }
+
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $order->fresh()->status);
+        $this->assertSame(EnterpriseInventoryKit::STATUS_HELD, $kit->fresh()->status);
+        $this->assertNull($user->fresh()->enterprise_kit_id);
+        $this->assertUserUntouched($user);
+    }
+
+    public function test_m1_machine_null_missing_fulfillment_blocks_completion(): void
+    {
+        $this->setLaunchCap(0);
+        $plan = $this->makeMachinePlan();
+        $user = $this->makeUser();
+        $order = OrderService::createFromRequest($user, $plan, Plan::PERIOD_MONTHLY, null, null, 'JP');
+        MachineFulfillment::where('order_id', $order->id)->delete();
+
+        $this->assertTrue((new OrderService($order))->paid('CB-' . $order->trade_no));
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $order->fresh()->status);
+        $this->assertUserUntouched($user);
+    }
+
+    public function test_m2_machine_delivered_and_in_call_grace_restored_complete_order(): void
+    {
+        $this->setLaunchCap(0);
+        $plan = $this->makeMachinePlan();
+        admin_setting(['enterprise_vip_group_id' => $this->vipGroup->id]);
+
+        // M-2a: DELIVERED renewal.
+        $userA = $this->makeUser();
+        $orderA = OrderService::createFromRequest($userA, $plan, Plan::PERIOD_MONTHLY, null, null, 'JP');
+        $fA = MachineFulfillment::where('order_id', $orderA->id)->firstOrFail();
+        $fA->status = MachineFulfillment::STATUS_DELIVERED;
+        $fA->group_id = 4;
+        $fA->save();
+
+        $this->assertTrue((new OrderService($orderA))->paid('CB-' . $orderA->trade_no));
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $orderA->fresh()->status);
+        $this->assertSame(MachineFulfillment::STATUS_DELIVERED, $fA->fresh()->status);
+        $this->assertSame(4, (int) $userA->fresh()->group_id);
+
+        // M-2b: GRACE_HELD WITH group_id -> restored to DELIVERED inside assignWithinOpen().
+        $userB = $this->makeUser();
+        $orderB = OrderService::createFromRequest($userB, $plan, Plan::PERIOD_MONTHLY, null, null, 'JP');
+        $fB = MachineFulfillment::where('order_id', $orderB->id)->firstOrFail();
+        $fB->status = MachineFulfillment::STATUS_GRACE_HELD;
+        $fB->group_id = 4;
+        $fB->grace_until = now()->addHours(12);
+        $fB->save();
+
+        $this->assertTrue((new OrderService($orderB))->paid('CB-' . $orderB->trade_no));
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $orderB->fresh()->status);
+        $this->assertSame(MachineFulfillment::STATUS_DELIVERED, $fB->fresh()->status);
+        $this->assertSame(4, (int) $userB->fresh()->group_id);
+    }
+
+    public function test_m3_machine_paid_pending_purchase_completes_order(): void
+    {
+        $this->setLaunchCap(1);
+        $plan = $this->makeMachinePlan();
+        $user = $this->makeUser();
+        $order = OrderService::createFromRequest($user, $plan, Plan::PERIOD_MONTHLY, null, null, 'JP');
+
+        $this->assertTrue((new OrderService($order))->paid('CB-' . $order->trade_no));
+        $fulfillment = MachineFulfillment::where('order_id', $order->id)->firstOrFail();
+        $this->assertSame(MachineFulfillment::STATUS_PAID_PENDING_PURCHASE, $fulfillment->status);
+        $this->assertNotNull($fulfillment->paid_at);
+        $this->assertNotNull($fulfillment->delivery_deadline_at);
+        $this->assertNotNull($fulfillment->contract_deadline_at);
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $order->fresh()->status);
+        $this->assertSame((int) $plan->id, (int) $user->fresh()->plan_id);
+    }
+
+    public function test_m4_machine_all_in_flight_allowed_statuses_complete_order(): void
+    {
+        $this->setLaunchCap(0);
+        $plan = $this->makeMachinePlan();
+
+        $allowedInFlight = [
+            MachineFulfillment::STATUS_PURCHASING,
+            MachineFulfillment::STATUS_WAITING_IP,
+            MachineFulfillment::STATUS_WAITING_INSTALL,
+            MachineFulfillment::STATUS_INSTALLING,
+            MachineFulfillment::STATUS_VERIFYING,
+        ];
+
+        foreach ($allowedInFlight as $status) {
+            $user = $this->makeUser();
+            $order = OrderService::createFromRequest($user, $plan, Plan::PERIOD_MONTHLY, null, null, 'JP');
+            $fulfillment = MachineFulfillment::where('order_id', $order->id)->firstOrFail();
+            $fulfillment->status = $status;
+            $fulfillment->paid_at = now();
+            $fulfillment->save();
+
+            $this->assertTrue((new OrderService($order))->paid('CB-' . $order->trade_no), "paid() should succeed for {$status}");
+            $this->assertSame(Order::STATUS_COMPLETED, (int) $order->fresh()->status, "status {$status} must allow completion");
+            $this->assertSame($status, $fulfillment->fresh()->status);
+        }
+    }
+
+    public function test_m5_machine_waiting_payment_launch_cap_blocked_stays_processing_and_retains_clocks(): void
+    {
+        $this->setLaunchCap(0);
+        $plan = $this->makeMachinePlan();
+        $userA = $this->makeUser();
+        $userB = $this->makeUser();
+        $orderA = OrderService::createFromRequest($userA, $plan, Plan::PERIOD_MONTHLY, null, null, 'JP');
+        $orderB = OrderService::createFromRequest($userB, $plan, Plan::PERIOD_MONTHLY, null, null, 'JP');
+        $fulfillmentA = MachineFulfillment::where('order_id', $orderA->id)->firstOrFail();
+        $fulfillmentB = MachineFulfillment::where('order_id', $orderB->id)->firstOrFail();
+
+        // Occupy the cap=1 launch slot with orderA (temporarily cancel B so A's markPaid passes cap=1).
+        $this->setLaunchCap(1);
+        $fulfillmentB->status = MachineFulfillment::STATUS_CANCELLED;
+        $fulfillmentB->save();
+        $this->assertTrue((new OrderService($orderA))->paid('CB-' . $orderA->trade_no));
+        $this->assertSame(MachineFulfillment::STATUS_PAID_PENDING_PURCHASE, $fulfillmentA->fresh()->status);
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $orderA->fresh()->status);
+
+        // Restore B to WAITING_PAYMENT and pay orderB while launch cap=1 is occupied.
+        $fulfillmentB->status = MachineFulfillment::STATUS_WAITING_PAYMENT;
+        $fulfillmentB->save();
+
+        $this->assertTrue((new OrderService($orderB))->paid('CB-' . $orderB->trade_no));
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $orderB->fresh()->status);
+        $fulfillmentB = $fulfillmentB->fresh();
+        $this->assertSame(MachineFulfillment::STATUS_WAITING_PAYMENT, $fulfillmentB->status);
+        $this->assertNull($fulfillmentB->paid_at);
+        $this->assertNull($fulfillmentB->delivery_deadline_at);
+        $this->assertNull($fulfillmentB->contract_deadline_at);
+        $this->assertUserUntouched($userB);
+
+        // Once the slot is released and tick() advances B to PAID_PENDING_PURCHASE, re-running open() completes it.
+        $fulfillmentA->status = MachineFulfillment::STATUS_CANCELLED;
+        $fulfillmentA->save();
+        app(MachineFulfillmentService::class)->tick();
+        $this->assertSame(MachineFulfillment::STATUS_PAID_PENDING_PURCHASE, $fulfillmentB->fresh()->status);
+
+        (new OrderService($orderB->fresh()))->open();
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $orderB->fresh()->status);
+        $this->assertSame((int) $plan->id, (int) $userB->fresh()->plan_id);
+    }
+
+    public function test_m6_m7_m8_machine_blocked_verify_failed_suspended_block_completion(): void
+    {
+        $this->setLaunchCap(0);
+        $plan = $this->makeMachinePlan();
+
+        foreach ([
+            MachineFulfillment::STATUS_PURCHASE_BLOCKED,
+            MachineFulfillment::STATUS_VERIFY_FAILED,
+            MachineFulfillment::STATUS_SUSPENDED,
+        ] as $status) {
+            $user = $this->makeUser();
+            $order = OrderService::createFromRequest($user, $plan, Plan::PERIOD_MONTHLY, null, null, 'JP');
+            $fulfillment = MachineFulfillment::where('order_id', $order->id)->firstOrFail();
+            $fulfillment->status = $status;
+            $fulfillment->save();
+
+            $this->assertTrue((new OrderService($order))->paid('CB-' . $order->trade_no));
+            $this->assertSame(Order::STATUS_PROCESSING, (int) $order->fresh()->status, "status {$status} must stay PROCESSING");
+            $this->assertUserUntouched($user);
+        }
+    }
+
+    public function test_m9_machine_grace_held_without_group_id_blocks_completion(): void
+    {
+        $this->setLaunchCap(0);
+        $plan = $this->makeMachinePlan();
+        $user = $this->makeUser();
+        $order = OrderService::createFromRequest($user, $plan, Plan::PERIOD_MONTHLY, null, null, 'JP');
+        $fulfillment = MachineFulfillment::where('order_id', $order->id)->firstOrFail();
+        $fulfillment->status = MachineFulfillment::STATUS_GRACE_HELD;
+        $fulfillment->group_id = null;
+        $fulfillment->save();
+
+        $this->assertTrue((new OrderService($order))->paid('CB-' . $order->trade_no));
+        $this->assertSame(MachineFulfillment::STATUS_GRACE_HELD, $fulfillment->fresh()->status);
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $order->fresh()->status);
+        $this->assertUserUntouched($user);
+    }
+
+    public function test_m10_machine_reclaim_pending_reclaimed_cancelled_block_completion(): void
+    {
+        $this->setLaunchCap(0);
+        $plan = $this->makeMachinePlan();
+
+        foreach ([
+            MachineFulfillment::STATUS_RECLAIM_PENDING,
+            MachineFulfillment::STATUS_RECLAIMED,
+            MachineFulfillment::STATUS_CANCELLED,
+        ] as $status) {
+            $user = $this->makeUser();
+            $order = OrderService::createFromRequest($user, $plan, Plan::PERIOD_MONTHLY, null, null, 'JP');
+            $fulfillment = MachineFulfillment::where('order_id', $order->id)->firstOrFail();
+            $fulfillment->status = $status;
+            $fulfillment->save();
+
+            $this->assertTrue((new OrderService($order))->paid('CB-' . $order->trade_no));
+            $this->assertSame(Order::STATUS_PROCESSING, (int) $order->fresh()->status, "status {$status} must stay PROCESSING");
+            $this->assertUserUntouched($user);
+        }
+    }
+
+    public function test_m11_machine_exception_rolls_back_and_stays_processing(): void
+    {
+        $this->setLaunchCap(0);
+        $plan = $this->makeMachinePlan();
+        $user = $this->makeUser();
+        $order = OrderService::createFromRequest($user, $plan, Plan::PERIOD_MONTHLY, null, null, 'JP');
+        $fulfillment = MachineFulfillment::where('order_id', $order->id)->firstOrFail();
+        $fulfillment->region_switch_pending = true;
+        $fulfillment->save();
+
+        $order->status = Order::STATUS_PROCESSING;
+        $order->paid_at = time();
+        $order->save();
+
+        try {
+            (new OrderService($order))->open();
+            $this->fail('open() must propagate machine exception and roll back');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('region switch retirement is pending', $e->getMessage());
+        }
+
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $order->fresh()->status);
+        $this->assertUserUntouched($user);
+    }
+
+    public function test_dual_sided_conjunction_u2(): void
+    {
+        Queue::fake([EnterpriseDeliveryVerifyJob::class]);
+        $this->setLaunchCap(0);
+        $dualPlan = $this->makeDualPlan();
+
+        // U-2a: both sides allowed (enterprise RESERVED + machine PAID_PENDING_PURCHASE) -> COMPLETED.
+        $kitA = $this->buildReadyKit();
+        $userBothPass = $this->makeUser();
+        $orderBothPass = OrderService::createFromRequest($userBothPass, $dualPlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK', 'JP');
+        $this->assertTrue((new OrderService($orderBothPass))->paid('CB-' . $orderBothPass->trade_no));
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $orderBothPass->fresh()->status);
+        $this->assertSame(EnterpriseOrderIntent::STATUS_RESERVED,
+            EnterpriseOrderIntent::where('order_id', $orderBothPass->id)->firstOrFail()->status);
+        $this->assertSame(MachineFulfillment::STATUS_PAID_PENDING_PURCHASE,
+            MachineFulfillment::where('order_id', $orderBothPass->id)->firstOrFail()->status);
+        $this->assertSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kitA->fresh()->status);
+
+        // U-2b: both sides allowed with enterprise waiting -> group restoration behavior preserved + COMPLETED.
+        // Delete kitA's READY siblings? kitA is already ASSIGNED, so no READY kits remain.
+        $userWaitPass = $this->makeUser(['group_id' => 4]);
+        $orderWaitPass = OrderService::createFromRequest($userWaitPass, $dualPlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK', 'JP');
+        $this->assertTrue((new OrderService($orderWaitPass))->paid('CB-' . $orderWaitPass->trade_no));
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $orderWaitPass->fresh()->status);
+        $this->assertSame(EnterpriseOrderIntent::STATUS_PAID_WAITING_INVENTORY,
+            EnterpriseOrderIntent::where('order_id', $orderWaitPass->id)->firstOrFail()->status);
+        $this->assertSame(MachineFulfillment::STATUS_PAID_PENDING_PURCHASE,
+            MachineFulfillment::where('order_id', $orderWaitPass->id)->firstOrFail()->status);
+        $this->assertSame(4, (int) $userWaitPass->fresh()->group_id);
+
+        // U-2c: enterprise allowed (RESERVED via READY kit) + machine rejected (PURCHASE_BLOCKED) -> PROCESSING + full rollback.
+        $kitC = $this->buildReadyKit();
+        $userEntPassMachFail = $this->makeUser();
+        $orderEntPassMachFail = OrderService::createFromRequest($userEntPassMachFail, $dualPlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK', 'JP');
+        $fulfillmentC = MachineFulfillment::where('order_id', $orderEntPassMachFail->id)->firstOrFail();
+        $fulfillmentC->status = MachineFulfillment::STATUS_PURCHASE_BLOCKED;
+        $fulfillmentC->save();
+
+        $this->assertTrue((new OrderService($orderEntPassMachFail))->paid('CB-' . $orderEntPassMachFail->trade_no));
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $orderEntPassMachFail->fresh()->status);
+        $this->assertSame(EnterpriseInventoryKit::STATUS_HELD, $kitC->fresh()->status);
+        $this->assertSame(EnterpriseOrderIntent::STATUS_HELD,
+            EnterpriseOrderIntent::where('order_id', $orderEntPassMachFail->id)->firstOrFail()->status);
+        $this->assertNull($userEntPassMachFail->fresh()->enterprise_kit_id);
+        $this->assertUserUntouched($userEntPassMachFail);
+
+        // U-2d: enterprise rejected (null / missing intent) + machine allowed (WAITING_PAYMENT -> PAID_PENDING_PURCHASE) -> PROCESSING + full rollback.
+        $userEntFailMachPass = $this->makeUser();
+        $orderEntFailMachPass = OrderService::createFromRequest($userEntFailMachPass, $dualPlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK', 'JP');
+        EnterpriseOrderIntent::where('order_id', $orderEntFailMachPass->id)->delete();
+        $fulfillmentD = MachineFulfillment::where('order_id', $orderEntFailMachPass->id)->firstOrFail();
+
+        $this->assertTrue((new OrderService($orderEntFailMachPass))->paid('CB-' . $orderEntFailMachPass->trade_no));
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $orderEntFailMachPass->fresh()->status);
+        $this->assertSame(MachineFulfillment::STATUS_WAITING_PAYMENT, $fulfillmentD->fresh()->status);
+        $this->assertNull($fulfillmentD->fresh()->paid_at);
+        $this->assertUserUntouched($userEntFailMachPass);
+    }
+
+    public function test_ordinary_order_and_topup_bypass_whitelist_gate(): void
+    {
+        $ordinaryPlan = Plan::create([
+            'group_id' => $this->ordinaryGroup->id,
+            'transfer_enable' => 500,
+            'name' => '普通测试套餐',
+            'speed_limit' => null,
+            'show' => 1,
+            'sort' => 1,
+            'renew' => 1,
+            'prices' => [
+                Plan::PERIOD_MONTHLY => 29,
+                Plan::PERIOD_ONETIME => 99,
+            ],
+            'reset_traffic_method' => Plan::RESET_TRAFFIC_MONTHLY,
+            'capacity_limit' => null,
+            'sell' => 1,
+            'device_limit' => 2,
+            'enterprise_purpose_required' => 0,
+            'machine_region_required' => 0,
+            'created_at' => time(),
+            'updated_at' => time(),
+        ]);
+
+        // Ordinary monthly order completes without business gate interference.
+        $monthlyUser = $this->makeUser();
+        $monthlyOrder = OrderService::createFromRequest($monthlyUser, $ordinaryPlan, Plan::PERIOD_MONTHLY);
+        $this->assertTrue((new OrderService($monthlyOrder))->paid('CB-' . $monthlyOrder->trade_no));
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $monthlyOrder->fresh()->status);
+        $this->assertSame($this->ordinaryGroup->id, (int) $monthlyUser->fresh()->group_id);
+
+        // Ordinary onetime order completes without business gate interference.
+        $onetimeUser = $this->makeUser();
+        $onetimeOrder = OrderService::createFromRequest($onetimeUser, $ordinaryPlan, Plan::PERIOD_ONETIME);
+        $this->assertTrue((new OrderService($onetimeOrder))->paid('CB-' . $onetimeOrder->trade_no));
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $onetimeOrder->fresh()->status);
+        $this->assertSame($this->ordinaryGroup->id, (int) $onetimeUser->fresh()->group_id);
+
+        // Topup order on a user holding an enterprise plan bypasses the business gate cleanly.
+        $kit = $this->buildReadyKit();
+        $topupUser = $this->makeUser();
+        $initialEntOrder = OrderService::createFromRequest($topupUser, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+        $this->assertTrue((new OrderService($initialEntOrder))->paid('CB-' . $initialEntOrder->trade_no));
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $initialEntOrder->fresh()->status);
+
+        $topupUser->newQuery()->whereKey($topupUser->id)->update(['next_reset_at' => time() + 10 * 86400]);
+        $topupOrder = OrderService::createTopupOrder($topupUser->fresh(), 1);
+        $this->assertTrue((new OrderService($topupOrder))->paid('CB-' . $topupOrder->trade_no));
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $topupOrder->fresh()->status);
+        $this->assertSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+    }
+}

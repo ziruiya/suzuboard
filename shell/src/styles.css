@@ -1,0 +1,17 @@
+* { box-sizing:border-box }
+body { margin:0; background:#f3f6f8; color:#183346; font:16px/1.65 system-ui,sans-serif }
+header,main { width:min(92%,900px); margin:2rem auto }
+header,nav,section { display:flex; flex-wrap:wrap; align-items:center; gap:1rem }
+header { justify-content:space-between }
+strong { font-size:1.3rem }
+main { padding:clamp(1rem,5vw,3rem); background:white; border-radius:16px; box-shadow:0 6px 24px #213b5210; overflow-wrap:anywhere }
+h1 { margin-top:0; font-size:1.65rem }
+a { color:#006b68; text-underline-offset:4px }
+button,input { font:inherit; padding:.5rem 1rem; border:1px solid #bbcbd2; border-radius:8px }
+button { cursor:pointer; background:#006b68; color:white; border:0 }
+button:disabled { opacity:.6 }
+input { display:block; width:100%; margin-bottom:1rem }
+form { max-width:26rem }
+#health,#warning,#update { width:100%; text-align:center; padding:.65rem }
+#health,#warning,.error { background:#fff1dc; color:#813b13 }
+.error,article { padding:1rem; border-bottom:1px solid #dde5ea }

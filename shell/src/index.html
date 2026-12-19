@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>用户中心</title>
+<script src="/runtime-config.js"></script>
+<link rel="stylesheet" href="/assets/styles.css">
+<script defer src="/assets/app.js"></script>
+</head>
+<body>
+<div id="health" role="alert" hidden>服务暂时不可用，请稍后重试 <button>重试</button></div>
+<div id="warning" role="alert" hidden>站点配置缺失，部分功能不可用。</div>
+<button id="update" hidden>有新版本，点击刷新</button>
+<header><strong id="brand"></strong><nav>
+<a href="#/">首页</a><a href="#/dashboard">我的订阅</a><a href="#/plans">套餐</a>
+<a href="#/orders">订单</a><a href="#/login">登录</a><a href="#/register">注册</a>
+</nav></header>
+<main><div id="app" aria-live="polite"></div></main>
+</body></html>

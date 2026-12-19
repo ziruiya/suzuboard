@@ -1,0 +1,14 @@
+/*
+ * Step 8 iOS Safari mobile input auto-zoom fix (overlay CSS).
+ *
+ * Equivalent overlay implementation of the frozen design:
+ *   Input / Textarea / Select: text-base md:text-sm (16px mobile, 14px desktop).
+ * SPA component source is not in this repo, so the dist bundle is not modified;
+ * instead, this overlay stylesheet is loaded in <head>.
+ * Tailwind md breakpoint is 768px, so the guard is max-width: 767.98px.
+ * Desktop is untouched because every rule is inside the media query.
+ * iOS Safari zooms only when focused input font-size < 16px.
+ */
+@media (max-width: 767.98px) {
+  input, textarea, select { font-size: 16px !important; }
+}

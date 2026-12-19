@@ -1,0 +1,218 @@
+<?php
+
+namespace Tests\Feature\User;
+
+use App\Http\Controllers\V1\User\UserController as V1UserController;
+use App\Http\Controllers\V2\Admin\UserController as AdminUserController;
+use App\Jobs\NodeUserSyncJob;
+use App\Models\User;
+use App\Services\NodeSyncService;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Redis;
+use Illuminate\Support\Str;
+use Tests\Feature\Enterprise\EnterpriseTestCase;
+use Tests\Support\NodeRedisFake;
+
+/**
+ * D-P1-21 / D-P1-22 regression coverage.
+ *
+ * D-P1-21: User::$hidden must keep the live subscription token, the node
+ * credential uuid and the password salt/algo out of every serialized
+ * payload, including nested relations (invite_user). Owner-only endpoints
+ * (V1 info / getSubscribe) opt back in via makeVisible for the owner only.
+ *
+ * D-P1-22: deleting a user whose group_id is empty must still dispatch the
+ * node deprovisioning job, and the job must remove that user from every
+ * node group.
+ */
+class UserSerializationP1FixTest extends EnterpriseTestCase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        config()->set('app.key', 'base64:' . base64_encode(str_repeat('a', 32)));
+        // Same environmental workaround as AuditTailFixesTest: the Setting
+        // singleton hardcodes the redis cache store in some paths.
+        config()->set('cache.stores.redis', ['driver' => 'array']);
+        Cache::forgetDriver('redis');
+        app()->forgetInstance(\App\Support\Setting::class);
+    }
+
+    private function makeCredentialUser(array $overrides = []): User
+    {
+        return $this->makeUser(array_merge([
+            'token' => 'sub-token-' . Str::random(24),
+            'uuid' => (string) Str::uuid(),
+            'password_salt' => 'salt-' . Str::random(12),
+            'password_algo' => 'md5salt',
+        ], $overrides));
+    }
+
+    // -----------------------------------------------------------------
+    // D-P1-21: model serialization
+    // -----------------------------------------------------------------
+
+    public function test_serialized_user_hides_live_credentials(): void
+    {
+        $user = $this->makeCredentialUser();
+
+        $array = $user->toArray();
+        foreach (['token', 'uuid', 'password_salt', 'password_algo', 'password', 'prev_token'] as $key) {
+            $this->assertArrayNotHasKey($key, $array, "serialized user must not contain {$key}");
+        }
+
+        $json = json_encode($array);
+        $this->assertStringNotContainsString($user->token, $json);
+        $this->assertStringNotContainsString($user->uuid, $json);
+        $this->assertStringNotContainsString($user->password_salt, $json);
+
+        // Attribute access is unaffected: internal consumers (subscribe URL
+        // builders, node user lists built from explicit selects) keep working.
+        $this->assertNotEmpty($user->token);
+        $this->assertNotEmpty($user->uuid);
+    }
+
+    public function test_nested_invite_user_does_not_leak_credentials(): void
+    {
+        $inviter = $this->makeCredentialUser();
+        $invitee = $this->makeCredentialUser(['invite_user_id' => $inviter->id]);
+
+        $array = $invitee->load('invite_user')->toArray();
+
+        $this->assertArrayHasKey('invite_user', $array);
+        foreach (['token', 'uuid', 'password_salt', 'password_algo', 'password', 'prev_token'] as $key) {
+            $this->assertArrayNotHasKey($key, $array['invite_user'], "nested invite_user must not contain {$key}");
+        }
+        $json = json_encode($array);
+        $this->assertStringNotContainsString($inviter->token, $json);
+        $this->assertStringNotContainsString($inviter->uuid, $json);
+    }
+
+    public function test_admin_user_detail_does_not_leak_inviter_credentials(): void
+    {
+        $inviter = $this->makeCredentialUser();
+        $invitee = $this->makeCredentialUser(['invite_user_id' => $inviter->id]);
+
+        $request = Request::create('/admin/user/getUserInfoById', 'POST', ['id' => $invitee->id]);
+        $response = app(AdminUserController::class)->getUserInfoById($request);
+        $payload = json_decode($response->getContent(), true);
+        $data = $payload['data'] ?? $payload;
+
+        foreach (['token', 'uuid', 'password_salt', 'password_algo'] as $key) {
+            $this->assertArrayNotHasKey($key, $data, "admin detail must not contain {$key}");
+            $this->assertArrayNotHasKey($key, $data['invite_user'] ?? [], "admin detail invite_user must not contain {$key}");
+        }
+        $json = $response->getContent();
+        $this->assertStringNotContainsString($inviter->token, $json);
+        $this->assertStringNotContainsString($inviter->uuid, $json);
+        $this->assertStringNotContainsString($invitee->token, $json);
+        $this->assertStringNotContainsString($invitee->uuid, $json);
+    }
+
+    public function test_admin_transform_keeps_subscribe_url_without_token_field(): void
+    {
+        $user = $this->makeCredentialUser();
+
+        $data = AdminUserController::transformUserData($user);
+
+        $this->assertArrayNotHasKey('token', $data);
+        $this->assertArrayNotHasKey('uuid', $data);
+        $this->assertArrayHasKey('subscribe_url', $data);
+        $this->assertStringContainsString($user->token, $data['subscribe_url']);
+    }
+
+    // -----------------------------------------------------------------
+    // D-P1-21: owner-only endpoints keep working via makeVisible
+    // -----------------------------------------------------------------
+
+    public function test_owner_info_endpoint_still_returns_own_uuid_but_no_token(): void
+    {
+        $user = $this->makeCredentialUser();
+
+        $request = Request::create('/api/v1/user/info', 'GET');
+        $request->setUserResolver(fn () => $user);
+        $response = app(V1UserController::class)->info($request);
+        $payload = json_decode($response->getContent(), true);
+        $data = $payload['data'] ?? $payload;
+
+        $this->assertSame($user->uuid, $data['uuid'] ?? null);
+        $this->assertArrayNotHasKey('token', $data);
+    }
+
+    public function test_owner_subscribe_endpoint_still_returns_own_token_and_uuid(): void
+    {
+        $user = $this->makeCredentialUser();
+
+        $request = Request::create('/api/v1/user/getSubscribe', 'GET');
+        $request->setUserResolver(fn () => $user);
+        $response = app(V1UserController::class)->getSubscribe($request);
+        $payload = json_decode($response->getContent(), true);
+        $data = $payload['data'] ?? $payload;
+
+        $this->assertSame($user->token, $data['token'] ?? null);
+        $this->assertSame($user->uuid, $data['uuid'] ?? null);
+        $this->assertStringContainsString($user->token, $data['subscribe_url'] ?? '');
+    }
+
+    // -----------------------------------------------------------------
+    // D-P1-22: deletion deprovisioning
+    // -----------------------------------------------------------------
+
+    public function test_deleting_groupless_user_dispatches_deleted_sync_job(): void
+    {
+        Bus::fake([NodeUserSyncJob::class]);
+
+        $user = $this->makeCredentialUser(['group_id' => null]);
+        $id = $user->id;
+        $user->delete();
+        DB::commit(); // fire the observer's afterCommit dispatch
+
+        Bus::assertDispatched(NodeUserSyncJob::class, function ($job) use ($id) {
+            $ref = new \ReflectionClass($job);
+            $get = fn (string $prop) => tap($ref->getProperty($prop), fn ($p) => $p->setAccessible(true))->getValue($job);
+            return $get('userId') === $id
+                && $get('action') === 'deleted'
+                && $get('oldGroupId') === null;
+        });
+    }
+
+    public function test_deleting_grouped_user_dispatches_deleted_sync_job_with_group(): void
+    {
+        Bus::fake([NodeUserSyncJob::class]);
+
+        $user = $this->makeCredentialUser(['group_id' => $this->ordinaryGroup->id]);
+        $id = $user->id;
+        $groupId = $this->ordinaryGroup->id;
+        $user->delete();
+        DB::commit(); // fire the observer's afterCommit dispatch
+
+        Bus::assertDispatched(NodeUserSyncJob::class, function ($job) use ($id, $groupId) {
+            $ref = new \ReflectionClass($job);
+            $get = fn (string $prop) => tap($ref->getProperty($prop), fn ($p) => $p->setAccessible(true))->getValue($job);
+            return $get('userId') === $id
+                && $get('action') === 'deleted'
+                && $get('oldGroupId') === $groupId;
+        });
+    }
+
+    public function test_deleted_job_without_group_removes_user_from_all_node_groups(): void
+    {
+        $serverA = $this->makePlainServer([(string) $this->ordinaryGroup->id]);
+        $serverB = $this->makePlainServer([(string) $this->vipGroup->id]);
+
+        $redis = new NodeRedisFake();
+        Redis::swap($redis);
+
+        (new NodeUserSyncJob(999002, 'deleted', null))->handle();
+
+        // A removal notification must have been raised for the nodes of
+        // BOTH groups (revision bump = users snapshot changed), not just
+        // for one recorded group.
+        $this->assertSame(1, NodeSyncService::currentRevision($serverA->id, 'sync.users'));
+        $this->assertSame(1, NodeSyncService::currentRevision($serverB->id, 'sync.users'));
+    }
+}

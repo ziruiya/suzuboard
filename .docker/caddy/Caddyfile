@@ -1,0 +1,53 @@
+# Xboard protocol fusion entrypoint.
+#
+# Caddy listens on a single public port and dispatches HTTP traffic to Octane
+# while transparently upgrading WebSocket requests to the ws-server worker.
+# This lets every external reverse proxy (nginx, Cloudflare, the user's own
+# Caddy, ...) treat the panel as a single upstream and avoids exposing the
+# 8076 WebSocket port directly.
+{
+	admin off
+	auto_https off
+	persist_config off
+	log {
+		output stdout
+		format filter {
+			wrap console
+			fields {
+				request>uri delete
+				request>headers delete
+			}
+		}
+	}
+	servers {
+		# D-P1-05: never trust X-Forwarded-For from arbitrary sources.
+		# In the shipped topology Caddy itself is the edge (only published
+		# port); the only reverse proxy that may legitimately sit in front
+		# of it runs on this same host and reaches it via loopback
+		# (compose samples: host proxies talk to 127.0.0.1:7001), so only
+		# loopback peers are trusted. If Caddy is your direct edge with no
+		# loopback proxy in front, delete this line entirely - the effect
+		# is the same and it stays fail-closed. An upstream proxy on
+		# another host must be added here by its exact /32 (or /128)
+		# address, never as a range. Docker-published-port setups where
+		# the host proxy appears as the bridge gateway must likewise add
+		# that single gateway address explicitly.
+		trusted_proxies static 127.0.0.1/32 ::1/128
+	}
+}
+
+:{$CADDY_LISTEN_PORT:7001} {
+	@ws path /ws
+	reverse_proxy @ws 127.0.0.1:{$WS_PORT:8076}
+
+	reverse_proxy 127.0.0.1:{$OCTANE_INTERNAL_PORT:7002} {
+		header_up Host {host}
+		# X-Forwarded-For is auto-appended with our remote_addr by Caddy
+		# (enabled by the global trusted_proxies above), so Octane receives the
+		# full proxy chain and Laravel's TrustProxies middleware resolves the
+		# real client IP using its own trust list. We additionally surface the
+		# directly-connected peer as X-Real-IP for downstream consumers (logs,
+		# admin tools) that read it directly without TrustProxies.
+		header_up X-Real-IP {remote_host}
+	}
+}

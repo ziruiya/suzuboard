@@ -1,0 +1,151 @@
+name: SuzuBoard image
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: suzuboard-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    services:
+      redis:
+        image: redis:7-alpine
+        options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
+        ports:
+          - 6379:6379
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Assert bundled admin assets and lockfile
+        run: |
+          test -s public/assets/admin/index.html
+          test -f composer.lock
+          test ! -e public/assets/admin/.git
+          grep -q 'COPY . /www/' Dockerfile
+          ! grep -q 'git clone' Dockerfile
+      - name: PHP syntax check (changed application sources)
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src php:8.2-cli-alpine sh -c 'find app database/migrations -name "*.php" -print0 | xargs -0 -n1 php -l >/dev/null'
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '8.4'
+          extensions: redis, pdo_sqlite, bcmath, curl, mbstring, xml
+          coverage: none
+          tools: composer:v2
+      - run: composer install --no-interaction --prefer-dist --no-scripts
+      - name: Order, subscription and payment regressions
+        shell: bash
+        run: |
+          vendor/bin/phpunit --fail-on-empty-test-suite tests/Feature/Order
+          vendor/bin/phpunit --fail-on-empty-test-suite tests/Feature/Subscribe
+          # Payment teardown purges the in-memory connection between cases.
+          vendor/bin/phpunit --fail-on-empty-test-suite --process-isolation tests/Feature/Payment
+
+  publish:
+    needs: test
+    if: >-
+      github.repository == 'ziruiya/suzuboard' &&
+      !github.event.deleted &&
+      ((github.event_name == 'push' &&
+        (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) ||
+       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Require independent release receipt for this commit
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import json, os, re, urllib.request
+
+          sha = os.environ["GITHUB_SHA"]
+          ref = os.environ["GITHUB_REF"]
+          if not re.fullmatch("[0-9a-f]{40}", sha) or not (
+              ref == "refs/heads/main" or ref.startswith("refs/tags/v")
+          ):
+              raise SystemExit("Invalid release ref or SHA")
+
+          def get(path):
+              url = "https://api.github.com/repos/ziruiya/suzuboard/commits/" + sha + path
+              request = urllib.request.Request(url, headers={
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"]
+              })
+              with urllib.request.urlopen(request, timeout=15) as response:
+                  if response.headers.get("Link"):
+                      raise SystemExit("Ambiguous receipt pagination")
+                  return json.load(response)
+
+          commit = get("")
+          reviewer = 74448183  # chiyamahisayoshi
+          if commit["sha"] != sha or any(
+              not commit.get(role) or commit[role]["id"] == reviewer
+              for role in ("author", "committer")
+          ):
+              raise SystemExit("Cannot establish independent reviewer")
+          receipts = [c for c in get("/comments?per_page=100")
+                      if c["user"]["id"] == reviewer and c["path"] is None
+                      and c["body"].startswith("SUZUBOARD-RELEASE ")]
+          if not receipts:
+              raise SystemExit("Missing release receipt")
+          latest = max(receipts, key=lambda c: c["id"])
+          if latest["commit_id"] != sha or latest["body"] != "SUZUBOARD-RELEASE PASS " + sha:
+              raise SystemExit("Invalid decision or SHA mismatch")
+          print("Approved receipt", latest["id"], sha)
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Log in GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        with:
+          images: ghcr.io/ziruiya/suzuboard
+          tags: |
+            type=sha,format=long,prefix=sha-
+            type=ref,event=tag
+            type=raw,value=main,enable=${{ github.ref == 'refs/heads/main' }}
+      - name: Build and push
+        id: image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VCS_REF=${{ github.sha }}
+          provenance: true
+      - name: Record immutable digest
+        run: |
+          echo 'ghcr.io/ziruiya/suzuboard@${{ steps.image.outputs.digest }}' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Deploy the digest, not a floating tag.' >> "$GITHUB_STEP_SUMMARY"

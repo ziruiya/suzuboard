@@ -1,0 +1,88 @@
+# DRAFT — NOT DEPLOYED, requires separate review+authorization.
+# Routing order follows the production readback supplied in the Phase 3 brief.
+# Verify map names and alias paths against that host before use.
+server {
+    listen 80;
+    server_name shell.example.invalid;
+    root /srv/shell/current/dist;
+    error_page 404 /404.html;
+    error_page 502 /502.html;
+    proxy_intercept_errors off;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+
+    location ^~ /api/v1/guest/payment/notify/ {
+        # IP allowlist values must be copied from production notify-allowlist.conf at deploy time.
+        # Insert allow directives here before deny all.
+        deny all;
+        proxy_pass http://127.0.0.1:7001;
+    }
+
+    # Production readback: subscription metadata map lives in 0.subscribe-cd-map.conf.
+    # The $subscribe_* names below are placeholders pending map verification.
+    location ^~ /s/ {
+        proxy_pass http://127.0.0.1:7001;
+        proxy_cache off;
+        proxy_hide_header profile-title;
+        proxy_hide_header profile-web-page-url;
+        proxy_hide_header Content-Disposition;
+        add_header profile-title $subscribe_title;
+        add_header profile-web-page-url $subscribe_web_page_url;
+        add_header Content-Disposition $subscribe_cd;
+    }
+
+    location = /api/v1/client/subscribe {
+        proxy_pass http://127.0.0.1:7001;
+        proxy_cache off;
+        proxy_hide_header profile-title;
+        proxy_hide_header profile-web-page-url;
+        proxy_hide_header Content-Disposition;
+        add_header profile-title $subscribe_title;
+        add_header profile-web-page-url $subscribe_web_page_url;
+        add_header Content-Disposition $subscribe_cd;
+    }
+
+    location ^~ /api/ {
+        proxy_pass http://127.0.0.1:7001;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_cache off;
+        proxy_buffering off;
+    }
+    location ^~ /browser-api/ {
+        proxy_pass http://127.0.0.1:7099;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_cache off;
+        proxy_buffering off;
+    }
+
+    # Production readback: host static, unchanged. Retain existing aliases in place of samples.
+    location ^~ /app/ { alias /srv/host-static/app/; }
+    location ^~ /download/ { alias /srv/host-static/download/; }
+    location /assets/ {
+        expires 365d;
+        add_header Cache-Control "public, immutable";
+    }
+    location = /runtime-config.js {
+        add_header Cache-Control "no-store" always;
+        try_files $uri =404;
+    }
+    location = /404.html { add_header Cache-Control "no-store" always; }
+    location = /502.html { add_header Cache-Control "no-store" always; }
+
+    # SPA fallback last. Root inherited from server.
+    location / {
+        try_files $uri /index.html;
+        add_header Cache-Control "no-store" always;
+    }
+}

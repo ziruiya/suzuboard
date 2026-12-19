@@ -1,0 +1,31 @@
+PHPUnit 11.5.27 by Sebastian Bergmann and contributors.
+
+Runtime:       PHP 8.4.28
+Configuration: /root/brc-phase2-pay-work/phpunit.xml
+
+.F..FSSSSS.............................                           39 / 39 (100%)
+
+Time: 00:10.475, Memory: 64.50 MB
+
+There were 2 failures:
+
+1) Tests\Feature\Passport\AppCaptchaConfigTest::test_send_email_verify_with_app_header_in_exempt_mode_succeeds_without_token
+Expected response status code [200] but received 400.
+Failed asserting that 400 is identical to 200.
+
+/root/brc-phase2-pay-work/vendor/laravel/framework/src/Illuminate/Testing/TestResponseAssert.php:45
+/root/brc-phase2-pay-work/vendor/laravel/framework/src/Illuminate/Testing/TestResponse.php:175
+/root/brc-phase2-pay-work/vendor/laravel/framework/src/Illuminate/Testing/Concerns/AssertsStatusCodes.php:16
+/root/brc-phase2-pay-work/tests/Feature/Passport/AppCaptchaConfigTest.php:53
+
+2) Tests\Feature\Passport\AppCaptchaConfigTest::test_send_email_verify_is_rate_limited_per_ip_per_hour
+Expected response status code [200] but received 400.
+Failed asserting that 400 is identical to 200.
+
+/root/brc-phase2-pay-work/vendor/laravel/framework/src/Illuminate/Testing/TestResponseAssert.php:45
+/root/brc-phase2-pay-work/vendor/laravel/framework/src/Illuminate/Testing/TestResponse.php:175
+/root/brc-phase2-pay-work/vendor/laravel/framework/src/Illuminate/Testing/Concerns/AssertsStatusCodes.php:16
+/root/brc-phase2-pay-work/tests/Feature/Passport/AppCaptchaConfigTest.php:91
+
+FAILURES!
+Tests: 39, Assertions: 121, Failures: 2, Skipped: 5.

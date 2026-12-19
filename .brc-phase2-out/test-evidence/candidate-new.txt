@@ -1,0 +1,50 @@
+PHPUnit 11.5.27 by Sebastian Bergmann and contributors.
+
+Runtime:       PHP 8.4.28
+Configuration: /root/brc-phase2-pay-work/phpunit.xml
+
+..................................                                34 / 34 (100%)
+
+Time: 00:18.545, Memory: 64.50 MB
+
+Payment Fault Windows (Tests\Feature\Payment\PaymentFaultWindows)
+ ✔ W1 commit before dispatch
+ ✔ W2 rollback in open
+ ✔ W3 lost completion response
+ ✔ W4 restart scan
+ ✔ W5 poll between callback query and lock
+ ✔ W6 permanent failure and manual rescan
+
+Payment Governance (Tests\Feature\Payment\PaymentGovernance)
+ ✔ Plugin gate even when reviewed
+ ✔ Reference missing never falls back
+ ✔ Fingerprint rotation and write only key
+ ✔ Manual note and monthly split
+
+Verified Payment (Tests\Feature\Payment\VerifiedPayment)
+ ✔ Identity before quote with data set #0
+ ✔ Identity before quote with data set #1
+ ✔ Identity before quote with data set #2
+ ✔ Identity before quote with data set #3
+ ✔ Identity before quote with data set #4
+ ✔ Identity before quote with data set #5
+ ✔ Identity before quote with data set #6
+ ✔ Identity before quote with data set #7
+ ✔ Identity before quote with data set #8
+ ✔ Signature and one query outside lock
+ ✔ Closed types registry and unique binding
+ ✔ Duplicate transaction on another order
+ ✔ Attempt selection and locked recheck
+ ✔ Ambiguous instances and channel claim
+ ✔ Release persistence gate and pause
+ ✔ Cancelled reconciliation and unpaid deduplication
+ ✔ Unavailable threshold
+ ✔ Query errors are pending and recoverable
+ ✔ Precommit failure rolls back event and binding
+ ✔ Late payment between poll and commit uses queried amount
+ ✔ Digest and provider are bound to upstream response
+ ✔ Scan age limits and backlog alert
+ ✔ Global pending alert and delivery failure isolation
+ ✔ Paused additional payment remains visible until receipted
+
+OK (34 tests, 221 assertions)

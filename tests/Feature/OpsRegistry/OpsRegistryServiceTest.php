@@ -1,0 +1,445 @@
+<?php
+
+namespace Tests\Feature\OpsRegistry;
+
+use App\Exceptions\OpsRegistryException;
+use App\Services\OpsRegistryService;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Artisan;
+use Tests\TestCase;
+
+/**
+ * BRC Phase 1 spec A6 injection + consistency tests for the ops registry.
+ * Every test runs against an isolated temp registry root so no test can
+ * touch the real storage/ops-registry state.
+ */
+class OpsRegistryServiceTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private string $root;
+    private string $localPath;
+    private string $snapshotDir;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->root = sys_get_temp_dir() . '/ops-registry-test-' . uniqid('', true);
+        mkdir($this->root . '/snapshots', 0700, true);
+        $this->localPath = $this->root . '/ops-registry.local.json';
+        $this->snapshotDir = $this->root . '/snapshots';
+    }
+
+    protected function tearDown(): void
+    {
+        $this->removeDir($this->root);
+        parent::tearDown();
+    }
+
+    private function removeDir(string $dir): void
+    {
+        if (!is_dir($dir)) {
+            return;
+        }
+        $items = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST
+        );
+        foreach ($items as $item) {
+            $item->isDir() ? @rmdir($item->getPathname()) : @unlink($item->getPathname());
+        }
+        @rmdir($dir);
+    }
+
+    /** Repo defaults exactly as shipped in config/ops-registry.php. */
+    private function defaults(): array
+    {
+        return include base_path('config/ops-registry.php');
+    }
+
+    private function service(?array $defaults = null): OpsRegistryService
+    {
+        return new OpsRegistryService($defaults ?? $this->defaults(), null, $this->localPath, $this->snapshotDir);
+    }
+
+    // ------------------------------------------------------------------
+    // A6-7: equal-value migration baseline
+    // ------------------------------------------------------------------
+
+    public function test_equal_value_migration_baseline_matches_production_readback(): void
+    {
+        $service = $this->service();
+        $effective = $service->resolveEffectiveConfig();
+
+        // Production values read back 2026-12-15 (INV-8); app_url moved
+        // to www.suzu.party by FP-09 batch D (suzu.life is DNS-polluted).
+        $this->assertSame('https://www.suzu.party', $effective['app_url']);
+        $this->assertSame('https://www.suzu.party/download/bell-logo.png', $effective['brand']['logo_url']);
+        $this->assertSame(
+            ['s1.suzu.party', 's2.suzu.party', 's3.suzu.party', 's4.suzu.party'],
+            $service->issuanceHosts()
+        );
+        $this->assertSame('/app/SuzuProxy.apk', $effective['download_urls']['android']);
+        $this->assertSame('/app/Clash.Verge_2.5.10_x64-setup.exe', $effective['download_urls']['windows']);
+        $this->assertSame('/app/Clash.Verge_2.5.10_aarch64.dmg', $effective['download_urls']['macos']);
+        $this->assertSame('/app/Clash.Verge_2.5.10_x64.dmg', $effective['download_urls']['macos_intel']);
+        $this->assertNull($effective['download_urls']['ios']);
+        $this->assertSame(1, $service->getVersion());
+        // The pre-BRC autoheal live list (7 names) is a subset of the
+        // derived active issuance+portal view; the formula in spec A3-2
+        // additionally yields www.suzu.life (portal/active).
+        $derived = $service->activeSubscriptionDomains();
+        foreach (['s1.suzu.party', 's2.suzu.party', 's3.suzu.party', 's4.suzu.party', 'web.suzu.party', 'proxy.suzu.party', 'www.suzu.party'] as $name) {
+            $this->assertContains($name, $derived);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // A6-1: five injection classes land in the right three-state branch
+    // ------------------------------------------------------------------
+
+    public function test_injection_corrupt_candidate_is_rejected_and_old_value_keeps_serving(): void
+    {
+        $service = $this->service();
+        $before = $service->resolveEffectiveConfig();
+
+        $candidate = $before;
+        $candidate['version'] = 2;
+        $candidate['app_url'] = 'not-a-url';
+        $result = $service->publish($candidate);
+        $this->assertFalse($result['ok']);
+        $this->assertNotEmpty($result['errors']);
+        // Old value keeps serving business (A6-3).
+        $this->assertSame($before['app_url'], $service->refresh()['app_url'] ?? $service->appUrl());
+        $this->assertSame('https://www.suzu.party', $service->appUrl());
+    }
+
+    public function test_injection_missing_required_field_is_rejected(): void
+    {
+        $service = $this->service();
+        $candidate = $service->resolveEffectiveConfig();
+        $candidate['version'] = 2;
+        unset($candidate['brand']);
+        $result = $service->publish($candidate);
+        $this->assertFalse($result['ok']);
+        $this->assertStringContainsString('brand', implode(';', $result['errors']));
+    }
+
+    public function test_injection_illegal_url_is_rejected(): void
+    {
+        $service = $this->service();
+        $candidate = $service->resolveEffectiveConfig();
+        $candidate['version'] = 2;
+        $candidate['brand']['logo_url'] = 'javascript:alert(1)';
+        $result = $service->publish($candidate);
+        $this->assertFalse($result['ok']);
+    }
+
+    public function test_injection_concurrent_modification_is_rejected(): void
+    {
+        file_put_contents($this->localPath, json_encode(['app_url' => 'https://www.suzu.life']));
+        $service = $this->service();
+        $fingerprint = $service->sourceFingerprint();
+        // Source file is swapped mid-publish.
+        file_put_contents($this->localPath, json_encode(['app_url' => 'https://web.suzu.party']));
+        $candidate = $service->resolveEffectiveConfig();
+        $candidate['version'] = 2;
+        $result = $service->publish($candidate, false, $fingerprint);
+        $this->assertFalse($result['ok']);
+        $this->assertStringContainsString('concurrent', implode(';', $result['errors']));
+    }
+
+    public function test_injection_artifact_generation_failure_keeps_old_value(): void
+    {
+        $service = $this->service();
+        $service->resolveEffectiveConfig();
+        // A regular file where the artifact directory should be: unwritable
+        // for any user (including root, unlike chmod-based simulations).
+        $blocked = $this->root . '/blocked';
+        file_put_contents($blocked, 'not a directory');
+        $this->expectException(OpsRegistryException::class);
+        $service->generateArtifacts(['runtime' => $blocked . '/runtime-config.js']);
+        $this->assertSame('https://www.suzu.party', $service->appUrl());
+    }
+
+    public function test_state1_no_valid_config_anywhere_throws(): void
+    {
+        $broken = $this->defaults();
+        $broken['app_url'] = 'not-a-url';
+        $service = $this->service($broken);
+        $this->expectException(OpsRegistryException::class);
+        $service->resolveEffectiveConfig();
+    }
+
+    public function test_state3_runtime_corruption_recovers_from_verified_snapshot_not_git_defaults(): void
+    {
+        // Publish v2 (site_name changed) and drive it to VERIFIED.
+        $service = $this->service();
+        $candidate = $service->resolveEffectiveConfig();
+        $candidate['version'] = 2;
+        $candidate['brand']['site_name'] = '快照站名';
+        $result = $service->publish($candidate);
+        $this->assertTrue($result['ok'], json_encode($result));
+        foreach (OpsRegistryService::KEY_CONSUMERS as $consumer) {
+            $service->registerConsumerLoad($consumer, 2);
+        }
+        $this->assertSame(OpsRegistryService::STAGE_VERIFIED, $service->publishState()['stage']);
+
+        // Now the source defaults are corrupted; a fresh process (new
+        // service instance, empty memory) must recover the VERIFIED
+        // snapshot, never the Git defaults.
+        $corrupt = $this->defaults();
+        $corrupt['app_url'] = '::::broken';
+        $fresh = $this->service($corrupt);
+        $recovered = $fresh->resolveEffectiveConfig();
+        $this->assertSame(2, $recovered['version']);
+        $this->assertSame('快照站名', $recovered['brand']['site_name']);
+    }
+
+    // ------------------------------------------------------------------
+    // A6-2: three-way version consistency + publish happy path
+    // ------------------------------------------------------------------
+
+    public function test_publish_happy_path_versions_agree_everywhere(): void
+    {
+        $service = $this->service();
+        $candidate = $service->resolveEffectiveConfig();
+        $candidate['version'] = 3;
+        $result = $service->publish($candidate);
+        $this->assertTrue($result['ok'], json_encode($result));
+        $this->assertSame(OpsRegistryService::STAGE_GENERATED, $service->publishState()['stage']);
+        $this->assertFileExists($service->snapshotPath(3));
+
+        $js = $service->renderRuntimeConfigJs($candidate);
+        $this->assertStringContainsString('"version":3', $js);
+        foreach (OpsRegistryService::KEY_CONSUMERS as $consumer) {
+            $service->registerConsumerLoad($consumer, 3);
+        }
+        $state = $service->publishState();
+        $this->assertSame(OpsRegistryService::STAGE_VERIFIED, $state['stage']);
+        $this->assertSame(3, $service->getVersion());
+        foreach (OpsRegistryService::KEY_CONSUMERS as $consumer) {
+            $this->assertSame(3, $state['consumers'][$consumer]);
+        }
+    }
+
+    public function test_snapshot_is_immutable_for_same_version(): void
+    {
+        $service = $this->service();
+        $candidate = $service->resolveEffectiveConfig();
+        $candidate['version'] = 4;
+        $this->assertTrue($service->publish($candidate)['ok']);
+        $changed = $candidate;
+        $changed['brand']['site_name'] = '另一个名字';
+        $result = $service->publish($changed);
+        $this->assertFalse($result['ok']);
+        $this->assertStringContainsString('immutable', implode(';', $result['errors']));
+    }
+
+    // ------------------------------------------------------------------
+    // F-1 (review): version monotonicity guard -- a lower-version
+    // candidate is rejected even when its content is otherwise valid,
+    // leaves neither a snapshot nor a state change behind, and cannot
+    // be forced through. A same-version identical re-publish stays
+    // idempotent.
+    // ------------------------------------------------------------------
+
+    public function test_publish_rejects_candidate_with_lower_version(): void
+    {
+        $service = $this->service();
+        $candidate = $service->resolveEffectiveConfig();
+        $candidate['version'] = 6;
+        $this->assertTrue($service->publish($candidate)['ok']);
+
+        $older = $candidate;
+        $older['version'] = 5;
+        $older['brand']['site_name'] = 'stale version name';
+        $result = $service->publish($older);
+        $this->assertFalse($result['ok']);
+        $this->assertStringContainsString('monotonically increasing', implode(';', $result['errors']));
+        // The rejected publish left no trace: no snapshot, state untouched.
+        $this->assertFileDoesNotExist($service->snapshotPath(5));
+        $this->assertSame(6, $service->publishState()['version']);
+        $this->assertSame(OpsRegistryService::STAGE_GENERATED, $service->publishState()['stage']);
+
+        // Force does not bypass the monotonicity guard.
+        $forcedOlder = $service->publish($older, true);
+        $this->assertFalse($forcedOlder['ok']);
+        $this->assertFileDoesNotExist($service->snapshotPath(5));
+
+        // Same version + identical content remains an idempotent re-publish.
+        $again = $service->publish($candidate);
+        $this->assertTrue($again['ok'], json_encode($again));
+        $this->assertSame(6, $service->publishState()['version']);
+    }
+
+    // ------------------------------------------------------------------
+    // A6-4: callback host immutable on the normal path, audited with force
+    // ------------------------------------------------------------------
+
+    public function test_callback_host_cannot_change_on_normal_publish_path(): void
+    {
+        $service = $this->service();
+        $candidate = $service->resolveEffectiveConfig();
+        $candidate['version'] = 5;
+        foreach ($candidate['hosts'] as &$entry) {
+            if ($entry['role'] === 'callback') {
+                $entry['host'] = 'cb2.suzu.party';
+            }
+        }
+        unset($entry);
+        $result = $service->publish($candidate);
+        $this->assertFalse($result['ok']);
+        $this->assertStringContainsString('callback', implode(';', $result['errors']));
+
+        $forced = $service->publish($candidate, true);
+        $this->assertTrue($forced['ok'], json_encode($forced));
+    }
+
+    // ------------------------------------------------------------------
+    // A6-5: local override whitelist fail-loud
+    // ------------------------------------------------------------------
+
+    public function test_local_override_with_non_whitelist_key_fails_loud(): void
+    {
+        file_put_contents($this->localPath, json_encode(['version' => 99]));
+        $service = $this->service();
+        $this->expectException(OpsRegistryException::class);
+        $service->loadProductionOverrides();
+    }
+
+    public function test_local_override_whitelisted_keys_apply_and_report_sources(): void
+    {
+        file_put_contents($this->localPath, json_encode(['brand' => ['site_name' => '本地站名']]));
+        $service = $this->service();
+        $effective = $service->resolveEffectiveConfig();
+        $this->assertSame('本地站名', $effective['brand']['site_name']);
+        $this->assertSame('local', $service->sources()['brand.site_name']);
+        $this->assertSame('repo', $service->sources()['app_url']);
+    }
+
+    public function test_local_override_corrupt_json_fails_loud(): void
+    {
+        file_put_contents($this->localPath, '{broken json');
+        $service = $this->service();
+        $this->expectException(OpsRegistryException::class);
+        $service->loadProductionOverrides();
+    }
+
+    // ------------------------------------------------------------------
+    // A6-6: runtime-config.js contains only the public whitelist
+    // ------------------------------------------------------------------
+
+    public function test_runtime_config_js_contains_only_public_fields(): void
+    {
+        $service = $this->service();
+        $js = $service->renderRuntimeConfigJs();
+        $this->assertStringContainsString('window.__SUZU_OPS__', $js);
+        // FP-27: generated public artifact must not carry internal tool names.
+        $this->assertStringStartsWith('window.__SUZU_OPS__', $js);
+        $this->assertStringNotContainsString('ops:publish', $js);
+        $this->assertStringNotContainsString('ops-registry', $js);
+        $this->assertStringNotContainsString('GENERATED', $js);
+        $this->assertStringNotContainsString('secret_refs', $js);
+        $this->assertStringNotContainsString('machine_channel', $js);
+        $this->assertStringNotContainsString('panel_url', $js);
+        $this->assertStringNotContainsString('hosts', $js);
+        $public = $service->publicConfig();
+        $this->assertSame(
+            ['version', 'app_url', 'logo_url', 'site_name', 'subscribe_title', 'download_urls'],
+            array_keys($public)
+        );
+    }
+
+    public function test_unknown_secret_ref_fails_loud(): void
+    {
+        $service = $this->service();
+        $this->expectException(OpsRegistryException::class);
+        $service->resolveSecretRef('does-not-exist');
+    }
+
+    // ------------------------------------------------------------------
+    // Commands + guest consumer
+    // ------------------------------------------------------------------
+
+    public function test_ops_show_and_export_sentinel_commands(): void
+    {
+        $this->assertSame(0, Artisan::call('ops:show'));
+        $out = $this->root . '/sentinel.json';
+        $this->assertSame(0, Artisan::call('ops:export-sentinel', ['path' => $out]));
+        $export = json_decode((string) file_get_contents($out), true);
+        $this->assertSame(1, $export['version']);
+        $this->assertArrayHasKey('exported_at', $export);
+        $this->assertNotEmpty($export['hosts']);
+    }
+
+    public function test_ops_publish_command_reaches_verified_and_syncs_settings(): void
+    {
+        $exit = Artisan::call('ops:publish');
+        $this->assertSame(0, $exit, Artisan::output());
+        // Single-writer settings sync read back.
+        $this->assertSame('https://www.suzu.party', admin_setting('app_url'));
+        $this->assertSame('https://www.suzu.party/download/bell-logo.png', admin_setting('logo'));
+        // Artifacts carry the same version.
+        $runtime = (string) file_get_contents(public_path('runtime-config.js'));
+        $this->assertStringContainsString('"version":1', $runtime);
+        $service = app(OpsRegistryService::class);
+        $this->assertSame(OpsRegistryService::STAGE_VERIFIED, $service->publishState()['stage']);
+    }
+
+    public function test_guest_comm_config_reads_ops_registry_values(): void
+    {
+        $response = $this->getJson('/api/v1/guest/comm/config');
+        $response->assertOk();
+        $response->assertJsonPath('data.app_url', 'https://www.suzu.party');
+        $response->assertJsonPath('data.logo', 'https://www.suzu.party/download/bell-logo.png');
+        // FP-09 batch D: with no tos_url configured the key stays in the
+        // payload but must be null, never the empty-string dead link.
+        $data = $response->json('data');
+        $this->assertArrayHasKey('tos_url', $data);
+        $this->assertNull($data['tos_url']);
+    }
+
+    // ------------------------------------------------------------------
+    // FP-09 batch D: proven-defect fixes (tos_url dead link, app_url
+    // retired domain). Key set and envelope are unchanged.
+    // ------------------------------------------------------------------
+
+    public function test_guest_comm_config_tos_url_empty_string_is_normalized_to_null(): void
+    {
+        admin_setting(['tos_url' => '']);
+
+        $response = $this->getJson('/api/v1/guest/comm/config');
+        $response->assertOk();
+        $data = $response->json('data');
+        $this->assertArrayHasKey('tos_url', $data);
+        $this->assertNull($data['tos_url']);
+    }
+
+    public function test_guest_comm_config_tos_url_passes_through_when_configured(): void
+    {
+        admin_setting(['tos_url' => 'https://example.test/terms']);
+
+        $response = $this->getJson('/api/v1/guest/comm/config');
+        $response->assertOk();
+        $response->assertJsonPath('data.tos_url', 'https://example.test/terms');
+    }
+
+    public function test_ops_publish_overwrites_stale_settings_app_url_and_does_not_revert(): void
+    {
+        // Simulate the pre-fix production state: v2_settings still holds
+        // the retired domain. ops:publish is the single writer that syncs
+        // settings from the registry, so after a publish the settings
+        // fallback (used when the registry reader fails) must carry the
+        // new value too — the old value must not come back.
+        admin_setting(['app_url' => 'https://www.suzu.life']);
+
+        $exit = Artisan::call('ops:publish');
+        $this->assertSame(0, $exit, Artisan::output());
+        $this->assertSame('https://www.suzu.party', admin_setting('app_url'));
+
+        $response = $this->getJson('/api/v1/guest/comm/config');
+        $response->assertOk();
+        $response->assertJsonPath('data.app_url', 'https://www.suzu.party');
+    }
+}
