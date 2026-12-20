@@ -234,13 +234,57 @@ class UserController extends Controller
         ];
     }
 
+    // FIX2-P3 (P3-1): the full set of request parameters applyFilters()
+    // actually consumes is the 'filter' array alone (each entry:
+    // id/value, plus an optional logic flag). sort/sort_type/current/
+    // pageSize are ordering/pagination, never filter conditions.
+    // An entry is an *effective* filter condition iff applyFilters()
+    // would turn it into a query condition, i.e. it is an array whose
+    // 'id' is whitelisted in FILTERABLE_COLUMNS / FILTERABLE_RELATIONS
+    // and which carries a 'value' key. Entries with unknown/illegal
+    // ids, malformed shapes or no value are silently dropped by
+    // applyFilters() and therefore do NOT count.
+    private function hasEffectiveFilter(Request $request): bool
+    {
+        $filters = $request->input('filter');
+        if (!is_array($filters)) {
+            return false;
+        }
+        foreach ($filters as $filter) {
+            if (is_array($filter)
+                && $this->isWhitelistedFilterField($filter['id'] ?? null, self::FILTERABLE_COLUMNS, self::FILTERABLE_RELATIONS)
+                && array_key_exists('value', $filter)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // FIX-P3: shared guard for the bulk endpoints (ban/sendMail/dumpCSV).
     // Returns a 422 response when the scope is missing or illegal, so the
     // caller can bail out before touching any user.
-    private function scopeGuard(array $scopeInfo): ?JsonResponse
+    // FIX2-P3 (P3-1): scope='filtered' with no effective filter condition
+    // is equivalent to scope='all' and must likewise be rejected with
+    // 422 -- 'filtered' may only ever act on the filtered subset. An
+    // explicit scope='all' remains a legal, deliberate choice and is
+    // untouched. Sorting is validated first (when the caller supplies
+    // its sort defaults) so a malformed sort keeps surfacing the
+    // existing ApiException('排序参数有误') instead of being masked.
+    private function scopeGuard(array $scopeInfo, ?Request $request = null, array|string $defaultSort = []): ?JsonResponse
     {
         if (!empty($scopeInfo['error'])) {
             return $this->fail([422, 'scope参数不合法']);
+        }
+        if (($scopeInfo['scope'] ?? null) === 'filtered'
+            && $request !== null
+            && !$this->hasEffectiveFilter($request)) {
+            AdminSorting::normalize(
+                $request->input('sort', $defaultSort),
+                $request->input('sort_type', 'DESC'),
+                new User(),
+                []
+            );
+            return $this->fail([422, 'filtered范围必须提供有效过滤条件']);
         }
         return null;
     }
@@ -505,7 +549,7 @@ class UserController extends Controller
         gc_enable(); // 启用垃圾回收
 
         $scopeInfo = $this->resolveScope($request);
-        if ($guard = $this->scopeGuard($scopeInfo)) {
+        if ($guard = $this->scopeGuard($scopeInfo, $request)) {
             return $guard;
         }
         $scope = $scopeInfo['scope'];
@@ -797,7 +841,7 @@ class UserController extends Controller
     {
         ini_set('memory_limit', '-1');
         $scopeInfo = $this->resolveScope($request);
-        if ($guard = $this->scopeGuard($scopeInfo)) {
+        if ($guard = $this->scopeGuard($scopeInfo, $request, 'created_at')) {
             return $guard;
         }
         $scope = $scopeInfo['scope'];
@@ -865,7 +909,7 @@ class UserController extends Controller
     public function ban(Request $request)
     {
         $scopeInfo = $this->resolveScope($request);
-        if ($guard = $this->scopeGuard($scopeInfo)) {
+        if ($guard = $this->scopeGuard($scopeInfo, $request, 'created_at')) {
             return $guard;
         }
         $scope = $scopeInfo['scope'];
