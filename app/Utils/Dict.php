@@ -4,20 +4,18 @@ namespace App\Utils;
 
 class Dict
 {
-    CONST EMAIL_WHITELIST_SUFFIX_DEFAULT = [
-        'gmail.com',
-        'qq.com',
-        '163.com',
-        'yahoo.com',
-        'sina.com',
-        '126.com',
-        'outlook.com',
-        'yeah.net',
-        'foxmail.com'
-    ];
-    CONST WITHDRAW_METHOD_WHITELIST_DEFAULT = [
-        '支付宝',
-        'USDT',
-        'Paypal'
-    ];
+    /**
+     * FIX-G1 (M-7916/M-7904, FA-08): defaults live in config/dict.php.
+     * These accessors are the single read path; the returned values are
+     * identical to the former hard-coded constants.
+     */
+    public static function emailWhitelistSuffixDefault(): array
+    {
+        return (array) config('dict.email_whitelist_suffix_default', []);
+    }
+
+    public static function withdrawMethodWhitelistDefault(): array
+    {
+        return (array) config('dict.withdraw_method_whitelist_default', []);
+    }
 }

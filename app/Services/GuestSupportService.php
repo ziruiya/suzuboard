@@ -204,7 +204,7 @@ class GuestSupportService
                 'event_key' => 'guest_support_reply',
                 'template_name' => 'notify',
                 'template_value' => [
-                    'name' => admin_setting('app_name', 'XBoard'),
+                    'name' => admin_setting('app_name', 'Suzu'),
                     'content' => MailEventRegistry::contentFor('guest_support_reply', 'zh'),
                     'content_en' => MailEventRegistry::contentFor('guest_support_reply', 'en'),
                     'url' => admin_setting('app_url')

@@ -115,7 +115,7 @@ class UserController extends Controller
         // D-P1-21: uuid is hidden at the model level; this endpoint serves
         // only the authenticated owner, who may see their own uuid.
         $user->makeVisible('uuid');
-        $user['avatar_url'] = 'https://cdn.v2ex.com/gravatar/' . md5($user->email) . '?s=64&d=identicon';
+        $user['avatar_url'] = ''; // FIX-G1 (M-4418): never derive an external avatar URL from the email hash; empty lets the client render its local default.
         return $this->success($user);
     }
 

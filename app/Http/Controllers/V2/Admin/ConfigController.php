@@ -43,7 +43,7 @@ class ConfigController extends Controller
             'event_key' => 'admin_test',
             'template_name' => 'notify',
             'template_value' => [
-                'name' => admin_setting('app_name', 'XBoard'),
+                'name' => admin_setting('app_name', 'Suzu'),
                 'content' => 'Suzu 测试邮件 / Suzu Test Email',
                 'url' => admin_setting('app_url')
             ]
@@ -104,7 +104,7 @@ class ConfigController extends Controller
                 'commission_first_time_enable' => (bool) admin_setting('commission_first_time_enable', 1),
                 'commission_auto_check_enable' => (bool) admin_setting('commission_auto_check_enable', 1),
                 'commission_withdraw_limit' => admin_setting('commission_withdraw_limit', 100),
-                'commission_withdraw_method' => admin_setting('commission_withdraw_method', Dict::WITHDRAW_METHOD_WHITELIST_DEFAULT),
+                'commission_withdraw_method' => admin_setting('commission_withdraw_method', Dict::withdrawMethodWhitelistDefault()),
                 'withdraw_close_enable' => (bool) admin_setting('withdraw_close_enable', 0),
                 'commission_distribution_enable' => (bool) admin_setting('commission_distribution_enable', 0),
                 'commission_distribution_l1' => admin_setting('commission_distribution_l1'),
@@ -115,8 +115,8 @@ class ConfigController extends Controller
                 'logo' => admin_setting('logo'),
                 'force_https' => (int) admin_setting('force_https', 0),
                 'stop_register' => (int) admin_setting('stop_register', 0),
-                'app_name' => admin_setting('app_name', 'XBoard'),
-                'app_description' => admin_setting('app_description', 'XBoard is best!'),
+                'app_name' => admin_setting('app_name', 'Suzu'),
+                'app_description' => admin_setting('app_description', ''),
                 'app_url' => admin_setting('app_url'),
                 'subscribe_url' => admin_setting('subscribe_url'),
                 'try_out_plan_id' => (int) admin_setting('try_out_plan_id', 0),
@@ -183,7 +183,7 @@ class ConfigController extends Controller
                 'safe_mode_enable' => (bool) admin_setting('safe_mode_enable', 0),
                 'secure_path' => admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))),
                 'email_whitelist_enable' => (bool) admin_setting('email_whitelist_enable', 0),
-                'email_whitelist_suffix' => admin_setting('email_whitelist_suffix', Dict::EMAIL_WHITELIST_SUFFIX_DEFAULT),
+                'email_whitelist_suffix' => admin_setting('email_whitelist_suffix', Dict::emailWhitelistSuffixDefault()),
                 'email_gmail_limit_enable' => (bool) admin_setting('email_gmail_limit_enable', 0),
                 'captcha_enable' => (bool) admin_setting('captcha_enable', 0),
                 'captcha_type' => admin_setting('captcha_type', 'recaptcha'),

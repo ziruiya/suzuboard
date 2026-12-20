@@ -1,1 +1,1 @@
-window.__SUZU_OPS__ = {"version":1,"app_url":"https://www.suzu.party","logo_url":"https://www.suzu.party/download/bell-logo.png","site_name":"用户中心","subscribe_title":"用户中心","download_urls":{"android":"/app/SuzuProxy.apk","windows":"/app/Clash.Verge_2.5.10_x64-setup.exe","macos":"/app/Clash.Verge_2.5.10_aarch64.dmg","macos_intel":"/app/Clash.Verge_2.5.10_x64.dmg","ios":null}};
+window.__SUZU_OPS__ = {"version":1,"app_url":"","logo_url":"","site_name":"","subscribe_title":"","download_urls":{"android":null,"windows":null,"macos":null,"macos_intel":null,"ios":null}};

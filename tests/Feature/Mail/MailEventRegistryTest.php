@@ -149,7 +149,7 @@ class MailEventRegistryTest extends TestCase
             'template_value' => ['name' => 'Suzu', 'url' => 'https://example.com'],
         ]);
         $this->assertSame(
-            MailEventRegistry::subjectFor('guest_support_reply', admin_setting('app_name', 'XBoard')),
+            MailEventRegistry::subjectFor('guest_support_reply', admin_setting('app_name', 'Suzu')),
             $log['subject']
         );
         $this->assertSame('mail.default.notify', $log['template_name']);

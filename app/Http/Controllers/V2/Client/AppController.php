@@ -15,7 +15,7 @@ class AppController extends Controller
     {
         $config = [
             'app_info' => [
-                'app_name' => admin_setting('app_name', 'XB加速器'), // 应用名称
+                'app_name' => admin_setting('app_name', 'Suzu'), // 应用名称
                 'app_description' => admin_setting('app_description', '专业的网络加速服务'), // 应用描述
                 'app_url' => admin_setting('app_url', 'https://app.example.com'), // 应用官网 URL
                 'logo' => admin_setting('logo', 'https://example.com/logo.png'), // 应用 Logo URL
@@ -83,12 +83,12 @@ class AppController extends Controller
                 'is_email_verify' => (int) admin_setting('email_verify', 1), // 是否开启邮箱验证 (0/1)
                 'is_invite_force' => (int) admin_setting('invite_force', 0), // 是否强制邀请码 (0/1)
                 'email_whitelist_suffix' => (int) admin_setting('email_whitelist_suffix', 0), // 邮箱白名单后缀 (0/1)
-                'is_captcha' => (int) admin_setting('captcha_enable', 1), // 是否开启验证码 (0/1)
+                'is_captcha' => (int) admin_setting('captcha_enable', 0), // 是否开启验证码 (0/1)
                 'captcha_type' => admin_setting('captcha_type', 'recaptcha'), // 验证码类型 (recaptcha/turnstile)
-                'recaptcha_site_key' => admin_setting('recaptcha_site_key', '6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI'), // reCAPTCHA 站点密钥
-                'recaptcha_v3_site_key' => admin_setting('recaptcha_v3_site_key', '6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI'), // reCAPTCHA v3 站点密钥
+                'recaptcha_site_key' => admin_setting('recaptcha_site_key', ''), // reCAPTCHA 站点密钥
+                'recaptcha_v3_site_key' => admin_setting('recaptcha_v3_site_key', ''), // reCAPTCHA v3 站点密钥
                 'recaptcha_v3_score_threshold' => (float) admin_setting('recaptcha_v3_score_threshold', 0.5), // reCAPTCHA v3 分数阈值
-                'turnstile_site_key' => admin_setting('turnstile_site_key', '0x4AAAAAAAABkMYinukE8nzUg'), // Turnstile 站点密钥
+                'turnstile_site_key' => admin_setting('turnstile_site_key', ''), // Turnstile 站点密钥
             ],
             'payment_config' => [
                 'currency' => admin_setting('currency', 'CNY'), // 货币类型

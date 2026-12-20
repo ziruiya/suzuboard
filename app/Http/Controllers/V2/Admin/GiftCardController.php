@@ -122,7 +122,7 @@ class GiftCardController extends Controller
         } catch (\Exception $e) {
             Log::error('创建礼品卡模板失败', [
                 'admin_id' => $request->user()->id,
-                'data' => $request->all(),
+                'data_keys' => array_keys($request->all()), // FIX-G1 (M-4648/M-4654): log field names only, never request values
                 'error' => $e->getMessage(),
             ]);
             return $this->fail([500, '创建失败']);
@@ -327,7 +327,7 @@ class GiftCardController extends Controller
         } catch (\Exception $e) {
             Log::error('生成兑换码失败', [
                 'admin_id' => $request->user()->id,
-                'data' => $request->all(),
+                'data_keys' => array_keys($request->all()), // FIX-G1 (M-4648/M-4654): log field names only, never request values
                 'error' => $e->getMessage(),
             ]);
             return $this->fail([500, '生成失败']);

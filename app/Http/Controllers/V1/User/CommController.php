@@ -16,7 +16,7 @@ class CommController extends Controller
             'is_telegram' => (int)admin_setting('telegram_bot_enable', 0),
             'telegram_discuss_link' => admin_setting('telegram_discuss_link'),
             'stripe_pk' => admin_setting('stripe_pk_live'),
-            'withdraw_methods' => admin_setting('commission_withdraw_method', Dict::WITHDRAW_METHOD_WHITELIST_DEFAULT),
+            'withdraw_methods' => admin_setting('commission_withdraw_method', Dict::withdrawMethodWhitelistDefault()),
             'withdraw_close' => (int)admin_setting('withdraw_close_enable', 0),
             'currency' => admin_setting('currency', 'CNY'),
             'currency_symbol' => admin_setting('currency_symbol', '¥'),

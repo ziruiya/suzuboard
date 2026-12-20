@@ -32,7 +32,7 @@ class WithdrawController extends Controller
         if (
             !in_array(
                 $request->input('withdraw_method'),
-                admin_setting('commission_withdraw_method', Dict::WITHDRAW_METHOD_WHITELIST_DEFAULT)
+                admin_setting('commission_withdraw_method', Dict::withdrawMethodWhitelistDefault())
             )
         ) {
             return $this->fail([422, __('Unsupported withdrawal method')]);

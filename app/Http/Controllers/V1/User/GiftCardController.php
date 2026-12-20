@@ -44,7 +44,7 @@ class GiftCardController extends Controller
             return $this->fail([400, $e->getMessage()]);
         } catch (\Exception $e) {
             Log::error('礼品卡查询失败', [
-                'code' => $request->input('code'),
+                'code_hash' => hash('sha256', (string) $request->input('code')), // FIX-G1 (M-4445/M-4447/M-4450): never log a redeemable code in plaintext
                 'user_id' => $request->user()->id,
                 'error' => $e->getMessage(),
             ]);
@@ -64,12 +64,11 @@ class GiftCardController extends Controller
 
             // 使用礼品卡
             $result = $giftCardService->redeem([
-                // 'ip_address' => $request->ip(),
                 'user_agent' => $request->userAgent(),
             ]);
 
             Log::info('礼品卡使用成功', [
-                'code' => $request->input('code'),
+                'code_hash' => hash('sha256', (string) $request->input('code')), // FIX-G1 (M-4445/M-4447/M-4450): never log a redeemable code in plaintext
                 'user_id' => $request->user()->id,
                 'rewards' => $result['rewards'],
             ]);
@@ -85,7 +84,7 @@ class GiftCardController extends Controller
             return $this->fail([400, $e->getMessage()]);
         } catch (\Exception $e) {
             Log::error('礼品卡使用失败', [
-                'code' => $request->input('code'),
+                'code_hash' => hash('sha256', (string) $request->input('code')), // FIX-G1 (M-4445/M-4447/M-4450): never log a redeemable code in plaintext
                 'user_id' => $request->user()->id,
                 'error' => $e->getMessage(),
                 'trace' => $e->getTraceAsString(),
@@ -175,7 +174,6 @@ class GiftCardController extends Controller
             'user_level_at_use' => $usage->user_level_at_use,
             'plan_id_at_use' => $usage->plan_id_at_use,
             'multiplier_applied' => $usage->multiplier_applied,
-            // 'ip_address' => $usage->ip_address,
             'notes' => $usage->notes,
             'created_at' => $usage->created_at,
         ]);

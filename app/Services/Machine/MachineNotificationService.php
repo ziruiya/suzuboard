@@ -60,7 +60,7 @@ class MachineNotificationService
                 'event_key' => $eventKey,
                 'template_name' => 'machine',
                 'template_value' => [
-                    'name' => admin_setting('app_name', 'XBoard'),
+                    'name' => admin_setting('app_name', 'Suzu'),
                     'url' => admin_setting('app_url'),
                     'heading' => \App\Services\MailEventRegistry::get($eventKey)['subject_zh'] ?? '独享整机通知',
                     'heading_en' => \App\Services\MailEventRegistry::get($eventKey)['subject_en'] ?? 'Dedicated Machine Notice',

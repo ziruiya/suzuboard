@@ -26,7 +26,7 @@ class Log3BrowseController extends Controller
     public function index(Request $request)
     {
         $view = [
-            'title' => admin_setting('app_name', 'XBoard'),
+            'title' => admin_setting('app_name', 'Suzu'),
             'coverage' => $this->coverage(),
             'filters' => [
                 'user' => (string) $request->query('user', ''),

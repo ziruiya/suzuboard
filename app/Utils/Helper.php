@@ -349,7 +349,7 @@ class Helper
 
     public static function getEmailSuffix(): array|bool
     {
-        $suffix = admin_setting('email_whitelist_suffix', Dict::EMAIL_WHITELIST_SUFFIX_DEFAULT);
+        $suffix = admin_setting('email_whitelist_suffix', Dict::emailWhitelistSuffixDefault());
         if (!is_array($suffix)) {
             return preg_split('/,/', $suffix);
         }

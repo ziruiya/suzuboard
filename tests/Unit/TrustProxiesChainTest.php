@@ -45,6 +45,6 @@ class TrustProxiesChainTest extends TestCase
 
     public function test_direct_callback(): void
     {
-        $this->assertSame('43.160.248.72', $this->resolveIp('43.160.248.72'));
+        $this->assertSame('198.51.100.23', $this->resolveIp('198.51.100.23'));
     }
 }

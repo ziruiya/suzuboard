@@ -78,7 +78,7 @@ class RegisterService
             if (
                 !Helper::emailSuffixVerify(
                     $request->input('email'),
-                    admin_setting('email_whitelist_suffix', Dict::EMAIL_WHITELIST_SUFFIX_DEFAULT)
+                    admin_setting('email_whitelist_suffix', Dict::emailWhitelistSuffixDefault())
                 )
             ) {
                 return [false, [400, __('Email suffix is not in the Whitelist')]];

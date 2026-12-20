@@ -374,7 +374,7 @@ class SubscriptionTokenService
             'event_key' => $eventKey,
             'template_name' => 'resetSubscription',
             'template_value' => [
-                'name' => admin_setting('app_name', 'XBoard'),
+                'name' => admin_setting('app_name', 'Suzu'),
                 'url' => admin_setting('app_url'),
                 'variant' => $variant,
                 'grace_days' => (int) (self::GRACE_SECONDS / 86400),

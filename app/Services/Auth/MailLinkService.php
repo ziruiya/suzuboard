@@ -71,7 +71,7 @@ class MailLinkService
             'event_key' => 'mail_login',
             'template_name' => 'mailLogin',
             'template_value' => [
-                'name' => admin_setting('app_name', 'XBoard'),
+                'name' => admin_setting('app_name', 'Suzu'),
                 'link' => $link,
                 'url' => admin_setting('app_url'),
                 'ttl_minutes' => (int) (self::TICKET_TTL_SECONDS / 60),

@@ -63,7 +63,7 @@ class CommController extends Controller
             'event_key' => 'email_verify',
             'template_name' => 'verify',
             'template_value' => [
-                'name' => admin_setting('app_name', 'XBoard'),
+                'name' => admin_setting('app_name', 'Suzu'),
                 'code' => $code,
                 'url' => admin_setting('app_url'),
                 'ttl_minutes' => 5,

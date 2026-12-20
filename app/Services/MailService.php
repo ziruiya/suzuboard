@@ -184,7 +184,7 @@ class MailService
             'event_key' => 'remind_traffic',
             'template_name' => 'remindTraffic',
             'template_value' => [
-                'name' => admin_setting('app_name', 'XBoard'),
+                'name' => admin_setting('app_name', 'Suzu'),
                 'url' => admin_setting('app_url'),
                 'used' => self::formatBytes($usedBytes),
                 'total' => self::formatBytes($totalBytes),
@@ -204,7 +204,7 @@ class MailService
             'event_key' => 'remind_expire',
             'template_name' => 'remindExpire',
             'template_value' => [
-                'name' => admin_setting('app_name', 'XBoard'),
+                'name' => admin_setting('app_name', 'Suzu'),
                 'url' => admin_setting('app_url'),
                 'expired_at' => $user->expired_at ? date('Y-m-d H:i', (int) $user->expired_at) : '',
             ]
@@ -263,7 +263,7 @@ class MailService
             Config::set('mail.username', admin_setting('email_username', config('mail.username')));
             Config::set('mail.password', admin_setting('email_password', config('mail.password')));
             Config::set('mail.from.address', admin_setting('email_from_address', config('mail.from.address')));
-            Config::set('mail.from.name', admin_setting('app_name', 'XBoard'));
+            Config::set('mail.from.name', admin_setting('app_name', 'Suzu'));
         }
         $email = $params['email'];
         $subject = $params['subject'] ?? '';
@@ -280,7 +280,7 @@ class MailService
                     $params['template_name'] = $templateName;
                 }
                 if ($subject === '' && ($event['subject_mode'] ?? null) !== 'caller') {
-                    $subject = MailEventRegistry::subjectFor((string) $eventKey, admin_setting('app_name', 'XBoard'));
+                    $subject = MailEventRegistry::subjectFor((string) $eventKey, admin_setting('app_name', 'Suzu'));
                     $params['subject'] = $subject;
                 }
                 $tv = $params['template_value'] ?? [];

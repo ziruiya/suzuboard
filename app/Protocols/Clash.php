@@ -27,7 +27,7 @@ class Clash extends AbstractProtocol
     {
         $servers = $this->servers;
         $user = $this->user;
-        $appName = admin_setting('app_name', 'XBoard');
+        $appName = admin_setting('app_name', 'Suzu');
 
         // 优先从数据库配置中获取模板
         $config = $this->loadYamlTemplate('clash');
@@ -102,7 +102,7 @@ class Clash extends AbstractProtocol
 
 
         $yaml = Yaml::dump($config, 2, 4, Yaml::DUMP_EMPTY_ARRAY_AS_SEQUENCE);
-        $yaml = str_replace('$app_name', admin_setting('app_name', 'XBoard'), $yaml);
+        $yaml = str_replace('$app_name', admin_setting('app_name', 'Suzu'), $yaml);
         /**
          * Clash-family clients can offer this URL as the subscription's web
          * panel page. The ops registry supplies the canonical app_url.
