@@ -1214,9 +1214,9 @@ class OrderService
         ],
     ];
 
-    public function paid(string $callbackNo): bool
+    public function paid(string $callbackNo, ?array $paymentEvidence = null): bool
     {
-        return $this->applyPayment($callbackNo) !== self::PAYMENT_FAILED;
+        return $this->applyPayment($callbackNo, $paymentEvidence) !== self::PAYMENT_FAILED;
     }
 
     // E2 and E3 have independent trust anchors. Legacy evidence remains
@@ -1233,12 +1233,10 @@ class OrderService
                     && $callbackNo === $order->trade_no;
                 $admin = $paymentEvidence === null && trim($manual['note'] ?? '') !== ''
                     && $callbackNo === 'manual_operation_' . $order->trade_no;
-                if (!$balance && !$admin && in_array(app(PaymentReleaseStateService::class)->current(true),
+                $releaseState = app(PaymentReleaseStateService::class)->current(true);
+                if (!$balance && !$admin && in_array($releaseState,
                     [PaymentReleaseState::ENFORCED, PaymentReleaseState::PAUSED_SAFE], true)) {
                     return [$order, self::PAYMENT_FAILED];
-                }
-                if ((int) $order->status === Order::STATUS_PENDING && $paymentEvidence !== null) {
-                    $this->assertPaymentEvidenceReconciles($order, $paymentEvidence);
                 }
                 if ((int) $order->status !== Order::STATUS_PENDING) {
                     return [$order, match (true) {
@@ -1246,6 +1244,22 @@ class OrderService
                         (string) $order->callback_no === $callbackNo => self::PAYMENT_REPLAY,
                         default => self::PAYMENT_ALREADY_PAID,
                     }];
+                }
+                if ($paymentEvidence !== null) {
+                    $this->assertPaymentEvidenceReconciles($order, $paymentEvidence);
+                } elseif (!$balance && !$admin) {
+                    // FIX-P4 (F-P-26-1): fail closed in EVERY release state.
+                    // A pending order is fulfilled only on reconciled
+                    // payment evidence, the balance/free path, or the
+                    // admin manual path. The release state (OBSERVATION
+                    // included) may only affect alerting/recording here;
+                    // it must never let an evidence-less call fulfil.
+                    Log::warning('Payment rejected: no payment evidence', [
+                        'order_id' => $order->id,
+                        'trade_no' => $order->trade_no,
+                        'release_state' => $releaseState->value,
+                    ]);
+                    return [$order, self::PAYMENT_FAILED];
                 }
 
                 $order->status = Order::STATUS_PROCESSING;

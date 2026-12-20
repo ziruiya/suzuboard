@@ -86,7 +86,7 @@ class EnterpriseApiTest extends EnterpriseTestCase
         $this->registerRulePair();
         $user = $this->makeUser();
         $order = OrderService::createFromRequest($user, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
-        (new OrderService($order))->paid('CB-API');
+        (new OrderService($order))->paid('CB-API', ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']);
 
         Sanctum::actingAs($user->fresh());
         $response = $this->getJson($this->uriBySuffix('user/enterprise/lines'));

@@ -133,18 +133,21 @@ class AlipayF2F
 
     private function buildSign(string $signData): string
     {
-        $privateKey = $this->privateKey;
-        $p_key = array();
-        //如果私钥是 1行
-        if (!stripos($privateKey, "\n")) {
-            $i = 0;
-            while ($key_str = substr($privateKey, $i * 64, 64)) {
-                $p_key[] = $key_str;
-                $i++;
-            }
-        }
-        $privateKey = "-----BEGIN RSA PRIVATE KEY-----\n" . implode("\n", $p_key);
-        $privateKey = $privateKey . "\n-----END RSA PRIVATE KEY-----";
+        // FIX-P4 (F-G-01-29/11): normalize every accepted private-key
+        // shape -- single-line base64, multi-line base64 body, or a
+        // full PEM block -- before rebuilding the PEM. Previously a
+        // key containing newlines left $p_key empty and produced a
+        // PEM with an empty body, so signing always failed.
+        $rawKey = trim((string) $this->privateKey);
+        $keyHeader = str_contains($rawKey, 'BEGIN RSA PRIVATE KEY')
+            ? 'RSA PRIVATE KEY'
+            : (str_contains($rawKey, 'BEGIN PRIVATE KEY') ? 'PRIVATE KEY' : 'RSA PRIVATE KEY');
+        $keyBody = preg_replace('/-----BEGIN [A-Z ]+-----/', '', $rawKey);
+        $keyBody = preg_replace('/-----END [A-Z ]+-----/', '', (string) $keyBody);
+        $keyBody = preg_replace('/\s+/', '', (string) $keyBody);
+        $p_key = $keyBody === '' ? [] : str_split($keyBody, 64);
+        $privateKey = "-----BEGIN {$keyHeader}-----\n" . implode("\n", $p_key);
+        $privateKey = $privateKey . "\n-----END {$keyHeader}-----";
 
         //私钥
         $privateId = openssl_pkey_get_private($privateKey, '');

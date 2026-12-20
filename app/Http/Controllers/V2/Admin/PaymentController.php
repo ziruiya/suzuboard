@@ -47,9 +47,17 @@ class PaymentController extends Controller
             $config = PaymentSecretStore::config($v->config ?? []);
             $referenced = array_key_exists('key_secret_ref', $config);
             $secret = $referenced ? app(PaymentSecretStore::class)->read($config['key_secret_ref']) : $config;
-            unset($config['key']);
+            // FIX-P4 (F-P-06-101): redact EVERY secret-bearing field,
+            // not just the one literally named 'key'. Each gateway
+            // plugin names its credentials differently (private_key,
+            // *_ipn_secret, *_api_key, *_webhook_key, *_app_secret,
+            // token, password, ...); all of them are stripped
+            // recursively before the config reaches the admin frontend.
+            // Only the derived 'key' fingerprint metadata below is
+            // exposed, exactly as before.
+            $config = $this->redactConfigSecrets($config);
             $config['key_fingerprint'] = isset($secret['key']) ? substr(hash('sha256', $secret['key']), 0, 8) : null;
-            $config['key_version'] = $referenced ? $secret['version'] : null;
+            $config['key_version'] = $referenced ? ($secret['version'] ?? null) : null;
             $config['key_source'] = $referenced ? 'secret_ref' : 'db';
             $v->config = $config;
             $v->supports_independent_verification = $this->supports($v->payment);
@@ -61,6 +69,35 @@ class PaymentController extends Controller
             $payments[$k]['notify_url'] = $notifyUrl;
         }
         return $this->success($payments);
+    }
+
+    /**
+     * FIX-P4 (F-P-06-101): fragments that mark a payment-config field
+     * as secret-bearing, whatever the plugin named it. Matching is on
+     * the lowercased field name and recurses into nested config arrays.
+     */
+    private const SECRET_FIELD_FRAGMENTS = [
+        'key', 'secret', 'token', 'password', 'passwd', 'private',
+        'credential', 'auth', 'hmac', 'seed', 'mnemonic',
+    ];
+
+    private function redactConfigSecrets(array $config): array
+    {
+        foreach ($config as $field => $value) {
+            if (is_string($field)) {
+                $name = strtolower($field);
+                foreach (self::SECRET_FIELD_FRAGMENTS as $fragment) {
+                    if (str_contains($name, $fragment)) {
+                        unset($config[$field]);
+                        continue 2;
+                    }
+                }
+            }
+            if (is_array($value)) {
+                $config[$field] = $this->redactConfigSecrets($value);
+            }
+        }
+        return $config;
     }
 
     public function getPaymentForm(Request $request)

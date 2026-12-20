@@ -30,7 +30,7 @@ class EnterpriseInventoryFlowTest extends EnterpriseTestCase
             null,
             $purposeCode
         );
-        (new OrderService($order))->paid('CB-' . $order->trade_no);
+        (new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']);
         return $order->fresh();
     }
 
@@ -131,8 +131,8 @@ class EnterpriseInventoryFlowTest extends EnterpriseTestCase
 
         $order = OrderService::createFromRequest($user, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
         $service = new OrderService($order);
-        $service->paid('CB-1');
-        $service->paid('CB-2');                       // duplicate callback
+        $service->paid('CB-1', ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']);
+        $service->paid('CB-2', ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']); // duplicate callback
         (new OrderService($order->fresh()))->open();  // duplicate open attempt
 
         $assigned = EnterpriseInventoryKit::where('status', EnterpriseInventoryKit::STATUS_ASSIGNED)

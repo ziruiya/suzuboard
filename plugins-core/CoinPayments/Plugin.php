@@ -100,26 +100,34 @@ class Plugin extends AbstractPlugin implements PaymentInterface
         $status = $params['status'];
         if ($status >= 100 || $status == 2) {
             // SB-MONEY-003 (AUD-002/030 recurrence): a success IPN must
-            // carry a CNY-reconcilable amount. Previously the paid fields
-            // were simply omitted whenever the denomination could not be
-            // reconciled, and the generic handler treats missing fields
-            // as "nothing to check" — the order completed without any
-            // provable receipt. Fail closed instead: without a verifiable
-            // amount and currency, the success is not acknowledged.
+            // carry a verifiable amount. Previously the paid fields
+            // were simply omitted whenever the denomination could not
+            // be reconciled, and the generic handler treats missing
+            // fields as "nothing to check" — the order completed
+            // without any provable receipt. Fail closed instead:
+            // without a verifiable amount and currency, the success
+            // is not acknowledged.
+            // FIX-P4 (F-G-01-62/39): pay() charges the order total in
+            // the CONFIGURED currency, so a success IPN is reconcilable
+            // whenever currency1 is exactly that configured currency --
+            // CNY is not special. A currency1 that differs from the
+            // configuration (e.g. a crypto settlement currency) still
+            // fails closed, as does a missing amount.
+            $configuredCurrency = strtoupper(trim((string) $this->getConfig('coinpayments_currency')));
+            $paidCurrency = strtoupper((string) ($params['currency1'] ?? ''));
             $paidAmountCents = null;
-            if (strtoupper((string) ($params['currency1'] ?? '')) === 'CNY'
-                && strtoupper((string) $this->getConfig('coinpayments_currency')) === 'CNY') {
+            if ($configuredCurrency !== '' && $paidCurrency === $configuredCurrency) {
                 $paidAmountCents = MoneyAmount::majorToCents($params['amount1'] ?? null);
             }
             if ($paidAmountCents === null) {
-                throw new ApiException('CoinPayments IPN amount cannot be reconciled to a CNY order total');
+                throw new ApiException('CoinPayments IPN amount cannot be reconciled to the configured currency');
             }
             return [
                 'trade_no' => $params['item_number'],
                 'callback_no' => $params['txn_id'],
                 'custom_result' => 'IPN OK',
                 'paid_amount_cents' => $paidAmountCents,
-                'paid_currency' => 'CNY',
+                'paid_currency' => $paidCurrency,
             ];
         } else if ($status < 0) {
             throw new ApiException('Payment Timed Out or Error');

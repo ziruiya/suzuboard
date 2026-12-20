@@ -189,7 +189,7 @@ class TrafficTopupTest extends TestCase
 
         $order = Order::where('trade_no', $tradeNo)->firstOrFail();
         $this->assertSame(Order::TYPE_TRAFFIC_TOPUP, (int) $order->type);
-        $this->assertTrue((new OrderService($order))->paid('HTTP-CB-1'));
+        $this->assertTrue((new OrderService($order))->paid('HTTP-CB-1', ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']));
 
         $this->getJson('/api/v1/user/trafficTopup', $headers)
             ->assertOk()
@@ -229,7 +229,7 @@ class TrafficTopupTest extends TestCase
     {
         $order = OrderService::createTopupOrder($this->freshUser($user), $portions);
         $service = new OrderService($order);
-        $this->assertTrue($service->paid('TESTCB-' . $order->trade_no));
+        $this->assertTrue($service->paid('TESTCB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $completed = Order::findOrFail($order->id);
         $this->assertSame(Order::STATUS_COMPLETED, (int) $completed->status);
         return $completed;
@@ -362,7 +362,7 @@ class TrafficTopupTest extends TestCase
         }
 
         // Paying the one admitted order grants exactly one portion.
-        $this->assertTrue((new OrderService($order))->paid('TESTCB-' . $order->trade_no));
+        $this->assertTrue((new OrderService($order))->paid('TESTCB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame($base + self::TOPUP, (int) $this->freshUser($user)->transfer_enable);
         $this->assertSame(1, TrafficTopup::where('user_id', $user->id)->count());
         $this->assertSame(1, TrafficTopup::where('user_id', $user->id)

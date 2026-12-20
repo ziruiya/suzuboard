@@ -108,7 +108,7 @@ class A013M10007SurplusReverifyTest extends TestCase
             }
         });
 
-        $this->assertTrue((new OrderService($upgrade))->paid('CB-007A-' . $upgrade->trade_no));
+        $this->assertTrue((new OrderService($upgrade))->paid('CB-007A-' . $upgrade->trade_no, ['trade_no' => $upgrade->trade_no, 'paid_amount_cents' => (int) $upgrade->total_amount + (int) ($upgrade->handling_amount ?? 0), 'paid_currency' => 'CNY']));
 
         $expectedProbe = $upgrade->replicate();
         $expectedProbe->surplus_amount = 0;
@@ -157,7 +157,7 @@ class A013M10007SurplusReverifyTest extends TestCase
             }
         });
 
-        $this->assertTrue((new OrderService($upgrade))->paid('CB-007B-' . $upgrade->trade_no));
+        $this->assertTrue((new OrderService($upgrade))->paid('CB-007B-' . $upgrade->trade_no, ['trade_no' => $upgrade->trade_no, 'paid_amount_cents' => (int) $upgrade->total_amount + (int) ($upgrade->handling_amount ?? 0), 'paid_currency' => 'CNY']));
 
         $this->assertSame(0, (int) $user->fresh()->balance);
         $this->assertSame(Order::STATUS_DISCOUNTED, (int) $src->fresh()->status);
@@ -185,7 +185,7 @@ class A013M10007SurplusReverifyTest extends TestCase
             }
         });
 
-        $this->assertTrue((new OrderService($upgradeC))->paid('CB-007C-' . $upgradeC->trade_no));
+        $this->assertTrue((new OrderService($upgradeC))->paid('CB-007C-' . $upgradeC->trade_no, ['trade_no' => $upgradeC->trade_no, 'paid_amount_cents' => (int) $upgradeC->total_amount + (int) ($upgradeC->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame($createdCreditC, (int) $userC->fresh()->balance);
         $this->assertCount(0, $logs);
 
@@ -197,7 +197,7 @@ class A013M10007SurplusReverifyTest extends TestCase
         $createdCreditD = (int) $upgradeD->surplus_credit;
         DB::table('v2_user')->where('id', $userD->id)->update(['expired_at' => time() + 40 * 86400]);
 
-        $this->assertTrue((new OrderService($upgradeD))->paid('CB-007D-' . $upgradeD->trade_no));
+        $this->assertTrue((new OrderService($upgradeD))->paid('CB-007D-' . $upgradeD->trade_no, ['trade_no' => $upgradeD->trade_no, 'paid_amount_cents' => (int) $upgradeD->total_amount + (int) ($upgradeD->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame($createdCreditD, (int) $userD->fresh()->balance);
         $this->assertCount(0, $logs);
     }
@@ -248,7 +248,7 @@ class A013M10007SurplusReverifyTest extends TestCase
         // A new completed order paid after oldSrc's 1-month window starts a new continuous segment.
         $newerSrc = $this->makeCompletedPeriodOrder($user, $oldPlan, 4000, -5 * 86400);
 
-        $this->assertTrue((new OrderService($upgrade))->paid('CB-007E-' . $upgrade->trade_no));
+        $this->assertTrue((new OrderService($upgrade))->paid('CB-007E-' . $upgrade->trade_no, ['trade_no' => $upgrade->trade_no, 'paid_amount_cents' => (int) $upgrade->total_amount + (int) ($upgrade->handling_amount ?? 0), 'paid_currency' => 'CNY']));
 
         // oldSrc is no longer in the current continuous segment -> NOT marked DISCOUNTED.
         // newerSrc was not in creation surplus_order_ids -> also NOT marked DISCOUNTED (intersection is empty).

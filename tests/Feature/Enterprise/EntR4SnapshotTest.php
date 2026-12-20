@@ -34,7 +34,7 @@ class EntR4SnapshotTest extends EnterpriseTestCase
             null,
             'JP_TIKTOK'
         );
-        (new OrderService($order))->paid('CB-R4SNAP-' . $order->trade_no);
+        (new OrderService($order))->paid('CB-R4SNAP-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']);
         return $order->fresh();
     }
 

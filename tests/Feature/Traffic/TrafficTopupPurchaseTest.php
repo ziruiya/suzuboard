@@ -112,7 +112,7 @@ class TrafficTopupPurchaseTest extends TestCase
 
     private function payInFull(Order $order, string $callback = 'PP-CB'): void
     {
-        $this->assertTrue((new OrderService($order))->paid($callback . '-' . $order->trade_no));
+        $this->assertTrue((new OrderService($order))->paid($callback . '-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(
             Order::STATUS_COMPLETED,
             (int) Order::findOrFail($order->id)->status

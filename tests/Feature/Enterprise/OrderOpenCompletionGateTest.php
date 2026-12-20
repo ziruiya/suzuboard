@@ -118,7 +118,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $fulfillment->status = 'FUTURE_UNENUMERATED_STATUS';
         $fulfillment->save();
 
-        $this->assertTrue((new OrderService($machineOrder))->paid('CB-' . $machineOrder->trade_no));
+        $this->assertTrue((new OrderService($machineOrder))->paid('CB-' . $machineOrder->trade_no, ['trade_no' => $machineOrder->trade_no, 'paid_amount_cents' => (int) $machineOrder->total_amount + (int) ($machineOrder->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_PROCESSING, (int) $machineOrder->fresh()->status);
         $this->assertUserUntouched($machineUser);
 
@@ -144,7 +144,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
             }
         });
 
-        $this->assertTrue((new OrderService($entOrder))->paid('CB-' . $entOrder->trade_no));
+        $this->assertTrue((new OrderService($entOrder))->paid('CB-' . $entOrder->trade_no, ['trade_no' => $entOrder->trade_no, 'paid_amount_cents' => (int) $entOrder->total_amount + (int) ($entOrder->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_PROCESSING, (int) $entOrder->fresh()->status);
         $this->assertUserUntouched($entUser);
     }
@@ -163,7 +163,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
             }
         });
 
-        $this->assertTrue((new OrderService($orderA))->paid('CB-' . $orderA->trade_no));
+        $this->assertTrue((new OrderService($orderA))->paid('CB-' . $orderA->trade_no, ['trade_no' => $orderA->trade_no, 'paid_amount_cents' => (int) $orderA->total_amount + (int) ($orderA->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_PROCESSING, (int) $orderA->fresh()->status);
         $this->assertUserUntouched($userA);
         $this->assertCount(1, $logs);
@@ -175,7 +175,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $orderB = OrderService::createFromRequest($userB, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
         EnterpriseOrderIntent::where('order_id', $orderB->id)->update(['purpose_id' => 999999]);
 
-        $this->assertTrue((new OrderService($orderB))->paid('CB-' . $orderB->trade_no));
+        $this->assertTrue((new OrderService($orderB))->paid('CB-' . $orderB->trade_no, ['trade_no' => $orderB->trade_no, 'paid_amount_cents' => (int) $orderB->total_amount + (int) ($orderB->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_PROCESSING, (int) $orderB->fresh()->status);
         $this->assertUserUntouched($userB);
     }
@@ -187,13 +187,13 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $this->registerRulePair();
         $user = $this->makeUser();
         $firstOrder = OrderService::createFromRequest($user, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
-        $this->assertTrue((new OrderService($firstOrder))->paid('CB-' . $firstOrder->trade_no));
+        $this->assertTrue((new OrderService($firstOrder))->paid('CB-' . $firstOrder->trade_no, ['trade_no' => $firstOrder->trade_no, 'paid_amount_cents' => (int) $firstOrder->total_amount + (int) ($firstOrder->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_COMPLETED, (int) $firstOrder->fresh()->status);
         $this->assertSame(EnterpriseOrderIntent::STATUS_DELIVERED,
             EnterpriseOrderIntent::where('order_id', $firstOrder->id)->firstOrFail()->status);
 
         $renewal = OrderService::createFromRequest($user->fresh(), $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
-        $this->assertTrue((new OrderService($renewal))->paid('CB-' . $renewal->trade_no));
+        $this->assertTrue((new OrderService($renewal))->paid('CB-' . $renewal->trade_no, ['trade_no' => $renewal->trade_no, 'paid_amount_cents' => (int) $renewal->total_amount + (int) ($renewal->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_COMPLETED, (int) $renewal->fresh()->status);
         $this->assertSame(EnterpriseOrderIntent::STATUS_DELIVERED,
             EnterpriseOrderIntent::where('order_id', $renewal->id)->firstOrFail()->status);
@@ -207,7 +207,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $this->assertSame(EnterpriseInventoryKit::STATUS_GRACE_HELD, $kit->fresh()->status);
 
         $graceRenewal = OrderService::createFromRequest($user->fresh(), $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
-        $this->assertTrue((new OrderService($graceRenewal))->paid('CB-' . $graceRenewal->trade_no));
+        $this->assertTrue((new OrderService($graceRenewal))->paid('CB-' . $graceRenewal->trade_no, ['trade_no' => $graceRenewal->trade_no, 'paid_amount_cents' => (int) $graceRenewal->total_amount + (int) ($graceRenewal->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_COMPLETED, (int) $graceRenewal->fresh()->status);
         $this->assertSame(EnterpriseOrderIntent::STATUS_DELIVERED,
             EnterpriseOrderIntent::where('order_id', $graceRenewal->id)->firstOrFail()->status);
@@ -221,7 +221,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $user = $this->makeUser();
 
         $order = OrderService::createFromRequest($user, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
-        $this->assertTrue((new OrderService($order))->paid('CB-' . $order->trade_no));
+        $this->assertTrue((new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']));
 
         $intent = EnterpriseOrderIntent::where('order_id', $order->id)->firstOrFail();
         $this->assertSame(EnterpriseOrderIntent::STATUS_RESERVED, $intent->status);
@@ -241,7 +241,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         // Same-cell verification of M10-003 + M10-002 (first purchase: null group preserved, order completed).
         $firstUser = $this->makeUser(['group_id' => null]);
         $firstOrder = OrderService::createFromRequest($firstUser, $longPlan, Plan::PERIOD_YEARLY, null, 'JP_TIKTOK');
-        $this->assertTrue((new OrderService($firstOrder))->paid('CB-' . $firstOrder->trade_no));
+        $this->assertTrue((new OrderService($firstOrder))->paid('CB-' . $firstOrder->trade_no, ['trade_no' => $firstOrder->trade_no, 'paid_amount_cents' => (int) $firstOrder->total_amount + (int) ($firstOrder->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(EnterpriseOrderIntent::STATUS_PAID_WAITING_INVENTORY,
             EnterpriseOrderIntent::where('order_id', $firstOrder->id)->firstOrFail()->status);
         $this->assertNull($firstUser->fresh()->group_id);
@@ -250,7 +250,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         // Same-cell verification of M10-003 + M10-002 (existing group 4 preserved, order completed).
         $existingUser = $this->makeUser(['group_id' => 4]);
         $existingOrder = OrderService::createFromRequest($existingUser, $longPlan, Plan::PERIOD_YEARLY, null, 'JP_TIKTOK');
-        $this->assertTrue((new OrderService($existingOrder))->paid('CB-' . $existingOrder->trade_no));
+        $this->assertTrue((new OrderService($existingOrder))->paid('CB-' . $existingOrder->trade_no, ['trade_no' => $existingOrder->trade_no, 'paid_amount_cents' => (int) $existingOrder->total_amount + (int) ($existingOrder->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(EnterpriseOrderIntent::STATUS_PAID_WAITING_INVENTORY,
             EnterpriseOrderIntent::where('order_id', $existingOrder->id)->firstOrFail()->status);
         $this->assertSame(4, $existingUser->fresh()->group_id);
@@ -288,7 +288,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
                 ];
             }
         });
-        $this->assertTrue((new OrderService($orderFailed))->paid('CB-' . $orderFailed->trade_no));
+        $this->assertTrue((new OrderService($orderFailed))->paid('CB-' . $orderFailed->trade_no, ['trade_no' => $orderFailed->trade_no, 'paid_amount_cents' => (int) $orderFailed->total_amount + (int) ($orderFailed->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_PROCESSING, (int) $orderFailed->fresh()->status);
         $this->assertUserUntouched($userFailed);
 
@@ -312,7 +312,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
                 ];
             }
         });
-        $this->assertTrue((new OrderService($orderHeld))->paid('CB-' . $orderHeld->trade_no));
+        $this->assertTrue((new OrderService($orderHeld))->paid('CB-' . $orderHeld->trade_no, ['trade_no' => $orderHeld->trade_no, 'paid_amount_cents' => (int) $orderHeld->total_amount + (int) ($orderHeld->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_PROCESSING, (int) $orderHeld->fresh()->status);
         $this->assertUserUntouched($userHeld);
         $this->assertSame(EnterpriseInventoryKit::STATUS_HELD, $kit->fresh()->status);
@@ -353,7 +353,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $order = OrderService::createFromRequest($user, $plan, Plan::PERIOD_MONTHLY, null, null, 'JP');
         MachineFulfillment::where('order_id', $order->id)->delete();
 
-        $this->assertTrue((new OrderService($order))->paid('CB-' . $order->trade_no));
+        $this->assertTrue((new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_PROCESSING, (int) $order->fresh()->status);
         $this->assertUserUntouched($user);
     }
@@ -372,7 +372,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $fA->group_id = 4;
         $fA->save();
 
-        $this->assertTrue((new OrderService($orderA))->paid('CB-' . $orderA->trade_no));
+        $this->assertTrue((new OrderService($orderA))->paid('CB-' . $orderA->trade_no, ['trade_no' => $orderA->trade_no, 'paid_amount_cents' => (int) $orderA->total_amount + (int) ($orderA->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_COMPLETED, (int) $orderA->fresh()->status);
         $this->assertSame(MachineFulfillment::STATUS_DELIVERED, $fA->fresh()->status);
         $this->assertSame(4, (int) $userA->fresh()->group_id);
@@ -386,7 +386,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $fB->grace_until = now()->addHours(12);
         $fB->save();
 
-        $this->assertTrue((new OrderService($orderB))->paid('CB-' . $orderB->trade_no));
+        $this->assertTrue((new OrderService($orderB))->paid('CB-' . $orderB->trade_no, ['trade_no' => $orderB->trade_no, 'paid_amount_cents' => (int) $orderB->total_amount + (int) ($orderB->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_COMPLETED, (int) $orderB->fresh()->status);
         $this->assertSame(MachineFulfillment::STATUS_DELIVERED, $fB->fresh()->status);
         $this->assertSame(4, (int) $userB->fresh()->group_id);
@@ -399,7 +399,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $user = $this->makeUser();
         $order = OrderService::createFromRequest($user, $plan, Plan::PERIOD_MONTHLY, null, null, 'JP');
 
-        $this->assertTrue((new OrderService($order))->paid('CB-' . $order->trade_no));
+        $this->assertTrue((new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $fulfillment = MachineFulfillment::where('order_id', $order->id)->firstOrFail();
         $this->assertSame(MachineFulfillment::STATUS_PAID_PENDING_PURCHASE, $fulfillment->status);
         $this->assertNotNull($fulfillment->paid_at);
@@ -430,7 +430,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
             $fulfillment->paid_at = now();
             $fulfillment->save();
 
-            $this->assertTrue((new OrderService($order))->paid('CB-' . $order->trade_no), "paid() should succeed for {$status}");
+            $this->assertTrue((new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']), "paid() should succeed for {$status}");
             $this->assertSame(Order::STATUS_COMPLETED, (int) $order->fresh()->status, "status {$status} must allow completion");
             $this->assertSame($status, $fulfillment->fresh()->status);
         }
@@ -451,7 +451,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $this->setLaunchCap(1);
         $fulfillmentB->status = MachineFulfillment::STATUS_CANCELLED;
         $fulfillmentB->save();
-        $this->assertTrue((new OrderService($orderA))->paid('CB-' . $orderA->trade_no));
+        $this->assertTrue((new OrderService($orderA))->paid('CB-' . $orderA->trade_no, ['trade_no' => $orderA->trade_no, 'paid_amount_cents' => (int) $orderA->total_amount + (int) ($orderA->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(MachineFulfillment::STATUS_PAID_PENDING_PURCHASE, $fulfillmentA->fresh()->status);
         $this->assertSame(Order::STATUS_COMPLETED, (int) $orderA->fresh()->status);
 
@@ -459,7 +459,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $fulfillmentB->status = MachineFulfillment::STATUS_WAITING_PAYMENT;
         $fulfillmentB->save();
 
-        $this->assertTrue((new OrderService($orderB))->paid('CB-' . $orderB->trade_no));
+        $this->assertTrue((new OrderService($orderB))->paid('CB-' . $orderB->trade_no, ['trade_no' => $orderB->trade_no, 'paid_amount_cents' => (int) $orderB->total_amount + (int) ($orderB->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_PROCESSING, (int) $orderB->fresh()->status);
         $fulfillmentB = $fulfillmentB->fresh();
         $this->assertSame(MachineFulfillment::STATUS_WAITING_PAYMENT, $fulfillmentB->status);
@@ -495,7 +495,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
             $fulfillment->status = $status;
             $fulfillment->save();
 
-            $this->assertTrue((new OrderService($order))->paid('CB-' . $order->trade_no));
+            $this->assertTrue((new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']));
             $this->assertSame(Order::STATUS_PROCESSING, (int) $order->fresh()->status, "status {$status} must stay PROCESSING");
             $this->assertUserUntouched($user);
         }
@@ -512,7 +512,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $fulfillment->group_id = null;
         $fulfillment->save();
 
-        $this->assertTrue((new OrderService($order))->paid('CB-' . $order->trade_no));
+        $this->assertTrue((new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(MachineFulfillment::STATUS_GRACE_HELD, $fulfillment->fresh()->status);
         $this->assertSame(Order::STATUS_PROCESSING, (int) $order->fresh()->status);
         $this->assertUserUntouched($user);
@@ -534,7 +534,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
             $fulfillment->status = $status;
             $fulfillment->save();
 
-            $this->assertTrue((new OrderService($order))->paid('CB-' . $order->trade_no));
+            $this->assertTrue((new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']));
             $this->assertSame(Order::STATUS_PROCESSING, (int) $order->fresh()->status, "status {$status} must stay PROCESSING");
             $this->assertUserUntouched($user);
         }
@@ -575,7 +575,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $kitA = $this->buildReadyKit();
         $userBothPass = $this->makeUser();
         $orderBothPass = OrderService::createFromRequest($userBothPass, $dualPlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK', 'JP');
-        $this->assertTrue((new OrderService($orderBothPass))->paid('CB-' . $orderBothPass->trade_no));
+        $this->assertTrue((new OrderService($orderBothPass))->paid('CB-' . $orderBothPass->trade_no, ['trade_no' => $orderBothPass->trade_no, 'paid_amount_cents' => (int) $orderBothPass->total_amount + (int) ($orderBothPass->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_COMPLETED, (int) $orderBothPass->fresh()->status);
         $this->assertSame(EnterpriseOrderIntent::STATUS_RESERVED,
             EnterpriseOrderIntent::where('order_id', $orderBothPass->id)->firstOrFail()->status);
@@ -587,7 +587,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         // Delete kitA's READY siblings? kitA is already ASSIGNED, so no READY kits remain.
         $userWaitPass = $this->makeUser(['group_id' => 4]);
         $orderWaitPass = OrderService::createFromRequest($userWaitPass, $dualPlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK', 'JP');
-        $this->assertTrue((new OrderService($orderWaitPass))->paid('CB-' . $orderWaitPass->trade_no));
+        $this->assertTrue((new OrderService($orderWaitPass))->paid('CB-' . $orderWaitPass->trade_no, ['trade_no' => $orderWaitPass->trade_no, 'paid_amount_cents' => (int) $orderWaitPass->total_amount + (int) ($orderWaitPass->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_COMPLETED, (int) $orderWaitPass->fresh()->status);
         $this->assertSame(EnterpriseOrderIntent::STATUS_PAID_WAITING_INVENTORY,
             EnterpriseOrderIntent::where('order_id', $orderWaitPass->id)->firstOrFail()->status);
@@ -603,7 +603,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $fulfillmentC->status = MachineFulfillment::STATUS_PURCHASE_BLOCKED;
         $fulfillmentC->save();
 
-        $this->assertTrue((new OrderService($orderEntPassMachFail))->paid('CB-' . $orderEntPassMachFail->trade_no));
+        $this->assertTrue((new OrderService($orderEntPassMachFail))->paid('CB-' . $orderEntPassMachFail->trade_no, ['trade_no' => $orderEntPassMachFail->trade_no, 'paid_amount_cents' => (int) $orderEntPassMachFail->total_amount + (int) ($orderEntPassMachFail->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_PROCESSING, (int) $orderEntPassMachFail->fresh()->status);
         $this->assertSame(EnterpriseInventoryKit::STATUS_HELD, $kitC->fresh()->status);
         $this->assertSame(EnterpriseOrderIntent::STATUS_HELD,
@@ -617,7 +617,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         EnterpriseOrderIntent::where('order_id', $orderEntFailMachPass->id)->delete();
         $fulfillmentD = MachineFulfillment::where('order_id', $orderEntFailMachPass->id)->firstOrFail();
 
-        $this->assertTrue((new OrderService($orderEntFailMachPass))->paid('CB-' . $orderEntFailMachPass->trade_no));
+        $this->assertTrue((new OrderService($orderEntFailMachPass))->paid('CB-' . $orderEntFailMachPass->trade_no, ['trade_no' => $orderEntFailMachPass->trade_no, 'paid_amount_cents' => (int) $orderEntFailMachPass->total_amount + (int) ($orderEntFailMachPass->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_PROCESSING, (int) $orderEntFailMachPass->fresh()->status);
         $this->assertSame(MachineFulfillment::STATUS_WAITING_PAYMENT, $fulfillmentD->fresh()->status);
         $this->assertNull($fulfillmentD->fresh()->paid_at);
@@ -651,14 +651,14 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         // Ordinary monthly order completes without business gate interference.
         $monthlyUser = $this->makeUser();
         $monthlyOrder = OrderService::createFromRequest($monthlyUser, $ordinaryPlan, Plan::PERIOD_MONTHLY);
-        $this->assertTrue((new OrderService($monthlyOrder))->paid('CB-' . $monthlyOrder->trade_no));
+        $this->assertTrue((new OrderService($monthlyOrder))->paid('CB-' . $monthlyOrder->trade_no, ['trade_no' => $monthlyOrder->trade_no, 'paid_amount_cents' => (int) $monthlyOrder->total_amount + (int) ($monthlyOrder->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_COMPLETED, (int) $monthlyOrder->fresh()->status);
         $this->assertSame($this->ordinaryGroup->id, (int) $monthlyUser->fresh()->group_id);
 
         // Ordinary onetime order completes without business gate interference.
         $onetimeUser = $this->makeUser();
         $onetimeOrder = OrderService::createFromRequest($onetimeUser, $ordinaryPlan, Plan::PERIOD_ONETIME);
-        $this->assertTrue((new OrderService($onetimeOrder))->paid('CB-' . $onetimeOrder->trade_no));
+        $this->assertTrue((new OrderService($onetimeOrder))->paid('CB-' . $onetimeOrder->trade_no, ['trade_no' => $onetimeOrder->trade_no, 'paid_amount_cents' => (int) $onetimeOrder->total_amount + (int) ($onetimeOrder->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_COMPLETED, (int) $onetimeOrder->fresh()->status);
         $this->assertSame($this->ordinaryGroup->id, (int) $onetimeUser->fresh()->group_id);
 
@@ -666,12 +666,12 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $kit = $this->buildReadyKit();
         $topupUser = $this->makeUser();
         $initialEntOrder = OrderService::createFromRequest($topupUser, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
-        $this->assertTrue((new OrderService($initialEntOrder))->paid('CB-' . $initialEntOrder->trade_no));
+        $this->assertTrue((new OrderService($initialEntOrder))->paid('CB-' . $initialEntOrder->trade_no, ['trade_no' => $initialEntOrder->trade_no, 'paid_amount_cents' => (int) $initialEntOrder->total_amount + (int) ($initialEntOrder->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_COMPLETED, (int) $initialEntOrder->fresh()->status);
 
         $topupUser->newQuery()->whereKey($topupUser->id)->update(['next_reset_at' => time() + 10 * 86400]);
         $topupOrder = OrderService::createTopupOrder($topupUser->fresh(), 1);
-        $this->assertTrue((new OrderService($topupOrder))->paid('CB-' . $topupOrder->trade_no));
+        $this->assertTrue((new OrderService($topupOrder))->paid('CB-' . $topupOrder->trade_no, ['trade_no' => $topupOrder->trade_no, 'paid_amount_cents' => (int) $topupOrder->total_amount + (int) ($topupOrder->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_COMPLETED, (int) $topupOrder->fresh()->status);
         $this->assertSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
     }

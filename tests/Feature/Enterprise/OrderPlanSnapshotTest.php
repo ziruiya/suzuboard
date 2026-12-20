@@ -42,7 +42,7 @@ class OrderPlanSnapshotTest extends EnterpriseTestCase
                 'transfer_enable' => 888, 'group_id' => 3, 'speed_limit' => 99,
                 'device_limit' => 7, 'machine_region_required' => true,
             ]);
-            (new OrderService($order))->paid('CB-' . $order->trade_no);
+            (new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']);
             $user = $order->fresh()->user;
             $this->assertSame(500 * 1073741824, $user->transfer_enable);
             $this->assertSame(5, $user->group_id);
@@ -65,7 +65,7 @@ class OrderPlanSnapshotTest extends EnterpriseTestCase
         (new OrderController())->assign($request);
         $order = Order::where('user_id', $user->id)->firstOrFail();
         $this->assertSame(500, $order->plan_snapshot['transfer_enable']);
-        (new OrderService($order))->paid('CB-' . $order->trade_no);
+        (new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']);
 
         // Keep the fixture outside the last 24 hours of a reset cycle.
         $user->newQuery()->whereKey($user->id)->update(['next_reset_at' => time() + 10 * 86400]);
@@ -87,7 +87,7 @@ class OrderPlanSnapshotTest extends EnterpriseTestCase
                 $logs[] = $event->context;
             }
         });
-        (new OrderService($order))->paid('CB-' . $order->trade_no);
+        (new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']);
         $this->assertSame(4, $order->fresh()->user->group_id);
         $this->assertSame([[
             'order_id' => $order->id, 'missing_plan_snapshot' => true, 'plan_source' => 'current',
@@ -96,7 +96,7 @@ class OrderPlanSnapshotTest extends EnterpriseTestCase
         $partial = $this->purchase(Plan::PERIOD_MONTHLY);
         $partial->plan_snapshot = [];
         $partial->save();
-        (new OrderService($partial))->paid('CB-' . $partial->trade_no);
+        (new OrderService($partial))->paid('CB-' . $partial->trade_no, ['trade_no' => $partial->trade_no, 'paid_amount_cents' => (int) $partial->total_amount + (int) ($partial->handling_amount ?? 0), 'paid_currency' => 'CNY']);
         $user = $partial->fresh()->user;
         $this->assertSame(0, $user->transfer_enable);
         $this->assertNull($user->group_id);

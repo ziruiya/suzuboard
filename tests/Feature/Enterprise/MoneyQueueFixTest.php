@@ -33,7 +33,7 @@ class MoneyQueueFixTest extends EnterpriseTestCase
             null,
             $purposeCode
         );
-        (new OrderService($order))->paid('CB-' . $order->trade_no);
+        (new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']);
         return $order->fresh();
     }
 
@@ -96,7 +96,7 @@ class MoneyQueueFixTest extends EnterpriseTestCase
             'updated_at' => time(),
         ]);
         $order = OrderService::createFromRequest($user->fresh(), $machinePlan, Plan::PERIOD_MONTHLY, null, null, 'JP');
-        (new OrderService($order))->paid('CB-' . $order->trade_no);
+        (new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']);
 
         $fulfillment = MachineFulfillment::where('order_id', $order->id)->first();
         $this->assertNotNull($fulfillment);

@@ -75,7 +75,7 @@ class A013M10008OnetimeSurplusBasisTest extends TestCase
 
         // Purchase 200 GiB one-time plan for 10000 cents (freezes plan_snapshot.transfer_enable = 200).
         $oneTimeOrder = OrderService::createFromRequest($user, $oldPlan, Plan::PERIOD_ONETIME);
-        $this->assertTrue((new OrderService($oneTimeOrder))->paid('CB-008-SRC-' . $oneTimeOrder->trade_no));
+        $this->assertTrue((new OrderService($oneTimeOrder))->paid('CB-008-SRC-' . $oneTimeOrder->trade_no, ['trade_no' => $oneTimeOrder->trade_no, 'paid_amount_cents' => (int) $oneTimeOrder->total_amount + (int) ($oneTimeOrder->handling_amount ?? 0), 'paid_currency' => 'CNY']));
 
         // User consumed 100 GiB (50 GiB left of the original 200 GiB -> Wait: 100 GiB used -> 100 GiB unused -> 5000 surplus).
         DB::table('v2_user')->where('id', $user->id)->update([
@@ -147,7 +147,7 @@ class A013M10008OnetimeSurplusBasisTest extends TestCase
         $user = $this->makeUser(['expired_at' => 0]);
 
         $oneTimeOrder = OrderService::createFromRequest($user, $oldPlan, Plan::PERIOD_ONETIME);
-        $this->assertTrue((new OrderService($oneTimeOrder))->paid('CB-008-TOP-' . $oneTimeOrder->trade_no));
+        $this->assertTrue((new OrderService($oneTimeOrder))->paid('CB-008-TOP-' . $oneTimeOrder->trade_no, ['trade_no' => $oneTimeOrder->trade_no, 'paid_amount_cents' => (int) $oneTimeOrder->total_amount + (int) ($oneTimeOrder->handling_amount ?? 0), 'paid_currency' => 'CNY']));
 
         // Simulate an active 100 GiB topup grant added to user.transfer_enable (now 300 GiB)
         // plus a completed topup order and 100 GiB used.

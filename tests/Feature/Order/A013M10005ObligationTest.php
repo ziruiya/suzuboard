@@ -92,7 +92,7 @@ class A013M10005ObligationTest extends EnterpriseTestCase
             }
         );
 
-        $this->assertTrue((new OrderService($order))->paid('CB-005-' . $order->trade_no));
+        $this->assertTrue((new OrderService($order))->paid('CB-005-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']));
 
         $order = $order->fresh();
         $this->assertSame(Order::STATUS_COMPLETED, (int) $order->status);
@@ -174,7 +174,7 @@ class A013M10005ObligationTest extends EnterpriseTestCase
             'JP_TIKTOK'
         );
 
-        $this->assertTrue((new OrderService($order))->paid('CB-WAIT-' . $order->trade_no));
+        $this->assertTrue((new OrderService($order))->paid('CB-WAIT-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_COMPLETED, (int) $order->fresh()->status);
 
         $this->assertSame(1, OrderOpenObligation::where('order_id', $order->id)->count());

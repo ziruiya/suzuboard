@@ -49,7 +49,7 @@ class EnterpriseErFixesTest extends EnterpriseTestCase
             null,
             $purposeCode
         );
-        (new OrderService($order))->paid('CB-' . $order->trade_no);
+        (new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']);
         return $order->fresh();
     }
 
@@ -179,7 +179,7 @@ class EnterpriseErFixesTest extends EnterpriseTestCase
         $kit->last_probe_ok_at = now()->subHours(7);
         $kit->save();
 
-        (new OrderService($order))->paid('CB-' . $order->trade_no);
+        (new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']);
 
         $intent = $intent->fresh();
         $this->assertSame(

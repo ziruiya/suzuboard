@@ -203,7 +203,7 @@ abstract class MachineTestCase extends TestCase
 
     protected function payOrder(Order $order): void
     {
-        (new OrderService($order))->paid('CB-' . $order->trade_no);
+        (new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']);
     }
 
     protected function service(): MachineFulfillmentService

@@ -15,7 +15,7 @@ class OrderPlanGroupTest extends EnterpriseTestCase
         $order = OrderService::createFromRequest(
             $user, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK'
         );
-        (new OrderService($order))->paid('CB-' . $order->trade_no);
+        (new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']);
         $this->assertSame(EnterpriseOrderIntent::STATUS_PAID_WAITING_INVENTORY,
             EnterpriseOrderIntent::where('order_id', $order->id)->firstOrFail()->status);
         $this->assertNull($user->fresh()->group_id);
@@ -39,7 +39,7 @@ class OrderPlanGroupTest extends EnterpriseTestCase
         foreach ([null, 4] as $previous) {
             $user = $this->makeUser(['group_id' => $previous]);
             $order = OrderService::createFromRequest($user, $plan, Plan::PERIOD_YEARLY, null, 'JP_TIKTOK');
-            (new OrderService($order))->paid('CB-' . $order->trade_no);
+            (new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']);
             $this->assertSame(EnterpriseOrderIntent::STATUS_PAID_WAITING_INVENTORY,
                 EnterpriseOrderIntent::where('order_id', $order->id)->firstOrFail()->status);
             $this->assertSame($previous, $user->fresh()->group_id);
@@ -52,7 +52,7 @@ class OrderPlanGroupTest extends EnterpriseTestCase
         $this->registerRulePair();
         $user = $this->makeUser();
         $order = OrderService::createFromRequest($user, $this->longPlan(), Plan::PERIOD_YEARLY, null, 'JP_TIKTOK');
-        (new OrderService($order))->paid('CB-' . $order->trade_no);
+        (new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']);
         $intent = EnterpriseOrderIntent::where('order_id', $order->id)->firstOrFail();
         $this->assertSame(EnterpriseOrderIntent::STATUS_DELIVERED, $intent->status);
         $this->assertSame($kit->id, $intent->kit_id);
@@ -62,7 +62,7 @@ class OrderPlanGroupTest extends EnterpriseTestCase
         $renewal = OrderService::createFromRequest(
             $user->fresh(), $order->plan, Plan::PERIOD_YEARLY, null, 'JP_TIKTOK'
         );
-        (new OrderService($renewal))->paid('CB-' . $renewal->trade_no);
+        (new OrderService($renewal))->paid('CB-' . $renewal->trade_no, ['trade_no' => $renewal->trade_no, 'paid_amount_cents' => (int) $renewal->total_amount + (int) ($renewal->handling_amount ?? 0), 'paid_currency' => 'CNY']);
         $renewed = EnterpriseOrderIntent::where('order_id', $renewal->id)->firstOrFail();
         $this->assertSame(EnterpriseOrderIntent::STATUS_DELIVERED, $renewed->status);
         $this->assertSame($kit->id, $renewed->kit_id);
@@ -83,7 +83,7 @@ class OrderPlanGroupTest extends EnterpriseTestCase
         $order->save();
         $plan->update(['machine_region_required' => false]);
         $this->assertTrue($order->fresh()->plan_snapshot['machine_region_required']);
-        (new OrderService($order))->paid('CB-' . $order->trade_no);
+        (new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']);
         $this->assertSame(4, $user->fresh()->group_id);
     }
 }

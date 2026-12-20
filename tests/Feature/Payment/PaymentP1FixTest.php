@@ -364,12 +364,20 @@ namespace Tests\Feature\Payment {
 
         public function test_apply_payment_without_evidence_keeps_internal_behaviour(): void
         {
-            // Balance-paid free orders and admin manual confirmation
-            // call paid() with no gateway evidence; that path must
-            // keep working exactly as before.
+            // FIX-P4 (F-P-26-1): the admin manual path keeps working
+            // exactly as before -- through applyPayment()'s explicit
+            // $manual argument (note + admin), as the admin controller
+            // calls it. A bare 'manual_operation_' callback prefix
+            // without the manual payload is no longer sufficient.
             $order = $this->makeOrder($this->makeUser(), $this->makePlan());
 
-            $this->assertTrue((new OrderService($order))->paid('manual_operation_' . $order->trade_no));
+            $result = (new OrderService($order))->applyPayment(
+                'manual_operation_' . $order->trade_no,
+                null,
+                ['note' => 'manual reconciliation', 'admin_id' => 1]
+            );
+
+            $this->assertSame(OrderService::PAYMENT_APPLIED, $result);
         }
 
         // ---------------- D-P1-13: Coinbase JSON ----------------
