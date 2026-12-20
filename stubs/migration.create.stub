@@ -1,0 +1,39 @@
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+/**
+ * MIGRATION CARRY-OVER CHECKLIST (FIX-P7 / F-D-01-53/54/55/61 prevention).
+ * If this migration also copies rows from an existing table, fill in
+ * the field reconciliation and assert-before-drop sections of
+ * stubs/migration.stub and database/migrations/README.md BEFORE
+ * running it: every source column must be listed with its destination,
+ * row counts must be asserted inside the migration before any drop,
+ * and down() must restore data or declare itself irreversible.
+ * Destructive statements need a "// migration-guard: exempt - ..."
+ * comment directly above them (enforced by MigrationDestructiveGuardTest).
+ */
+return new class extends Migration
+{
+    /**
+     * Run the migrations.
+     */
+    public function up(): void
+    {
+        Schema::create('{{ table }}', function (Blueprint $table) {
+            $table->id();
+            $table->timestamps();
+        });
+    }
+
+    /**
+     * Reverse the migrations.
+     */
+    public function down(): void
+    {
+        // migration-guard: exempt - down() rollback drops the table created by up() in this same migration; its rows are discarded on rollback by design | approval: <who, when / ticket - fill in before use>
+        Schema::dropIfExists('{{ table }}');
+    }
+};

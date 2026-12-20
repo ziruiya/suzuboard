@@ -1,0 +1,66 @@
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+/**
+ * MIGRATION CARRY-OVER CHECKLIST (FIX-P7 / F-D-01-53/54/55/61 prevention).
+ * Fill in EVERY section that applies BEFORE this migration is run; a
+ * section left blank means the question was never asked - that is
+ * exactly how the 2025_01_05 v2_server unification silently lost
+ * excludes/ips, VMess ruleSettings/dnsSettings and Hysteria alpn.
+ * Full rules: database/migrations/README.md.
+ *
+ * 1. FIELD RECONCILIATION (if up() copies/transforms rows):
+ *    source table.column -> destination (column, or key inside a JSON
+ *    column, or "dropped because <reason>"). EVERY source column must
+ *    appear here:
+ *      - <source.column> -> <destination>
+ *
+ * 2. ASSERT BEFORE DROP: no table/column is dropped until this
+ *    migration itself has asserted the copy is complete (row counts
+ *    equal; per-row spot equality for access-control / money columns).
+ *    Assertion failure must THROW - a loud failed deploy beats a
+ *    silent loss. Guard example:
+ *
+ *      $src = DB::table('<source>')->count();
+ *      $dst = DB::table('<dest>')->count();
+ *      if ($src !== $dst) {
+ *          throw new RuntimeException("carry-over count mismatch: <source>=$src <dest>=$dst");
+ *      }
+ *
+ * 3. down() RESTORES DATA, not just schema. If up() rewrote values,
+ *    down() restores the originals (snapshot them first) or declares
+ *    itself irreversible in this header. Before down() re-adds a
+ *    NARROWER unique key / NOT NULL, precheck duplicates / NULLs and
+ *    abort BEFORE any DDL (see the FIX-P7 guard migration
+ *    2026_12_20_000002 for a worked example).
+ *
+ * 4. DESTRUCTIVE STATEMENTS (drop / dropColumn / truncate / raw
+ *    DELETE|DROP) need an exemption comment directly above them:
+ *      // migration-guard: exempt - <where the data went> | approval: <who, when / ticket>
+ *    Enforced by tests/Feature/Migrations/MigrationDestructiveGuardTest.
+ *
+ * 5. RE-RUNNABILITY: a migration that dies halfway must not brick the
+ *    next deploy - guard with hasTable/hasColumn and make data copies
+ *    idempotent (insertOrIgnore / updateOrCreate) where feasible.
+ */
+return new class extends Migration
+{
+    /**
+     * Run the migrations.
+     */
+    public function up(): void
+    {
+        //
+    }
+
+    /**
+     * Reverse the migrations.
+     */
+    public function down(): void
+    {
+        //
+    }
+};
