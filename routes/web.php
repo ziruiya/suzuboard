@@ -194,22 +194,28 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
 // The controller runs the shared LOG-3 investigation gate per query.
 Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-browse-log', [\App\Http\Controllers\V2\Admin\Log3BrowseController::class, 'index']);
 
-// FIX-D1: native distribution (landing) page. The landing page shows
-// nothing but one neutral button; the issuance endpoint pins the
-// visitor by vid cookie and returns exactly one assigned name. The
-// admin status page lives under the secure path like the other
-// server-rendered suzu admin pages. Unlike the shell-only pages it
-// renders the full pool name lists server-side, so it is gated by
-// the same 'admin' middleware as the V2 admin API group
-// (app/Http/Routes/V2/AdminRoute.php: ['admin', 'log'] ->
-// App\Http\Middleware\Admin: sanctum user, is_admin, not banned,
-// otherwise 403). The public /go and /api/current-name routes above
-// intentionally stay unauthenticated (visitor surface): the two
-// public routes directly below carry no admin middleware.
+// FIX3 (was FIX-D1): native distribution (landing) page. The landing
+// page shows nothing but one neutral button; the issuance endpoint
+// pins the visitor by vid cookie and returns exactly one assigned
+// name. The admin status page lives under the secure path like the
+// other server-rendered suzu admin pages, but follows the shell-page
+// pattern of those pages (e.g. suzu-health): the web route renders
+// only the blade shell and carries NO pool name data, so it is NOT
+// gated by the 'admin' middleware — that middleware only accepts a
+// Sanctum Bearer token in the Authorization header, which a browser
+// full-page navigation cannot supply from localStorage, so guarding
+// the page itself made real admin sessions get 403 on menu click.
+// The name data is served only by the JSON endpoint in the V2
+// AdminRoute group (suzu/distribution/status, route name
+// suzu.distribution.status), guarded there by ['admin', 'log'];
+// the shell's JS fetches it with the admin token header. Name lists
+// must never be rendered into the shell HTML.
+// The public /go and /api/current-name routes below intentionally
+// stay unauthenticated (visitor surface).
 Route::get('/go', [\App\Http\Controllers\DistributionController::class, 'landing'])->middleware('throttle:60,1');
 Route::get('/api/current-name', [\App\Http\Controllers\DistributionController::class, 'currentName'])->middleware('throttle:60,1');
 
-Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-distribution', [\App\Http\Controllers\V2\Admin\DistributionStatusController::class, 'index'])->middleware('admin');
+Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-distribution', [\App\Http\Controllers\V2\Admin\DistributionStatusController::class, 'index']);
 
 Route::get('/' . (admin_setting('subscribe_path', 's')) . '/{token}', [\App\Http\Controllers\V1\Client\ClientController::class, 'subscribe'])
     ->middleware('client')

@@ -19,6 +19,7 @@ use App\Http\Controllers\V2\Admin\KnowledgeController;
 use App\Http\Controllers\V2\Admin\PaymentController;
 use App\Http\Controllers\V2\Admin\SystemController;
 use App\Http\Controllers\V2\Admin\SuzuEndpointController;
+use App\Http\Controllers\V2\Admin\DistributionStatusController;
 use App\Http\Controllers\V2\Admin\EnterpriseInventoryController;
 use App\Http\Controllers\V2\Admin\RelayController;
 use App\Http\Controllers\V2\Admin\ThemeController;
@@ -392,6 +393,16 @@ class AdminRoute
             ], function ($router) {
                 $c = \App\Http\Controllers\V2\Admin\SuzuHealthController::class;
                 $router->get('/activity', [$c, 'activity'])->name('suzu.health.activity');
+            });
+
+            // FIX3: distribution status data for the shell page at
+            // /{secure_path}/suzu-distribution — READ ONLY, no mutating routes.
+            // The web page itself is a shell with no name data; this JSON
+            // endpoint is guarded by the group ['admin', 'log'] middleware.
+            $router->group([
+                'prefix' => 'suzu/distribution'
+            ], function ($router) {
+                $router->get('/status', [DistributionStatusController::class, 'status'])->name('suzu.distribution.status');
             });
 
             // LOG-3A: entry mapping registry and read-only investigation views.

@@ -72,6 +72,11 @@ class DistributionNativeTest extends TestCase
         return '/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-distribution';
     }
 
+    private function apiUrl(): string
+    {
+        return '/api/v2/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu/distribution/status';
+    }
+
     private function makeUser(array $overrides = []): User
     {
         // Same forceCreate shape as Tests\TotpTestCase::makeUser.
@@ -273,13 +278,34 @@ class DistributionNativeTest extends TestCase
     {
         $good = $this->makeLabel($this->domainA);
         $dead = $this->makeLabel($this->domainB, PoolLabel::STATE_QUARANTINED);
+
+        // FIX3 shell page: no token needed, renders 200, and the shell
+        // HTML must not leak any pool name; it only carries the fetch
+        // marker for the data endpoint.
+        $page = $this->get($this->adminUrl());
+        $page->assertOk();
+        $page->assertDontSee($good->fqdn);
+        $page->assertDontSee($dead->fqdn);
+        $page->assertSee('ACTIVE 总数');
+        $page->assertSee('sha256(vid)', false);
+        $page->assertSee('/suzu/distribution', false);
+
+        // Data now comes from the JSON endpoint (admin token).
         $this->actingAsAdmin();
-        $response = $this->get($this->adminUrl());
+        $response = $this->getJson($this->apiUrl());
         $response->assertOk();
-        $response->assertSee($good->fqdn);
-        $response->assertSee($dead->fqdn);
-        $response->assertSee('ACTIVE 总数');
-        $response->assertSee('sha256(vid)', false);
+        $response->assertJsonStructure([
+            'landingNames', 'issuableNames', 'conflicts', 'excluded',
+            'activeTotal', 'landingConfigured', 'invalidLandingEntries',
+        ]);
+        $this->assertContains($good->fqdn, $response->json('issuableNames'));
+        $excludedFqdns = array_column($response->json('excluded'), 'fqdn');
+        $this->assertContains($dead->fqdn, $excludedFqdns);
+        // Counts match the database / service definitions.
+        $service = app(DistributionService::class);
+        $this->assertSame($service->activeCount(), $response->json('activeTotal'));
+        $this->assertSame($service->issuableNames(), $response->json('issuableNames'));
+        $this->assertSame($service->landingNames(), $response->json('landingNames'));
     }
 
     public function test_admin_status_page_blocks_unauthenticated_and_non_admin(): void
@@ -287,23 +313,29 @@ class DistributionNativeTest extends TestCase
         $good = $this->makeLabel($this->domainA);
         $dead = $this->makeLabel($this->domainB, PoolLabel::STATE_QUARANTINED);
 
-        // Unauthenticated: the 'admin' middleware (same as the V2
-        // admin API) answers 403 and no pool name is rendered.
-        $response = $this->get($this->adminUrl());
+        // FIX3: the shell page itself is public (200, no names), the
+        // data endpoint is what the 'admin' middleware guards.
+        $page = $this->get($this->adminUrl());
+        $page->assertOk();
+        $page->assertDontSee($good->fqdn);
+        $page->assertDontSee($dead->fqdn);
+
+        // Unauthenticated API: 403 and no pool name in the response.
+        $response = $this->getJson($this->apiUrl());
         $response->assertForbidden();
         $response->assertDontSee($good->fqdn);
         $response->assertDontSee($dead->fqdn);
 
         // Authenticated but not an administrator: still blocked.
         Sanctum::actingAs($this->makeUser(['is_admin' => 0]));
-        $response = $this->get($this->adminUrl());
+        $response = $this->getJson($this->apiUrl());
         $response->assertForbidden();
         $response->assertDontSee($good->fqdn);
         $response->assertDontSee($dead->fqdn);
 
         // Banned administrator: the middleware rejects banned users too.
         Sanctum::actingAs($this->makeUser(['is_admin' => 1, 'banned' => 1]));
-        $this->get($this->adminUrl())->assertForbidden();
+        $this->getJson($this->apiUrl())->assertForbidden();
     }
 
     // ---- two-layer separation (2026-12-20 17:09) ----
@@ -336,10 +368,9 @@ class DistributionNativeTest extends TestCase
             && str_contains((string) $e->message, 'landing name refused'));
         $this->assertNotEmpty($warnings, 'conflict refusal must leave a warning log');
         $this->actingAsAdmin();
-        $page = $this->get($this->adminUrl());
-        $page->assertOk();
-        $page->assertSee('两层冲突');
-        $page->assertSee($conflict->fqdn);
+        $response = $this->getJson($this->apiUrl());
+        $response->assertOk();
+        $this->assertContains($conflict->fqdn, $response->json('conflicts'));
     }
 
     public function test_other_visitors_still_served_when_conflict_exists(): void

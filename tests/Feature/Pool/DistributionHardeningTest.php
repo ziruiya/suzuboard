@@ -73,6 +73,11 @@ class DistributionHardeningTest extends TestCase
         return '/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-distribution';
     }
 
+    private function apiUrl(): string
+    {
+        return '/api/v2/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu/distribution/status';
+    }
+
     private function makeUser(array $overrides = []): User
     {
         return User::forceCreate(array_merge([
@@ -151,11 +156,17 @@ class DistributionHardeningTest extends TestCase
     public function test_status_page_flags_landing_not_configured_in_red(): void
     {
         config(['distribution.landing_names' => []]);
-        $this->actingAsAdmin();
+        // FIX3 shell: page renders 200 without data and keeps the
+        // static allocation wording; the flag itself comes from the API.
         $page = $this->get($this->adminUrl());
         $page->assertOk();
-        $page->assertSee('落地名未配置');
+        $page->assertSee('落地名未配置', false);
         $page->assertSee('与发放端点实际发放的集合完全同口径', false);
+        $this->actingAsAdmin();
+        $response = $this->getJson($this->apiUrl());
+        $response->assertOk();
+        $this->assertFalse($response->json('landingConfigured'));
+        $this->assertSame([], $response->json('landingNames'));
     }
 
     public function test_host_matching_an_issuance_name_is_refused(): void
@@ -205,12 +216,15 @@ class DistributionHardeningTest extends TestCase
             && str_contains((string) $e->message, 'invalid landing name'));
         $this->assertNotEmpty($warnings, 'invalid entry must leave a warning log');
 
-        // Status page lists the invalid entry verbatim.
-        $this->actingAsAdmin();
+        // FIX3: status API lists the invalid entry verbatim; the
+        // shell page itself carries no such data.
         $page = $this->get($this->adminUrl());
         $page->assertOk();
-        $page->assertSee('非法条目');
-        $page->assertSee($bad);
+        $page->assertDontSee($bad);
+        $this->actingAsAdmin();
+        $response = $this->getJson($this->apiUrl());
+        $response->assertOk();
+        $this->assertContains($bad, $response->json('invalidLandingEntries'));
     }
 
     public function test_env_to_config_parsing_chain(): void
