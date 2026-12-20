@@ -31,6 +31,7 @@ class PanelAAdminSettingsTest extends TestCase
         Route::post('/test-panel-a/user', [UserController::class, 'update']);
         Route::post('/test-panel-a/webhook', [ConfigController::class, 'setTelegramWebhook']);
         Route::post('/test-panel-a/save', [ConfigController::class, 'save']);
+        Route::post('/test-panel-a/fetch', [ConfigController::class, 'fetch']);
 
         (require database_path('migrations/2025_01_18_140511_create_plugins_table.php'))->up();
 
@@ -53,6 +54,12 @@ class PanelAAdminSettingsTest extends TestCase
             $table->string('name')->unique();
             $table->text('value')->nullable();
             $table->string('group')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('v2_subscribe_templates', function (Blueprint $table) {
+            $table->id();
+            $table->string('name')->unique();
+            $table->text('content')->nullable();
             $table->timestamps();
         });
         // Settings still persist through the real model, with a test-local cache store.
@@ -92,24 +99,113 @@ class PanelAAdminSettingsTest extends TestCase
     public function test_new_token_is_used_for_registration_then_save_and_receiver(): void
     {
         $this->fakeTelegram(self::NEW_TOKEN);
-        $url = $this->postJson('/test-panel-a/webhook', ['telegram_bot_token' => self::NEW_TOKEN])
-            ->assertOk()->assertJsonPath('data.success', true)->json('data.webhook_url');
-        $this->assertSame('https://panel.example' . self::WEBHOOK . '?access_token=' . md5(self::NEW_TOKEN), $url);
+        $response = $this->postJson('/test-panel-a/webhook', ['telegram_bot_token' => self::NEW_TOKEN])
+            ->assertOk()->assertJsonPath('data.success', true);
+        // FIX2-P1: response must not contain the full webhook URL,
+        // the stored secret, or any md5(bot_token) derivation.
+        $response->assertJsonMissingPath('data.webhook_url');
+        $secret = Setting::where('name', 'telegram_webhook_secret')->value('value');
+        $this->assertIsString($secret);
+        $this->assertSame(64, strlen($secret));
+        $this->assertTrue(ctype_xdigit($secret));
+        $this->assertNotSame(md5(self::NEW_TOKEN), $secret);
+        $this->assertStringNotContainsString($secret, $response->getContent());
+        $this->assertStringNotContainsString(md5(self::NEW_TOKEN), $response->getContent());
+        $url = 'https://panel.example' . self::WEBHOOK . '?access_token=' . $secret;
         $this->assertWebhookSent(self::NEW_TOKEN, $url);
 
         $this->assertSame(self::OLD_TOKEN, Setting::where('name', 'telegram_bot_token')->value('value'));
         $this->postJson('/test-panel-a/save', ['telegram_bot_token' => self::NEW_TOKEN])->assertOk();
         $this->assertSame(self::NEW_TOKEN, Setting::where('name', 'telegram_bot_token')->value('value'));
+        // Bot token change must not rotate the webhook secret.
+        $this->assertSame($secret, Setting::where('name', 'telegram_webhook_secret')->value('value'));
         $this->postJson($url)->assertOk();
+        $this->postJson(self::WEBHOOK . '?access_token=' . md5(self::NEW_TOKEN))->assertUnauthorized();
         $this->postJson(self::WEBHOOK . '?access_token=' . md5(self::OLD_TOKEN))->assertUnauthorized();
     }
 
     public function test_omitted_webhook_token_uses_stored_token(): void
     {
         $this->fakeTelegram(self::OLD_TOKEN);
-        $url = $this->postJson('/test-panel-a/webhook')->assertOk()->json('data.webhook_url');
-        $this->assertSame('https://panel.example' . self::WEBHOOK . '?access_token=' . md5(self::OLD_TOKEN), $url);
+        $response = $this->postJson('/test-panel-a/webhook')->assertOk();
+        $response->assertJsonMissingPath('data.webhook_url');
+        $secret = Setting::where('name', 'telegram_webhook_secret')->value('value');
+        $this->assertIsString($secret);
+        $this->assertNotSame(md5(self::OLD_TOKEN), $secret);
+        $url = 'https://panel.example' . self::WEBHOOK . '?access_token=' . $secret;
         $this->assertWebhookSent(self::OLD_TOKEN, $url);
+        // A second registration reuses the same secret (no rotation).
+        $this->postJson('/test-panel-a/webhook')->assertOk();
+        $this->assertSame($secret, Setting::where('name', 'telegram_webhook_secret')->value('value'));
+    }
+
+    public function test_fetch_redacts_secret_config_keys(): void
+    {
+        admin_setting([
+            'email_password' => 'mail-secret-value',
+            'recaptcha_v3_secret_key' => 'recaptcha-secret-value',
+            'turnstile_secret_key' => 'turnstile-secret-value',
+        ]);
+
+        $email = $this->postJson('/test-panel-a/fetch', ['key' => 'email'])->assertOk();
+        $email->assertJsonMissingPath('data.email.email_password');
+        $email->assertJsonPath('data.email.email_password_set', true);
+        $email->assertJsonPath('data.email.email_password_fingerprint', substr(hash('sha256', 'mail-secret-value'), 0, 8));
+        $this->assertStringNotContainsString('mail-secret-value', $email->getContent());
+
+        $safe = $this->postJson('/test-panel-a/fetch', ['key' => 'safe'])->assertOk();
+        $safe->assertJsonMissingPath('data.safe.recaptcha_v3_secret_key');
+        $safe->assertJsonMissingPath('data.safe.turnstile_secret_key');
+        $safe->assertJsonPath('data.safe.recaptcha_v3_secret_key_set', true);
+        $safe->assertJsonPath('data.safe.recaptcha_v3_secret_key_fingerprint', substr(hash('sha256', 'recaptcha-secret-value'), 0, 8));
+        $safe->assertJsonPath('data.safe.turnstile_secret_key_set', true);
+        $safe->assertJsonPath('data.safe.turnstile_secret_key_fingerprint', substr(hash('sha256', 'turnstile-secret-value'), 0, 8));
+        $this->assertStringNotContainsString('recaptcha-secret-value', $safe->getContent());
+        $this->assertStringNotContainsString('turnstile-secret-value', $safe->getContent());
+
+        $all = $this->postJson('/test-panel-a/fetch')->assertOk();
+        $this->assertStringNotContainsString('mail-secret-value', $all->getContent());
+        $this->assertStringNotContainsString('recaptcha-secret-value', $all->getContent());
+        $this->assertStringNotContainsString('turnstile-secret-value', $all->getContent());
+    }
+
+    public function test_fetch_reports_unset_secrets_as_not_set(): void
+    {
+        $email = $this->postJson('/test-panel-a/fetch', ['key' => 'email'])->assertOk();
+        $email->assertJsonMissingPath('data.email.email_password');
+        $email->assertJsonPath('data.email.email_password_set', false);
+        $email->assertJsonPath('data.email.email_password_fingerprint', null);
+    }
+
+    public function test_save_empty_or_fingerprint_placeholder_does_not_overwrite_secrets(): void
+    {
+        admin_setting([
+            'email_password' => 'mail-secret-value',
+            'recaptcha_v3_secret_key' => 'recaptcha-secret-value',
+            'turnstile_secret_key' => 'turnstile-secret-value',
+        ]);
+
+        $this->postJson('/test-panel-a/save', [
+            'email_password' => '',
+            'recaptcha_v3_secret_key' => '',
+            'turnstile_secret_key' => '',
+        ])->assertOk();
+        $this->assertSame('mail-secret-value', Setting::where('name', 'email_password')->value('value'));
+        $this->assertSame('recaptcha-secret-value', Setting::where('name', 'recaptcha_v3_secret_key')->value('value'));
+        $this->assertSame('turnstile-secret-value', Setting::where('name', 'turnstile_secret_key')->value('value'));
+
+        $this->postJson('/test-panel-a/save', [
+            'email_password' => substr(hash('sha256', 'mail-secret-value'), 0, 8),
+            'recaptcha_v3_secret_key' => substr(hash('sha256', 'recaptcha-secret-value'), 0, 8),
+            'turnstile_secret_key' => substr(hash('sha256', 'turnstile-secret-value'), 0, 8),
+        ])->assertOk();
+        $this->assertSame('mail-secret-value', Setting::where('name', 'email_password')->value('value'));
+        $this->assertSame('recaptcha-secret-value', Setting::where('name', 'recaptcha_v3_secret_key')->value('value'));
+        $this->assertSame('turnstile-secret-value', Setting::where('name', 'turnstile_secret_key')->value('value'));
+
+        // A genuine new value still saves.
+        $this->postJson('/test-panel-a/save', ['email_password' => 'new-mail-secret'])->assertOk();
+        $this->assertSame('new-mail-secret', Setting::where('name', 'email_password')->value('value'));
     }
 
     public function test_empty_effective_webhook_token_is_rejected(): void

@@ -24,10 +24,14 @@ class TelegramController extends Controller
 
     public function webhook(Request $request): void
     {
-        $botToken = admin_setting('telegram_bot_token');
+        // FIX2-P1 (P3-4): compare against the independent stored
+        // webhook secret (telegram_webhook_secret), never a value
+        // derived from the bot token. Missing stored secret is
+        // fail-closed: every webhook call is rejected.
+        $webhookSecret = admin_setting('telegram_webhook_secret');
         $accessToken = $request->input('access_token');
-        if (!is_string($botToken) || trim($botToken) === ''
-            || !is_string($accessToken) || !hash_equals(md5($botToken), $accessToken)) {
+        if (!is_string($webhookSecret) || trim($webhookSecret) === ''
+            || !is_string($accessToken) || !hash_equals($webhookSecret, $accessToken)) {
             throw new ApiException('access_token is error', 401);
         }
 

@@ -65,27 +65,85 @@ class ConfigController extends Controller
             return $this->fail([422, 'Telegram Bot Token 未配置']);
         }
 
-        $hookUrl .= '?' . http_build_query(['access_token' => md5($token)]);
+        // FIX2-P1 (P3-4): webhook credential is an independent strong
+        // random secret, never derived from the bot token. It is
+        // generated once and stored; changing the bot token does not
+        // rotate it. The full webhook URL (which embeds the secret)
+        // is sent only to Telegram and is never returned to the admin
+        // frontend - only a masked form is reported.
+        $webhookSecret = admin_setting('telegram_webhook_secret');
+        if (!is_string($webhookSecret) || trim($webhookSecret) === '') {
+            $webhookSecret = bin2hex(random_bytes(32));
+            admin_setting(['telegram_webhook_secret' => $webhookSecret]);
+        }
+        $hookUrl .= '?' . http_build_query(['access_token' => $webhookSecret]);
         $telegramService = new TelegramService($token);
         $telegramService->getMe();
         $telegramService->setWebhook(url: $hookUrl);
         $telegramService->registerBotCommands();
+        $maskedUrl = strtok($hookUrl, '?') . '?access_token=********';
         return $this->success([
             'success' => true,
-            'webhook_url' => $hookUrl,
+            'webhook_url_masked' => $maskedUrl,
             'webhook_base_url' => $this->getTelegramWebhookBaseUrl(),
         ]);
     }
 
+    /**
+     * FIX2-P1 (P2-1): secret-bearing config keys that must never be
+     * returned in plaintext by fetch(). Mirrors the FIX-P4
+     * PaymentController口径: only a set-marker plus an 8-char
+     * sha256 fingerprint is exposed.
+     */
+    private const SECRET_CONFIG_KEYS = [
+        'email_password',
+        'recaptcha_v3_secret_key',
+        'turnstile_secret_key',
+    ];
+
     public function fetch(Request $request)
     {
         $key = $request->input('key');
-        $configMappings = $this->getConfigMappings();
+        $configMappings = $this->redactSecretConfig($this->getConfigMappings());
         if ($key && isset($configMappings[$key])) {
             return $this->success([$key => $configMappings[$key]]);
         }
 
         return $this->success($configMappings);
+    }
+
+    private function redactSecretConfig(array $mappings): array
+    {
+        foreach ($mappings as $group => $values) {
+            if (!is_array($values)) {
+                continue;
+            }
+            foreach (self::SECRET_CONFIG_KEYS as $secretKey) {
+                if (!array_key_exists($secretKey, $values)) {
+                    continue;
+                }
+                $secret = $values[$secretKey];
+                unset($mappings[$group][$secretKey]);
+                $isSet = is_string($secret) && $secret !== '';
+                $mappings[$group][$secretKey . '_set'] = $isSet;
+                $mappings[$group][$secretKey . '_fingerprint'] = $isSet
+                    ? substr(hash('sha256', $secret), 0, 8)
+                    : null;
+            }
+        }
+        return $mappings;
+    }
+
+    private function isSecretFingerprintPlaceholder(string $key, mixed $value): bool
+    {
+        if (!in_array($key, self::SECRET_CONFIG_KEYS, true) || !is_string($value)) {
+            return false;
+        }
+        $existing = admin_setting($key);
+        if (!is_string($existing) || $existing === '') {
+            return false;
+        }
+        return hash_equals(substr(hash('sha256', $existing), 0, 8), $value);
     }
 
     /**
@@ -232,6 +290,21 @@ class ConfigController extends Controller
         $intervalOldValue = null;
         if (array_key_exists(SubscribeUpdateIntervalService::SETTING_KEY, $data)) {
             $intervalOldValue = app(SubscribeUpdateIntervalService::class)->hours();
+        }
+
+        // FIX2-P1 (P2-1): an empty value or the fetch() fingerprint
+        // placeholder for a secret key means "unchanged" - it must
+        // never overwrite the stored secret.
+        foreach (self::SECRET_CONFIG_KEYS as $secretKey) {
+            if (!array_key_exists($secretKey, $data)) {
+                continue;
+            }
+            $value = $data[$secretKey];
+            if ($value === null
+                || (is_string($value) && trim($value) === '')
+                || $this->isSecretFingerprintPlaceholder($secretKey, $value)) {
+                unset($data[$secretKey]);
+            }
         }
 
         $templateKeys = [
