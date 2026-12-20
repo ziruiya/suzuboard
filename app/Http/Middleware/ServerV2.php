@@ -72,6 +72,11 @@ class ServerV2
         }
 
         $request->attributes->set('node_info', $serverInfo);
+        // F-C-01-1: record how this request authenticated so the config
+        // response can withhold cert_config.key_content from the legacy
+        // global server token (see NodeCredentialService).
+        $request->attributes->set('credential_class',
+            NodeCredentialService::classify($serverInfo, $request->input('token')));
     }
 
     public function authenticateByMachine(Request $request): void
@@ -115,5 +120,7 @@ class ServerV2
         $machine->forceFill(['last_seen_at' => now()->timestamp])->saveQuietly();
 
         $request->attributes->set('machine_info', $machine);
+        // F-C-01-1: a machine credential is bound to the nodes it owns.
+        $request->attributes->set('credential_class', 'machine');
     }
 }

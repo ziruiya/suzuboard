@@ -5,6 +5,7 @@ namespace App\Http\Controllers\V1\Server;
 use App\Http\Controllers\Controller;
 use App\Models\Server;
 use App\Services\DeviceStateService;
+use App\Services\NodeCredentialService;
 use App\Services\ServerService;
 use App\Services\NodeSyncService;
 use Illuminate\Http\Request;
@@ -57,6 +58,16 @@ class UniProxyController extends Controller
     {
         $snapshot = $this->snapshot($request, 'sync.config');
         $response = $snapshot['config'] + ['state_revision' => $snapshot['state_revision']];
+        // F-C-01-1: cert_config.key_content (TLS private key) is only
+        // delivered to credentials bound to this node (per-node
+        // credential or owning machine). The legacy global server token
+        // -- and any caller whose credential class was not recorded --
+        // receives the same config with key_content removed; every
+        // other field is unchanged. Stripping happens before the ETag
+        // is computed so the two shapes never share a validator.
+        if (!NodeCredentialService::mayReceiveKeyContent($request->attributes->get('credential_class'))) {
+            $response = NodeCredentialService::withoutKeyContent($response);
+        }
 
         $eTag = sha1(json_encode($response));
         if (str_contains($request->header('If-None-Match', ''), $eTag)) {

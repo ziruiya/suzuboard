@@ -4,6 +4,7 @@ namespace App\WebSocket;
 
 use App\Models\Server;
 use App\Services\DevicePushDelivery;
+use App\Services\NodeCredentialService;
 use App\Services\DeviceStateService;
 use App\Services\NodeRegistry;
 use App\Services\NodeSyncService;
@@ -102,6 +103,19 @@ class NodeEventHandlers
     {
         try {
             if ($data = NodeSyncService::snapshot($nodeId, $event)) {
+                // F-C-01-1 (WS side): the snapshot is built in full, but a
+                // connection that authenticated with the legacy global
+                // token (or whose class was never recorded) must not
+                // receive cert_config.key_content. Strip here for the
+                // connection currently registered for this node;
+                // NodeRegistry::send applies the same rule again at the
+                // socket boundary as a fail-closed backstop.
+                if ($event === 'sync.config' && isset($data['config']) && is_array($data['config'])) {
+                    $conn = NodeRegistry::get($nodeId);
+                    if (!NodeCredentialService::mayReceiveKeyContent($conn->credentialClass ?? null)) {
+                        $data['config'] = NodeCredentialService::withoutKeyContent($data['config']);
+                    }
+                }
                 NodeRegistry::send($nodeId, $event, $data);
             }
         } catch (\Throwable $e) {

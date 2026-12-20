@@ -127,6 +127,10 @@ class NodeRegistry
             return false;
         }
 
+        if ($event === 'sync.config') {
+            $data = self::stripKeyContentFor($conn, $data);
+        }
+
         if ($revisionKey !== null && is_int($revision)) {
             // A dropped sync.nodes message can leave a stale machine mapping.
             if (isset($conn->machineId) && !Server::query()->useWritePdo()
@@ -166,6 +170,29 @@ class NodeRegistry
         }
 
         return $result === true;
+    }
+
+    /**
+     * F-C-01-1 (WS side): cert_config.key_content may only be written to
+     * a connection whose credential class -- stamped once at WebSocket
+     * authentication time in NodeWorker -- is bound to the node ('node'
+     * per-node credential or 'machine'). Any other class ('legacy'
+     * global server token, or a connection with no recorded class)
+     * receives the same snapshot with key_content removed, mirroring
+     * UniProxyController::config on the HTTP side.
+     */
+    private static function stripKeyContentFor(TcpConnection $conn, array $data): array
+    {
+        if (NodeCredentialService::mayReceiveKeyContent($conn->credentialClass ?? null)) {
+            return $data;
+        }
+        if (isset($data['config']) && is_array($data['config'])) {
+            $data['config'] = NodeCredentialService::withoutKeyContent($data['config']);
+        }
+        if (isset($data['cert_config']) && is_array($data['cert_config'])) {
+            $data = NodeCredentialService::withoutKeyContent($data);
+        }
+        return $data;
     }
 
     private static function confirm(TcpConnection $conn, string $key, int $nodeId, string $domain, int $revision): void

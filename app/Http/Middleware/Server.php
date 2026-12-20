@@ -69,11 +69,15 @@ class Server
             // delivered node. The failure shape is unchanged: a
             // ValidationException on the token attribute (HTTP 422,
             // "Invalid token"), raised after final resolution.
-            if (NodeCredentialService::classify($serverInfo, $request->input('token')) === 'invalid') {
+            $credentialClass = NodeCredentialService::classify($serverInfo, $request->input('token'));
+            if ($credentialClass === 'invalid') {
                 throw ValidationException::withMessages([
                     'token' => ['Invalid token'],
                 ]);
             }
+            // F-C-01-1: UniProxyController::config withholds
+            // cert_config.key_content unless this class is node-bound.
+            $request->attributes->set('credential_class', $credentialClass);
         }
         if (!$serverInfo) {
             throw new ApiException('Server does not exist');

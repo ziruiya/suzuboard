@@ -85,7 +85,7 @@ foreach (['v1' => '/api/v1/server/UniProxy', 'v2' => '/api/v2/server'] as $v => 
     $subject = $v === 'v1' ? 'server token' : 'server token or active machine id + token';
     $scope = 'deliverable node; machine credentials restricted to owned nodes';
     $read = [200, 304, 400, 401, 403, 404, 422];
-    $add("$prefix.config", 'GET', "$base/config", $subject, $scope, $read, 'conditional snapshot read',
+    $add("$prefix.config", 'GET', "$base/config", $subject, $scope . '; cert_config.key_content only for node-bound credentials (per-node credential or owning machine), withheld from the legacy global server token', $read, 'conditional snapshot read',
         explode(' ', 'ETag state_revision base_config base_config.push_interval base_config.pull_interval protocol listen_ip server_port network networkSettings host cipher server_key server_keys plugin plugin_opts tls tls_settings flow decryption version up_mbps down_mbps obfs obfs-password congestion_control auth_timeout heartbeat zero_rtt_handshake server_name padding_scheme multiplex transport traffic_pattern routes custom_outbounds custom_routes cert_config cert_config.cert_mode cert_config.cert_content cert_config.key_content'), $v);
     $add("$prefix.user", 'GET', "$base/user", $subject, $scope, $read, 'read and touch node',
         ['ETag', 'state_revision', 'users', ...$nested('users[].', 'id uuid speed_limit device_limit speed_limit_bps')], $v);

@@ -191,7 +191,8 @@ class NodeWorker
         // legacy global token only works for nodes without a per-node
         // credential (dual-accept transition, NodeCredentialService).
         $node = ServerService::getServer($requestedNodeId, null);
-        if ($node && NodeCredentialService::classify($node, $token) === 'invalid') {
+        $credentialClass = $node ? NodeCredentialService::classify($node, $token) : null;
+        if ($node && $credentialClass === 'invalid') {
             $conn->close(json_encode([
                 'event' => 'error',
                 'data' => ['message' => 'invalid token'],
@@ -218,6 +219,16 @@ class NodeWorker
         // The requested number can be a legacy code. Runtime state uses the resolved primary key.
         $nodeId = (int) $node->id;
         $conn->nodeId = $nodeId;
+        // F-C-01-1 (WS side): stamp the credential class on the connection
+        // exactly once, here at authentication time. It is never rewritten
+        // by later messages on this connection. Snapshot pushes over this
+        // connection withhold cert_config.key_content unless this class is
+        // node-bound (see NodeRegistry / NodeEventHandlers) -- the same
+        // rule UniProxyController::config applies on the HTTP side. The
+        // legacy global token stays connected (it is a legitimate
+        // dual-accept transition form and still needs sync.users /
+        // sync.devices pushes), it just never receives the TLS private key.
+        $conn->credentialClass = $credentialClass;
         NodeRegistry::add($nodeId, $conn);
         Cache::put("node_ws_alive:{$nodeId}", true, 86400);
 
@@ -257,6 +268,9 @@ class NodeWorker
         }
 
         $conn->machineId = $machineId;
+        // F-C-01-1 (WS side): a machine credential is bound to the nodes
+        // it owns, so its connections keep receiving full snapshots.
+        $conn->credentialClass = 'machine';
         $conn->machineAuthEpoch = $machine->auth_epoch;
         $conn->machineNodeIds = [];
         if (!MachineAuthEpoch::allows($conn)) {

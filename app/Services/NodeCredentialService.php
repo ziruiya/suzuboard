@@ -95,6 +95,28 @@ class NodeCredentialService
     }
 
     /**
+     * F-C-01-1: cert_config.key_content (the node TLS private key) may
+     * only be delivered to a credential bound to that node: its per-node
+     * credential (classify() === 'node') or the credential of the machine
+     * that owns it ('machine', set by ServerV2::authenticateByMachine).
+     * The legacy global server token (classify() === 'legacy') and any
+     * unclassified caller must receive the config without key_content.
+     */
+    public static function mayReceiveKeyContent(?string $credentialClass): bool
+    {
+        return $credentialClass === 'node' || $credentialClass === 'machine';
+    }
+
+    /** Return a projected node config with the TLS private key removed. */
+    public static function withoutKeyContent(array $config): array
+    {
+        if (isset($config['cert_config']) && is_array($config['cert_config'])) {
+            unset($config['cert_config']['key_content']);
+        }
+        return $config;
+    }
+
+    /**
      * Classify a (node, token) pair.
      * Returns one of: node|legacy|invalid (plus handshake when no node).
      */
