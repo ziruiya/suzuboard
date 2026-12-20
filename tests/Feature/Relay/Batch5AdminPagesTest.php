@@ -35,7 +35,8 @@ class Batch5AdminPagesTest extends RelayTestCase
             $base = "/api/v2/batch5-renamed-admin/suzu/{$resource}";
             $this->get("/batch5-renamed-admin/{$page}")->assertOk()
                 ->assertSee('var base = "' . $base . '"', false)
-                ->assertSee('SUZU_ACCESS_TOKEN');
+                ->assertSee('SUZU_ACCESS_TOKEN')
+                ->assertSee('XBOARD_ACCESS_TOKEN');
             $this->getJson("{$base}/{$read}")->assertOk()->assertJsonPath('status', 'success');
         }
 
