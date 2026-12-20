@@ -1,1 +1,46 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,minimum-scale=1,user-scalable=no"><title>Xboard</title><script type="module" crossorigin src="/assets/umi.js"></script><link rel="stylesheet" href="/theme/suzu/assets/suzu-uifix.css"></head><body><script src="./env.js"></script><div id="app"></div></body></html>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,minimum-scale=1,user-scalable=no">
+<!--
+  FIX-F3 (FA-07): entry-point security-header fallback via <meta>.
+  This is a fallback only; the authoritative headers must be sent by the
+  server/CDN as real HTTP response headers.
+  Notes on meta-form limits:
+  - frame-ancestors is ignored by browsers when delivered via <meta>
+    (CSP spec); it is listed below for documentation/parity and MUST be
+    enforced via the server response header
+    "Content-Security-Policy: frame-ancestors 'self'".
+  - X-Content-Type-Options cannot be set via <meta> at all; it is a
+    server response header duty ("X-Content-Type-Options: nosniff")
+    and is intentionally NOT faked here. Same for
+    Strict-Transport-Security and Permissions-Policy.
+  Compatibility basis (theme bundle inventory, 2026-12-20):
+  - script-src 'unsafe-eval': the bundled i18n message formatter in
+    assets/umi.js compiles messages with `new Function(...)`; without
+    'unsafe-eval' localized rendering throws. Tightening candidate once
+    the bundle drops that compiler.
+  - script-src/frame-src https:: Cloudflare Turnstile
+    (challenges.cloudflare.com) and reCAPTCHA (www.recaptcha.net /
+    www.google.com) are loaded dynamically as script + iframe.
+  - connect-src https:: Iconify runtime APIs (api.iconify.design,
+    api.simplesvg.com, api.unisvg.com) plus same-origin panel API.
+  - img-src data:/blob:: inline SVG/data-URI assets and
+    URL.createObjectURL downloads in the bundle; admin-configured
+    logo/background URLs may be cross-origin https.
+  - style-src 'unsafe-inline': the UI runtime injects inline styles.
+  Policy is deliberately wide-first (friend-theme parity); tighten
+  directive by directive with live verification before narrowing.
+-->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https:; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https: wss:; frame-src 'self' https:; worker-src 'self' blob:; media-src 'self' data: blob: https:; object-src 'none'; base-uri 'self'; form-action 'self' https:; frame-ancestors 'self'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Xboard</title>
+<script type="module" crossorigin src="/assets/umi.js"></script>
+<link rel="stylesheet" href="/theme/suzu/assets/suzu-uifix.css">
+</head>
+<body>
+<script src="./env.js"></script>
+<div id="app"></div>
+</body>
+</html>
