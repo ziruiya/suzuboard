@@ -1,5 +1,8 @@
-// API地址
-window.routerBase = 'http://127.0.0.1:8000/'
+// API 基址（部署配置）：默认同源（相对路径），不要把示例/回环地址当作实际配置。
+// 如需多基址故障转移，在下方 settings.api.static_base_urls 填入基址列表
+// （数组或逗号分隔字符串，第一项为首选）；主题会逐个探活竞速选健康基址，
+// 当前基址故障时自动切换（实现见 assets/api-base.js）。
+window.routerBase = '/'
 window.settings = {
   // 站点名称
   title: 'Xboard',
@@ -16,4 +19,15 @@ window.settings = {
   background_url: '',
   // 站点LOGO
   logo: '',
+  // API 基址配置（多基址探活/故障转移，见 assets/api-base.js）
+  api: {
+    url_mode: 'static',
+    // 例：static_base_urls: ['https://api-a.example.com', 'https://api-b.example.com']
+    static_base_urls: [],
+    check_path: '/api/v1/guest/comm/config',
+  },
+}
+// 同步选定本次加载的基址（已缓存的健康基址优先），随后异步探活竞速更新缓存。
+if (window.SuzuApiBase && typeof window.SuzuApiBase.bootstrap === 'function') {
+  window.SuzuApiBase.bootstrap(window);
 }
