@@ -27,9 +27,18 @@ FROM alpine:3.20 AS singbox
 # Pinned sing-box used by the endpoint preflight probe engine
 # (SB-Endpoint-01). Static binary; checksum verified at build time.
 ARG SINGBOX_VERSION=v1.14.4
-ARG SINGBOX_SHA256=8f7c5f0651238850d96a0e488e5473cd77ec1a0098f63942e943f475a12057ca
+# TARGETARCH is supplied by buildx for the target platform (amd64/arm64).
+ARG TARGETARCH
+ARG SINGBOX_SHA256_AMD64=8f7c5f0651238850d96a0e488e5473cd77ec1a0098f63942e943f475a12057ca
+ARG SINGBOX_SHA256_ARM64=b95e25f921dc5e17a4cf13327243d1177642c7e35425bf5372862c477c359f56
 RUN apk --no-cache add curl tar gzip && \
-    curl -fsSL -o /tmp/sing-box.tar.gz "https://github.com/SagerNet/sing-box/releases/download/${SINGBOX_VERSION}/sing-box-${SINGBOX_VERSION#v}-linux-amd64-musl.tar.gz" && \
+    case "${TARGETARCH}" in \
+        amd64) SINGBOX_ARCH="amd64"; SINGBOX_SHA256="${SINGBOX_SHA256_AMD64}" ;; \
+        arm64) SINGBOX_ARCH="arm64"; SINGBOX_SHA256="${SINGBOX_SHA256_ARM64}" ;; \
+        *) echo "Unsupported TARGETARCH: '${TARGETARCH}'" >&2; exit 1 ;; \
+    esac && \
+    test -n "${SINGBOX_SHA256}" && \
+    curl -fsSL -o /tmp/sing-box.tar.gz "https://github.com/SagerNet/sing-box/releases/download/${SINGBOX_VERSION}/sing-box-${SINGBOX_VERSION#v}-linux-${SINGBOX_ARCH}-musl.tar.gz" && \
     echo "${SINGBOX_SHA256}  /tmp/sing-box.tar.gz" | sha256sum -c - && \
     tar -xzf /tmp/sing-box.tar.gz -C /tmp && \
     mv /tmp/sing-box-*/sing-box /usr/local/bin/sing-box && \
