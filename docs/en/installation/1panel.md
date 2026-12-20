@@ -1,8 +1,8 @@
 # Quick Deployment Guide for 1Panel
 
-This guide explains how to deploy Xboard using 1Panel.
+This guide explains how to deploy SuzuBoard using 1Panel.
 
-The Xboard container must run **PHP 8.2.35 or later**, with the latest security patch for its PHP release series. Host PHP is not required.
+The SuzuBoard container must run **PHP 8.2.35 or later**, with the latest security patch for its PHP release series. Host PHP is not required.
 
 ## 1. Environment Preparation
 
@@ -54,7 +54,7 @@ location ^~ / {
 ```
 > The all-in-one container's embedded Caddy fuses HTTP and the panel↔node WebSocket on port 7001. The single `Upgrade`/`Connection` pair above is enough; no separate `/ws/` location is needed. To opt out and expose Octane / `:8076` directly, set `ENABLE_CADDY=false` in `compose.yaml`.
 
-3. Install Xboard:
+3. Install SuzuBoard:
 ```bash
 # Enter site directory
 cd /opt/1panel/apps/openresty/openresty/www/sites/xboard/index
@@ -68,7 +68,7 @@ yum update && yum install -y git
 # Clone repository
 git clone -b compose --depth 1 https://github.com/ziruiya/suzuboard ./
 # (Optional shortcut: skip the clone and just fetch the sample file with
-#  curl -fsSL https://raw.githubusercontent.com/ziruiya/Xboard/master/compose.sample.yaml -o compose.yaml
+#  curl -fsSL https://raw.githubusercontent.com/ziruiya/suzuboard/master/compose.sample.yaml -o compose.yaml
 #  — the running PHP code is in the Docker image, not in the clone.)
 
 # Configure Docker Compose
@@ -88,7 +88,7 @@ docker compose run -it --rm xboard php artisan xboard:install
 ⚠️ Important Configuration Notes:
 1. Database Configuration
    - Database Host: Choose based on your deployment:
-     1. If database and Xboard are in the same network, use `mysql`
+     1. If database and SuzuBoard are in the same network, use `mysql`
      2. If connection fails, go to: Database -> Select Database -> Connection Info -> Container Connection, and use the "Host" value
      3. If using external database, enter your actual database host
    - Database Port: `3306` (default port unless configured otherwise)

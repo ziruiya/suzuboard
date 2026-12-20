@@ -1,8 +1,7 @@
-# Xboard
+# SuzuBoard
 
 <div align="center">
 
-[![Telegram](https://img.shields.io/badge/Telegram-Channel-blue)](https://t.me/XboardOfficial)
 ![PHP](https://img.shields.io/badge/PHP-8.2.35+-green.svg)
 ![MySQL](https://img.shields.io/badge/MySQL-5.7+-blue.svg)
 [![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -11,7 +10,7 @@
 
 ## 📖 Introduction
 
-Xboard is a modern panel system built on Laravel 11, focusing on providing a clean and efficient user experience.
+SuzuBoard is a proxy protocol management panel.
 
 ## ✨ Features
 
@@ -25,7 +24,7 @@ Xboard is a modern panel system built on Laravel 11, focusing on providing a cle
 
 ```bash
 git clone -b compose --depth 1 https://github.com/ziruiya/suzuboard && \
-cd Xboard && \
+cd suzuboard && \
 docker compose run -it --rm \
     -e ENABLE_SQLITE=true \
     -e ENABLE_REDIS=true \
@@ -43,7 +42,7 @@ docker compose up -d
 > 🚨 **Important:** This version involves significant changes. Please strictly follow the upgrade documentation and backup your database before upgrading. Note that upgrading and migration are different processes, do not confuse them.
 
 ### Development Guides
-- [Plugin Development Guide](./docs/en/development/plugin-development-guide.md) - Complete guide for developing XBoard plugins
+- [Plugin Development Guide](./docs/en/development/plugin-development-guide.md) - Complete guide for developing SuzuBoard plugins
 
 ### Deployment Guides
 

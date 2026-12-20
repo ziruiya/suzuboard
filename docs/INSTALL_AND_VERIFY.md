@@ -22,7 +22,8 @@ git checkout -b p1-a-local-source-and-admin
 test "$(git rev-parse HEAD)" = cd7172a1484bc8925d3b5333f0d9072cc754be99
 # Clone into a separate directory; do not attach a submodule.
 workdir="$(mktemp -d)"
-git clone https://github.com/ziruiya/suzuboard (admin assets are built in-repo).git "$workdir/admin-dist"
+git clone https://github.com/ziruiya/suzuboard.git "$workdir/admin-dist"
+# Note: admin assets are built in-repo.
 git -C "$workdir/admin-dist" checkout --detach ef5f43da335092cbff8fdf0ad7ff9b4d92d7d0d7
 test "$(git -C "$workdir/admin-dist" rev-parse HEAD)" = ef5f43da335092cbff8fdf0ad7ff9b4d92d7d0d7
 # The imported repository has no gitlink. Ensure this is a normal directory.

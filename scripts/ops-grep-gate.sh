@@ -32,7 +32,7 @@ done
 
 DIRS="app config theme/suzu resources public"
 WHITELIST="scripts/ops-grep-gate.whitelist"
-PATTERN='nopei\.com|suzu\.life|suzu\.party|([0-9]{1,3}\.){3}[0-9]{1,3}'
+PATTERN='nopei\.com|suzu\.life|suzu\.party|suzu\.club|cilipay\.com|([0-9]{1,3}\.){3}[0-9]{1,3}'
 
 is_excluded_path() {
   case "$1" in

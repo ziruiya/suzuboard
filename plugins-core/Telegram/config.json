@@ -3,7 +3,7 @@
     "code": "telegram",
     "version": "1.0.1",
     "description": "Telegram Bot 消息处理和命令系统",
-    "author": "Suzu",
+    "author": "Suzu Team",
     "require": {
         "xboard": ">=1.0.0"
     },

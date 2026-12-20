@@ -14,7 +14,7 @@
 
 return [
     'cloudflare' => [
-        // Token with Zone.DNS Edit on the suzu.club / zexqoravi.com zones.
+        // Token with Zone.DNS Edit on the panel zones.
         // Set SUZU_CF_API_TOKEN in the panel .env. Falls back to the
         // generic CLOUDFLARE_API_TOKEN if present.
         'api_token' => env('SUZU_CF_API_TOKEN', env('CLOUDFLARE_API_TOKEN')),
