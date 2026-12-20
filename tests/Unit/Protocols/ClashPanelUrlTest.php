@@ -17,9 +17,40 @@ class ClashPanelUrlTest extends TestCase
         $root = storage_path('framework/testing/registry-' . bin2hex(random_bytes(8)));
         File::makeDirectory($root . '/snapshots', 0700, true);
         $path = $root . '/ops-registry.local.json';
-        $defaults = include base_path('config/ops-registry.php');
+        // FIX-F1: the repository config is a structure-only template, so
+        // the test injects a complete example-domain registry directly.
+        $defaults = [
+            'version' => 1,
+            'updated_at' => '2026-12-20',
+            'updated_by' => 'ops-registry-template',
+            'app_url' => 'https://www.example.com',
+            'brand' => [
+                'logo_url' => 'https://www.example.com/download/logo.png',
+                'site_name' => 'Example Site',
+                'subscribe_title' => 'Example Site',
+            ],
+            'download_urls' => [
+                'android' => null,
+                'windows' => null,
+                'macos' => null,
+                'macos_intel' => null,
+                'ios' => null,
+            ],
+            'hosts' => [
+                ['host' => 'www.example.com', 'status' => 'active', 'role' => 'portal', 'probe' => 'http200'],
+                ['host' => 'web.example.com', 'status' => 'active', 'role' => 'portal', 'probe' => 'http200'],
+                ['host' => 's1.example.com', 'status' => 'active', 'role' => 'issuance', 'probe' => 'subscribe_pull'],
+                ['host' => 'cb.example.com', 'status' => 'active', 'role' => 'callback', 'probe' => 'callback_path'],
+            ],
+            'machine_channel' => [
+                'panel_url' => 'https://www.example.com',
+                'note' => 'test fixture',
+            ],
+            'secret_refs' => [
+            ],
+        ];
         try {
-            foreach ([$defaults['app_url'], 'https://web.suzu.party'] as $index => $expected) {
+            foreach ([$defaults['app_url'], 'https://web.example.com'] as $index => $expected) {
                 if ($index) {
                     file_put_contents($path, json_encode(['app_url' => $expected]));
                 }

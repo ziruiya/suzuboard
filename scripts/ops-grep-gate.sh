@@ -7,8 +7,9 @@
 #   - bare suzu.life / suzu.party domain literals
 #   - IPv4 literals
 # Exclusions: generated artifacts, public/umi.js, this gate's whitelist,
-# and the registry source file itself (config/ops-registry.php is the one
-# canonical place where these values are allowed to live).
+# and the registry template file itself (config/ops-registry.php; since
+# FIX-F1 it holds structure only - the real registry values live in the
+# untracked deployment file storage/ops-registry.local.json).
 #
 # Whitelist: scripts/ops-grep-gate.whitelist, one entry per line:
 #   <path>:<line-pattern-regex> # reason

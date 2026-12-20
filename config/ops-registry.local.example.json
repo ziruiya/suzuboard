@@ -1,0 +1,164 @@
+{
+    "app_url": "https://www.example.com",
+    "brand": {
+        "logo_url": "https://www.example.com/download/logo.png",
+        "site_name": "Example Site",
+        "subscribe_title": "Example Site"
+    },
+    "download_urls": {
+        "android": "/app/example.apk",
+        "ios": null,
+        "macos": "/app/example.dmg",
+        "macos_intel": "/app/example-intel.dmg",
+        "windows": "/app/example-setup.exe"
+    },
+    "hosts": [
+        {
+            "host": "s1.example.com",
+            "probe": "subscribe_pull",
+            "role": "issuance",
+            "status": "active"
+        },
+        {
+            "host": "s2.example.com",
+            "probe": "subscribe_pull",
+            "role": "issuance",
+            "status": "active"
+        },
+        {
+            "host": "s3.example.com",
+            "probe": "subscribe_pull",
+            "role": "issuance",
+            "status": "active"
+        },
+        {
+            "host": "s4.example.com",
+            "probe": "subscribe_pull",
+            "role": "issuance",
+            "status": "active"
+        },
+        {
+            "host": "web.example.com",
+            "probe": "http200",
+            "role": "portal",
+            "status": "active"
+        },
+        {
+            "host": "proxy.example.com",
+            "probe": "http200",
+            "role": "portal",
+            "status": "active"
+        },
+        {
+            "host": "www.example.com",
+            "probe": "http200",
+            "role": "portal",
+            "status": "active"
+        },
+        {
+            "host": "www.example.net",
+            "note": "machine channel landing, registered only",
+            "probe": "http200",
+            "role": "portal",
+            "status": "active"
+        },
+        {
+            "host": "cb.example.com",
+            "note": "payment callback, owned by payment change flow",
+            "probe": "callback_path",
+            "role": "callback",
+            "status": "active"
+        },
+        {
+            "host": "sub.example.org",
+            "note": "independent system, registered only",
+            "probe": "observe_only",
+            "role": "observing",
+            "status": "observing"
+        },
+        {
+            "host": "pay.example.org",
+            "note": "independent system, registered only",
+            "probe": "observe_only",
+            "role": "observing",
+            "status": "observing"
+        },
+        {
+            "host": "example.com",
+            "note": "apex, observation only",
+            "probe": "observe_only",
+            "role": "portal",
+            "status": "observing"
+        },
+        {
+            "host": "old1.example.org",
+            "probe": "observe_only",
+            "role": "observing",
+            "status": "retired"
+        },
+        {
+            "host": "old2.example.org",
+            "probe": "observe_only",
+            "role": "observing",
+            "status": "retired"
+        },
+        {
+            "host": "old3.example.org",
+            "probe": "observe_only",
+            "role": "observing",
+            "status": "retired"
+        },
+        {
+            "host": "old4.example.org",
+            "probe": "observe_only",
+            "role": "observing",
+            "status": "retired"
+        },
+        {
+            "host": "old5.example.org",
+            "probe": "observe_only",
+            "role": "observing",
+            "status": "retired"
+        },
+        {
+            "host": "old6.example.org",
+            "probe": "observe_only",
+            "role": "observing",
+            "status": "retired"
+        },
+        {
+            "host": "old7.example.org",
+            "probe": "observe_only",
+            "role": "observing",
+            "status": "retired"
+        },
+        {
+            "host": "old8.example.org",
+            "probe": "observe_only",
+            "role": "observing",
+            "status": "retired"
+        },
+        {
+            "host": "old9.example.org",
+            "probe": "observe_only",
+            "role": "observing",
+            "status": "retired"
+        },
+        {
+            "host": "mail.example.org",
+            "probe": "observe_only",
+            "role": "observing",
+            "status": "observing"
+        },
+        {
+            "host": "login.example.org",
+            "probe": "observe_only",
+            "role": "observing",
+            "status": "observing"
+        }
+    ],
+    "machine_channel": {
+        "note": "Read-only observation only in BRC phase 1; evaluated in phase 4.",
+        "panel_url": "https://www.example.net"
+    }
+}

@@ -112,7 +112,13 @@ class OpsPublish extends Command
             return $data;
         }
         $defaults = $service->loadDefaults();
-        [$overrides] = $service->loadProductionOverrides();
+        [$overrides, $localPresent] = $service->loadProductionOverrides();
+        if (!$localPresent) {
+            // FIX-F1 fail-safe: without the deployment-time registry source
+            // the only candidate would be the structure-only repository
+            // template; refuse to publish it in place of the real registry.
+            throw new OpsRegistryException('ops-registry deployment source not loaded: storage/ops-registry.local.json is missing; refusing to publish the repository template');
+        }
         [$effective] = $service->mergeLayers($defaults, $overrides);
         return $effective;
     }
