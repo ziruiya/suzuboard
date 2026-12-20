@@ -475,6 +475,74 @@ class EnterpriseRelayKitBuilderTest extends EnterpriseTestCase
         $this->assertPrimaryDnsTargetFails();
     }
 
+    public function test_first_kit_without_any_complete_reference_bootstraps_from_configured_relay_address(): void
+    {
+        // F-P-19-35: no COMPLETE reference binding exists for either
+        // machine+role (the template bindings are not COMPLETE), so
+        // dnsTarget must bootstrap from each relay machine's own
+        // configured public_address instead of returning null.
+        Binding::where('kit_id', $this->template->id)->update(['status' => Binding::STATUS_RULE_CREATED]);
+        $this->relays['primary']->update(['public_address' => self::RELAY_IPS['primary']]);
+
+        $kit = $this->builder->buildRelayKit($this->purpose);
+        $this->ack($kit);
+        $this->fakeDns();
+
+        $this->assertSame('ready', $this->builder->advanceKit($kit)['state']);
+        $this->assertSame(Kit::STATUS_READY, $kit->refresh()->status);
+        foreach ($this->bindings($kit) as $binding) {
+            $this->assertSame(Binding::STATUS_COMPLETE, $binding->status);
+            $this->assertSame('new-' . $binding->dns_alias, $binding->dns_record_id);
+        }
+        $posts = Http::recorded(fn (Request $request) => $request->method() === 'POST')->pluck('0')->mapWithKeys(
+            fn (Request $request) => [$request['name'] => $request['content']]
+        );
+        foreach ($this->bindings($kit) as $role => $binding) {
+            $this->assertSame(self::RELAY_IPS[$role], $posts[$binding->dns_alias]);
+        }
+    }
+
+    public function test_reference_binding_still_supplies_target_when_configured_address_missing(): void
+    {
+        // With a COMPLETE reference binding present, behaviour is
+        // unchanged: the target comes from the reference DNS record even
+        // when the relay machine has no configured public_address
+        // (primary is created with a null public_address in setUp).
+        $this->assertNull($this->relays['primary']->fresh()->public_address);
+
+        $kit = $this->builder->buildRelayKit($this->purpose);
+        $this->ack($kit);
+        $this->fakeDns();
+
+        $this->assertSame('ready', $this->builder->advanceKit($kit)['state']);
+        $posts = Http::recorded(fn (Request $request) => $request->method() === 'POST')->pluck('0')->mapWithKeys(
+            fn (Request $request) => [$request['name'] => $request['content']]
+        );
+        foreach ($this->bindings($kit) as $role => $binding) {
+            $this->assertSame(Binding::STATUS_COMPLETE, $binding->status);
+            $this->assertSame(self::RELAY_IPS[$role], $posts[$binding->dns_alias]);
+        }
+    }
+
+    public function test_first_kit_without_reference_and_without_configured_address_fails_with_identifiable_error(): void
+    {
+        // Bootstrap has nothing to draw on: no COMPLETE reference and no
+        // configured public_address for the primary relay machine. The
+        // binding must still fail explicitly, not silently succeed.
+        Binding::where('kit_id', $this->template->id)->update(['status' => Binding::STATUS_RULE_CREATED]);
+        $this->relays['primary']->update(['public_address' => null]);
+
+        $kit = $this->builder->buildRelayKit($this->purpose);
+        $this->ack($kit);
+        $this->fakeDns();
+
+        $this->assertSame('failed', $this->builder->advanceKit($kit)['state']);
+        $binding = $this->bindings($kit)['primary'];
+        $this->assertSame(Binding::STATUS_FAILED, $binding->status);
+        $this->assertStringContainsString('No consistent relay A record target', $binding->last_error);
+        Http::assertNotSent(fn (Request $request) => $request->method() === 'POST');
+    }
+
     private function assertPrimaryDnsTargetFails(): void
     {
         $kit = $this->builder->buildRelayKit($this->purpose);

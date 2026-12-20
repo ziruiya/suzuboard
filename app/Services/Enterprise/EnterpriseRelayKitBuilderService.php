@@ -389,6 +389,16 @@ class EnterpriseRelayKitBuilderService
             $ips[$ip] = $ip;
         }
 
+        if ($references->isEmpty()) {
+            // Bootstrap (F-P-19-35): this is the first binding for this
+            // machine+role, so no COMPLETE reference exists yet. The relay
+            // machine's own configured public address is the only
+            // authoritative source; use it directly when it is a valid
+            // IPv4 address, otherwise fail (advanceDns reports it as
+            // "No consistent relay A record target").
+            return filter_var($configured, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ? $configured : null;
+        }
+
         if ($malformed || count($ips) !== 1) {
             return null;
         }
