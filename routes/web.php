@@ -194,6 +194,23 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
 // The controller runs the shared LOG-3 investigation gate per query.
 Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-browse-log', [\App\Http\Controllers\V2\Admin\Log3BrowseController::class, 'index']);
 
+// FIX-D1: native distribution (landing) page. The landing page shows
+// nothing but one neutral button; the issuance endpoint pins the
+// visitor by vid cookie and returns exactly one assigned name. The
+// admin status page lives under the secure path like the other
+// server-rendered suzu admin pages. Unlike the shell-only pages it
+// renders the full pool name lists server-side, so it is gated by
+// the same 'admin' middleware as the V2 admin API group
+// (app/Http/Routes/V2/AdminRoute.php: ['admin', 'log'] ->
+// App\Http\Middleware\Admin: sanctum user, is_admin, not banned,
+// otherwise 403). The public /go and /api/current-name routes above
+// intentionally stay unauthenticated (visitor surface): the two
+// public routes directly below carry no admin middleware.
+Route::get('/go', [\App\Http\Controllers\DistributionController::class, 'landing']);
+Route::get('/api/current-name', [\App\Http\Controllers\DistributionController::class, 'currentName']);
+
+Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-distribution', [\App\Http\Controllers\V2\Admin\DistributionStatusController::class, 'index'])->middleware('admin');
+
 Route::get('/' . (admin_setting('subscribe_path', 's')) . '/{token}', [\App\Http\Controllers\V1\Client\ClientController::class, 'subscribe'])
     ->middleware('client')
     ->name('client.subscribe');

@@ -91,6 +91,7 @@
       ['label' => '组别管理', 'href' => '/' . $sp . '/suzu-shards', 'key' => 'shards', 'icon' => 'network'],
       ['label' => '异常队列', 'href' => '/' . $sp . '/suzu-shard-exceptions', 'key' => 'shard-exceptions', 'icon' => 'activity'],
       ['label' => '线路健康', 'href' => '/' . $sp . '/suzu-health', 'key' => 'health', 'icon' => 'activity'],
+      ['label' => '分发状态', 'href' => '/' . $sp . '/suzu-distribution', 'key' => 'distribution', 'icon' => 'route'],
       ['label' => '浏览记录', 'href' => '/' . $sp . '/suzu-browse-log', 'key' => 'browse-log', 'icon' => 'search'],
       ['label' => '客服桥设置', 'href' => '/' . $sp . '/suzu-support', 'key' => 'support', 'icon' => 'message'],
       ['label' => '两步验证', 'href' => '/' . $sp . '/suzu-totp', 'key' => 'totp', 'icon' => 'shield'],
@@ -258,6 +259,7 @@
     <a href="/{{ $sp }}/suzu-shards"@if($active === 'shards') class="active"@endif>组别管理</a>
     <a href="/{{ $sp }}/suzu-shard-exceptions"@if($active === 'shard-exceptions') class="active"@endif>异常队列</a>
     <a href="/{{ $sp }}/suzu-health"@if($active === 'health') class="active"@endif>线路健康</a>
+    <a href="/{{ $sp }}/suzu-distribution"@if($active === 'distribution') class="active"@endif>分发状态</a>
     <a href="/{{ $sp }}/suzu-browse-log"@if($active === 'browse-log') class="active"@endif>浏览记录</a>
     <a href="/{{ $sp }}/suzu-totp"@if($active === 'totp') class="active"@endif>两步验证</a>
   </div>

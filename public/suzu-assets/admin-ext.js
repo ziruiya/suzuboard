@@ -294,6 +294,7 @@
       { href: '/' + sp + '/suzu-shards', label: '组别管理', icon: 'pkg' },
       { href: '/' + sp + '/suzu-shard-exceptions', label: '异常队列', icon: 'act' },
       { href: '/' + sp + '/suzu-health', label: '线路健康', icon: 'act' },
+      { href: '/' + sp + '/suzu-distribution', label: '分发状态', icon: 'act' },
       { href: '/' + sp + '/suzu-support', label: '客服桥设置', icon: 'act' },
       { href: '/' + sp + '/suzu-log3-investigation', label: 'LOG-3调查工作台', icon: 'shield' },
       { href: '/' + sp + '/suzu-totp', label: '两步验证', icon: 'shield' }
