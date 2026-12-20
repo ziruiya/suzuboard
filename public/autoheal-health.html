@@ -16,7 +16,32 @@ h2{margin-top:28px}
 <p>影子运行（H0）：只测只报，本页只读，无任何处置操作。数据来自管理 API <code>suzu/autoheal/overview</code>。</p>
 <div id="app">加载中…</div>
 <script>
-const token = localStorage.getItem('SUZU_ACCESS_TOKEN') || '';
+function readToken(){
+  // (a) SPA-owned 'access_token' JSON envelope; read-only here, never removed.
+  const spaStored = localStorage.getItem('access_token');
+  if (spaStored !== null) {
+    try {
+      const spaEntry = JSON.parse(spaStored);
+      if (spaEntry && spaEntry.value && (spaEntry.expire == null || spaEntry.expire > Date.now())) {
+        return spaEntry.value;
+      }
+    } catch (e) { /* not a JSON envelope; fall through */ }
+  }
+  // (b) legacy SUZU_ACCESS_TOKEN envelope, (c) plaintext auth_data fallback.
+  const key = 'SUZU_ACCESS_TOKEN';
+  const stored = localStorage.getItem(key);
+  if (stored === null) return localStorage.getItem('auth_data') || '';
+  try {
+    const entry = JSON.parse(stored);
+    if (entry.expire == null || entry.expire > Date.now()) {
+      return entry.value || localStorage.getItem('auth_data') || '';
+    }
+  } catch (e) { /* invalid storage */ }
+  localStorage.removeItem(key);
+  localStorage.removeItem('auth_data');
+  return '';
+}
+const token = readToken();
 async function main(){
   // API base derived from current path's admin secure prefix.
   const parts = location.pathname.split('/');

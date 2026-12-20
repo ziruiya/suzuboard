@@ -39,7 +39,7 @@ function element(attributes = {}) {
   };
 }
 
-function page(name, storage = new Map([['SUZU_ACCESS_TOKEN', JSON.stringify({ value: 'admin-token' })]])) {
+function page(name, storage = new Map([['access_token', JSON.stringify({ value: 'admin-token', time: Date.now(), expire: Date.now() + 259200000 })]])) {
   const source = readFileSync(path.join(views, name + '.blade.php'), 'utf8')
     .split('<script>')[1].split('</script>')[0]
     .replace(/@json\(\$apiBase, [^)]+\)/, '"/api"')
@@ -190,4 +190,15 @@ test('standalone requests use the shared token envelope and reject expired crede
     assert.equal(panel.take('/machines').options.headers.Authorization, expected);
     if (expected === '') assert.equal(storage.size, 0);
   }
+});
+
+test('standalone requests read the SPA access_token envelope and leave an expired one in place', () => {
+  const now = Date.now();
+  const fresh = new Map([['access_token', JSON.stringify({ value: 'spa-token', time: now, expire: now + 60000 })]]);
+  assert.equal(page('relay-management', fresh).take('/machines').options.headers.Authorization, 'spa-token');
+
+  const expired = new Map([['access_token', JSON.stringify({ value: 'spa-token', time: now - 120000, expire: now - 60000 })]]);
+  assert.equal(page('relay-management', expired).take('/machines').options.headers.Authorization, '');
+  // The access_token key belongs to the SPA: an expired entry is not removed.
+  assert.ok(expired.has('access_token'));
 });

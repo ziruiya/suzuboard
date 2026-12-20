@@ -518,6 +518,16 @@
 
       function readAdminToken() {
         try {
+          // (a) SPA-owned 'access_token' envelope; read-only here, never removed.
+          var spaStored = localStorage.getItem('access_token');
+          if (spaStored !== null) {
+            try {
+              var spaEntry = JSON.parse(spaStored);
+              if (spaEntry && spaEntry.value && (spaEntry.expire == null || spaEntry.expire > Date.now())) {
+                return spaEntry.value;
+              }
+            } catch (e) { /* not a JSON envelope; fall through */ }
+          }
           var key = 'SUZU_ACCESS_TOKEN';
           var stored = localStorage.getItem(key);
           if (stored === null) return localStorage.getItem('auth_data') || '';
@@ -899,6 +909,16 @@
 
     function readGovToken() {
       try {
+        // (a) SPA-owned 'access_token' envelope; read-only here, never removed.
+        var spaStored = localStorage.getItem('access_token');
+        if (spaStored !== null) {
+          try {
+            var spaEntry = JSON.parse(spaStored);
+            if (spaEntry && spaEntry.value && (spaEntry.expire == null || spaEntry.expire > Date.now())) {
+              return spaEntry.value;
+            }
+          } catch (e) { /* not a JSON envelope; fall through */ }
+        }
         var key = 'SUZU_ACCESS_TOKEN';
         var stored = localStorage.getItem(key);
         if (stored === null) return localStorage.getItem('auth_data') || '';
@@ -1137,6 +1157,16 @@
 
     function readShardToken() {
       try {
+        // (a) SPA-owned 'access_token' envelope; read-only here, never removed.
+        var spaStored = localStorage.getItem('access_token');
+        if (spaStored !== null) {
+          try {
+            var spaEntry = JSON.parse(spaStored);
+            if (spaEntry && spaEntry.value && (spaEntry.expire == null || spaEntry.expire > Date.now())) {
+              return spaEntry.value;
+            }
+          } catch (e) { /* not a JSON envelope; fall through */ }
+        }
         var key = 'SUZU_ACCESS_TOKEN';
         var stored = localStorage.getItem(key);
         if (stored === null) return localStorage.getItem('auth_data') || '';
