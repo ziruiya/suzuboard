@@ -21,7 +21,7 @@ class Log3InvestigationGate
 
         abort_unless($actorId !== '' && in_array($actorId, $allowed, true), 403, 'LOG-3 investigation permission denied.');
 
-        $reason = $request->header('X-Log3-Reason');
+        $reason = \App\Support\Log3Reason::decodeFromHeader($request->header('X-Log3-Reason'));
         if (!is_string($reason) || trim($reason) === '') {
             $reason = $request->query('reason');
         }

@@ -72,14 +72,88 @@ class AlipayF2F
 
     public function send()
     {
-        $response = Http::get('https://openapi.alipay.com/gateway.do', $this->buildParam())->json();
+        $raw = Http::get('https://openapi.alipay.com/gateway.do', $this->buildParam())->body();
+        $response = json_decode($raw, true);
         $resKey = str_replace('.', '_', $this->method) . '_response';
         if (!isset($response[$resKey]))
             throw new \Exception('从支付宝请求失败');
+        // FIX-P11 (F-G-01-23): when the Alipay platform public key is
+        // configured and the gateway response carries a signature, verify
+        // it over the raw response-node JSON before trusting any field
+        // (including qr_code). Fund confirmation never relied on this
+        // response — it goes through notify() with RSA verification —
+        // but a forged gateway response must not mint a QR code either.
+        $sign = $response['sign'] ?? null;
+        if (is_string($this->alipayPublicKey) && trim($this->alipayPublicKey) !== '') {
+            // Once a platform public key is configured, verification is
+            // mandatory: a response without a usable signature fails
+            // closed instead of slipping through unverified.
+            $nodeJson = is_string($sign) && $sign !== ''
+                ? $this->extractResponseNodeJson($raw, $resKey)
+                : null;
+            if ($nodeJson === null || !$this->verifyNodeJson($nodeJson, $sign)) {
+                throw new \Exception('支付宝响应验签失败');
+            }
+        }
         $response = $response[$resKey];
         if ($response['msg'] !== 'Success')
             throw new \Exception($response['sub_msg']);
         $this->response = $response;
+    }
+
+    /** Raw JSON text of the "<method>_response" node, exactly as signed. */
+    private function extractResponseNodeJson(string $raw, string $resKey): ?string
+    {
+        $needle = '"' . $resKey . '"';
+        $pos = strpos($raw, $needle);
+        if ($pos === false) {
+            return null;
+        }
+        $start = strpos($raw, '{', $pos + strlen($needle));
+        if ($start === false) {
+            return null;
+        }
+        $depth = 0;
+        $inString = false;
+        $escaped = false;
+        $length = strlen($raw);
+        for ($i = $start; $i < $length; $i++) {
+            $ch = $raw[$i];
+            if ($inString) {
+                if ($escaped) {
+                    $escaped = false;
+                } elseif ($ch === '\\') {
+                    $escaped = true;
+                } elseif ($ch === '"') {
+                    $inString = false;
+                }
+                continue;
+            }
+            if ($ch === '"') {
+                $inString = true;
+            } elseif ($ch === '{') {
+                $depth++;
+            } elseif ($ch === '}') {
+                $depth--;
+                if ($depth === 0) {
+                    return substr($raw, $start, $i - $start + 1);
+                }
+            }
+        }
+        return null;
+    }
+
+    private function verifyNodeJson(string $nodeJson, string $sign): bool
+    {
+        $res = "-----BEGIN PUBLIC KEY-----\n" .
+            wordwrap($this->alipayPublicKey, 64, "\n", true) .
+            "\n-----END PUBLIC KEY-----";
+        $key = openssl_get_publickey($res);
+        if ($key === false) {
+            return false;
+        }
+        $algo = "RSA2" == $this->signType ? OPENSSL_ALGO_SHA256 : OPENSSL_ALGO_SHA1;
+        return openssl_verify($nodeJson, base64_decode($sign), $key, $algo) === 1;
     }
 
     public function getQrCodeUrl()

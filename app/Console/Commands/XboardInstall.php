@@ -211,7 +211,10 @@ class XboardInstall extends Command
             $this->info("管理员邮箱：{$email}");
             $this->info("管理员密码：{$password}");
 
-            $defaultSecurePath = hash('crc32b', config('app.key'));
+            // FIX-P11 (F-P-03-8): persist a random high-entropy secure
+            // path instead of relying on the 32-bit crc32b(app.key)
+            // fallback derivation.
+            $defaultSecurePath = \App\Support\AdminSecurePath::ensurePersisted();
             $this->info("访问 http(s)://你的站点/{$defaultSecurePath} 进入管理面板，你可以在用户中心修改你的密码。");
             // INSTALLED=true is written only after migrate + admin + plugins
             // + schema smoke checks above have all passed, and the write

@@ -85,8 +85,18 @@ class Surge extends AbstractProtocol
         $config = $this->loadTextTemplate('surge');
 
         // Subscription link
+        // FIX-P11 (F-F-03-53): never build the token-bearing subscribe
+        // URL from the request Host header - passing an attacker-chosen
+        // Host as the base puts the user's token path on the attacker's
+        // domain. The link always comes from the configured/registry
+        // subscribe base (the same call Surfboard makes). The Host is
+        // only reused, strictly validated, for the DOMAIN direct rule;
+        // anything malformed falls back to the trusted link's host.
+        $subsURL = Helper::getSubscribeUrl($user['token']);
         $subsDomain = request()->header('Host');
-        $subsURL = Helper::getSubscribeUrl($user['token'], $subsDomain ? 'https://' . $subsDomain : null);
+        if (!is_string($subsDomain) || !preg_match('/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?$/D', $subsDomain)) {
+            $subsDomain = parse_url($subsURL, PHP_URL_HOST) ?: '';
+        }
 
         $config = str_replace('$subs_link', $subsURL, $config);
         $config = str_replace('$subs_domain', $subsDomain, $config);

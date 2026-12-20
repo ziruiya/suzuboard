@@ -437,6 +437,40 @@ namespace Tests\Feature\Payment {
             ]);
         }
 
+        public function test_coinbase_pay_rejects_response_with_wrong_amount(): void
+        {
+            // FIX-P11 (F-G-01-86): a charge created for any amount other
+            // than the order total must not be handed to the customer.
+            $GLOBALS['__p1_coinbase_response'] = json_encode([
+                'data' => [
+                    'hosted_url' => 'https://commerce.coinbase.com/charges/ABC',
+                    'pricing' => ['local' => ['amount' => '1.00', 'currency' => 'CNY']],
+                ],
+            ]);
+
+            $this->expectException(ApiException::class);
+            $this->coinbasePlugin()->pay([
+                'trade_no' => 'CB-ORDER-3',
+                'total_amount' => 2900,
+            ]);
+        }
+
+        public function test_coinbase_pay_rejects_response_with_wrong_currency(): void
+        {
+            $GLOBALS['__p1_coinbase_response'] = json_encode([
+                'data' => [
+                    'hosted_url' => 'https://commerce.coinbase.com/charges/ABC',
+                    'pricing' => ['local' => ['amount' => '29.00', 'currency' => 'USD']],
+                ],
+            ]);
+
+            $this->expectException(ApiException::class);
+            $this->coinbasePlugin()->pay([
+                'trade_no' => 'CB-ORDER-4',
+                'total_amount' => 2900,
+            ]);
+        }
+
         // ---------------- D-P1-14: AlipayF2f app_id / seller_id ----------------
 
         /** @return array{0:string,1:string} [private key PEM, public key base64 body] */

@@ -224,7 +224,7 @@ class Log3InvestigationController extends Controller
 
     private function accessReason(Request $request): string
     {
-        $reason = $request->header('X-Log3-Reason');
+        $reason = \App\Support\Log3Reason::decodeFromHeader($request->header('X-Log3-Reason'));
         if ($reason === null || trim($reason) === '') {
             $reason = $request->query('reason');
         }

@@ -313,24 +313,30 @@ class ShardController extends Controller
             ], 422);
         }
 
-        $response = app(\App\Http\Controllers\V2\Admin\Server\ManageController::class)->save($form);
-        $body = method_exists($response, 'getData') ? $response->getData(true) : null;
-        if (!is_array($body) || ($body['status'] ?? null) !== 'success') {
-            return $response;
-        }
-
-        $server = Server::where('code', $marker)->where('id', '>', $prevMax)->first();
-        if (!$server) {
-            return $this->fail([500, '节点已创建但未能定位新行, 请在节点管理页手动归组']);
-        }
-        $server->code = $originalCode;
-        $server->save();
+        // FIX-P11 (F-P-08-20): creation, code restoration and shard
+        // assignment are one atomic operation. Previously a failed
+        // assignment left an unassigned node behind; now the whole
+        // creation rolls back and the admin can simply retry.
         try {
-            $this->admin->assignServerShard((int) $server->id, $shardId);
+            return \Illuminate\Support\Facades\DB::transaction(function () use ($form, $marker, $prevMax, $originalCode, $shardId) {
+                $response = app(\App\Http\Controllers\V2\Admin\Server\ManageController::class)->save($form);
+                $body = method_exists($response, 'getData') ? $response->getData(true) : null;
+                if (!is_array($body) || ($body['status'] ?? null) !== 'success') {
+                    return $response;
+                }
+
+                $server = Server::where('code', $marker)->where('id', '>', $prevMax)->first();
+                if (!$server) {
+                    throw new \RuntimeException('节点已创建但未能定位新行, 请在节点管理页手动归组');
+                }
+                $server->code = $originalCode;
+                $server->save();
+                $this->admin->assignServerShard((int) $server->id, $shardId);
+                return $this->success(['server' => $this->serverPayload($server->refresh())]);
+            });
         } catch (\Throwable $e) {
-            return $this->fail([422, '节点已创建 (id ' . $server->id . ') 但归组失败: ' . $e->getMessage()]);
+            return $this->fail([422, '节点创建失败（已回滚）: ' . $e->getMessage()]);
         }
-        return $this->success(['server' => $this->serverPayload($server->refresh())]);
     }
 
     // ---------------------------------------------------------------
@@ -505,24 +511,30 @@ class ShardController extends Controller
         }
         $actor = $this->actor($request);
         $user = User::findOrFail((int) $exception->user_id);
-        try {
-            $this->attribution->repairAttribution(
-                $user,
-                (int) $data['target_shard_id'],
-                $actor
-            );
-        } catch (ShardException $e) {
-            return $this->fail([422, $e->getMessage()], ['reason' => $e->reason]);
-        }
-
+        // FIX-P11 (F-P-08-34): the attribution repair and the order
+        // re-open are one disposition. Previously a failed open() left
+        // the repair committed with the order still unopened (a silent
+        // half-completed state); now a failed open rolls the repair
+        // back too, the exception stays open, and the disposition can
+        // be retried as a whole.
         $order = Order::find($exception->order_id);
         $openError = null;
-        if ($order && (int) $order->status === Order::STATUS_PROCESSING && !empty($order->paid_at)) {
-            try {
-                (new OrderService($order))->open();
-            } catch (\Throwable $e) {
-                $openError = $e->getMessage();
-            }
+        try {
+            \Illuminate\Support\Facades\DB::transaction(function () use ($user, $data, $actor, $order, &$openError) {
+                $this->attribution->repairAttribution(
+                    $user,
+                    (int) $data['target_shard_id'],
+                    $actor
+                );
+                if ($order && (int) $order->status === Order::STATUS_PROCESSING && !empty($order->paid_at)) {
+                    (new OrderService($order))->open();
+                }
+            });
+        } catch (ShardException $e) {
+            return $this->fail([422, $e->getMessage()], ['reason' => $e->reason]);
+        } catch (\Throwable $e) {
+            $openError = $e->getMessage();
+            return $this->fail([422, '修复已回滚, 订单开通失败: ' . $openError]);
         }
 
         $user = User::find($exception->user_id);

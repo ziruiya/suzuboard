@@ -100,7 +100,7 @@ class MachineFulfillmentFlowTest extends MachineTestCase
         $machine = ServerMachine::findOrFail($f->machine_id);
         $this->assertSame('carol用户VPS 203.0.113.10', $machine->name);
         $this->assertNotEmpty($machine->token);
-        $this->assertStringContainsString('ziruiya/xboard-node/v1.13/install.sh', MachineNodeProvisioner::installCommand($machine));
+        $this->assertStringContainsString('ziruiya/xboard-node/' . MachineNodeProvisioner::INSTALLER_COMMIT . '/install.sh', MachineNodeProvisioner::installCommand($machine));
 
         $nodes = Server::whereIn('id', $f->nodeIds())->get();
         $this->assertCount(3, $nodes);

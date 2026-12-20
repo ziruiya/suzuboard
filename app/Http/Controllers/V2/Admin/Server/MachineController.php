@@ -198,7 +198,14 @@ class MachineController extends Controller
     }
 
     /**
-     * 获取机器 Token（仅展示一次，用于首次配置）
+     * 获取机器 Token（管理员端点）
+     *
+     * FIX-P11 (F-P-07-7): the previous docblock claimed the token is
+     * shown only once, but nothing enforced that — and the install
+     * command endpoint necessarily embeds the same token, so one-time
+     * display is not an enforceable property of this surface. The
+     * contract is now stated honestly (admin-only retrieval) and every
+     * retrieval is written to the audit log so token reads are visible.
      */
     public function getToken(Request $request)
     {
@@ -207,6 +214,11 @@ class MachineController extends Controller
         ]);
 
         $machine = ServerMachine::find($params['id']);
+
+        \Illuminate\Support\Facades\Log::info('machine.token.retrieved', [
+            'machine_id' => (int) $machine->id,
+            'admin_id' => $request->user()?->id,
+        ]);
 
         return $this->success(['token' => $machine->token]);
     }

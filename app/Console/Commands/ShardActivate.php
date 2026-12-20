@@ -76,10 +76,17 @@ class ShardActivate extends Command
         }
 
         $this->info('== step 3: write activation state + three switches');
-        $activation->markActivated($actor);
-        $phase->setAutosignEnabled(true, $actor);
-        $phase->setBoundaryEnabled(true, $actor);
-        $phase->setMoveEnabled(true, $actor);
+        // FIX-P11 (F-P-02-27): the four writes are one atomic step. A
+        // failure halfway used to leave a half-activated state that the
+        // one-way guard then refused to re-run; inside a transaction a
+        // failed step 3 rolls back completely and the command stays
+        // retryable.
+        \Illuminate\Support\Facades\DB::transaction(function () use ($activation, $phase, $actor) {
+            $activation->markActivated($actor);
+            $phase->setAutosignEnabled(true, $actor);
+            $phase->setBoundaryEnabled(true, $actor);
+            $phase->setMoveEnabled(true, $actor);
+        });
 
         $this->info('== step 4: live read-back');
         $this->info('  shard_activation_state = ' . $phase->activationState());

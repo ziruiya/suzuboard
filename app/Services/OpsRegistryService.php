@@ -633,6 +633,27 @@ class OpsRegistryService
         if ($state === []) {
             throw new OpsRegistryException('no publish in progress');
         }
+        // FIX-P11 (F-P-25-18): stages move forward only, and VERIFIED may
+        // not be asserted directly — it is earned when every registered
+        // consumer has loaded the published version (the same condition
+        // registerConsumerLoad() enforces). Previously setStage() skipped
+        // both checks, so any caller could jump straight to VERIFIED and
+        // stamp last_verified_version for an unverified publish.
+        $current = $state['stage'] ?? null;
+        if ($current !== null) {
+            $currentIndex = array_search($current, $order, true);
+            if ($currentIndex !== false && array_search($stage, $order, true) < $currentIndex) {
+                throw new OpsRegistryException("publish stage cannot move backwards: {$current} -> {$stage}");
+            }
+        }
+        if ($stage === self::STAGE_VERIFIED) {
+            $version = $state['version'] ?? null;
+            foreach (self::KEY_CONSUMERS as $name) {
+                if (($state['consumers'][$name] ?? null) !== $version) {
+                    throw new OpsRegistryException('stage VERIFIED requires all consumers to have loaded the published version');
+                }
+            }
+        }
         $state['stage'] = $stage;
         $state['updated_at'] = date('c');
         if ($stage === self::STAGE_VERIFIED) {

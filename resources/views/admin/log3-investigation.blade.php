@@ -83,7 +83,7 @@
   function reason() { return document.getElementById('reason').value.trim(); }
   function api(path, opts) {
     opts = opts || {}; opts.headers = Object.assign({
-      'Authorization': readAdminToken(), 'Content-Type': 'application/json', 'X-Log3-Reason': reason()
+      'Authorization': readAdminToken(), 'Content-Type': 'application/json', 'X-Log3-Reason': encodeURIComponent(reason())
     }, opts.headers || {});
     if (!reason()) return Promise.reject(new Error('访问理由为必填'));
     return fetch(base + path, opts).then(function (r) { return r.json().then(function (j) { if (!r.ok) throw new Error(j.message || (j.errors && (j.errors.reason || j.errors.conclusion || j.errors.state) || '请求失败')); return j; }); }).then(function(j) { if (j.status === 'success') return j.data; if (j.data !== undefined) return j.data; return j; });

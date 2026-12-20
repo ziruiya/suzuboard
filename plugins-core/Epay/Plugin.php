@@ -15,6 +15,14 @@ class Plugin extends AbstractPlugin implements PaymentInterface
 
     public function queryOrder(string $outTradeNo): ?array
     {
+        // FIX-P11 (F-G-01-105): this call carries the merchant key. Over a
+        // plain http gateway URL the key would travel unencrypted, so the
+        // independent-verification call fails closed unless the configured
+        // gateway uses https. (The browser pay() redirect never carries
+        // the key itself, only its md5 signature.)
+        if (!str_starts_with(strtolower(trim((string) $this->getConfig('url'))), 'https://')) {
+            return null;
+        }
         try {
             // Never follow a redirect carrying merchant credentials or log request URLs.
             $response = \Illuminate\Support\Facades\Http::connectTimeout(2)->timeout(5)
@@ -53,7 +61,7 @@ class Plugin extends AbstractPlugin implements PaymentInterface
                 'label' => '支付网关地址',
                 'type' => 'string',
                 'required' => true,
-                'description' => '请填写完整的支付网关地址，包括协议（http或https）'
+                'description' => '请填写完整的支付网关地址；独立查单会发送通信密钥，必须使用 https 地址'
             ],
             'pid' => [
                 'label' => '商户ID',

@@ -22,8 +22,17 @@ use Illuminate\Support\Facades\DB;
  */
 class MachineNodeProvisioner
 {
-    /** Pinned agent installer (ziruiya/xboard-node release v1.13). */
-    public const INSTALLER_URL = 'https://raw.githubusercontent.com/ziruiya/xboard-node/v1.13/install.sh';
+    /**
+     * Pinned agent installer (ziruiya/xboard-node).
+     * FIX-P11 (F-P-24-6): the install command previously piped a mutable
+     * release-tag script straight into bash with no integrity check.
+     * It now pins an immutable commit and verifies the downloaded
+     * script's SHA-256 before execution — the same pin the admin
+     * MachineController install command uses.
+     */
+    public const INSTALLER_COMMIT = '9499a9b4ac3ff37a99dd443babba7ce8baebd47a';
+    public const INSTALLER_SHA256 = 'bba7ad372cd3a7955e7621ee1b1d49a8f5e29117641779762b832db342b29400';
+    public const INSTALLER_URL = 'https://raw.githubusercontent.com/ziruiya/xboard-node/' . self::INSTALLER_COMMIT . '/install.sh';
 
     public const PORT_REALITY = 443;
     public const PORT_SS1 = 8443;
@@ -45,13 +54,30 @@ class MachineNodeProvisioner
         return $prefix . '用户VPS ' . $ip;
     }
 
-    /** The pinned-version, machine-mode install command for the admin page. */
+    /** The pinned, checksum-verified machine-mode install command for the admin page. */
     public static function installCommand(ServerMachine $machine, ?string $panelUrl = null): string
     {
         $panelUrl = rtrim((string) ($panelUrl ?: admin_setting('app_url')), '/');
+        if (!preg_match('/^[a-f0-9]{40}$/D', self::INSTALLER_COMMIT) || !preg_match('/^[a-f0-9]{64}$/D', self::INSTALLER_SHA256)) {
+            throw new \RuntimeException('Missing installer pin');
+        }
+        // Download, verify and execute the same private file under one
+        // privilege boundary (mirrors MachineController::buildInstallCommand).
+        $install = <<<'BASH'
+set -eu
+dir=$(mktemp -d)
+trap 'rm -rf -- "$dir"' EXIT
+curl -q -fsS --proto '=https' "$1" -o "$dir/install.sh"
+cd "$dir"
+printf '%s  install.sh\n' "$2" | sha256sum --check --status -
+shift 2
+bash ./install.sh "$@"
+BASH;
         return sprintf(
-            'curl -fsSL %s | sudo bash -s -- --mode machine --panel %s --token %s --machine-id %d',
-            self::INSTALLER_URL,
+            'sudo bash -c %s -- %s %s --mode machine --panel %s --token %s --machine-id %d',
+            escapeshellarg($install),
+            escapeshellarg(self::INSTALLER_URL),
+            escapeshellarg(self::INSTALLER_SHA256),
             escapeshellarg($panelUrl),
             escapeshellarg($machine->token),
             $machine->id

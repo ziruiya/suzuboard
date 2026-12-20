@@ -131,13 +131,20 @@ class MigrateFromV2b extends Command
         }
 
         if (array_key_exists($version, $sqlCommands)) {
-            
+
+            // FIX-P11 (F-P-02-5): these are DDL statements; MySQL commits
+            // DDL implicitly, so no transaction can roll them back. Track
+            // exactly which statements were applied and report them on
+            // failure instead of claiming a rollback that does not exist,
+            // and surface the failure through the exit code.
+            $applied = [];
             try {
                 foreach ($sqlCommands[$version] as $sqlCommand) {
                     // Execute SQL command
                     DB::statement($sqlCommand);
+                    $applied[] = $sqlCommand;
                 }
-                
+
                 $this->info('1️⃣、数据库差异矫正成功');
 
                 // 初始化数据库迁移
@@ -148,14 +155,24 @@ class MigrateFromV2b extends Command
                 $this->info('3️⃣、更新成功');
 
                 $this->info("🎉：成功从 $version 迁移到Xboard");
+                return self::SUCCESS;
             } catch (\Exception $e) {
-                // An error occurred, rollback the transaction
-                $this->error('迁移失败'. $e->getMessage() );
+                $this->error('迁移失败: ' . $e->getMessage());
+                $this->error(sprintf(
+                    '已执行 %d/%d 条 DDL 且无法自动回滚（DDL 隐式提交），重跑前请先核对以下语句的实际状态:',
+                    count($applied),
+                    count($sqlCommands[$version])
+                ));
+                foreach ($applied as $sqlCommand) {
+                    $this->error('  [applied] ' . $sqlCommand);
+                }
+                return self::FAILURE;
             }
 
 
         } else {
             $this->error("你所输入的版本未找到");
+            return self::FAILURE;
         }
     }
 

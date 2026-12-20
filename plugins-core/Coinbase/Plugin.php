@@ -82,6 +82,13 @@ class Plugin extends AbstractPlugin implements PaymentInterface
             || !isset($local['amount']) || !isset($local['currency'])) {
             throw new ApiException("error!");
         }
+        // FIX-P11 (F-G-01-86): the returned charge must be priced exactly
+        // at this order's amount in CNY; a gateway response quoting any
+        // other amount or currency is not this order's charge.
+        if (strtoupper((string) $local['currency']) !== 'CNY'
+            || MoneyAmount::majorToCents($local['amount']) !== (int) $order['total_amount']) {
+            throw new ApiException("error!");
+        }
         
         return [
             'type' => 1,
@@ -121,10 +128,42 @@ class Plugin extends AbstractPlugin implements PaymentInterface
         // SB-AUD-002/030: charges are created in CNY (see pay()); report
         // the charged local amount for reconciliation against the order.
         $local = $json_param['event']['data']['pricing']['local'] ?? null;
-        $paidAmountCents = MoneyAmount::majorToCents(is_array($local) ? ($local['amount'] ?? null) : null);
-        if ($paidAmountCents === null
+        if (!is_array($local)
             || strtoupper((string) ($local['currency'] ?? '')) !== 'CNY') {
             throw new ApiException('charge amount is not reconcilable', 400);
+        }
+        // FIX-P11 (F-G-01-91/93): pricing.local is the amount ASKED, not
+        // the amount RECEIVED. A charge:resolved event in particular can
+        // settle for less than the charge price. When the event carries
+        // payment entries, report the sum actually received in confirmed
+        // CNY payments; a resolved event without payment evidence cannot
+        // prove receipt and fails closed.
+        $payments = $json_param['event']['data']['payments'] ?? null;
+        if (is_array($payments) && $payments !== []) {
+            $paidAmountCents = 0;
+            foreach ($payments as $payment) {
+                if (!is_array($payment)
+                    || strtoupper((string) ($payment['status'] ?? '')) !== 'CONFIRMED') {
+                    continue;
+                }
+                $value = $payment['value']['local'] ?? null;
+                $cents = MoneyAmount::majorToCents(is_array($value) ? ($value['amount'] ?? null) : null);
+                if ($cents === null
+                    || strtoupper((string) ($value['currency'] ?? '')) !== 'CNY') {
+                    throw new ApiException('charge amount is not reconcilable', 400);
+                }
+                $paidAmountCents += $cents;
+            }
+            if ($paidAmountCents <= 0) {
+                throw new ApiException('charge amount is not reconcilable', 400);
+            }
+        } elseif ($eventType === 'charge:resolved') {
+            throw new ApiException('charge amount is not reconcilable', 400);
+        } else {
+            $paidAmountCents = MoneyAmount::majorToCents($local['amount'] ?? null);
+            if ($paidAmountCents === null) {
+                throw new ApiException('charge amount is not reconcilable', 400);
+            }
         }
 
         return [

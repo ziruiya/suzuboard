@@ -206,10 +206,24 @@ class ThemeService
     }
 
     /**
+     * FIX-P11 (F-P-31-3): a theme identifier is a single directory name.
+     * Anything containing separators or dot segments would let delete()
+     * and cleanupThemeFiles() escape the theme directories and delete
+     * arbitrary paths.
+     */
+    private function assertValidThemeName(string $theme): void
+    {
+        if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9_-]*$/D', $theme)) {
+            throw new Exception('Invalid theme name');
+        }
+    }
+
+    /**
      * Delete theme
      */
     public function delete(string $theme): bool
     {
+        $this->assertValidThemeName($theme);
         try {
             if (in_array($theme, self::SYSTEM_THEMES)) {
                 throw new Exception('System theme cannot be deleted');
@@ -339,6 +353,7 @@ class ThemeService
      */
     public function cleanupThemeFiles(string $theme): void
     {
+        $this->assertValidThemeName($theme);
         try {
             $publicThemePath = public_path('theme/' . $theme);
             if (File::exists($publicThemePath)) {

@@ -21,7 +21,7 @@ services:
       - ./.docker/caddy/Caddyfile.split:/etc/caddy/Caddyfile:ro
 
   web:
-    image: ghcr.io/cedar2025/xboard:latest
+    image: ghcr.io/ziruiya/suzuboard:latest
     restart: unless-stopped
     depends_on:
       - redis
@@ -31,14 +31,16 @@ services:
       - ./storage/logs:/www/storage/logs
       - ./storage/theme:/www/storage/theme
       - ./plugins:/www/plugins
+      - redis-data:/data
     environment:
       docker: "true"
       ENABLE_CADDY: "false"
       ENABLE_HORIZON: "false"
       ENABLE_WS_SERVER: "false"
+      ENABLE_REDIS: "false"
 
   horizon:
-    image: ghcr.io/cedar2025/xboard:latest
+    image: ghcr.io/ziruiya/suzuboard:latest
     restart: unless-stopped
     depends_on:
       - redis
@@ -48,9 +50,10 @@ services:
       ENABLE_CADDY: "false"
       ENABLE_WEB: "false"
       ENABLE_WS_SERVER: "false"
+      ENABLE_REDIS: "false"
 
   ws-server:
-    image: ghcr.io/cedar2025/xboard:latest
+    image: ghcr.io/ziruiya/suzuboard:latest
     restart: unless-stopped
     depends_on:
       - redis
@@ -60,6 +63,7 @@ services:
       ENABLE_CADDY: "false"
       ENABLE_WEB: "false"
       ENABLE_HORIZON: "false"
+      ENABLE_REDIS: "false"
       WS_HOST: "0.0.0.0"
 
   redis:

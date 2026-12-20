@@ -1,6 +1,6 @@
 services:
   xboard:
-    image: ghcr.io/cedar2025/xboard:latest
+    image: ghcr.io/ziruiya/suzuboard:latest
     restart: unless-stopped
     network_mode: host
     volumes:

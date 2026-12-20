@@ -241,6 +241,51 @@ namespace Tests\Unit\Plugins {
             $this->assertSame('CNY', $verify['paid_currency']);
         }
 
+        private function coinbasePayloadWithPayments(string $eventType, array $payments, string $amount = '29.00'): string
+        {
+            return json_encode([
+                'event' => [
+                    'id' => 'evt-1',
+                    'type' => $eventType,
+                    'data' => [
+                        'metadata' => ['outTradeNo' => 'ORDER20261125003'],
+                        'pricing' => ['local' => ['amount' => $amount, 'currency' => 'CNY']],
+                        'payments' => $payments,
+                    ],
+                ],
+            ]);
+        }
+
+        public function test_coinbase_resolved_reports_actually_received_payment_sum(): void
+        {
+            // FIX-P11 (F-G-01-91/93): a resolved charge that only received
+            // 10.00 of the 29.00 charge must report 1000 cents received,
+            // not the 2900 pricing.local amount asked.
+            $verify = $this->coinbaseNotify($this->coinbasePayloadWithPayments('charge:resolved', [
+                ['status' => 'CONFIRMED', 'value' => ['local' => ['amount' => '10.00', 'currency' => 'CNY']]],
+            ]));
+            $this->assertSame(1000, $verify['paid_amount_cents']);
+        }
+
+        public function test_coinbase_resolved_without_payment_evidence_fails_closed(): void
+        {
+            try {
+                $this->coinbaseNotify($this->coinbasePayload('charge:resolved'));
+                $this->fail('a resolved event without payments must not complete');
+            } catch (ApiException $e) {
+                $this->assertStringContainsString('not reconcilable', $e->getMessage());
+            }
+        }
+
+        public function test_coinbase_confirmed_sums_confirmed_payments_only(): void
+        {
+            $verify = $this->coinbaseNotify($this->coinbasePayloadWithPayments('charge:confirmed', [
+                ['status' => 'CONFIRMED', 'value' => ['local' => ['amount' => '20.00', 'currency' => 'CNY']]],
+                ['status' => 'PENDING', 'value' => ['local' => ['amount' => '9.00', 'currency' => 'CNY']]],
+            ]));
+            $this->assertSame(2000, $verify['paid_amount_cents']);
+        }
+
         public function test_coinbase_foreign_currency_amount_is_not_reconcilable(): void
         {
             try {
