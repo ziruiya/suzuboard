@@ -3,53 +3,31 @@
 namespace App\Services\Pool;
 
 use App\Models\PoolLabel;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
 /**
- * FIX-D1: native distribution-page issuance, ported from the isolated
- * candidate (dist-page-20261219/candidate/server.py) into the panel.
- * No separate service, no external snapshot files: the panel reads its
- * own pool registry (S2) directly.
+ * FIX-D1 / FIX2-D1: native distribution-page issuance.
  *
- * Issuance rule (equivalent to candidate load_active_names()):
- *   a name is issuable iff its pool_labels row is ACTIVE and its parent
- *   domain is enabled (pool_parent_domains.enabled = 1) — the same
- *   predicate sync_sources.py used against the registry — AND the name
- *   is not a landing-layer name (two-layer separation, see below).
- *   The set is ordered by pool_labels.id so the sha256 modulo pick is
- *   deterministic and reproducible.
+ * Issuance rule: a name is issuable iff its pool_labels row is ACTIVE
+ * and its parent domain is enabled (pool_parent_domains.enabled = 1)
+ * AND the name is not a landing-layer name (two-layer separation).
  *
- * Candidate sentinel DEAD_STATES -> registry state mapping
- * (the registry state machine is the single source of truth; the
- * sentinel no longer feeds a snapshot file — its verdicts land in the
- * registry itself via SentinelSignalIngestor / RetirementService):
- *
- *   candidate state           registry equivalent
- *   ------------------------  ------------------------------------------
- *   DNS_INJECTION_CONFIRMED   QUARANTINED with quarantine_reason =
- *                             SENTINEL_CONFIRMED (RetirementService
- *                             flips the label on confirmed rounds; the
- *                             flip itself is the issuance block)
- *   QUARANTINED               QUARANTINED
- *   DEAD                      RETIRED (terminal state of the registry
- *                             state machine; a dead name never returns)
- *   RETIRED                   RETIRED
- *
- *   Every mapped state is != ACTIVE, so dead names are excluded by the
- *   ACTIVE predicate itself. RESERVE is likewise never issuable.
- *
- * Two-layer separation (user ruling 2026-12-20 17:09, hard rule):
- *   landing-layer names (config/distribution.php landing_names, injected
- *   at deploy time) are NEVER issuance targets, even when ACTIVE.
- *   A name present in both layers is a conflict: the issuance side
- *   refuses it, a warning is logged, and the admin status page flags it.
- *
- * Visitor pinning (candidate pick_name()): sha256(vid) mod N over the
- * issuable set; the vid cookie semantics live in DistributionController.
+ * FIX2-D1 hardening:
+ *  G-1 fail-closed: when no valid landing name is configured the
+ *      public surface refuses to serve (controller answers 503).
+ *  G-2 assignment uses rendezvous (HRW) hashing over the issuable set
+ *      instead of sha256(vid) mod N, so set changes only remap the
+ *      visitors whose argmax actually changes.
+ *  G-4 all name comparisons go through normalizeName(); configured
+ *      landing entries that are not valid hostnames are surfaced via
+ *      invalidLandingEntries() and a (throttled) warning log instead
+ *      of silently failing.
+ *  G-7 conflict warning logs are throttled per conflict-set.
  */
 final class DistributionService
 {
-    /** Candidate DEAD_STATES mapped onto registry states (see docblock). */
+    /** Candidate DEAD_STATES mapped onto registry states (see git history). */
     public const DEAD_STATE_MAP = [
         'DNS_INJECTION_CONFIRMED' => PoolLabel::STATE_QUARANTINED,
         'QUARANTINED' => PoolLabel::STATE_QUARANTINED,
@@ -57,17 +35,91 @@ final class DistributionService
         'RETIRED' => PoolLabel::STATE_RETIRED,
     ];
 
-    /** @return list<string> landing-layer names (lowercased fqdns) */
-    public function landingNames(): array
+    /**
+     * G-4 normalization: trim surrounding whitespace, lowercase, strip
+     * trailing dot(s). Applied to every name before any comparison.
+     */
+    public static function normalizeName(string $name): string
+    {
+        $name = strtolower(trim($name));
+        return rtrim($name, '.');
+    }
+
+    /** A normalized name is a valid hostname iff it is dot-separated
+     *  LDH labels; anything carrying a scheme, port, path, underscore
+     *  or whitespace is invalid. */
+    public static function isValidHostname(string $normalized): bool
+    {
+        if ($normalized === '' || strlen($normalized) > 253) {
+            return false;
+        }
+        return (bool) preg_match(
+            '/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/',
+            $normalized
+        );
+    }
+
+    /** @return list<string> raw configured landing entries, as parsed
+     *  by config/distribution.php from DIST_LANDING_NAMES. */
+    public function rawLandingEntries(): array
     {
         $names = config('distribution.landing_names', []);
         if (!is_array($names)) {
             return [];
         }
-        return array_values(array_unique(array_map(
-            static fn ($v) => strtolower(trim((string) $v)),
-            $names
-        )));
+        return array_values(array_map(static fn ($v) => (string) $v, $names));
+    }
+
+    /** @return list<string> valid landing-layer names (normalized fqdns) */
+    public function landingNames(): array
+    {
+        $out = [];
+        foreach ($this->rawLandingEntries() as $raw) {
+            $normalized = self::normalizeName($raw);
+            if (self::isValidHostname($normalized)) {
+                $out[] = $normalized;
+            }
+        }
+        $out = array_values(array_unique($out));
+        $invalid = $this->invalidLandingEntries();
+        if ($invalid !== []) {
+            $this->warnThrottled('invalid', $invalid, '[distribution] invalid landing name entries ignored', ['entries' => $invalid]);
+        }
+        return $out;
+    }
+
+    /**
+     * G-4: configured landing entries that fail hostname validation
+     * (scheme/path/port/illegal format). They never take part in any
+     * issuance logic; the status page lists them verbatim.
+     *
+     * @return list<string>
+     */
+    public function invalidLandingEntries(): array
+    {
+        $out = [];
+        foreach ($this->rawLandingEntries() as $raw) {
+            if (!self::isValidHostname(self::normalizeName($raw))) {
+                $out[] = $raw;
+            }
+        }
+        return array_values(array_unique($out));
+    }
+
+    /** G-1: landing layer counts as configured only when at least one
+     *  valid landing name exists (unset / empty / all-invalid are the
+     *  same fail-closed state). */
+    public function landingConfigured(): bool
+    {
+        return $this->landingNames() !== [];
+    }
+
+    private function warnThrottled(string $kind, array $set, string $message, array $context): void
+    {
+        $key = 'distribution:warn:' . $kind . ':' . md5(implode('|', $set));
+        if (Cache::add($key, 1, now()->addMinutes(5))) {
+            Log::warning($message, $context);
+        }
     }
 
     /**
@@ -87,8 +139,7 @@ final class DistributionService
     }
 
     /**
-     * Names that are in BOTH layers: they pass the registry predicate
-     * but are also configured as landing names. Issuance refuses them.
+     * Names that are in BOTH layers (normalized comparison).
      *
      * @return list<string>
      */
@@ -100,7 +151,7 @@ final class DistributionService
         }
         $out = [];
         foreach ($this->registryIssuableLabels() as $label) {
-            if (in_array(strtolower($label->fqdn), $landing, true)) {
+            if (in_array(self::normalizeName($label->fqdn), $landing, true)) {
                 $out[] = $label->fqdn;
             }
         }
@@ -109,7 +160,7 @@ final class DistributionService
 
     /**
      * The final issuance set: registry-issuable fqdns minus every
-     * landing-layer name, ordered by label id (deterministic).
+     * landing-layer name (normalized comparison), ordered by label id.
      *
      * @return list<string>
      */
@@ -117,25 +168,26 @@ final class DistributionService
     {
         $landing = $this->landingNames();
         $names = [];
+        $conflictFqdns = [];
         foreach ($this->registryIssuableLabels() as $label) {
-            if (in_array(strtolower($label->fqdn), $landing, true)) {
-                // Two-layer conflict: refuse on the issuance side and
-                // leave a trace; other names keep issuing normally.
-                Log::warning('[distribution] landing name refused as issuance target', [
-                    'fqdn' => $label->fqdn,
-                    'label_id' => $label->id,
-                ]);
+            if (in_array(self::normalizeName($label->fqdn), $landing, true)) {
+                $conflictFqdns[] = $label->fqdn;
                 continue;
             }
             $names[] = $label->fqdn;
+        }
+        if ($conflictFqdns !== []) {
+            // G-7: one warning per distinct conflict set per window.
+            $this->warnThrottled('conflict', $conflictFqdns, '[distribution] landing name refused as issuance target', [
+                'fqdns' => $conflictFqdns,
+            ]);
         }
         return $names;
     }
 
     /**
      * Labels excluded from issuance, with the exclusion reason, for the
-     * admin status page. Includes dead-state labels, labels under a
-     * disabled parent domain, and landing-layer conflicts.
+     * admin status page.
      *
      * @return list<array{fqdn: string, state: string, reason: string}>
      */
@@ -147,7 +199,7 @@ final class DistributionService
         foreach ($labels as $label) {
             $isActive = $label->state === PoolLabel::STATE_ACTIVE;
             $parentEnabled = $label->parentDomain !== null && (bool) $label->parentDomain->enabled;
-            $isLanding = in_array(strtolower($label->fqdn), $landing, true);
+            $isLanding = in_array(self::normalizeName($label->fqdn), $landing, true);
             if ($isActive && $parentEnabled && !$isLanding) {
                 continue; // issuable
             }
@@ -163,15 +215,23 @@ final class DistributionService
         return $out;
     }
 
+    /** ACTIVE 总数 definition: every pool_labels row in state ACTIVE,
+     *  regardless of parent-domain enabled flag or landing conflict.
+     *  The status page's 可发放数 is count(issuableNames()) — the same
+     *  predicate the issuance endpoint serves from. */
     public function activeCount(): int
     {
         return PoolLabel::query()->where('state', PoolLabel::STATE_ACTIVE)->count();
     }
 
     /**
-     * Candidate pick_name(): int(sha256(vid), 16) mod N. Computed by
-     * folding the hex digest digit by digit, which is exactly
-     * equivalent and needs no bignum extension.
+     * G-2 rendezvous (HRW) pick: score every candidate with
+     * sha256(vid . '|' . name) and take the argmax (hex digests are
+     * fixed-length, so string comparison is numeric comparison; ties
+     * break to the lexicographically smaller name). Stateless: the
+     * score depends only on (vid, name), never on the set size, so
+     * removing a non-assigned name or adding a name that does not win
+     * the argmax leaves a visitor's assignment unchanged.
      *
      * @param list<string> $names
      */
@@ -181,13 +241,17 @@ final class DistributionService
         if ($names === []) {
             return null;
         }
-        $hex = hash('sha256', $visitorId);
-        $idx = 0;
-        $n = count($names);
-        foreach (str_split($hex) as $c) {
-            $idx = ($idx * 16 + hexdec($c)) % $n;
+        $best = null;
+        $bestScore = null;
+        foreach ($names as $name) {
+            $score = hash('sha256', $visitorId . '|' . $name);
+            if ($bestScore === null || strcmp($score, $bestScore) > 0
+                || ($score === $bestScore && strcmp($name, (string) $best) < 0)) {
+                $best = $name;
+                $bestScore = $score;
+            }
         }
-        return $names[$idx];
+        return $best;
     }
 
     public function urlFor(string $fqdn): string

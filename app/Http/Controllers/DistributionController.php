@@ -6,28 +6,45 @@ use App\Services\Pool\DistributionService;
 use Illuminate\Http\Request;
 
 /**
- * FIX-D1: public distribution (landing) surface, native to the panel.
+ * FIX-D1 / FIX2-D1: public distribution (landing) surface.
  *
- * GET /go               landing page: shows nothing but one neutral
- *                       button; the page source contains no pool name
- *                       and no feature words.
- * GET /api/current-name issuance endpoint (candidate equivalent):
- *                       vid cookie pins the visitor (Max-Age 30 days,
- *                       SameSite=Lax), sha256(vid) mod N picks one name
- *                       from the issuance set; the landing-layer names
- *                       are never in that set. When the set is empty the
- *                       response is 503 {"error":"no_available_name"}
- *                       and contains no name at all.
+ * GET /go               landing page: one neutral button, no pool name
+ *                       and no feature words in the page source.
+ * GET /api/current-name issuance endpoint: vid cookie pins the visitor
+ *                       (Max-Age 30 days, SameSite=Lax, Secure+HttpOnly
+ *                       since FIX2-D1 G-6), rendezvous (HRW) hashing
+ *                       picks one name from the issuance set.
  *
- * The endpoint+JS shape (rather than a server-rendered href) keeps the
- * landing page itself byte-identical for every visitor and name-free,
- * exactly like the candidate: the assigned name only ever travels in
- * the JSON response to the visitor who was assigned it.
+ * FIX2-D1 G-1 fail-closed: when no valid landing name is configured
+ * (DIST_LANDING_NAMES unset / empty / all-invalid) BOTH endpoints
+ * answer 503 and leak no name; likewise a request whose Host is itself
+ * an issuance name is refused (a pool name must never serve the
+ * landing surface or be handed itself). An empty issuance set (all
+ * names dead / landing-only) also answers 503 with no name.
  */
 class DistributionController extends Controller
 {
-    public function landing()
+    /** Normalized request Host is an issuance target -> refuse. */
+    private function hostIsIssuanceName(Request $request, DistributionService $service): bool
     {
+        $host = DistributionService::normalizeName((string) $request->getHost());
+        if ($host === '') {
+            return false;
+        }
+        foreach ($service->issuableNames() as $name) {
+            if (DistributionService::normalizeName($name) === $host) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public function landing(Request $request, DistributionService $service)
+    {
+        if (!$service->landingConfigured() || $this->hostIsIssuanceName($request, $service)) {
+            return response('Service Unavailable', 503)
+                ->header('Cache-Control', 'no-store');
+        }
         return response()
             ->view('distribution.landing')
             ->header('Cache-Control', 'no-store');
@@ -35,6 +52,12 @@ class DistributionController extends Controller
 
     public function currentName(Request $request, DistributionService $service)
     {
+        if (!$service->landingConfigured() || $this->hostIsIssuanceName($request, $service)) {
+            return response()->json(['error' => 'no_available_name'], 503)
+                ->header('Cache-Control', 'no-store')
+                ->header('Vary', 'Cookie');
+        }
+
         $vid = $request->cookie('vid');
         $isNew = !is_string($vid) || $vid === '';
         if ($isNew) {
@@ -50,9 +73,11 @@ class DistributionController extends Controller
             $response = response()->json(['name' => $name, 'url' => $service->urlFor($name)]);
         }
         $response->headers->set('Cache-Control', 'no-store');
+        // G-7: the response is pinned to the vid cookie; caches must vary on it.
+        $response->headers->set('Vary', 'Cookie');
         if ($isNew) {
-            // Candidate: vid=%s; Path=/; Max-Age=2592000; SameSite=Lax
-            $response->withCookie(cookie('vid', $vid, 43200, '/', null, false, false, false, 'lax'));
+            // G-6: Secure + HttpOnly (SameSite=Lax, Max-Age 30 days kept).
+            $response->withCookie(cookie('vid', $vid, 43200, '/', null, true, true, false, 'lax'));
         }
         return $response;
     }

@@ -30,6 +30,8 @@ class DistributionStatusController extends Controller
             'conflicts' => $service->conflicts(),
             'excluded' => $service->excludedLabels(),
             'activeTotal' => $service->activeCount(),
+            'landingConfigured' => $service->landingConfigured(),
+            'invalidLandingEntries' => $service->invalidLandingEntries(),
         ]);
     }
 }

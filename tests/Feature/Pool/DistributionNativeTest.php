@@ -30,6 +30,10 @@ class DistributionNativeTest extends TestCase
         parent::setUp();
         $this->domainA = $this->makeDomain('alpha-example.com');
         $this->domainB = $this->makeDomain('bravo-example.net');
+        // FIX2-D1 G-1: the public surface is fail-closed without a
+        // configured landing name, so the suite configures a fictional
+        // non-conflicting one by default; G-1 tests override it.
+        config(['distribution.landing_names' => ['landing-example.com']]);
     }
 
     private function makeDomain(string $domain, bool $enabled = true): PoolParentDomain
@@ -239,7 +243,7 @@ class DistributionNativeTest extends TestCase
         $this->assertSame('https://' . $label->fqdn . '/', $response->json('url'));
     }
 
-    public function test_pick_is_deterministic_and_matches_candidate_formula(): void
+    public function test_pick_is_deterministic_and_matches_hrw_formula(): void
     {
         // Created out of fqdn order: the set must be ordered by label id.
         $first = $this->makeLabel($this->domainB);
@@ -248,12 +252,20 @@ class DistributionNativeTest extends TestCase
         $names = $service->issuableNames();
         $this->assertSame([$first->fqdn, $second->fqdn], $names);
         foreach (['alpha', 'beta', 'gamma', 'delta'] as $vid) {
-            $hex = hash('sha256', $vid);
-            $idx = 0;
-            foreach (str_split($hex) as $ch) {
-                $idx = ($idx * 16 + hexdec($ch)) % count($names);
+            // FIX2-D1 G-2: expectations recomputed independently with
+            // the new rendezvous (HRW) formula — argmax of
+            // sha256(vid . '|' . name) over the set (the old
+            // sha256(vid) mod N formula was replaced by design).
+            $expected = null;
+            $bestScore = null;
+            foreach ($names as $candidate) {
+                $score = hash('sha256', $vid . '|' . $candidate);
+                if ($bestScore === null || strcmp($score, $bestScore) > 0) {
+                    $expected = $candidate;
+                    $bestScore = $score;
+                }
             }
-            $this->assertSame($names[$idx], $service->pickName($vid, $names));
+            $this->assertSame($expected, $service->pickName($vid, $names));
         }
     }
 

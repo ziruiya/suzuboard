@@ -206,8 +206,8 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
 // otherwise 403). The public /go and /api/current-name routes above
 // intentionally stay unauthenticated (visitor surface): the two
 // public routes directly below carry no admin middleware.
-Route::get('/go', [\App\Http\Controllers\DistributionController::class, 'landing']);
-Route::get('/api/current-name', [\App\Http\Controllers\DistributionController::class, 'currentName']);
+Route::get('/go', [\App\Http\Controllers\DistributionController::class, 'landing'])->middleware('throttle:60,1');
+Route::get('/api/current-name', [\App\Http\Controllers\DistributionController::class, 'currentName'])->middleware('throttle:60,1');
 
 Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-distribution', [\App\Http\Controllers\V2\Admin\DistributionStatusController::class, 'index'])->middleware('admin');
 
