@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Services\OrderService;
 use App\Services\PlanService;
 use App\Services\UserService;
+use App\Traits\AdminFilterWhitelist;
 use App\Utils\AdminSorting;
 use App\Utils\Helper;
 use Illuminate\Http\Request;
@@ -20,6 +21,24 @@ use Illuminate\Support\Facades\Log;
 
 class OrderController extends Controller
 {
+    use AdminFilterWhitelist;
+
+    // FIX-P10: v2_order columns open to admin filtering (sorting is
+    // already whitelisted by AdminSorting against the table schema).
+    // Credential-free table; list follows the base migration plus the
+    // columns added by later migrations (enterprise/machine/topup/
+    // snapshot/human-service, refund_amount renamed to surplus_credit).
+    private const FILTERABLE_COLUMNS = [
+        'id', 'invite_user_id', 'user_id', 'plan_id', 'coupon_id',
+        'payment_id', 'type', 'period', 'trade_no', 'callback_no',
+        'total_amount', 'handling_amount', 'discount_amount',
+        'surplus_amount', 'surplus_credit', 'balance_amount',
+        'surplus_order_ids', 'status', 'commission_status',
+        'commission_balance', 'actual_commission_balance', 'paid_at',
+        'enterprise_purpose_code', 'enterprise_kit_id',
+        'machine_region_code', 'human_service', 'topup_portions',
+        'plan_snapshot', 'created_at', 'updated_at',
+    ];
 
     public function detail(Request $request)
     {
@@ -77,6 +96,11 @@ class OrderController extends Controller
         }
 
         collect($request->input('filter'))->each(function ($filter) use ($builder) {
+            if (!is_array($filter)
+                || !$this->isWhitelistedFilterColumn($filter['id'] ?? null, self::FILTERABLE_COLUMNS)
+                || !array_key_exists('value', $filter)) {
+                return;
+            }
             $field = $filter['id'];
             $value = $filter['value'];
 

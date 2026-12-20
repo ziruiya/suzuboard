@@ -15,6 +15,7 @@ use App\Services\GovSpeedEnforcementService;
 use App\Services\NodeSyncService;
 use App\Services\Plugin\HookManager;
 use App\Services\UserService;
+use App\Traits\AdminFilterWhitelist;
 use App\Traits\QueryOperators;
 use App\Utils\AdminSorting;
 use App\Utils\Helper;
@@ -30,6 +31,31 @@ use Illuminate\Support\Facades\Schema;
 class UserController extends Controller
 {
     use QueryOperators;
+    use AdminFilterWhitelist;
+
+    // FIX-P10: v2_user columns open to admin filtering. Credential
+    // columns (password, password_algo, password_salt, token) are
+    // deliberately excluded so they cannot be probed through filters.
+    // 'total_used' is the computed (u + d) alias and 'group_ids' the
+    // legacy alias for group_id, both handled in buildFilterQuery().
+    private const FILTERABLE_COLUMNS = [
+        'id', 'invite_user_id', 'telegram_id', 'email', 'uuid',
+        'balance', 'discount', 'commission_type', 'commission_rate',
+        'commission_balance', 't', 'u', 'd', 'transfer_enable',
+        'banned', 'is_admin', 'is_staff', 'last_login_at',
+        'last_login_ip', 'group_id', 'group_ids', 'plan_id',
+        'speed_limit', 'remind_expire', 'remind_traffic', 'expired_at',
+        'remarks', 'enterprise_kit_id', 'machine_fulfillment_id',
+        'total_used', 'created_at', 'updated_at',
+    ];
+
+    // FIX-P10: relations reachable through "relation.field" filters,
+    // mapped to the fields open to filtering on each relation.
+    private const FILTERABLE_RELATIONS = [
+        'invite_user' => ['id', 'email'],
+        'plan' => ['id', 'name'],
+        'group' => ['id', 'name'],
+    ];
 
     public function resetSecret(Request $request)
     {
@@ -71,6 +97,11 @@ class UserController extends Controller
         }
 
         collect($request->input('filter'))->each(function ($filter) use ($builder) {
+            if (!is_array($filter)
+                || !$this->isWhitelistedFilterField($filter['id'] ?? null, self::FILTERABLE_COLUMNS, self::FILTERABLE_RELATIONS)
+                || !array_key_exists('value', $filter)) {
+                return;
+            }
             $field = $filter['id'];
             $value = $filter['value'];
             $logic = strtolower($filter['logic'] ?? 'and');

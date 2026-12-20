@@ -7,16 +7,31 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\CouponGenerate;
 use App\Http\Requests\Admin\CouponSave;
 use App\Models\Coupon;
+use App\Traits\AdminFilterWhitelist;
 use App\Utils\Helper;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
 class CouponController extends Controller
 {
+    use AdminFilterWhitelist;
+
+    // FIX-P10: v2_coupon columns open to admin filtering/sorting.
+    private const FILTER_AND_SORT_COLUMNS = [
+        'id', 'code', 'name', 'type', 'value', 'show', 'limit_use',
+        'limit_use_with_user', 'limit_plan_ids', 'limit_period',
+        'started_at', 'ended_at', 'created_at', 'updated_at',
+    ];
+
     private function applyFiltersAndSorts(Request $request, $builder)
     {
         if ($request->has('filter')) {
             collect($request->input('filter'))->each(function ($filter) use ($builder) {
+                if (!is_array($filter)
+                    || !$this->isWhitelistedFilterColumn($filter['id'] ?? null, self::FILTER_AND_SORT_COLUMNS)
+                    || !array_key_exists('value', $filter)) {
+                    return;
+                }
                 $key = $filter['id'];
                 $value = $filter['value'];
                 $builder->where(function ($query) use ($key, $value) {
@@ -31,8 +46,12 @@ class CouponController extends Controller
 
         if ($request->has('sort')) {
             collect($request->input('sort'))->each(function ($sort) use ($builder) {
+                if (!is_array($sort)
+                    || !$this->isWhitelistedFilterColumn($sort['id'] ?? null, self::FILTER_AND_SORT_COLUMNS)) {
+                    return;
+                }
                 $key = $sort['id'];
-                $value = $sort['desc'] ? 'DESC' : 'ASC';
+                $value = !empty($sort['desc']) ? 'DESC' : 'ASC';
                 $builder->orderBy($key, $value);
             });
         }
