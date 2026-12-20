@@ -169,22 +169,22 @@ class UserController extends Controller
     }
 
     // Resolve bulk operation scope and normalize user_ids.
+    // FIX-P3 (F-P-09-5/F-P-09-69): fail-closed. The scope must be given
+    // explicitly and be one of the legal values; a missing or malformed
+    // scope is rejected by every caller and must never fall back to
+    // 'all' (or be inferred from user_ids/filter), otherwise an empty
+    // or malformed request would act on every user, admins included.
     private function resolveScope(Request $request): array
     {
         $scope = $request->input('scope');
         $userIds = $request->input('user_ids');
 
-        $hasSelection = is_array($userIds) && count(array_filter($userIds, static fn($v) => is_numeric($v))) > 0;
-        $hasFilter = $request->has('filter') && !empty($request->input('filter'));
-
-        if (!in_array($scope, ['selected', 'filtered', 'all'], true)) {
-            if ($hasSelection) {
-                $scope = 'selected';
-            } elseif ($hasFilter) {
-                $scope = 'filtered';
-            } else {
-                $scope = 'all';
-            }
+        if (!is_string($scope) || !in_array($scope, ['selected', 'filtered', 'all'], true)) {
+            return [
+                'scope' => null,
+                'user_ids' => [],
+                'error' => true,
+            ];
         }
 
         $normalizedIds = [];
@@ -199,7 +199,19 @@ class UserController extends Controller
         return [
             'scope' => $scope,
             'user_ids' => $normalizedIds,
+            'error' => false,
         ];
+    }
+
+    // FIX-P3: shared guard for the bulk endpoints (ban/sendMail/dumpCSV).
+    // Returns a 422 response when the scope is missing or illegal, so the
+    // caller can bail out before touching any user.
+    private function scopeGuard(array $scopeInfo): ?JsonResponse
+    {
+        if (!empty($scopeInfo['error'])) {
+            return $this->fail([422, 'scope参数不合法']);
+        }
+        return null;
     }
 
     // Fetch paginated user list (filters + sorting).
@@ -462,6 +474,9 @@ class UserController extends Controller
         gc_enable(); // 启用垃圾回收
 
         $scopeInfo = $this->resolveScope($request);
+        if ($guard = $this->scopeGuard($scopeInfo)) {
+            return $guard;
+        }
         $scope = $scopeInfo['scope'];
         $userIds = $scopeInfo['user_ids'];
 
@@ -751,6 +766,9 @@ class UserController extends Controller
     {
         ini_set('memory_limit', '-1');
         $scopeInfo = $this->resolveScope($request);
+        if ($guard = $this->scopeGuard($scopeInfo)) {
+            return $guard;
+        }
         $scope = $scopeInfo['scope'];
         $userIds = $scopeInfo['user_ids'];
 
@@ -816,6 +834,9 @@ class UserController extends Controller
     public function ban(Request $request)
     {
         $scopeInfo = $this->resolveScope($request);
+        if ($guard = $this->scopeGuard($scopeInfo)) {
+            return $guard;
+        }
         $scope = $scopeInfo['scope'];
         $userIds = $scopeInfo['user_ids'];
 
