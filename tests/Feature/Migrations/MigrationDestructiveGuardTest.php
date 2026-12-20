@@ -20,6 +20,10 @@ use Tests\TestCase;
  *   - ->truncate() / TRUNCATE TABLE
  *   - DB::statement(...) / DB::unprepared(...) whose SQL contains DROP,
  *     TRUNCATE or DELETE FROM
+ *   - ->delete() on a query builder chain (added by FIX-P9, 2026-12-20:
+ *     the 2026_11_27_000002 receipt-hash migration deletes runtime rows
+ *     from a table it did not create in its down(), and the original
+ *     detector could not see query-builder deletes at all)
  *
  * Index-only operations (dropUnique/dropIndex/dropForeign) are deliberately
  * out of scope: they destroy no row data. Their rollback risk (rebuilding a
@@ -31,10 +35,45 @@ use Tests\TestCase;
  * directly above the destructive statement. Stock exemptions registered by
  * batch J2 carry "approval: PENDING-OWNER" and are listed in the J2 review
  * package; a new migration must carry a real approval reference instead.
+ *
+ * Legacy registry (FIX-P9): executed migration files are never rewritten,
+ * so the three frozen files that already contain a query-builder
+ * ->delete() cannot receive an in-file exemption note. Their exact lines
+ * are registered in LEGACY_ROW_DELETE_LINES below with the verdict of
+ * database/migrations/ROLLBACK-RISK-ASSESSMENT-P9.md. The registry is
+ * keyed by file name AND line number AND exact line content: any drift
+ * in a registered line, and any ->delete() anywhere else without an
+ * in-file exemption, fails this test.
  */
 class MigrationDestructiveGuardTest extends TestCase
 {
     private const EXEMPTION_MARKER = "migration-guard: exempt";
+
+    /**
+     * Frozen stock ->delete() lines, registered by FIX-P9.
+     * Format: basename => [line number => exact trimmed line content].
+     * Verdicts: ROLLBACK-RISK-ASSESSMENT-P9.md sections T1 / N1 / N2.
+     */
+    private const LEGACY_ROW_DELETE_LINES = [
+        // T1 (true risk): down() deletes runtime rows from a table this
+        // migration did not create. Registered as-is; operational ban on
+        // unexported rollback is in the assessment.
+        "2026_11_27_000002_add_receipt_hash_to_suzu_traffic_batches.php" => [
+            18 => "DB::table('suzu_traffic_batches')->where('processor', 'batch_receipt')->delete();",
+        ],
+        // N1 (not a true risk): down() deletes only rows whose codes this
+        // migration introduced, after reference checks that throw.
+        "2026_11_24_000003_enterprise_model_a_sku_catalog.php" => [
+            123 => "DB::table('suzu_enterprise_inventory_config')->whereIn('purpose_id', \$ids)->delete();",
+            124 => "DB::table('suzu_enterprise_purpose')->whereIn('id', \$ids)->delete();",
+        ],
+        // N2 (not a true risk): up() seed step deletes source rows only
+        // after copying them into the new table; down() writes them back
+        // with verification before dropping its own table.
+        "2025_07_27_000001_create_v2_subscribe_templates_table.php" => [
+            122 => "->delete();",
+        ],
+    ];
 
     public function test_every_migration_file_is_scanned(): void
     {
@@ -49,6 +88,9 @@ class MigrationDestructiveGuardTest extends TestCase
         foreach (glob(database_path("migrations/*.php")) as $file) {
             $lines = file($file, FILE_IGNORE_NEW_LINES);
             foreach (self::findDestructiveLines($lines) as $lineNo) {
+                if (self::isRegisteredLegacyRowDelete(basename($file), $lineNo, $lines[$lineNo - 1])) {
+                    continue;
+                }
                 if (!self::hasExemptionAbove($lines, $lineNo)) {
                     $violations[] = basename($file) . ":" . $lineNo . ": " . trim($lines[$lineNo - 1]);
                 }
@@ -103,6 +145,7 @@ class MigrationDestructiveGuardTest extends TestCase
             }
             if (preg_match("/Schema::drop(IfExists)?\s*\(/", $line)
                 || preg_match("/->dropColumn\s*\(|->dropConstrainedForeignId\s*\(/", $line)
+                || preg_match("/->delete\s*\(/", $line)
                 || preg_match("/->truncate\s*\(|TRUNCATE\s+TABLE/i", $line)) {
                 $hits[] = $lineNo;
                 continue;
@@ -118,6 +161,41 @@ class MigrationDestructiveGuardTest extends TestCase
             }
         }
         return $hits;
+    }
+
+    public function test_detector_flags_unannotated_query_builder_delete(): void
+    {
+        $lines = explode("\n", "DB::table('suzu_traffic_batches')->where('processor', 'batch_receipt')->delete();");
+        $this->assertSame([1], self::findDestructiveLines($lines));
+        $this->assertFalse(self::hasExemptionAbove($lines, 1));
+        $this->assertFalse(self::isRegisteredLegacyRowDelete("some_new_migration.php", 1, $lines[0]));
+    }
+
+    public function test_detector_accepts_annotated_query_builder_delete(): void
+    {
+        $code = "// migration-guard: exempt - down() deletes only rows inserted by this migration's up(), after reference checks | approval: TEST\n"
+            . "DB::table('example_table')->whereIn('id', \$ids)->delete();";
+        $lines = explode("\n", $code);
+        $this->assertSame([2], self::findDestructiveLines($lines));
+        $this->assertTrue(self::hasExemptionAbove($lines, 2));
+    }
+
+    public function test_legacy_row_delete_registry_matches_frozen_lines_only(): void
+    {
+        $file = "2026_11_27_000002_add_receipt_hash_to_suzu_traffic_batches.php";
+        $registered = "DB::table('suzu_traffic_batches')->where('processor', 'batch_receipt')->delete();";
+        $this->assertTrue(self::isRegisteredLegacyRowDelete($file, 18, $registered));
+        // Same line at a different position, or with drifted content, is not registered.
+        $this->assertFalse(self::isRegisteredLegacyRowDelete($file, 19, $registered));
+        $this->assertFalse(self::isRegisteredLegacyRowDelete($file, 18, "DB::table('suzu_traffic_batches')->delete();"));
+        $this->assertFalse(self::isRegisteredLegacyRowDelete("2027_01_01_000000_new_migration.php", 18, $registered));
+    }
+
+    public static function isRegisteredLegacyRowDelete(string $basename, int $lineNo, string $line): bool
+    {
+        $expected = self::LEGACY_ROW_DELETE_LINES[$basename][$lineNo] ?? null;
+
+        return $expected !== null && trim($line) === $expected;
     }
 
     /** @param string[] $lines */

@@ -1,0 +1,81 @@
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+
+/**
+ * Guarded migration skeleton (FIX-P9). Copy this file, rename the class
+ * target via `php artisan make:migration --path=database/migrations`, and
+ * delete the blocks you do not need. The rules behind every block are in
+ * database/migrations/README.md ("Rollback guard rules (FIX-P9)").
+ *
+ * Header answers (fill in before writing code - see README checklist):
+ * 1. Copy field reconciliation: <every source column and its destination,
+ *    or "no data copy in this migration">
+ * 2. Assertions before drop: <the precondition down()/up() asserts before
+ *    any destructive statement, or "no destructive statement">
+ * 3. down() backfill: <how down() restores values, or "irreversible
+ *    because ..." with the operational consequence>
+ * 4. Ownership: every object dropped/deleted by down() was created by
+ *    this migration's up() - <list them>. Anything else is forbidden.
+ */
+return new class extends Migration
+{
+    public function up(): void
+    {
+        // Step order is load-bearing (Rule 1): DML copies first inside a
+        // transaction, assertions second, destructive DDL last. MySQL DDL
+        // implicitly commits, so a transaction never makes DDL atomic.
+
+        // (a) Create new objects - guard so a half-failed run can re-run.
+        if (! Schema::hasTable('example_table')) {
+            Schema::create('example_table', function (Blueprint $table) {
+                $table->id();
+                $table->timestamps();
+            });
+        }
+
+        // (b) Copy/transform rows idempotently, then assert before any drop.
+        // DB::transaction(function () {
+        //     // ... chunked copy keyed by primary key, safe to re-run ...
+        //     $source = DB::table('legacy_table')->count();
+        //     $copied = DB::table('example_table')->count();
+        //     if ($source !== $copied) {
+        //         throw new RuntimeException("Copy incomplete: {$copied}/{$source} rows.");
+        //     }
+        // });
+
+        // (c) Destructive DDL only after the assertion above has passed.
+        // // migration-guard: exempt - up() drops legacy_table only after the row-count assertion above passed and every source column is reconciled in the header | approval: <ref>
+        // Schema::dropIfExists('legacy_table');
+    }
+
+    public function down(): void
+    {
+        // Rule 2: drop only what up() created here. If up() was guarded
+        // and may have skipped creating an object that pre-existed, this
+        // down() must not remove that object - record ownership in up()
+        // or leave a documented no-op instead of an unconditional drop.
+
+        // Rule 3: a row delete needs a scope-or-assert guard plus an
+        // exemption note, e.g. deleting exactly the rows up() inserted:
+        // $ids = DB::table('example_table')->whereIn('code', self::INSERTED_CODES)->pluck('id');
+        // foreach (['referencing_table'] as $table) {
+        //     if (DB::table($table)->whereIn('example_id', $ids)->exists()) {
+        //         throw new RuntimeException("Cannot roll back: references exist in {$table}.");
+        //     }
+        // }
+        // // migration-guard: exempt - down() deletes only rows inserted by this migration's up() (codes listed in INSERTED_CODES), after the reference checks above throw on any use | approval: <ref>
+        // DB::table('example_table')->whereIn('id', $ids)->delete();
+
+        // Rule 4: archive-by-rename and drop are different operations.
+        // Pick one per object and say which in the exemption note; if you
+        // archive, state in the header that up() does not auto-restore
+        // the archived rows and name the manual restore path.
+
+        // migration-guard: exempt - down() rollback drops table 'example_table' created by up(); its rows are discarded on rollback by design | approval: <ref>
+        Schema::dropIfExists('example_table');
+    }
+};
