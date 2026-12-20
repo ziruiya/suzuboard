@@ -12,7 +12,7 @@
      public/suzu-assets/admin-ext.js (loaded by admin.blade.php). --}}
 @php
   $sp = admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key'))));
-  $appTitle = $title ?? admin_setting('app_name', 'XBoard');
+  $appTitle = $title ?? admin_setting('app_name', 'Suzu');
   $appVersion = app(\App\Services\UpdateService::class)->getCurrentVersion();
   $manifestPath = public_path('assets/admin/manifest.json');
   $manifest = file_exists($manifestPath) ? json_decode(file_get_contents($manifestPath), true) : null;

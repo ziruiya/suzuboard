@@ -24,7 +24,7 @@ class DistributionStatusController extends Controller
     public function index(Request $request, DistributionService $service)
     {
         return view('admin.distribution-status', [
-            'title' => admin_setting('app_name', 'XBoard'),
+            'title' => admin_setting('app_name', 'Suzu'),
             'landingNames' => $service->landingNames(),
             'issuableNames' => $service->issuableNames(),
             'conflicts' => $service->conflicts(),
