@@ -114,7 +114,7 @@ abstract class EnterpriseTestCase extends TestCase
         $this->purpose->entry_host = 'aws353.xdfzfzf.xin';
         $this->purpose->landing_port_base = 21000;
         $this->purpose->entry_port_base = 31000;
-        $this->purpose->dns_alias_suffix = 'ent.suzu.life';
+        $this->purpose->dns_alias_suffix = 'ent.example.com';
         $this->purpose->save();
     }
 

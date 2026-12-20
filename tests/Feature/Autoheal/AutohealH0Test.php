@@ -31,6 +31,8 @@ class AutohealH0Test extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // FIX2-F2: retired IPs are deployment-injected in production; fixture here.
+        config(['autoheal.retired_ips' => ['81.31.232.170', '154.36.148.215', '185.151.146.61', '38.47.120.70']]);
         $this->now = CarbonImmutable::parse('2026-11-29T12:00:00Z');
         $this->travelTo($this->now);
         $this->engine = JudgementEngine::fromConfig();

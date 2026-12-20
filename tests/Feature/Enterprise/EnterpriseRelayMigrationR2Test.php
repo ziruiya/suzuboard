@@ -52,6 +52,18 @@ class EnterpriseRelayMigrationR2Test extends TestCase
     {
         parent::setUp();
 
+        // FIX2-F2 fixture injection: relay IPs + frozen legacy record ids
+        // are deployment-injected in production; tests inject fixtures.
+        $fixtureLegacy = [];
+        foreach (['hk', 'jp'] as $region) {
+            foreach (['general', 'shopping', 'tiktok', 'trade'] as $purpose) {
+                foreach (['001', '002', '003'] as $seq) {
+                    $fixtureLegacy["ent-{$region}-{$purpose}-{$seq}.example.com"] = "fixture-ent-{$region}-{$purpose}-{$seq}";
+                }
+            }
+        }
+        config(['enterprise_relay.primary_ip' => '192.0.2.21', 'enterprise_relay.backup_ip' => '192.0.2.22', 'enterprise_relay.zone_name' => 'example.com', 'enterprise_relay.legacy_record_ids' => $fixtureLegacy]);
+
         $this->landing = ServerMachine::create([
             'name' => 'JP-LANDING-1', 'token' => Str::random(40), 'is_active' => true,
             'role' => ServerMachine::ROLE_LANDING,
@@ -61,11 +73,11 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         $this->primaryRelay = $this->makeRelayMachine(EnterpriseRelayMigrationService::PRIMARY_MACHINE_ID, 'LisaHost HK relay');
         $this->backupRelay = $this->makeRelayMachine(EnterpriseRelayMigrationService::BACKUP_MACHINE_ID, 'DMIT HK relay');
 
-        $this->makeEntKit(1, 'JP_TIKTOK', 'ent-jp-tiktok-001.suzu.club', 8501, 10101);
-        $this->makeEntKit(19, 'JP_TRADE', 'ent-jp-trade-001.suzu.club', 8507, 10113);
+        $this->makeEntKit(1, 'JP_TIKTOK', 'ent-jp-tiktok-001.example.com', 8501, 10101);
+        $this->makeEntKit(19, 'JP_TRADE', 'ent-jp-trade-001.example.com', 8507, 10113);
 
         $this->fakeCloudflare();
-        $this->app->instance(EnterpriseRelayDnsService::class, new EnterpriseRelayDnsService('test-token', 'suzu.club'));
+        $this->app->instance(EnterpriseRelayDnsService::class, new EnterpriseRelayDnsService('test-token', 'example.com'));
     }
 
     private function makeRelayMachine(int $id, string $name): ServerMachine
@@ -113,7 +125,7 @@ class EnterpriseRelayMigrationR2Test extends TestCase
             'machine_id' => $this->landing->id,
             'entry_provider' => EnterprisePurpose::PROVIDER_CSMZZMB,
             'entry_host' => 'aws353.xdfzfzf.xin',
-            'dns_alias_suffix' => 'suzu.club',
+            'dns_alias_suffix' => 'example.com',
         ])->save();
 
         $group = new ServerGroup();
@@ -168,7 +180,7 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         }
         // Legacy shared CNAME in the fake zone, carrying the FROZEN
         // production record id (M-06: deletion requires this identity).
-        $frozenId = EnterpriseRelayMigrationService::LEGACY_RECORD_IDS[$baseAlias];
+        $frozenId = EnterpriseRelayMigrationService::legacyRecordIds()[$baseAlias];
         $this->cfRecords[$frozenId] = [
             'id' => $frozenId, 'type' => 'CNAME', 'name' => $baseAlias,
             'content' => 'aws353.xdfzfzf.xin', 'ttl' => 120, 'proxied' => false,
@@ -185,7 +197,7 @@ class EnterpriseRelayMigrationR2Test extends TestCase
             parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
 
             if (str_ends_with($path, '/zones')) {
-                return Http::response(['success' => true, 'result' => [['id' => 'zone-test', 'name' => 'suzu.club']]]);
+                return Http::response(['success' => true, 'result' => [['id' => 'zone-test', 'name' => 'example.com']]]);
             }
             if (preg_match('#/dns_records/([^/]+)$#', $path, $m)) {
                 $id = $m[1];
@@ -259,10 +271,10 @@ class EnterpriseRelayMigrationR2Test extends TestCase
 
     public function test_role_alias_derivation(): void
     {
-        $this->assertSame('ent-jp-tiktok-001a.suzu.club',
-            EnterpriseRelayMigrationService::roleAlias('ent-jp-tiktok-001.suzu.club', 'suzu.club', 'primary'));
-        $this->assertSame('ent-jp-tiktok-001b.suzu.club',
-            EnterpriseRelayMigrationService::roleAlias('ent-jp-tiktok-001.suzu.club', 'suzu.club', 'backup'));
+        $this->assertSame('ent-jp-tiktok-001a.example.com',
+            EnterpriseRelayMigrationService::roleAlias('ent-jp-tiktok-001.example.com', 'example.com', 'primary'));
+        $this->assertSame('ent-jp-tiktok-001b.example.com',
+            EnterpriseRelayMigrationService::roleAlias('ent-jp-tiktok-001.example.com', 'example.com', 'backup'));
         $this->assertSame(21101, EnterpriseRelayMigrationService::ingressPort(1));
         $this->assertSame(21124, EnterpriseRelayMigrationService::ingressPort(24));
     }
@@ -303,12 +315,12 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         $this->assertSame(20, (int) $b1->relay_machine_id);
         $this->assertSame(21101, (int) $p1->ingress_port);
         $this->assertSame(21101, (int) $b1->ingress_port); // same number, different machine
-        $this->assertSame('ent-jp-tiktok-001a.suzu.club', $p1->dns_alias);
-        $this->assertSame('ent-jp-tiktok-001b.suzu.club', $b1->dns_alias);
-        $this->assertSame('ent-jp-tiktok-001.suzu.club', $p1->legacy_dns_alias);
+        $this->assertSame('ent-jp-tiktok-001a.example.com', $p1->dns_alias);
+        $this->assertSame('ent-jp-tiktok-001b.example.com', $b1->dns_alias);
+        $this->assertSame('ent-jp-tiktok-001.example.com', $p1->legacy_dns_alias);
         $p19 = $bindings->first(fn($b) => (int) $b->kit_id === 19 && $b->node_role === 'primary');
         $this->assertSame(21119, (int) $p19->ingress_port);
-        $this->assertSame('ent-jp-trade-001a.suzu.club', $p19->dns_alias);
+        $this->assertSame('ent-jp-trade-001a.example.com', $p19->dns_alias);
     }
 
     public function test_rules_phase_creates_node_rules_targeting_landing_endpoints(): void
@@ -427,13 +439,13 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         // Servers + nodes re-pointed; SW1 SNI/Host/cert domain follow the alias.
         $sw1Primary = EnterpriseEntryBinding::where('kit_id', 19)->where('node_role', 'primary')->first();
         $sw1Server = Server::find($sw1Primary->server_id);
-        $this->assertSame('ent-jp-trade-001a.suzu.club', $sw1Server->host);
+        $this->assertSame('ent-jp-trade-001a.example.com', $sw1Server->host);
         $this->assertSame('21119', (string) $sw1Server->port);
-        $this->assertSame('ent-jp-trade-001a.suzu.club', $sw1Server->protocol_settings['tls_settings']['server_name']);
-        $this->assertSame('ent-jp-trade-001a.suzu.club', $sw1Server->protocol_settings['network_settings']['headers']['Host']);
-        $this->assertSame('ent-jp-trade-001a.suzu.club', $sw1Server->cert_config['domain']);
+        $this->assertSame('ent-jp-trade-001a.example.com', $sw1Server->protocol_settings['tls_settings']['server_name']);
+        $this->assertSame('ent-jp-trade-001a.example.com', $sw1Server->protocol_settings['network_settings']['headers']['Host']);
+        $this->assertSame('ent-jp-trade-001a.example.com', $sw1Server->cert_config['domain']);
         $node = EnterpriseInventoryNode::find($sw1Primary->inventory_node_id);
-        $this->assertSame('ent-jp-trade-001a.suzu.club', $node->dns_alias);
+        $this->assertSame('ent-jp-trade-001a.example.com', $node->dns_alias);
         $this->assertSame(21119, (int) $node->port);
         $this->assertSame(8507, (int) $node->landing_port);
 
@@ -449,8 +461,8 @@ class EnterpriseRelayMigrationR2Test extends TestCase
             $this->assertCount(2, $v1);
             $this->assertCount(2, $v2);
             foreach ($v2 as $snap) {
-                $this->assertStringEndsWith('.suzu.club', $snap->dns_alias);
-                $this->assertMatchesRegularExpression('/[ab]\.suzu\.club$/', $snap->dns_alias);
+                $this->assertStringEndsWith('.example.com', $snap->dns_alias);
+                $this->assertMatchesRegularExpression('/[ab]\.example\.com$/', $snap->dns_alias);
                 $this->assertSame(21100 + $kitId, (int) $snap->entry_port);
                 $this->assertSame(self::LANDING_IP, $snap->target_ip);
             }
@@ -461,9 +473,9 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         $aRecords = array_values(array_filter($this->cfRecords, fn($r) => $r['type'] === 'A'));
         $this->assertCount(4, $aRecords);
         $byName = collect($aRecords)->keyBy('name');
-        $this->assertSame(EnterpriseRelayMigrationService::PRIMARY_IP, $byName['ent-jp-tiktok-001a.suzu.club']['content']);
-        $this->assertSame(EnterpriseRelayMigrationService::BACKUP_IP, $byName['ent-jp-tiktok-001b.suzu.club']['content']);
-        $this->assertSame(EnterpriseRelayMigrationService::PRIMARY_IP, $byName['ent-jp-trade-001a.suzu.club']['content']);
+        $this->assertSame(EnterpriseRelayMigrationService::primaryIp(), $byName['ent-jp-tiktok-001a.example.com']['content']);
+        $this->assertSame(EnterpriseRelayMigrationService::backupIp(), $byName['ent-jp-tiktok-001b.example.com']['content']);
+        $this->assertSame(EnterpriseRelayMigrationService::primaryIp(), $byName['ent-jp-trade-001a.example.com']['content']);
         $cnames = array_filter($this->cfRecords, fn($r) => $r['type'] === 'CNAME');
         $this->assertCount(0, $cnames);
         $this->assertSame(4, EnterpriseEntryBinding::where('status', EnterpriseEntryBinding::STATUS_COMPLETE)->count());
@@ -687,7 +699,7 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         // Someone else already owns the primary alias name with a
         // different address: the executor must stop, not overwrite.
         $this->cfRecords['foreign-1'] = [
-            'id' => 'foreign-1', 'type' => 'A', 'name' => 'ent-jp-tiktok-001a.suzu.club',
+            'id' => 'foreign-1', 'type' => 'A', 'name' => 'ent-jp-tiktok-001a.example.com',
             'content' => '198.51.100.77', 'ttl' => 120, 'proxied' => false,
         ];
         try {
@@ -708,7 +720,7 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         $m->phaseSnapshots(self::BATCH);
         // The legacy name now points somewhere else entirely (not the
         // frozen dead target): deletion must be refused.
-        $id = EnterpriseRelayMigrationService::LEGACY_RECORD_IDS['ent-jp-tiktok-001.suzu.club'];
+        $id = EnterpriseRelayMigrationService::legacyRecordIds()['ent-jp-tiktok-001.example.com'];
         $this->cfRecords[$id]['content'] = 'someone-else.example.com';
         try {
             $m->phaseDns(self::BATCH);
@@ -937,12 +949,12 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         $binding = EnterpriseEntryBinding::where('kit_id', 19)->where('node_role', 'primary')->first();
         $step = EnterpriseMigrationStep::where('phase', 'sync')->where('subject_id', $binding->id)->first();
         $old = json_decode($step->old_value, true);
-        $this->assertSame('ent-jp-trade-001.suzu.club', $old['server']['protocol_settings']['tls_settings']['server_name']);
-        $this->assertSame('ent-jp-trade-001.suzu.club', $old['server']['protocol_settings']['network_settings']['headers']['Host']);
-        $this->assertSame('ent-jp-trade-001.suzu.club', $old['server']['cert_config']['domain']);
+        $this->assertSame('ent-jp-trade-001.example.com', $old['server']['protocol_settings']['tls_settings']['server_name']);
+        $this->assertSame('ent-jp-trade-001.example.com', $old['server']['protocol_settings']['network_settings']['headers']['Host']);
+        $this->assertSame('ent-jp-trade-001.example.com', $old['server']['cert_config']['domain']);
         $new = json_decode($step->new_value, true);
-        $this->assertSame('ent-jp-trade-001a.suzu.club', $new['server']['protocol_settings']['tls_settings']['server_name']);
-        $this->assertSame('ent-jp-trade-001a.suzu.club', $new['server']['cert_config']['domain']);
+        $this->assertSame('ent-jp-trade-001a.example.com', $new['server']['protocol_settings']['tls_settings']['server_name']);
+        $this->assertSame('ent-jp-trade-001a.example.com', $new['server']['cert_config']['domain']);
     }
 
     public function test_dns_ownership_classification(): void
@@ -953,8 +965,8 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         // A record that pre-dates the migration but happens to match:
         // adopted, classified pre-existing, never rollback-deletable.
         $this->cfRecords['pre-1'] = [
-            'id' => 'pre-1', 'type' => 'A', 'name' => 'ent-jp-tiktok-001a.suzu.club',
-            'content' => EnterpriseRelayMigrationService::PRIMARY_IP, 'ttl' => 120, 'proxied' => false,
+            'id' => 'pre-1', 'type' => 'A', 'name' => 'ent-jp-tiktok-001a.example.com',
+            'content' => EnterpriseRelayMigrationService::primaryIp(), 'ttl' => 120, 'proxied' => false,
         ];
         $m->phaseDns(self::BATCH);
         $binding = EnterpriseEntryBinding::where('kit_id', 1)->where('node_role', 'primary')->first();
@@ -978,8 +990,8 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         $this->runThroughSync();
         $m->phaseSnapshots(self::BATCH);
         $this->cfRecords['pre-1'] = [
-            'id' => 'pre-1', 'type' => 'A', 'name' => 'ent-jp-tiktok-001a.suzu.club',
-            'content' => EnterpriseRelayMigrationService::PRIMARY_IP, 'ttl' => 120, 'proxied' => false,
+            'id' => 'pre-1', 'type' => 'A', 'name' => 'ent-jp-tiktok-001a.example.com',
+            'content' => EnterpriseRelayMigrationService::primaryIp(), 'ttl' => 120, 'proxied' => false,
         ];
         $binding = EnterpriseEntryBinding::where('kit_id', 1)->where('node_role', 'primary')->first();
         $ownerships = function () use ($binding) {
@@ -1030,7 +1042,7 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         ]);
         $this->cfRecords['crash-1'] = [
             'id' => 'crash-1', 'type' => 'A', 'name' => $binding->dns_alias,
-            'content' => EnterpriseRelayMigrationService::PRIMARY_IP, 'ttl' => 120, 'proxied' => false,
+            'content' => EnterpriseRelayMigrationService::primaryIp(), 'ttl' => 120, 'proxied' => false,
         ];
         $m->phaseDns(self::BATCH);
         $step = EnterpriseMigrationStep::where('phase', 'dns')->where('subject_type', 'entry_binding')
@@ -1053,7 +1065,7 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         unset($this->cfRecords[$binding->dns_record_id]);
         $this->cfRecords['replaced-1'] = [
             'id' => 'replaced-1', 'type' => 'A', 'name' => $binding->dns_alias,
-            'content' => EnterpriseRelayMigrationService::BACKUP_IP, 'ttl' => 120, 'proxied' => false,
+            'content' => EnterpriseRelayMigrationService::backupIp(), 'ttl' => 120, 'proxied' => false,
         ];
         try {
             $m->phaseDns(self::BATCH);
@@ -1069,7 +1081,7 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         $this->runThroughSync();
         $m->phaseSnapshots(self::BATCH);
         $this->cfRecords['txt-1'] = [
-            'id' => 'txt-1', 'type' => 'TXT', 'name' => 'ent-jp-tiktok-001b.suzu.club',
+            'id' => 'txt-1', 'type' => 'TXT', 'name' => 'ent-jp-tiktok-001b.example.com',
             'content' => 'v=spf1 -all', 'ttl' => 120, 'proxied' => false,
         ];
         try {

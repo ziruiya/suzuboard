@@ -3,7 +3,7 @@
 Scope: S2 registry + per-label DNS writer + issuance/retirement/breaker/
 replenishment drills, wired end to end against the isolated test domain
 `ziruiceshi.xyz` (CF zone 50ee5b0b95893f676fff0f3617fd325d) and the Bunny
-test Pull Zone 7229924 (`s3-wildcard-test-20261219.b-cdn.net`). Production
+test Pull Zone <bunny-test-zone-id> (`<bunny-test-edge-host>`). Production
 zones, the production database and r8 are never touched by this wiring.
 
 ## Runtime (UMIDORI, /root/pool-work, branch pool-registry-s2-20261219)
@@ -23,7 +23,7 @@ zones, the production database and r8 are never touched by this wiring.
   (12-char base32, verdict spec) and print them.
 - `php artisan pool:labels-export <domain> <file.json>` — export labels
   for the DNS writer.
-- `tools/pool_dns_provision.py write --labels <file.json> --zone-id <cf-zone> --target s3-wildcard-test-20261219.b-cdn.net --out refs.json`
+- `tools/pool_dns_provision.py write --labels <file.json> --zone-id <cf-zone> --target <bunny-test-edge-host> --out refs.json`
   — one individual CNAME per label via the Cloudflare API (credential:
   `POOL_CF_API_TOKEN` env, or the registered custom.cloudflare connector
   surrogate when run on the Muse VM). No wildcard DNS is ever written.

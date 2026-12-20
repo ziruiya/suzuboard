@@ -68,7 +68,7 @@ chattr -i .user.ini
 rm -rf .htaccess 404.html 502.html index.html .user.ini
 
 # Clone the compose branch
-git clone -b compose --depth 1 https://github.com/cedar2025/Xboard.git ./
+git clone -b compose --depth 1 https://github.com/ziruiya/suzuboard.git ./
 
 # Prepare configuration file
 cp compose.host.sample.yaml compose.yaml

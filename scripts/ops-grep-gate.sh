@@ -37,7 +37,6 @@ PATTERN='nopei\.com|suzu\.life|suzu\.party|([0-9]{1,3}\.){3}[0-9]{1,3}'
 is_excluded_path() {
   case "$1" in
     config/ops-registry.php) return 0 ;;
-    config/autoheal_subscription_domains.generated.php) return 0 ;;
     public/runtime-config.js) return 0 ;;
     public/umi.js) return 0 ;;
     */umi.js) return 0 ;;

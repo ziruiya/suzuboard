@@ -33,7 +33,7 @@ class EnterpriseKitBuilderTest extends EnterpriseTestCase
             $this->assertSame((int) $node->landing_port, (int) $server->server_port);
         }
         // Alias shape: ent-{code}-{seq}.{suffix}
-        $this->assertSame('ent-jp-tiktok-001.ent.suzu.life', $kit->nodes->first()->dns_alias);
+        $this->assertSame('ent-jp-tiktok-001.ent.example.com', $kit->nodes->first()->dns_alias);
         // Contract snapshot v1 exists per node, uuid empty until assignment.
         $snapshots = EnterpriseKitContractSnapshot::where('kit_id', $kit->id)->where('contract_version', 1)->get();
         $this->assertCount(2, $snapshots);
@@ -93,7 +93,7 @@ class EnterpriseKitBuilderTest extends EnterpriseTestCase
         $sw1->machine_id = $this->machine->id;
         $sw1->entry_provider = EnterprisePurpose::PROVIDER_GOST;
         $sw1->entry_host = 'gost-hk.example.test';
-        $sw1->dns_alias_suffix = 'ent.suzu.life';
+        $sw1->dns_alias_suffix = 'ent.example.com';
         $sw1->save();
 
         $kit = $this->buildReadyKit($sw1);

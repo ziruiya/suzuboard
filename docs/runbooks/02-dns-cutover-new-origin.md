@@ -1,11 +1,11 @@
 # 02 · DNS 切换到新落地机（DNS Cutover）
 
 ## 症状
-- 落地机 IP 被封或机器退役，需要把某个冻结域名（suzu.club / zexqoravi.com 上的节点入口名）指向新落地 IP，而客户端订阅里的域名、端口、协议参数一个字都不能变。
+- 落地机 IP 被封或机器退役，需要把某个冻结域名（<node-entry-zone> / <legacy-entry-zone> 上的节点入口名）指向新落地 IP，而客户端订阅里的域名、端口、协议参数一个字都不能变。
 
 ## 适用契约
 - `entry_mode='dns'` 的绑定（A 组直连、B/C 组各条目、台湾 IPv6 条目除外，见手册 06）。
-- 入口记录 TTL 为 120s（suzu.club 节点条目约定）；切换后至少等 2×TTL 再下结论。
+- 入口记录 TTL 为 120s（<node-entry-zone> 节点条目约定）；切换后至少等 2×TTL 再下结论。
 
 ## 只读诊断
 1. 确认契约与绑定：管理 API 查 contract/binding，记下 `dns_zone_id`、`dns_record_id`、`current_entry_ip`、当前 `revision`。

@@ -1,5 +1,5 @@
 function readAdminToken() {
-    var key = 'XBOARD_ACCESS_TOKEN';
+    var key = 'SUZU_ACCESS_TOKEN';
     var stored = localStorage.getItem(key);
     if (stored === null) return localStorage.getItem('auth_data') || '';
     try {

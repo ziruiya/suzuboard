@@ -52,6 +52,9 @@ class PoolExportNginxMap extends Command
             (array) config('pool.subscribe.legacy_names', []),
             fn ($n) => is_string($n) && $n !== '' && !$labels->contains($n)
         ));
+        if ($legacy === []) {
+            $this->warn('pool.subscribe.legacy_names is empty: deployment injection POOL_LEGACY_NAMES is not set; legacy title stamping skipped (registry labels unaffected).');
+        }
         if ($legacy !== []) {
             $lines[] = '    # Legacy companion set (F7a): pre-pool names from config';
             $lines[] = '    # pool.subscribe.legacy_names - title stamping only, NOT registry labels.';

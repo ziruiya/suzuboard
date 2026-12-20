@@ -61,7 +61,7 @@ class EnterpriseModelATest extends EnterpriseTestCase
         $purpose->entry_host = 'aws353.xdfzfzf.xin';
         $purpose->landing_port_base = 21000;
         $purpose->entry_port_base = 31000;
-        $purpose->dns_alias_suffix = 'ent.suzu.life';
+        $purpose->dns_alias_suffix = 'ent.example.com';
         $purpose->save();
         return $purpose->fresh();
     }

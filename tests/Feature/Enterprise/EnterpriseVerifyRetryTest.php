@@ -44,7 +44,7 @@ class EnterpriseVerifyRetryTest extends EnterpriseTestCase
         ]);
         // D-P1-03: kit cert credentials are minted per node, never
         // cloned from the fleet reference. Enable minting against a
-        // faked Cloudflare API (kit aliases live under suzu.life).
+        // faked Cloudflare API (kit aliases live under the fixture zone).
         config()->set('suzu_endpoint.cloudflare.node_token', [
             'minting_enabled' => true,
             'minter_token' => 'test-minter-not-a-secret',
@@ -56,7 +56,7 @@ class EnterpriseVerifyRetryTest extends EnterpriseTestCase
             'https://api.cloudflare.com/client/v4/zones*' =>
                 \Illuminate\Support\Facades\Http::response([
                     'success' => true,
-                    'result' => [['id' => 'zone-suzu-life', 'name' => 'suzu.life']],
+                    'result' => [['id' => 'zone-suzu-life', 'name' => 'example.com']],
                     'result_info' => ['total_pages' => 1],
                 ]),
             'https://api.cloudflare.com/client/v4/accounts/acc-test/tokens/permission_groups' =>
@@ -142,7 +142,7 @@ class EnterpriseVerifyRetryTest extends EnterpriseTestCase
         $sw1->machine_id = $this->machine->id;
         $sw1->entry_provider = EnterprisePurpose::PROVIDER_GOST;
         $sw1->entry_host = 'gost-hk.example.test';
-        $sw1->dns_alias_suffix = 'ent.suzu.life';
+        $sw1->dns_alias_suffix = 'ent.example.com';
         $sw1->save();
 
         $kit = $this->buildReadyKit($sw1);
@@ -152,7 +152,7 @@ class EnterpriseVerifyRetryTest extends EnterpriseTestCase
             $this->assertIsArray($cert);
             $this->assertArrayNotHasKey('domain_name', $cert, 'the broken field name must never be emitted again');
             $this->assertSame('dns', $cert['cert_mode']);
-            $this->assertSame('ent-hk-trade-001.ent.suzu.life', $cert['domain'], 'domain is the kit’s own alias');
+            $this->assertSame('ent-hk-trade-001.ent.example.com', $cert['domain'], 'domain is the kit’s own alias');
             $this->assertSame('cloudflare', $cert['dns_provider']);
             // D-P1-03: the node's own minted token — the reference
             // node's shared credential must never be copied into a kit.

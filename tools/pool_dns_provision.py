@@ -54,7 +54,7 @@ def main():
     ap.add_argument("mode", choices=["write", "verify"])
     ap.add_argument("--labels", required=True)
     ap.add_argument("--zone-id", required=True)
-    ap.add_argument("--target", default="s3-wildcard-test-20261219.b-cdn.net")
+    ap.add_argument("--target", required=True)  # FIX2-F2: Bunny test edge host passed explicitly; no operational default in repo
     ap.add_argument("--out", default="refs.json")
     ap.add_argument("--expect-absent", default=None)
     a = ap.parse_args()

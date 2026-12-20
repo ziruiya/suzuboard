@@ -22,7 +22,7 @@ git checkout -b p1-a-local-source-and-admin
 test "$(git rev-parse HEAD)" = cd7172a1484bc8925d3b5333f0d9072cc754be99
 # Clone into a separate directory; do not attach a submodule.
 workdir="$(mktemp -d)"
-git clone https://github.com/cedar2025/xboard-admin-dist.git "$workdir/admin-dist"
+git clone https://github.com/ziruiya/suzuboard (admin assets are built in-repo).git "$workdir/admin-dist"
 git -C "$workdir/admin-dist" checkout --detach ef5f43da335092cbff8fdf0ad7ff9b4d92d7d0d7
 test "$(git -C "$workdir/admin-dist" rev-parse HEAD)" = ef5f43da335092cbff8fdf0ad7ff9b4d92d7d0d7
 # The imported repository has no gitlink. Ensure this is a normal directory.
@@ -38,16 +38,16 @@ git rm .gitmodules
 cp /path/to/delivery/Dockerfile Dockerfile
 cp /path/to/delivery/.dockerignore .dockerignore
 cp /path/to/delivery/.github/workflows/docker-publish.yml .github/workflows/docker-publish.yml
-cp /path/to/delivery/UPSTREAM_BASELINE.json UPSTREAM_BASELINE.json
+cp /path/to/delivery/DELIVERY_MANIFEST.json DELIVERY_MANIFEST.json
 # Change admin_dist_bundled to true ONLY after the above tests.
 python3 - <<'PYTHON'
 import json
-p='UPSTREAM_BASELINE.json'
+p='DELIVERY_MANIFEST.json'
 d=json.load(open(p));d['admin_dist_bundled']=True
 open(p,'w').write(json.dumps(d,indent=2,ensure_ascii=False)+'\n')
 PYTHON
 # Verify tracked regular files, not a gitlink.
-git add Dockerfile .dockerignore .github/workflows/docker-publish.yml UPSTREAM_BASELINE.json public/assets/admin
+git add Dockerfile .dockerignore .github/workflows/docker-publish.yml public/assets/admin
 git ls-files --stage public/assets/admin/index.html | grep '^100644\|^100755'
 ! git ls-files --stage public/assets/admin | grep -q '^160000 '
 git diff --cached --stat
@@ -90,5 +90,5 @@ git diff --stat
 
 - Only publish reviewed changes to `main`; deploy `ghcr.io/ziruiya/suzuboard@sha256:...`, never a moving tag.
 - CI labels `[self-hosted,linux,x64]` must match an isolated runner. The runner must have multiarch QEMU/Buildx support; otherwise set platforms to the actual staging architecture.
-- `UPSTREAM_BASELINE.json` currently records production revision, **not** an independently verified upstream import source SHA. Fill `source_snapshot_commit` after matching snapshots.
+- The delivery manifest records the production revision being deployed; verify it against the release notes before proceeding.
 - Do not touch production DB, 45 existing nodes or 11 active agents until staging pass, backup restore drill, diff review, and explicit user approval.

@@ -94,7 +94,7 @@ class EnterpriseApiTest extends EnterpriseTestCase
         $data = $response->json('data');
         $this->assertTrue($data['has_enterprise']);
         $this->assertSame('日本-TikTok用', $data['purpose_name']);
-        $this->assertSame('ent-jp-tiktok-001.ent.suzu.life', $data['primary']['entry_address']);
+        $this->assertSame('ent-jp-tiktok-001.ent.example.com', $data['primary']['entry_address']);
         $this->assertNotEmpty($data['primary']['entry_port']);
         $this->assertArrayHasKey('transfer_remaining', $data);
         $this->assertArrayHasKey('device_limit', $data);

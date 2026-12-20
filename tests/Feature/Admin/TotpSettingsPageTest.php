@@ -30,7 +30,7 @@ class TotpSettingsPageTest extends TotpTestCase
 
         $this->get('/fe-totp-admin/suzu-totp')->assertOk()
             ->assertSee('var base = "/api/v2/fe-totp-admin/totp"', false)
-            ->assertSee('XBOARD_ACCESS_TOKEN', false)
+            ->assertSee('SUZU_ACCESS_TOKEN', false)
             ->assertSee('两步验证', false);
     }
 

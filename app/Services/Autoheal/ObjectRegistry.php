@@ -12,13 +12,18 @@ use Illuminate\Support\Facades\DB;
  */
 class ObjectRegistry
 {
-    /** IPs whose machines are retired (first RETIRED seed batch, design 1.3). */
-    public const RETIRED_IPS = [
-        '81.31.232.170',   // old US1, shut down 2026-11-29, expires 2026-12-02
-        '154.36.148.215',  // old HK-A bridge, agent stopped 2026-11-28
-        '185.151.146.61',  // old SG bridge, agent stopped 2026-11-28
-        '38.47.120.70',    // old HK-B bridge, agent stopped 2026-11-28
-    ];
+    /**
+     * IPs whose machines are retired (deployment-injected via
+     * config('autoheal.retired_ips'), env AUTOHEAL_RETIRED_IPS). The
+     * repository carries no machine IPs. When the injection is absent
+     * the list is empty: no machine is marked RETIRED by seed and no
+     * seed objects are created (fail-closed: nothing is falsely
+     * retired, live objects are untouched).
+     */
+    public static function retiredIps(): array
+    {
+        return array_values(array_filter((array) config('autoheal.retired_ips', [])));
+    }
 
     public function upsertObject(string $type, string $key, array $attrs = []): int
     {
@@ -146,7 +151,7 @@ class ObjectRegistry
             ]);
             // A source machine whose IP is a known retired box is marked
             // RETIRED on its OWN object (M-05: no duplicate IP identity).
-            if ($ip && in_array($ip, self::RETIRED_IPS, true)) {
+            if ($ip && in_array($ip, self::retiredIps(), true)) {
                 $this->setLifecycle($id, 'RETIRED', 'registry-seed');
             }
             $machineObject[(int) $m->id] = $id;
@@ -284,7 +289,7 @@ class ObjectRegistry
                 $sourceIps[$meta['ip']] = true;
             }
         }
-        foreach (self::RETIRED_IPS as $ip) {
+        foreach (self::retiredIps() as $ip) {
             if (isset($sourceIps[$ip])) {
                 continue;
             }

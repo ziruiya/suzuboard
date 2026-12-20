@@ -352,6 +352,8 @@ class SubscribeUrlRenderingTest extends TestCase
 
     public function test_nginx_map_export_includes_legacy_companion_names(): void
     {
+        // FIX2-F2: legacy names are deployment-injected in production; fixture here.
+        config(['pool.subscribe.legacy_names' => ['legacy-a.example.com', 'legacy-b.example.com']]);
         // F7a: the generated include must carry the pre-pool legacy
         // names (config pool.subscribe.legacy_names) under the marked
         // companion section, so replacing the hand-maintained

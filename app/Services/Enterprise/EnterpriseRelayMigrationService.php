@@ -76,40 +76,35 @@ class EnterpriseRelayMigrationService
 
     public const PRIMARY_MACHINE_ID = 22;   // LisaHost HK relay
     public const BACKUP_MACHINE_ID = 20;    // DMIT HK relay
-    public const PRIMARY_IP = '64.90.14.236';
-    public const BACKUP_IP = '191.223.208.34';
+    // Relay IPs are deployment-injected (config enterprise_relay, FIX2-F2).
+    public static function primaryIp(): string
+    {
+        $ip = (string) (config('enterprise_relay.primary_ip') ?? '');
+        if ($ip === '') {
+            throw new RuntimeException('ENTERPRISE_RELAY_PRIMARY_IP is not configured; enterprise relay migration cannot run');
+        }
+        return $ip;
+    }
+
+    public static function backupIp(): string
+    {
+        $ip = (string) (config('enterprise_relay.backup_ip') ?? '');
+        if ($ip === '') {
+            throw new RuntimeException('ENTERPRISE_RELAY_BACKUP_IP is not configured; enterprise relay migration cannot run');
+        }
+        return $ip;
+    }
+
+    /** Frozen legacy CNAME name => record id map (deployment-injected). */
+    public static function legacyRecordIds(): array
+    {
+        return (array) (config('enterprise_relay.legacy_record_ids') ?? []);
+    }
     public const PRIMARY_RULE_LIMIT = 33;   // 9 existing + 24 ENT primaries
     public const BACKUP_RULE_LIMIT = 32;    // 8 existing + 24 ENT backups
 
     public const LEGACY_CNAME_TARGET = 'aws353.xdfzfzf.xin';
 
-    /** Frozen legacy CNAME record ids (zone export 2026-11-28). */
-    public const LEGACY_RECORD_IDS = [
-        'ent-hk-general-001.suzu.club' => 'ecdec9d4c386f51b06032e2ba22c369f',
-        'ent-hk-general-002.suzu.club' => '99208f25bc457e4a24518f13ff424a59',
-        'ent-hk-general-003.suzu.club' => '2513d93171557eca61be233504e0edef',
-        'ent-hk-shopping-001.suzu.club' => 'ffd85a87a01a090ce1640b3235189640',
-        'ent-hk-shopping-002.suzu.club' => '918ecc3ce14310679d8e8a2013a96061',
-        'ent-hk-shopping-003.suzu.club' => '5a2e98ec65202a2d667f9b8c29c95ad1',
-        'ent-hk-tiktok-001.suzu.club' => '392a9b3e1b71cc4a5a59b066a0842958',
-        'ent-hk-tiktok-002.suzu.club' => '2cf4dbddc4fd54ddce83a8c98c26c576',
-        'ent-hk-tiktok-003.suzu.club' => '77ec9eaad6befaf0f98436b0924e5fc2',
-        'ent-hk-trade-001.suzu.club' => '21fcc388ee855d45e828e7a0b2fa9e5c',
-        'ent-hk-trade-002.suzu.club' => '11de39f4e47162f6407f9c62cce3a6f5',
-        'ent-hk-trade-003.suzu.club' => '3e29ea7a5b3d02744fca176552b572d9',
-        'ent-jp-general-001.suzu.club' => 'da50407fa1a46dc7c5a70201e7f22680',
-        'ent-jp-general-002.suzu.club' => '4bb488540a5e43d3fb93f0822d487f51',
-        'ent-jp-general-003.suzu.club' => '854360c3fef23c20375d9601c22dc7f5',
-        'ent-jp-shopping-001.suzu.club' => 'de1d5bcb5453ec0b7c363494bbf40fe0',
-        'ent-jp-shopping-002.suzu.club' => 'fbdee184f50c689a5d86803fa60e4d0c',
-        'ent-jp-shopping-003.suzu.club' => '3c3df1e3138d715bbc840f854bbc13cb',
-        'ent-jp-tiktok-001.suzu.club' => '01885d154ceaaf5c45ff3ac564b521d0',
-        'ent-jp-tiktok-002.suzu.club' => '9fb7f9ab9b34c2c5721ee04704e0c47d',
-        'ent-jp-tiktok-003.suzu.club' => '43d4b944650f36f1456ff215aabc3828',
-        'ent-jp-trade-001.suzu.club' => '51e329d71d8b6c9f7c551ad8aa49ad4a',
-        'ent-jp-trade-002.suzu.club' => '53d834bedc64b31144abb0d54017a9ac',
-        'ent-jp-trade-003.suzu.club' => '9b38899c0cd1c03ff1a16f48f18173d8',
-    ];
 
     /** Production panel baselines the migration must not move. */
     public const PROD_BASELINE = ['users' => 188, 'orders' => 385, 'servers' => 97, 'machines' => 13, 'plan6_hidden' => true];
@@ -118,7 +113,7 @@ class EnterpriseRelayMigrationService
     private array $kitIds;
 
     /** @var array<string, string> frozen legacy CNAME name => record id */
-    private array $legacyRecordIds = self::LEGACY_RECORD_IDS;
+    private array $legacyRecordIds = [];
 
     public function __construct(
         private RelayMachineService $machines,
@@ -126,6 +121,7 @@ class EnterpriseRelayMigrationService
         private EnterpriseRelayDnsService $dns,
     ) {
         $this->kitIds = self::frozenKitIds();
+        $this->legacyRecordIds = self::legacyRecordIds();
     }
 
     /** The frozen production migration set (M-01). */
@@ -226,7 +222,7 @@ class EnterpriseRelayMigrationService
         return self::PORT_BASE + $kitId;
     }
 
-    /** ent-jp-tiktok-001.suzu.club -> ent-jp-tiktok-001a.suzu.club (primary) / ...b (backup) */
+    /** ent-<region>-<purpose>-NNN.<zone> -> ...NNNa.<zone> (primary) / ...NNNb.<zone> (backup) */
     public static function roleAlias(string $baseAlias, string $suffix, string $role): string
     {
         $tail = '.' . $suffix;
@@ -244,7 +240,7 @@ class EnterpriseRelayMigrationService
 
     public function ipForRole(string $role): string
     {
-        return $role === EnterpriseInventoryNode::ROLE_PRIMARY ? self::PRIMARY_IP : self::BACKUP_IP;
+        return $role === EnterpriseInventoryNode::ROLE_PRIMARY ? self::primaryIp() : self::backupIp();
     }
 
     /**

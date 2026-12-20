@@ -74,5 +74,9 @@ return [
     // 2026-12-10; this change is structural only and revives nothing.
     'subscription_domains' => require __DIR__ . '/autoheal_subscription_domains.generated.php',
 
+    // Retired-machine IPs for ObjectRegistry seeding (FIX2-F2):
+    // deployment-injected, comma-separated. Empty = no retired seeds.
+    'retired_ips' => array_values(array_filter(array_map('trim', explode(',', (string) env('AUTOHEAL_RETIRED_IPS', ''))))),
+
     'ingest_max_body_bytes' => 262144,
 ];

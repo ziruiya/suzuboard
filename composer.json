@@ -1,9 +1,8 @@
 {
-    "name": "xboard/xboard",
+    "name": "ziruiya/suzuboard",
     "type": "project",
-    "description": "xboard is a proxy protocol manage.",
+    "description": "SuzuBoard is a proxy protocol management panel.",
     "keywords": [
-        "xboard",
         "v2ray",
         "shadowsocks",
         "trojan",

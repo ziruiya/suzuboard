@@ -39,7 +39,7 @@ function element(attributes = {}) {
   };
 }
 
-function page(name, storage = new Map([['XBOARD_ACCESS_TOKEN', JSON.stringify({ value: 'admin-token' })]])) {
+function page(name, storage = new Map([['SUZU_ACCESS_TOKEN', JSON.stringify({ value: 'admin-token' })]])) {
   const source = readFileSync(path.join(views, name + '.blade.php'), 'utf8')
     .split('<script>')[1].split('</script>')[0]
     .replace(/@json\(\$apiBase, [^)]+\)/, '"/api"')
@@ -178,7 +178,7 @@ test('fulfillment captures writes and discards old detail after selection change
 });
 
 test('standalone requests use the shared token envelope and reject expired credentials', () => {
-  const key = 'XBOARD_ACCESS_TOKEN';
+  const key = 'SUZU_ACCESS_TOKEN';
   for (const [entry, fallback, expected] of [
     [{ value: 'fresh', expire: Date.now() + 60000 }, 'fallback', 'fresh'],
     [null, 'fallback', 'fallback'],

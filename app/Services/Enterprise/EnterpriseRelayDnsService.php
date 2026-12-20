@@ -21,9 +21,13 @@ class EnterpriseRelayDnsService
 
     public function __construct(
         private ?string $token = null,
-        private string $zoneName = 'suzu.club',
+        private ?string $zoneName = null,
         private string $baseUrl = 'https://api.cloudflare.com/client/v4',
     ) {
+        // FIX2-F2: the entry zone is deployment-injected
+        // (config enterprise_relay.zone_name / ENTERPRISE_RELAY_ZONE);
+        // the repository default is a placeholder (empty).
+        $this->zoneName = $zoneName ?? (string) (config('enterprise_relay.zone_name') ?? '');
     }
 
     private function client()
@@ -37,6 +41,9 @@ class EnterpriseRelayDnsService
 
     public function zoneId(): string
     {
+        if ($this->zoneName === '') {
+            throw new RuntimeException('ENTERPRISE_RELAY_ZONE is not configured; enterprise relay DNS phase cannot run');
+        }
         if ($this->zoneIdCache !== null) {
             return $this->zoneIdCache;
         }

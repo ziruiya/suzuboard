@@ -46,7 +46,7 @@ class EnterpriseRelayKitBuilderTest extends EnterpriseTestCase
         parent::setUp();
         config(['suzu_enterprise.build_verify_backoff_seconds' => [0, 0]]);
         Http::preventStrayRequests();
-        $this->app->instance(EnterpriseRelayDnsService::class, new EnterpriseRelayDnsService('test-token'));
+        $this->app->instance(EnterpriseRelayDnsService::class, new EnterpriseRelayDnsService('test-token', 'example.com'));
         $this->machine->update(['public_address' => self::LANDING_IP]);
         $this->landingPortSeq = 8500;
         $this->template = $this->buildReadyKit();
@@ -177,8 +177,8 @@ class EnterpriseRelayKitBuilderTest extends EnterpriseTestCase
             $primary = $role === 'primary';
             $entry = 21100 + $kit->id;
             $landing = $primary ? 8504 : 8503;
-            $alias = 'ent-jp-tiktok-002' . ($primary ? 'b' : 'a') . '.ent.suzu.life';
-            $this->assertSame('ent-jp-tiktok-002.ent.suzu.life', $binding->legacy_dns_alias);
+            $alias = 'ent-jp-tiktok-002' . ($primary ? 'b' : 'a') . '.ent.example.com';
+            $this->assertSame('ent-jp-tiktok-002.ent.example.com', $binding->legacy_dns_alias);
             $this->assertSame($alias, $binding->dns_alias);
             $this->assertSame($entry, $binding->ingress_port);
             $this->assertSame($this->relays[$role]->id, $binding->relay_machine_id);

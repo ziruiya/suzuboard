@@ -31,38 +31,16 @@ return [
     'subscribe' => [
         'cache_ttl_seconds' => 60,
         'scheme' => 'https',
-        // F7a companion set: pre-pool legacy names that must keep their
-        // $subscribe_host title stamping after the generated exact map
-        // replaces the hand-maintained 0.subscribe-cd-map.conf whitelist.
-        // These are NOT pool registry labels (no cohort, no issuance);
-        // pool:export-nginx-map appends them to the generated include
-        // under a marked section. Maintain by hand here; remove a name
-        // only when S10 retires it. Snapshot of production whitelist
-        // 2026-12-19 (23 entries minus the one registry ACTIVE label).
-        'legacy_names' => [
-            'www.nopei.com',
-            'web.nopei.com',
-            'proxy.nopei.com',
-            'sub.nopei.com',
-            's1.nopei.com',
-            's2.nopei.com',
-            'api.nopei.com',
-            'suzu.life',
-            'tv.suzu.life',
-            'edu.suzu.life',
-            'sub.suzu.club',
-            'sub.cilipay.com',
-            'sub.suzu.party',
-            'www.suzu.life',
-            's1.suzu.party',
-            's2.suzu.party',
-            's3.suzu.party',
-            's4.suzu.party',
-            'web.suzu.party',
-            'proxy.suzu.party',
-            'www.suzu.party',
-            'r8.suzu.club',
-        ],
+        // F7a companion set (FIX2-F2): pre-pool legacy names that must keep
+        // their $subscribe_host title stamping. The names themselves are
+        // operational data and no longer live in the repository: they are
+        // deployment-injected via the POOL_LEGACY_NAMES env var
+        // (comma-separated), following the FIX-F1 pattern of keeping only
+        // structure in the repo. When the injection is absent the list is
+        // empty and pool:export-nginx-map warns explicitly and skips the
+        // legacy section; registry labels and subscription serving are
+        // unaffected.
+        'legacy_names' => array_values(array_filter(array_map('trim', explode(',', (string) env('POOL_LEGACY_NAMES', ''))))),
     ],
     // Sentinel signal source binding (StateJsonSentinelSource): the
     // domain-watch sentinel's persisted state.json. Path only; the file
