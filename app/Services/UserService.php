@@ -551,6 +551,20 @@ class UserService
 
         foreach ($optionalFields as $field) {
             if (array_key_exists($field, $data)) {
+                // FIX-P8 (F-G-01-174): a telegram_id may belong to at most
+                // one account; reject an explicit duplicate here with a
+                // clear error instead of relying on the DB unique index
+                // alone (the index remains the final arbiter).
+                if ($field === 'telegram_id' && $data[$field] !== null && $data[$field] !== '') {
+                    $holder = User::where('telegram_id', $data[$field])
+                        ->when($user->exists, fn ($query) => $query->where('id', '!=', $user->id))
+                        ->first();
+                    if ($holder) {
+                        throw new \InvalidArgumentException(
+                            'telegram_id ' . $data[$field] . ' is already bound to another user account.'
+                        );
+                    }
+                }
                 $user->{$field} = $data[$field];
             }
         }

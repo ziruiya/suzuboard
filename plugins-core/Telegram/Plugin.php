@@ -256,11 +256,40 @@ class Plugin extends AbstractPlugin
       return;
     }
 
-    $user->telegram_id = $msg->chat_id;
-    if (!$user->save()) {
-      $this->sendMessage($msg, '设置失败');
+    // FIX-P8 (F-G-01-174): one Telegram account may bind at most one user
+    // account. The symmetric check above covers one account binding a
+    // second Telegram; this check covers the same Telegram (chat_id)
+    // already bound to a different account.
+    $conflict = User::where('telegram_id', $msg->chat_id)
+      ->where('id', '!=', $user->id)
+      ->first();
+    if ($conflict) {
+      $this->sendMessage($msg, '该Telegram账号已经绑定了其他账号');
       return;
     }
+
+    // Atomic conditional write (also covers F-G-01-173/F-G-01-83): only
+    // claim the binding while the account is still unbound, and let the
+    // unique index on telegram_id arbitrate a concurrent claim of the
+    // same chat_id instead of silently overwriting the winner.
+    try {
+      $affected = User::where('id', $user->id)
+        ->whereNull('telegram_id')
+        ->update(['telegram_id' => $msg->chat_id]);
+    } catch (\Illuminate\Database\QueryException $e) {
+      $this->sendMessage($msg, '该Telegram账号已经绑定了其他账号');
+      return;
+    }
+    if ($affected !== 1) {
+      $fresh = User::find($user->id);
+      if ($fresh && $fresh->telegram_id) {
+        $this->sendMessage($msg, '该账号已经绑定了Telegram账号');
+      } else {
+        $this->sendMessage($msg, '该Telegram账号已经绑定了其他账号');
+      }
+      return;
+    }
+    $user->telegram_id = $msg->chat_id;
 
     HookManager::call('user.telegram.bind.after', [$user]);
     $this->sendMessage($msg, '绑定成功');
@@ -341,8 +370,12 @@ class Plugin extends AbstractPlugin
       return;
     }
 
-    $user->telegram_id = null;
-    if (!$user->save()) {
+    // FIX-P8 (F-G-01-185): conditional update keyed on the binding that
+    // was read, so a stale unbind can never clear a newer re-binding.
+    $affected = User::where('id', $user->id)
+      ->where('telegram_id', $msg->chat_id)
+      ->update(['telegram_id' => null]);
+    if ($affected !== 1) {
       $this->sendMessage($msg, '解绑失败');
       return;
     }
