@@ -343,7 +343,7 @@ class Shadowrocket extends AbstractProtocol
         $query = http_build_query($params);
         $addr = Helper::wrapIPv6($server['host']);
 
-        $uri = "trojan://{$password}@{$addr}:{$server['port']}?{$query}&tfo=1#{$name}";
+        $uri = "trojan://" . rawurlencode((string) $password) . "@{$addr}:{$server['port']}?{$query}&tfo=1#{$name}";
         $uri .= "\r\n";
         return $uri;
     }
@@ -375,7 +375,7 @@ class Shadowrocket extends AbstractProtocol
                 $query = http_build_query($params);
                 $addr = Helper::wrapIPv6($server['host']);
 
-                $uri = "hysteria://{$addr}:{$server['port']}?{$query}#{$server['name']}";
+                $uri = "hysteria://{$addr}:{$server['port']}?{$query}#" . rawurlencode($server['name']);
                 $uri .= "\r\n";
                 break;
             case 2:
@@ -406,7 +406,7 @@ class Shadowrocket extends AbstractProtocol
                 $query = http_build_query($params);
                 $addr = Helper::wrapIPv6($server['host']);
 
-                $uri = "hysteria2://{$password}@{$addr}:{$server['port']}?{$query}#{$server['name']}";
+                $uri = "hysteria2://" . rawurlencode((string) $password) . "@{$addr}:{$server['port']}?{$query}#" . rawurlencode($server['name']);
                 $uri .= "\r\n";
                 break;
         }
@@ -445,7 +445,7 @@ class Shadowrocket extends AbstractProtocol
         ];
         $query = http_build_query($params);
         $addr = Helper::wrapIPv6($server['host']);
-        $uri = "anytls://{$password}@{$addr}:{$server['port']}?{$query}#{$name}";
+        $uri = "anytls://" . rawurlencode((string) $password) . "@{$addr}:{$server['port']}?{$query}#{$name}";
         $uri .= "\r\n";
         return $uri;
     }

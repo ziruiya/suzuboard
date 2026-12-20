@@ -239,7 +239,7 @@ class General extends AbstractProtocol
                 break;
         }
 
-        $user = $uuid . '@' . Helper::wrapIPv6($host) . ':' . $port;
+        $user = rawurlencode((string) $uuid) . '@' . Helper::wrapIPv6($host) . ':' . $port;
         $query = http_build_query($config);
         $fragment = rawurlencode($name);
         $link = sprintf("vless://%s?%s#%s\r\n", $user, $query, $fragment);
@@ -318,7 +318,7 @@ class General extends AbstractProtocol
         $query = http_build_query($array);
         $addr = Helper::wrapIPv6($server['host']);
 
-        $uri = "trojan://{$password}@{$addr}:{$server['port']}?{$query}#{$name}";
+        $uri = "trojan://" . rawurlencode((string) $password) . "@{$addr}:{$server['port']}?{$query}#{$name}";
         $uri .= "\r\n";
         return $uri;
     }
@@ -347,7 +347,7 @@ class General extends AbstractProtocol
             }
 
             $query = http_build_query($params);
-            $uri = "hysteria2://{$password}@{$addr}:{$server['port']}?{$query}#{$name}";
+            $uri = "hysteria2://" . rawurlencode((string) $password) . "@{$addr}:{$server['port']}?{$query}#{$name}";
         } else {
             $params['protocol'] = 'udp';
             $params['auth'] = $password;
@@ -410,7 +410,7 @@ class General extends AbstractProtocol
 
         // 构造完整URI，格式：
         // Tuic://uuid:password@host:port?sni=xxx&alpn=xxx&congestion_controller=xxx&udp_relay_mode=xxx#别名
-        $uri = "tuic://{$uuid}:{$pass}@{$addr}:{$port}";
+        $uri = "tuic://" . rawurlencode((string) $uuid) . ':' . rawurlencode((string) $pass) . "@{$addr}:{$port}";
 
         if (!empty($query)) {
             $uri .= "?{$query}";
@@ -435,7 +435,7 @@ class General extends AbstractProtocol
         ];
         $query = http_build_query($params);
         $addr = Helper::wrapIPv6($server['host']);
-        $uri = "anytls://{$password}@{$addr}:{$server['port']}?{$query}#{$name}";
+        $uri = "anytls://" . rawurlencode((string) $password) . "@{$addr}:{$server['port']}?{$query}#{$name}";
         $uri .= "\r\n";
         return $uri;
     }

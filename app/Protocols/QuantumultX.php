@@ -241,6 +241,19 @@ class QuantumultX extends AbstractProtocol
         return implode(',', array_filter($config)) . "\r\n";
     }
 
+    /**
+     * socks5/http 节点的 tls 字段缺省为 0（见 Server::PROTOCOL_CONFIGURATIONS
+     * 中 TYPE_SOCKS / TYPE_HTTP 的定义），未显式配置 TLS 时不得套用
+     * nativeTls 的缺省 1，否则明文节点会被误标 over-tls=true。
+     * 只有节点真实配置了 tls 时才保留其值输出 over-tls。
+     */
+    private static function nativeProxySettings($protocol_settings): array
+    {
+        $settings = (array) $protocol_settings;
+        $settings['tls'] = (int) data_get($settings, 'tls', 0);
+        return $settings;
+    }
+
     public static function buildSocks5($password, $server)
     {
         $protocol_settings = $server['protocol_settings'];
@@ -251,7 +264,7 @@ class QuantumultX extends AbstractProtocol
             "password={$password}",
         ];
 
-        self::applyTransportSettings($config, $protocol_settings, true);
+        self::applyTransportSettings($config, self::nativeProxySettings($protocol_settings), true);
         self::applyCommonSettings($config, $server);
 
         return implode(',', array_filter($config)) . "\r\n";
@@ -267,7 +280,7 @@ class QuantumultX extends AbstractProtocol
             "password={$password}",
         ];
 
-        self::applyTransportSettings($config, $protocol_settings, true);
+        self::applyTransportSettings($config, self::nativeProxySettings($protocol_settings), true);
         self::applyCommonSettings($config, $server);
 
         return implode(',', array_filter($config)) . "\r\n";
