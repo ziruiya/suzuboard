@@ -25,13 +25,22 @@ class Helper
     }
 
     /**
-     * @deprecated D-P1-02: the legacy SS2022 server-key derivation
-     * (base64 of an MD5-of-timestamp prefix — enumerable by anyone
-     * who roughly knows a node's creation time). Kept only as the
-     * transition fallback inside ServerKeyResolver for nodes that
-     * do not yet carry a stored random key. Do not call from new
-     * code; this method is deleted at the D-P1-02 closeout, once
-     * every shadowsocks node carries a stored key.
+     * @deprecated FIX-P1 / D-P1-02: the legacy SS2022 server-key
+     * derivation (base64 of an MD5-of-timestamp prefix — enumerable
+     * by anyone who roughly knows a node's creation time).
+     *
+     * ACCEPTANCE-ONLY: the only live caller permitted is
+     * ServerKeyResolver, which uses this solely to recognise the
+     * legacy key of a not-yet-backfilled node, and only while the
+     * ss2022.accept_legacy_key switch is on (default during the
+     * staged backfill). Never use it to generate or issue a key:
+     * new key material comes exclusively from
+     * ServerKeyResolver::generateStoredKey() (random_bytes). The
+     * frozen 2025_01_05 migration also references this method for
+     * its historical data move; that recorded call is not a live
+     * generation path. This method is deleted at closeout, once
+     * every shadowsocks node carries a stored key and the switch
+     * has been turned off.
      */
     public static function getServerKey($timestamp, $length)
     {

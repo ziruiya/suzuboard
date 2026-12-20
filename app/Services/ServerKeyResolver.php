@@ -73,6 +73,24 @@ use Illuminate\Support\Facades\Log;
  * The legacy fallback must be removed (together with
  * Helper::getServerKey and stages 1–2) at closeout, once the fleet
  * inventory shows every shadowsocks node at stage 3.
+ *
+ * FIX-P1 (2026-12-20) — the timestamp derivation is fenced in:
+ *   - The stored random key is the ONLY key material ever
+ *     generated: new nodes are born with one (Server::created,
+ *     stage 3) and the only other writer is ss2022:backfill-keys
+ *     via ensureStoredKey()/generateStoredKey() (random_bytes).
+ *     No code path derives a NEW key from created_at.
+ *   - The legacy derivation survives ONLY on the acceptance side
+ *     of this resolver (recognising the key a not-yet-backfilled
+ *     node still runs on, and the stage 1–2 dual-accept window),
+ *     and only while the explicit switch
+ *     config('ss2022.accept_legacy_key') is on. The switch
+ *     defaults to ON, so behaviour is unchanged until the
+ *     deployment window finishes the fleet backfill; switching it
+ *     off rejects the legacy key everywhere: acceptedKeys() never
+ *     lists it, and effectiveKey() never issues it (a node without
+ *     a stored key then resolves to no key at all instead of the
+ *     enumerable derivation).
  */
 final class ServerKeyResolver
 {
@@ -107,6 +125,19 @@ final class ServerKeyResolver
         return is_numeric($stage) ? (int) $stage : self::STAGE_UNSTAGED;
     }
 
+    /**
+     * FIX-P1: whether the legacy timestamp-derived key may still be
+     * recognised/issued during the staged backfill. Driven by the
+     * explicit ss2022.accept_legacy_key config switch (env
+     * SS2022_ACCEPT_LEGACY_KEY), default ON = today's dual-accept
+     * behaviour. Turn it off only after every shadowsocks node
+     * carries a stored key and has been advanced to stage 3.
+     */
+    public static function legacyKeyAccepted(): bool
+    {
+        return (bool) config('ss2022.accept_legacy_key', true);
+    }
+
     private static function cipherKeySize(Server $node): ?int
     {
         $cipher = data_get($node->protocol_settings, 'cipher');
@@ -134,7 +165,13 @@ final class ServerKeyResolver
         return base64_encode(substr($raw, 0, $size));
     }
 
-    /** The legacy timestamp derivation for the source node. */
+    /**
+     * The legacy timestamp derivation for the source node.
+     *
+     * FIX-P1: acceptance-side ONLY. Callers must gate every use on
+     * legacyKeyAccepted(); this value must never be generated for,
+     * or issued to, a node that could carry a stored key instead.
+     */
     private static function legacyKey(Server $source, int $size): string
     {
         return Helper::getServerKey($source->created_at, $size);
@@ -158,12 +195,25 @@ final class ServerKeyResolver
         $source = self::sourceNode($node);
         $stored = self::storedKey($source, $size);
         if ($stored === null) {
+            if (!self::legacyKeyAccepted()) {
+                // FIX-P1: legacy is switched off and this node has
+                // not been backfilled — no key may be issued for it
+                // (the only candidate would be the enumerable
+                // timestamp derivation). Backfill it with
+                // ss2022:backfill-keys.
+                Log::warning('ss2022: node has no stored key and legacy derivation is disabled; issuing no key', [
+                    'server_id' => $source->id,
+                ]);
+                return null;
+            }
             return self::legacyKey($source, $size);
         }
-        if (self::stage($node) === self::STAGE_DUAL_SUBSCRIPTION_LEGACY) {
+        if (self::stage($node) === self::STAGE_DUAL_SUBSCRIPTION_LEGACY && self::legacyKeyAccepted()) {
             // Stage 1: the agent already advertises both keys, but
             // subscriptions keep issuing the legacy key until the
             // node is advanced — nothing changes for users yet.
+            // (With the FIX-P1 switch off, stage 1 falls through to
+            // the stored key: legacy is no longer issued at all.)
             return self::legacyKey($source, $size);
         }
         return $stored;
@@ -190,6 +240,12 @@ final class ServerKeyResolver
 
         $source = self::sourceNode($node);
         $stored = self::storedKey($source, $size);
+        if (!self::legacyKeyAccepted()) {
+            // FIX-P1: with the switch off the legacy derivation is
+            // rejected outright — the accepted set is the stored
+            // key alone, or empty for a not-yet-backfilled node.
+            return $stored === null ? [] : [$stored];
+        }
         if ($stored === null) {
             return [self::legacyKey($source, $size)];
         }

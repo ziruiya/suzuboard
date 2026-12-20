@@ -1,0 +1,194 @@
+<?php
+
+namespace Tests\Feature\Server;
+
+use App\Models\Server;
+use App\Services\ServerKeyResolver;
+use App\Utils\Helper;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Artisan;
+use Tests\TestCase;
+
+/**
+ * FIX-P1: the legacy timestamp-derived SS2022 key is fenced in.
+ *
+ *  - the stored random key is preferred and is the only key
+ *    material ever generated (no new path derives from created_at);
+ *  - the legacy derivation is consulted only on the acceptance
+ *    side, behind the ss2022.accept_legacy_key switch;
+ *  - the switch defaults ON (today's dual-accept behaviour);
+ *  - with the switch OFF the legacy key is rejected everywhere:
+ *    never in acceptedKeys(), never issued by effectiveKey();
+ *  - ss2022:backfill-keys supports --dry-run (writes nothing) and
+ *    is idempotent (re-runs never rotate an existing stored key).
+ */
+class Ss2022LegacySwitchTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const TS = '2026-01-02 03:04:05';
+    private const CIPHER = '2022-blake3-aes-256-gcm';
+
+    private function makeSsNode(array $extra = []): Server
+    {
+        $server = Server::create(array_merge([
+            'name' => 'ss-node',
+            'type' => Server::TYPE_SHADOWSOCKS,
+            'host' => '127.0.0.1',
+            'port' => 443,
+            'server_port' => 443,
+            'rate' => '1',
+            'group_id' => [1],
+            'enabled' => true,
+            'protocol_settings' => ['cipher' => self::CIPHER],
+        ], $extra));
+        $server->forceFill(['created_at' => self::TS])->saveQuietly();
+        return $server->refresh();
+    }
+
+    /** Turn a born-closed node back into a pre-D-P1-02 legacy node. */
+    private function makeLegacyNode(array $extra = []): Server
+    {
+        $node = $this->makeSsNode($extra);
+        $node->forceFill([
+            'ss2022_key' => null,
+            'ss2022_key_stage' => ServerKeyResolver::STAGE_UNSTAGED,
+        ])->saveQuietly();
+        return $node->refresh();
+    }
+
+    private function legacyKey(Server $node): string
+    {
+        return Helper::getServerKey($node->created_at, 32);
+    }
+
+    private function storedKey(Server $node): string
+    {
+        return base64_encode(substr((string) base64_decode($node->ss2022_key, true), 0, 32));
+    }
+
+    public function test_switch_defaults_on_and_legacy_still_verifies(): void
+    {
+        $this->assertTrue(config('ss2022.accept_legacy_key'));
+        $this->assertTrue(ServerKeyResolver::legacyKeyAccepted());
+
+        $node = $this->makeLegacyNode();
+        $this->assertSame($this->legacyKey($node), ServerKeyResolver::effectiveKey($node));
+        $this->assertSame([$this->legacyKey($node)], ServerKeyResolver::acceptedKeys($node));
+    }
+
+    public function test_stored_key_is_preferred_over_legacy(): void
+    {
+        $node = $this->makeSsNode();
+        $this->assertNotEmpty($node->ss2022_key);
+        $this->assertSame($this->storedKey($node), ServerKeyResolver::effectiveKey($node));
+        $this->assertNotSame($this->legacyKey($node), ServerKeyResolver::effectiveKey($node));
+        $this->assertSame([$this->storedKey($node)], ServerKeyResolver::acceptedKeys($node));
+    }
+
+    public function test_switch_off_rejects_legacy_for_unbackfilled_node(): void
+    {
+        config(['ss2022.accept_legacy_key' => false]);
+        $this->assertFalse(ServerKeyResolver::legacyKeyAccepted());
+
+        $node = $this->makeLegacyNode();
+        $this->assertSame([], ServerKeyResolver::acceptedKeys($node));
+        $this->assertNull(ServerKeyResolver::effectiveKey($node));
+    }
+
+    public function test_switch_off_rejects_legacy_during_dual_stages(): void
+    {
+        $node = $this->makeLegacyNode();
+        $this->assertSame(0, Artisan::call('ss2022:backfill-keys'));
+        $node = $node->refresh();
+        $this->assertSame(ServerKeyResolver::STAGE_DUAL_SUBSCRIPTION_LEGACY, ServerKeyResolver::stage($node));
+
+        // Switch on (default): stage 1 still issues legacy and
+        // dual-accepts both keys.
+        $this->assertSame($this->legacyKey($node), ServerKeyResolver::effectiveKey($node));
+        $this->assertSame(
+            [$this->legacyKey($node), $this->storedKey($node)],
+            ServerKeyResolver::acceptedKeys($node)
+        );
+
+        // Switch off: legacy is neither issued nor accepted, even
+        // mid-transition; the stored key takes over immediately.
+        config(['ss2022.accept_legacy_key' => false]);
+        $this->assertSame($this->storedKey($node), ServerKeyResolver::effectiveKey($node));
+        $this->assertSame([$this->storedKey($node)], ServerKeyResolver::acceptedKeys($node));
+
+        // Stage 2 behaves the same with the switch off.
+        config(['ss2022.accept_legacy_key' => true]);
+        $this->assertSame(0, Artisan::call('ss2022:advance-key', [
+            'server' => $node->id,
+            '--confirm-dual-verified' => true,
+        ]));
+        $node = $node->refresh();
+        $this->assertSame(ServerKeyResolver::STAGE_DUAL_SUBSCRIPTION_STORED, ServerKeyResolver::stage($node));
+        $this->assertSame(
+            [$this->storedKey($node), $this->legacyKey($node)],
+            ServerKeyResolver::acceptedKeys($node)
+        );
+        config(['ss2022.accept_legacy_key' => false]);
+        $this->assertSame([$this->storedKey($node)], ServerKeyResolver::acceptedKeys($node));
+        $this->assertSame($this->storedKey($node), ServerKeyResolver::effectiveKey($node));
+    }
+
+    public function test_new_key_generation_never_produces_timestamp_derivation(): void
+    {
+        $legacy = Helper::getServerKey(self::TS, 32);
+        $seen = [];
+        for ($i = 0; $i < 8; $i++) {
+            $generated = ServerKeyResolver::generateStoredKey();
+            $this->assertNotSame($legacy, $generated);
+            $raw = base64_decode($generated, true);
+            $this->assertNotFalse($raw);
+            $this->assertSame(32, strlen($raw));
+            $seen[] = $generated;
+        }
+        $this->assertSame(count($seen), count(array_unique($seen)), 'generated keys must be random, not derived');
+
+        // A freshly created node's stored key is not the timestamp
+        // derivation of its own creation time either.
+        $node = $this->makeSsNode();
+        $this->assertNotSame($this->legacyKey($node), $this->storedKey($node));
+        $this->assertNotSame(Helper::getServerKey($node->created_at, 32), $node->ss2022_key);
+    }
+
+    public function test_backfill_dry_run_writes_nothing_and_real_run_is_idempotent(): void
+    {
+        $legacy = $this->makeLegacyNode();
+        $born = $this->makeSsNode();
+        $bornKey = $born->ss2022_key;
+
+        // Dry-run: reports, writes nothing.
+        $this->assertSame(0, Artisan::call('ss2022:backfill-keys', ['--dry-run' => true]));
+        $output = Artisan::output();
+        $this->assertStringContainsString('dry-run', $output);
+        $this->assertStringContainsString("server {$legacy->id}", $output);
+        $legacyAfterDry = $legacy->refresh();
+        $this->assertEmpty($legacyAfterDry->ss2022_key);
+        $this->assertSame(ServerKeyResolver::STAGE_UNSTAGED, ServerKeyResolver::stage($legacyAfterDry));
+        $this->assertSame($bornKey, $born->refresh()->ss2022_key);
+
+        // Real run: legacy node gets a stored key at stage 1; the
+        // already-keyed node is untouched.
+        $this->assertSame(0, Artisan::call('ss2022:backfill-keys'));
+        $legacy = $legacy->refresh();
+        $this->assertNotEmpty($legacy->ss2022_key);
+        $this->assertSame(ServerKeyResolver::STAGE_DUAL_SUBSCRIPTION_LEGACY, ServerKeyResolver::stage($legacy));
+        $firstKey = $legacy->ss2022_key;
+        $this->assertSame($bornKey, $born->refresh()->ss2022_key);
+        $this->assertSame(ServerKeyResolver::STAGE_CLOSED, ServerKeyResolver::stage($born->refresh()));
+
+        // Second real run: idempotent — no rotation, no stage move.
+        $this->assertSame(0, Artisan::call('ss2022:backfill-keys'));
+        $legacy = $legacy->refresh();
+        $this->assertSame($firstKey, $legacy->ss2022_key);
+        $this->assertSame(ServerKeyResolver::STAGE_DUAL_SUBSCRIPTION_LEGACY, ServerKeyResolver::stage($legacy));
+
+        // Dry-run after backfill also changes nothing.
+        $this->assertSame(0, Artisan::call('ss2022:backfill-keys', ['--dry-run' => true]));
+        $this->assertSame($firstKey, $legacy->refresh()->ss2022_key);
+    }
+}
