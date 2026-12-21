@@ -12,11 +12,11 @@ html.suzu-login {
   --sl-border: #D8DDE5;
   --sl-text: #20242B;
   --sl-sub: #6B7280;
-  --sl-orange: #FF9F0A;
-  --sl-orange-hover: #FFB347;
+  --sl-orange: #F39800;
+  --sl-orange-hover: #FFAE26;
   --sl-on-orange: #201609;
   --sl-error: #C81E1E;
-  --sl-link: #A85A00;
+  --sl-link: #A16500;
   --sl-shadow: 0 12px 32px rgba(16, 24, 40, .10);
 }
 html.suzu-login.dark {
@@ -28,7 +28,7 @@ html.suzu-login.dark {
   --sl-text: #F5F6F8;
   --sl-sub: #A6ABB5;
   --sl-error: #FF8585;
-  --sl-link: #FF9F0A;
+  --sl-link: #F39800;
   --sl-shadow: 0 12px 32px rgba(0, 0, 0, .35);
 }
 
@@ -101,7 +101,7 @@ html.suzu-login .n-card .n-input .n-input__border { border-color: var(--sl-borde
 html.suzu-login .n-card .n-input--focus { background-color: var(--sl-input); }
 html.suzu-login .n-card .n-input--focus .n-input__state-border {
   border-color: var(--sl-orange);
-  box-shadow: 0 0 0 3px rgba(255, 159, 10, .16);
+  box-shadow: 0 0 0 3px rgba(243, 152, 0, .16);
 }
 html.suzu-login .n-card .n-input__input-el { color: var(--sl-text); }
 html.suzu-login .n-card .n-input__placeholder span { color: var(--sl-sub); }
@@ -155,7 +155,7 @@ html.suzu-login .n-message--error-type .n-message__content { color: var(--sl-err
 body button.suzu-chat-bubble {
   width: 52px; height: 52px;
   border-radius: 50%;
-  background: #FF9F0A;
+  background: #F39800;
   border: none;
   padding: 0;
   gap: 0;

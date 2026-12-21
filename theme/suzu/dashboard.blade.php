@@ -7,9 +7,9 @@
   <title>{{$title}}</title>
   <script src="/theme/{{$theme}}/assets/suzu-enterprise.js?v=20261203r2" defer></script>
   <script type="module" crossorigin src="/theme/{{$theme}}/assets/umi.js?v=20261221a"></script>
-  <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-login.css?v=20261121a" />
-  <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-enterprise.css?v=20261205s1" />
-  <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-home.css?v=20261210b" />
+  <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-login.css?v=20261221b" />
+  <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-enterprise.css?v=20261221b" />
+  <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-home.css?v=20261221b" />
   <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-topup.css?v=20261210c" />
   <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-uifix.css?v=20261217a" />
 </head>
