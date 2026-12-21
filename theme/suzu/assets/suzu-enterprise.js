@@ -665,8 +665,9 @@
     if (!row) {
       row = document.createElement('div');
       row.id = 'suzu-human-service';
-      row.innerHTML = '<label><input type="checkbox" id="suzu-human-service-check"> 包含人工服务</label>' +
-        '<span class="suzu-ent-plan">不勾选则不包含</span>';
+      row.innerHTML = '<label class="suzu-human-service-label"><input type="checkbox" id="suzu-human-service-check">' +
+        '<span class="suzu-human-service-text"><span class="suzu-human-service-title">包含人工服务</span>' +
+        '<span class="suzu-ent-plan suzu-human-service-hint">不勾选则不包含</span></span></label>';
       var checkbox = row.querySelector('input');
       checkbox.checked = humanService.checked;
     }
