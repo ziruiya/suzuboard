@@ -47,6 +47,31 @@ class PaymentController extends Controller
         }
     }
 
+    /**
+     * Browser return landing for gateway payments (RETURN-20261221).
+     *
+     * The gateway sends the buyer's browser here after payment, with
+     * its signed result parameters in the query string. Those
+     * parameters grant nothing: entitlement is decided exclusively by
+     * the notify path with independent verification. This endpoint
+     * only makes the landing visible in our logs and hands the
+     * browser a clean SPA order-page URL on the very origin the
+     * request arrived on (the distribution name the user paid from).
+     */
+    public function paymentReturn($method, $uuid, $tradeNo, Request $request)
+    {
+        Log::info('payment return landing', [
+            'method' => $method,
+            'trade_no' => $tradeNo,
+            'host' => $request->getHost(),
+        ]);
+        $target = '/#/dashboard';
+        if (is_string($tradeNo) && preg_match('/^[A-Za-z0-9]{1,64}$/', $tradeNo)) {
+            $target = '/#/order/' . $tradeNo;
+        }
+        return redirect()->away($request->getSchemeAndHttpHost() . $target);
+    }
+
     private function handle(PaymentService $gateway, array $verify): bool
     {
         $order = Order::where('trade_no', $verify['trade_no'])->first();

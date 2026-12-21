@@ -113,7 +113,15 @@ class PaymentService
 
         return $this->payment->pay([
             'notify_url' => $notifyUrl,
-            'return_url' => source_base_url('/#/order/' . $order['trade_no']),
+            // RETURN-20261221: the browser return must land on a server
+            // endpoint, not the SPA hash route. The gateway appends its
+            // signed return parameters to return_url; on a '#/...' URL
+            // they fell inside the fragment, where no server ever sees
+            // them and the landing left no trace in our logs. The
+            // endpoint (Guest PaymentController::paymentReturn) grants
+            // nothing -- it only redirects the browser into the SPA
+            // order page on the same origin the user paid from.
+            'return_url' => source_base_url("/api/v1/guest/payment/return/{$this->method}/{$this->config['uuid']}/{$order['trade_no']}"),
             'trade_no' => $order['trade_no'],
             'total_amount' => $order['total_amount'],
             'user_id' => $order['user_id'],

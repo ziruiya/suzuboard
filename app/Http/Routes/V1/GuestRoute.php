@@ -21,6 +21,7 @@ class GuestRoute
             $router->post('/telegram/webhook', [TelegramController::class, 'webhook']);
             // Payment
             $router->match(['get', 'post'], '/payment/notify/{method}/{uuid}', [PaymentController::class, 'notify']);
+            $router->match(['get', 'post'], '/payment/return/{method}/{uuid}/{trade_no}', [PaymentController::class, 'paymentReturn']);
             // Comm
             $router->get('/comm/config', [CommController::class, 'config']);
             $router->get('/comm/captcha', [CommController::class, 'captcha']);
