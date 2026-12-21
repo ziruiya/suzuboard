@@ -51,7 +51,7 @@
   <script src="/theme/{{$theme}}/assets/suzu-topup.js?v=20261210c" defer></script>
   <script src="/theme/{{$theme}}/assets/suzu-noticket.js?v=20261210a" defer></script>
   {{-- GLOBAL-ENTRY-20261221: global-site sidebar entry (clones the Traffic item); talks to the same-origin SSO relay only --}}
-  <script src="/theme/{{$theme}}/assets/suzu-global.js?v=20261221a" defer></script>
+  <script src="/theme/{{$theme}}/assets/suzu-global.js?v=20261221b" defer></script>
 </body>
 
 </html>
