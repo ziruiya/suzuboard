@@ -3,6 +3,8 @@
 namespace App\Services;
 
 use App\Exceptions\ApiException;
+use App\Models\Order;
+use App\Models\OrderPaymentAttempt;
 use App\Models\Payment;
 use App\Services\Payment\PaymentSecretStore;
 use App\Services\Plugin\PluginManager;
@@ -111,22 +113,66 @@ class PaymentService
             $notifyUrl = $this->config['notify_domain'] . $parseUrl['path'];
         }
 
+        // RETURN-20261221: the browser return must land on a server
+        // endpoint, not the SPA hash route. The gateway appends its
+        // signed return parameters to return_url; on a '#/...' URL
+        // they fell inside the fragment, where no server ever sees
+        // them and the landing left no trace in our logs. The
+        // endpoint (Guest PaymentController::paymentReturn) grants
+        // nothing -- it renders a standalone result page whose home
+        // button points at the origin the user paid from.
+        $returnPath = "/api/v1/guest/payment/return/{$this->method}/{$this->config['uuid']}/{$order['trade_no']}";
+        // RETURN-HOSTFIX-20261221: remember the checkout origin on
+        // this checkout's attempt row. The return landing cannot
+        // trust the arrival Host (Bunny zones pin OriginHostHeader),
+        // so it reads the origin back from the attempt instead.
+        $returnOrigin = rtrim(source_base_url(''), '/');
+        $this->rememberReturnOrigin($order['trade_no'] ?? null, $returnOrigin);
+
         return $this->payment->pay([
             'notify_url' => $notifyUrl,
-            // RETURN-20261221: the browser return must land on a server
-            // endpoint, not the SPA hash route. The gateway appends its
-            // signed return parameters to return_url; on a '#/...' URL
-            // they fell inside the fragment, where no server ever sees
-            // them and the landing left no trace in our logs. The
-            // endpoint (Guest PaymentController::paymentReturn) grants
-            // nothing -- it only redirects the browser into the SPA
-            // order page on the same origin the user paid from.
-            'return_url' => source_base_url("/api/v1/guest/payment/return/{$this->method}/{$this->config['uuid']}/{$order['trade_no']}"),
+            'return_url' => $returnOrigin . $returnPath,
             'trade_no' => $order['trade_no'],
             'total_amount' => $order['total_amount'],
             'user_id' => $order['user_id'],
             'stripe_token' => $order['stripe_token']
         ]);
+    }
+
+    /**
+     * RETURN-HOSTFIX-20261221: persist the checkout origin on the
+     * latest attempt row issued for this order by this payment
+     * instance (the row checkout() created just before calling
+     * pay()). Best-effort by design: a failure here must never break
+     * the payment itself — the return landing then falls back to the
+     * arrival host, exactly the pre-fix behaviour.
+     */
+    private function rememberReturnOrigin($tradeNo, string $origin): void
+    {
+        try {
+            if (!is_string($tradeNo) || $tradeNo === '') {
+                return;
+            }
+            if (!OrderPaymentAttempt::isValidReturnOrigin($origin)) {
+                return;
+            }
+            $orderId = Order::where('trade_no', $tradeNo)->value('id');
+            if (!$orderId) {
+                return;
+            }
+            $attempt = OrderPaymentAttempt::where('order_id', $orderId)
+                ->where('payment_id', $this->config['id'] ?? null)
+                ->latest('id')
+                ->first();
+            if ($attempt) {
+                $attempt->return_origin = $origin;
+                $attempt->save();
+            }
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('payment return origin not recorded', [
+                'exception' => $e::class,
+            ]);
+        }
     }
 
     public function form()
