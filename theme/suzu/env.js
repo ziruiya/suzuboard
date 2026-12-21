@@ -9,7 +9,7 @@ window.settings = {
   title: 'Suzu',
   // 主题色
   theme: {
-    color: 'anyway', //可选default、blue、black、、darkblue
+    color: 'anyway', //可选default、blue、black、darkblue、orange
   },
   // 站点描述
   description: 'Suzu',
