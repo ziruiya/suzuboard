@@ -15,7 +15,7 @@
           box-shadow: 0 2px 12px rgba(20,30,60,.06); }
   button.btn { display: block; width: 100%; background: #F39800; color: #fff; border: none;
           padding: 13px 0; border-radius: 8px; font-size: 16px; font-weight: 600; cursor: pointer; }
-  button.btn:disabled { background: #b9c4d6; cursor: default; }
+  button.btn:disabled { background: #FBC98B; cursor: default; }
 </style>
 </head>
 <body>
