@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,minimum-scale=1,user-scalable=no" />
   <title>{{$title}}</title>
   <script src="/theme/{{$theme}}/assets/suzu-enterprise.js?v=20261203r2" defer></script>
-  <script type="module" crossorigin src="/theme/{{$theme}}/assets/umi.js?v=20261221a"></script>
+  <script type="module" crossorigin src="/theme/{{$theme}}/assets/umi.js?v=20261221c"></script>
   <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-login.css?v=20261221b" />
   <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-enterprise.css?v=20261221b" />
   <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-home.css?v=20261221b" />
