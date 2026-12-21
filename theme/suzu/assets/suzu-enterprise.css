@@ -56,9 +56,26 @@
 .suzu-region-error { min-height: 20px; color: #b91c1c; }
 .suzu-region-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .suzu-biz-btn-ghost { background: #fff; color: #374151; border-color: #d1d5db; }
-.suzu-human-service { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
-.suzu-human-service label { cursor: pointer; }
-.suzu-human-service:not(.suzu-ent-card) .suzu-ent-plan { color: inherit; opacity: 0.8; }
+/* Checkout human-service option (2026-12-21 visibility fix): render as a
+   first-class option block inside the dark order-total card — large
+   checkbox, bold title, warm highlighted surface — not a footnote row.
+   Presentation only; default state and pricing logic live in the JS. */
+.suzu-human-service { margin-top: 16px; }
+.suzu-human-service-label {
+  display: flex; align-items: center; gap: 12px;
+  padding: 14px 16px;
+  border: 2px solid #F39800; border-radius: 10px;
+  background: #fff7ed; color: #1f2430;
+  cursor: pointer;
+}
+.suzu-human-service-label:hover { background: #ffedd5; }
+.suzu-human-service input[type="checkbox"] {
+  width: 24px; height: 24px; flex: none; margin: 0;
+  accent-color: #F39800; cursor: pointer;
+}
+.suzu-human-service-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.suzu-human-service-title { font-size: 17px; font-weight: 700; line-height: 1.35; }
+.suzu-human-service .suzu-human-service-hint { color: #9a3412; font-size: 14px; opacity: 1; }
 
 .suzu-period-note { display: block; font-size: 12px; line-height: 1.4; color: #ea580c; margin-top: 2px; }
 
