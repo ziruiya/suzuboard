@@ -5,10 +5,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,minimum-scale=1,user-scalable=no" />
   <title>{{$title}}</title>
-  <script src="/theme/{{$theme}}/assets/suzu-enterprise.js?v=20261221hs1" defer></script>
-  <script type="module" crossorigin src="/theme/{{$theme}}/assets/umi.js?v=20261221c"></script>
-  <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-login.css?v=20261221b" />
-  <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-enterprise.css?v=20261221hs1" />
+  <script src="/theme/{{$theme}}/assets/suzu-enterprise.js?v=20261203r2" defer></script>
+  <script type="module" crossorigin src="/theme/{{$theme}}/assets/umi.js?v=20261221a"></script>
+  <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-login.css?v=20261221c" />
+  <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-enterprise.css?v=20261221b" />
   <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-home.css?v=20261221b" />
   <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-topup.css?v=20261210c" />
   <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-uifix.css?v=20261217a" />
@@ -41,7 +41,7 @@
   </script>
   <div id="app"></div>
   {!! $theme_config['custom_html'] ?? '' !!}
-  <script src="/theme/{{$theme}}/assets/suzu-login.js?v=20261121a" defer></script>
+  <script src="/theme/{{$theme}}/assets/suzu-login.js?v=20261221a" defer></script>
   {{-- BRC phase 2 frontend: admin TOTP login challenge (U-4/D-PERM-2) --}}
   <script src="/theme/{{$theme}}/assets/suzu-totp.js?v=20261215a" defer></script>
   <script src="/theme/{{$theme}}/assets/suzu-subreset.js?v=20261215a" defer></script>
@@ -50,8 +50,6 @@
   <script src="/theme/{{$theme}}/assets/suzu-home.js?v=20261210b" defer></script>
   <script src="/theme/{{$theme}}/assets/suzu-topup.js?v=20261210c" defer></script>
   <script src="/theme/{{$theme}}/assets/suzu-noticket.js?v=20261210a" defer></script>
-  {{-- GLOBAL-ENTRY-20261221: global-site sidebar entry (clones the Traffic item); talks to the same-origin SSO relay only --}}
-  <script src="/theme/{{$theme}}/assets/suzu-global.js?v=20261221a" defer></script>
 </body>
 
 </html>

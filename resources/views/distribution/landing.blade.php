@@ -13,7 +13,7 @@
   .card { background: #fff; border: 1px solid #e3e6ec; border-radius: 12px;
           padding: 32px 28px; max-width: 420px; width: calc(100% - 32px); text-align: center;
           box-shadow: 0 2px 12px rgba(20,30,60,.06); }
-  button.btn { display: block; width: 100%; background: #F39800; color: #fff; border: none;
+  button.btn { display: block; width: 100%; background: #F39800; color: #201609; border: none;
           padding: 13px 0; border-radius: 8px; font-size: 16px; font-weight: 600; cursor: pointer; }
   button.btn:disabled { background: #FBC98B; cursor: default; }
 </style>

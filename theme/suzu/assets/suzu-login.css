@@ -185,3 +185,195 @@ body button.suzu-chat-bubble::before {
 @media (min-width: 768px) {
   body .suzu-chat-panel { right: 24px; bottom: 88px; }
 }
+
+/* ==========================================================================
+   Register / forget-password pages — same visual system as the login page
+   (guest walkthrough fixes #5/#11/#12/#3/#10, 2026-12-21). Scope:
+   html.suzu-auth, toggled by suzu-login.js on #/register and
+   #/forgetpassword. Theme-layer only; no auth/API behaviour is touched.
+   ========================================================================== */
+
+/* ---------- palettes ---------- */
+html.suzu-auth {
+  --sl-bg: #F7F8FA;
+  --sl-card: #FFFFFF;
+  --sl-card-border: #E4E8EF;
+  --sl-input: #F3F4F6;
+  --sl-border: #D8DDE5;
+  --sl-text: #20242B;
+  --sl-sub: #6B7280;
+  --sl-orange: #F39800;
+  --sl-orange-hover: #FFAE26;
+  --sl-on-orange: #201609;
+  --sl-error: #C81E1E;
+  --sl-link: #A16500;
+  --sl-shadow: 0 12px 32px rgba(16, 24, 40, .10);
+}
+html.suzu-auth.dark {
+  --sl-bg: #111318;
+  --sl-card: #1B1E25;
+  --sl-card-border: #262B34;
+  --sl-input: #282C35;
+  --sl-border: #3A404B;
+  --sl-text: #F5F6F8;
+  --sl-sub: #A6ABB5;
+  --sl-error: #FF8585;
+  --sl-link: #F39800;
+  --sl-shadow: 0 12px 32px rgba(0, 0, 0, .35);
+}
+
+/* ---------- page frame (tighter than login so the taller register form
+   still fits one 813px screen including the footer) ---------- */
+html.suzu-auth body { background-color: var(--sl-bg); }
+html.suzu-auth .wh-full {
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  min-height: 100dvh;
+  height: auto;
+  box-sizing: border-box;
+  background-color: var(--sl-bg);
+  padding: calc(36px + env(safe-area-inset-top, 0px)) 24px calc(44px + env(safe-area-inset-bottom, 0px));
+}
+@media (max-width: 359px) {
+  html.suzu-auth .wh-full { padding-left: 16px; padding-right: 16px; }
+}
+
+/* ---------- brand block (logo moved out of the card by JS) ---------- */
+html.suzu-auth .suzu-logo-wrap { text-align: center; }
+html.suzu-auth .suzu-logo-wrap img {
+  width: 68px; height: 68px; object-fit: contain; display: block; margin: 0 auto;
+}
+@media (min-width: 768px) {
+  html.suzu-auth .suzu-logo-wrap img { width: 76px; height: 76px; }
+}
+html.suzu-auth .suzu-brand { text-align: center; margin: 10px 0 26px; }
+html.suzu-auth .suzu-brand-title { font-size: 24px; font-weight: 700; line-height: 1.25; color: var(--sl-text); }
+@media (min-width: 768px) {
+  html.suzu-auth .suzu-brand-title { font-size: 28px; }
+}
+html.suzu-auth .suzu-brand-sub { font-size: 14px; color: var(--sl-sub); margin-top: 6px; }
+
+/* ---------- form card ---------- */
+html.suzu-auth .n-card {
+  width: 100%;
+  max-width: 420px;
+  background-color: var(--sl-card);
+  border-color: var(--sl-card-border);
+  border-radius: 20px;
+  box-shadow: var(--sl-shadow);
+}
+html.suzu-auth .n-card__content .p-6 { padding: 24px; }
+@media (min-width: 768px) {
+  html.suzu-auth .n-card__content .p-6 { padding: 28px; }
+}
+/* original muted description line (site description) is replaced by the brand block */
+html.suzu-auth .n-card h5.text-muted { display: none; }
+
+html.suzu-auth .suzu-form-head { margin-bottom: 2px; }
+html.suzu-auth .suzu-form-title { font-size: 22px; font-weight: 700; line-height: 1.3; color: var(--sl-text); }
+html.suzu-auth .suzu-form-desc { font-size: 13px; color: var(--sl-sub); margin-top: 6px; line-height: 1.5; }
+
+/* ---------- inputs ---------- */
+html.suzu-auth .n-card .n-input {
+  background-color: var(--sl-input);
+  border-radius: 12px;
+  height: 52px;
+}
+html.suzu-auth .n-card .n-input .n-input__border,
+html.suzu-auth .n-card .n-input .n-input__state-border { border-radius: 12px; }
+html.suzu-auth .n-card .n-input .n-input__border { border-color: var(--sl-border); }
+html.suzu-auth .n-card .n-input--focus { background-color: var(--sl-input); }
+html.suzu-auth .n-card .n-input--focus .n-input__state-border {
+  border-color: var(--sl-orange);
+  box-shadow: 0 0 0 3px rgba(243, 152, 0, .16);
+}
+html.suzu-auth .n-card .n-input__input-el { color: var(--sl-text); }
+/* placeholder contrast: stock is rgba(194,194,194) on white (walkthrough
+   #11); the login page uses --sl-sub, mirrored here */
+html.suzu-auth .n-card .n-input__placeholder span { color: var(--sl-sub); }
+
+/* ---------- email suffix select (register/forget) ---------- */
+html.suzu-auth .n-card .n-base-selection {
+  --n-height: 52px !important;
+  background-color: var(--sl-input);
+  border-radius: 12px;
+  height: 52px;
+}
+html.suzu-auth .n-card .n-base-selection .n-base-selection__border { border-color: var(--sl-border); border-radius: 12px; }
+html.suzu-auth .n-card .n-base-selection .n-base-selection__state-border { border-radius: 12px; }
+/* walkthrough #12: the stock select is ~101px wide while its dropdown menu
+   is ~140px and left-aligned with it, so the menu clears the card's right
+   edge by ~15px. A wider select moves the menu's left edge far enough
+   left that the menu ends inside the card. */
+html.suzu-auth .n-card .n-input-group .n-select { min-width: 124px; }
+
+/* joined input groups: square off the seam corners so the 12px radius
+   does not notch where input/select/button meet */
+html.suzu-auth .n-card .n-input-group > .n-input:first-child,
+html.suzu-auth .n-card .n-input-group > .n-input:first-child .n-input__border,
+html.suzu-auth .n-card .n-input-group > .n-input:first-child .n-input__state-border {
+  border-top-right-radius: 0; border-bottom-right-radius: 0;
+}
+html.suzu-auth .n-card .n-input-group > .n-select:last-child .n-base-selection,
+html.suzu-auth .n-card .n-input-group > .n-select:last-child .n-base-selection__border,
+html.suzu-auth .n-card .n-input-group > .n-select:last-child .n-base-selection__state-border {
+  border-top-left-radius: 0; border-bottom-left-radius: 0;
+}
+html.suzu-auth .n-card .n-input-group > .n-button:last-child {
+  border-top-left-radius: 0; border-bottom-left-radius: 0;
+}
+
+/* ---------- primary buttons: brand orange with the login page's
+   near-black text (walkthrough #3/#7; stock is white text, 2.26:1) --- */
+html.suzu-auth .n-card .n-button--primary-type {
+  background-color: var(--sl-orange);
+  color: var(--sl-on-orange);
+  height: 52px;
+  border-radius: 12px;
+}
+html.suzu-auth .n-card .n-button--primary-type:hover { background-color: var(--sl-orange-hover); }
+html.suzu-auth .n-card .n-button--primary-type .n-button__border,
+html.suzu-auth .n-card .n-button--primary-type .n-button__state-border { border-color: transparent; }
+html.suzu-auth .n-card button.n-button--primary-type.h-9 { font-size: 16px; font-weight: 700; }
+html.suzu-auth .n-loading-bar { background-color: var(--sl-orange) !important; }
+
+/* ---------- forget page: swap the submit button's misused login-door
+   icon for a key icon (walkthrough #10, CSS-only) ---------- */
+html.suzu-forget .n-card .n-button--primary-type.h-9 .n-button__icon { display: none; }
+html.suzu-forget .n-card .n-button--primary-type.h-9 .n-button__content::before {
+  content: "";
+  display: inline-block;
+  width: 18px; height: 18px;
+  margin-right: 8px;
+  vertical-align: -3px;
+  background: no-repeat center / contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23201609' d='M12.65 10C11.83 7.67 9.61 6 7 6c-3.31 0-6 2.69-6 6s2.69 6 6 6c2.61 0 4.83-1.67 5.65-4H17v4h4v-4h2v-4H12.65zM7 14c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z'/%3E%3C/svg%3E");
+}
+
+/* ---------- footer: Back to Login stays visible in the card; the
+   language button becomes the top toolbar, as on the login page ------ */
+html.suzu-auth .n-card .n-card__content > div.flex.justify-between { background-color: transparent; padding: 4px 0 0; }
+html.suzu-auth .n-card .flex.justify-between a { color: var(--sl-link); text-decoration: none; font-weight: 600; }
+html.suzu-auth .n-card .n-card__content > div.flex.justify-between > div:last-child {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 10px);
+  right: 16px;
+  z-index: 2000;
+}
+@media (min-width: 768px) {
+  html.suzu-auth .n-card .n-card__content > div.flex.justify-between > div:last-child { top: 16px; right: 24px; }
+}
+html.suzu-auth .n-card .n-card__content > div.flex.justify-between > div:last-child .n-button {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 14px;
+  border-radius: 999px;
+  background-color: var(--sl-card);
+  color: var(--sl-text);
+  border: 1px solid var(--sl-border);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .12);
+}
+
+/* ---------- error toast ---------- */
+html.suzu-auth .n-message--error-type .n-message__icon { color: var(--sl-error); }
+html.suzu-auth .n-message--error-type .n-message__content { color: var(--sl-error); }
