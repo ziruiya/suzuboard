@@ -1,21 +1,28 @@
 'use strict';
 
-/* GLOBAL-ENTRY-20261221 (G2 rework): DOM behaviour of
- * suzu-global.js against the REAL production sidebar structure.
+/* GLOBAL-ENTRY-20261221 (G2 rework, matcher rework 2): DOM
+ * behaviour of suzu-global.js against the REAL production sidebar
+ * structure.
  *
- * Fixture provenance: the previous revision's fixture was a
+ * Fixture provenance: the first revision's fixture was a
  * hand-invented <ul><li><a href="#/traffic"> sidebar that does not
  * exist on the live panel — the G3 live-browser acceptance caught
- * the mismatch (entry never rendered). The fixtures below are
- * transcribed item-by-item from the G3 batch's production capture
- * (shots/order-429.png, English UI) and the operator's own
- * dashboard screenshot (Chinese UI): a Naive UI div menu
- * (.n-menu > .n-menu-item / .n-menu-item-group >
- * .n-menu-item-content), no <li>/<a> anywhere, icons as rendered
- * single-path iconify SVGs. The Traffic item's icon below carries
- * the exact mdi-poll glyph — that geometry is the locator's
- * primary anchor; other icons are representative single-path
- * SVGs. In the English fixture the Traffic item carries Naive's
+ * the mismatch (entry never rendered). The second revision fixed
+ * the structure but carried the Traffic icon in the @mdi/js
+ * serialisation, which the live renderer never emits — the
+ * independent review caught that one. This revision's fixtures:
+ * structure, grouping, order and labels are transcribed from the
+ * G3 batch's production capture (shots/order-429.png, English UI)
+ * and the operator's own dashboard screenshot (Chinese UI) — a
+ * Naive UI div menu (.n-menu > .n-menu-item / .n-menu-item-group >
+ * .n-menu-item-content), no <li>/<a> anywhere — while every icon's
+ * path data is the verbatim @iconify-json/mdi body for that icon,
+ * i.e. the same dataset the live @iconify/vue renderer fetches
+ * from. The invitation item's production glyph was never captured
+ * (mdi:invite is not in the dataset), so the real
+ * account-multiple-outline glyph stands in for it; the locator
+ * depends only on the Traffic glyph, which is the exact dataset
+ * value. In the English fixture the Traffic item carries Naive's
  * --selected state, as it does when the user is on the page. */
 
 const assert = require('node:assert/strict');
@@ -38,12 +45,16 @@ function menuGroup(label, items) {
   return `<div class="n-menu-item-group"><div class="n-menu-item-group-label">${label}</div>${items.join('')}</div>`;
 }
 
-const HOME_D = 'M10,20V14H14V20H19V12H22L12,3L2,12H5V20H10Z';
-const BOOK_D = 'M12,6.5C9.5,5 5.5,5 3,6.5V19.5C5.5,18 9.5,18 12,19.5C14.5,18 18.5,18 21,19.5V6.5C18.5,5 14.5,5 12,6.5Z';
-const PEOPLE_D = 'M16,13C15.03,13 12,13.9 12,15.5V18H24V15.5C24,13.9 20.97,13 20,13M16,3A4,4 0 0,0 12,7A4,4 0 0,0 16,11A4,4 0 0,0 20,7A4,4 0 0,0 16,3Z';
-const BAG_D = 'M20,7H16V5A4,4 0 0,0 12,1A4,4 0 0,0 8,5V7H4L3,21H21L20,7M12,3A2,2 0 0,1 14,5V7H10V5A2,2 0 0,1 12,3Z';
-const CHECK_D = 'M12,2C6.48,2 2,6.48 2,12C2,17.52 6.48,22 12,22C17.52,22 22,17.52 22,12C22,6.48 17.52,2 12,2M10,17L5,12L6.41,10.59L10,14.17L17.59,6.58L19,8L10,17Z';
-const ACCOUNT_D = 'M12,4A4,4 0 0,1 16,8A4,4 0 0,1 12,12A4,4 0 0,1 8,8A4,4 0 0,1 12,4M12,14C16.42,14 20,15.79 20,18V20H4V18C4,15.79 7.58,14 12,14Z';
+/* Icon path data: verbatim @iconify-json/mdi bodies (see the
+ * provenance note above). POLL_D is the Traffic item's glyph in
+ * the serialisation the live renderer actually emits. */
+const POLL_D = 'M3 22V8h4v14zm7 0V2h4v20zm7 0v-8h4v8z';
+const HOME_D = 'M10 20v-6h4v6h5v-8h3L12 3L2 12h3v8z';
+const BOOK_D = 'M12 21.5c-1.35-.85-3.8-1.5-5.5-1.5c-1.65 0-3.35.3-4.75 1.05c-.1.05-.15.05-.25.05c-.25 0-.5-.25-.5-.5V6c.6-.45 1.25-.75 2-1c1.11-.35 2.33-.5 3.5-.5c1.95 0 4.05.4 5.5 1.5c1.45-1.1 3.55-1.5 5.5-1.5c1.17 0 2.39.15 3.5.5c.75.25 1.4.55 2 1v14.6c0 .25-.25.5-.5.5c-.1 0-.15 0-.25-.05c-1.4-.75-3.1-1.05-4.75-1.05c-1.7 0-4.15.65-5.5 1.5M12 8v11.5c1.35-.85 3.8-1.5 5.5-1.5c1.2 0 2.4.15 3.5.5V7c-1.1-.35-2.3-.5-3.5-.5c-1.7 0-4.15.65-5.5 1.5m1 3.5c1.11-.68 2.6-1 4.5-1c.91 0 1.76.09 2.5.28V9.23c-.87-.15-1.71-.23-2.5-.23q-2.655 0-4.5.84zm4.5.17c-1.71 0-3.21.26-4.5.79v1.69c1.11-.65 2.6-.99 4.5-.99c1.04 0 1.88.08 2.5.24v-1.5c-.87-.16-1.71-.23-2.5-.23m2.5 2.9c-.87-.16-1.71-.24-2.5-.24c-1.83 0-3.33.27-4.5.8v1.69c1.11-.66 2.6-.99 4.5-.99c1.04 0 1.88.08 2.5.24z';
+const PEOPLE_D = 'M13.07 10.41a5 5 0 0 0 0-5.82A3.4 3.4 0 0 1 15 4a3.5 3.5 0 0 1 0 7a3.4 3.4 0 0 1-1.93-.59M5.5 7.5A3.5 3.5 0 1 1 9 11a3.5 3.5 0 0 1-3.5-3.5m2 0A1.5 1.5 0 1 0 9 6a1.5 1.5 0 0 0-1.5 1.5M16 17v2H2v-2s0-4 7-4s7 4 7 4m-2 0c-.14-.78-1.33-2-5-2s-4.93 1.31-5 2m11.95-4A5.32 5.32 0 0 1 18 17v2h4v-2s0-3.63-6.06-4Z';
+const BAG_D = 'M19 6h-2c0-2.8-2.2-5-5-5S7 3.2 7 6H5c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2m-7-3c1.7 0 3 1.3 3 3H9c0-1.7 1.3-3 3-3m7 17H5V8h14zm-7-8c-1.7 0-3-1.3-3-3H7c0 2.8 2.2 5 5 5s5-2.2 5-5h-2c0 1.7-1.3 3-3 3';
+const CHECK_D = 'M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10s10-4.5 10-10S17.5 2 12 2m0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8s8 3.59 8 8s-3.59 8-8 8m4.59-12.42L10 14.17l-2.59-2.58L6 13l4 4l8-8z';
+const ACCOUNT_D = 'M12 4a4 4 0 0 1 4 4a4 4 0 0 1-4 4a4 4 0 0 1-4-4a4 4 0 0 1 4-4m0 2a2 2 0 0 0-2 2a2 2 0 0 0 2 2a2 2 0 0 0 2-2a2 2 0 0 0-2-2m0 7c2.67 0 8 1.33 8 4v3H4v-3c0-2.67 5.33-4 8-4m0 1.9c-2.97 0-6.1 1.46-6.1 2.1v1.1h12.2V17c0-.64-3.13-2.1-6.1-2.1';
 
 /* English UI, as captured by the G3 batch (order-429.png):
  * 首页 / Tutorials, Billing > My Invitation,
@@ -57,7 +68,7 @@ const SIDEBAR_EN = `
   ${menuGroup('Subscription', [menuItem('Purchase Subscription', BAG_D), menuItem('Access Point Status', CHECK_D)])}
   ${menuGroup('Account', [
     menuItem('User Center', ACCOUNT_D),
-    menuItem('Transfer Data Details', mod.POLL_PATH, 'n-menu-item-content n-menu-item-content--selected'),
+    menuItem('Transfer Data Details', POLL_D, 'n-menu-item-content n-menu-item-content--selected'),
   ])}
 </div>`;
 
@@ -72,7 +83,7 @@ const SIDEBAR_ZH = `
   ${menuGroup('订阅', [menuItem('购买订阅', BAG_D), menuItem('节点状态', CHECK_D)])}
   ${menuGroup('用户', [
     menuItem('个人中心', ACCOUNT_D),
-    menuItem('流量明细', mod.POLL_PATH),
+    menuItem('流量明细', POLL_D),
   ])}
 </div>`;
 
@@ -127,7 +138,7 @@ test('inserts the entry below the Traffic item of the real menu, relabelled, sel
   assert.equal(traffic.querySelector('.n-menu-item-content-header').textContent, 'Transfer Data Details');
   // Icon swapped to the earth glyph; the original keeps the poll glyph.
   assert.equal(entry.querySelector('svg path').getAttribute('d'), mod.EARTH_PATH);
-  assert.equal(traffic.querySelector('svg path').getAttribute('d'), mod.POLL_PATH);
+  assert.equal(traffic.querySelector('svg path').getAttribute('d'), POLL_D);
   // Selected state: stripped from the clone everywhere, kept on the original.
   assert.ok(traffic.querySelector('.n-menu-item-content--selected'), 'fixture traffic item starts selected');
   assert.ok(!/--(selected|child-active|parent-active)/.test(entry.outerHTML), 'clone carries no selected-state classes');
@@ -151,7 +162,7 @@ test('locates the Traffic item by icon geometry when its label is not a known la
 });
 
 test('label fallback locates the item when the icon geometry is unrecognisable', async (t) => {
-  const markup = SIDEBAR_ZH.replace(mod.POLL_PATH, 'M4,4H20V20H4Z');
+  const markup = SIDEBAR_ZH.replace(POLL_D, 'M4,4H20V20H4Z');
   const { window } = setup(t, markup);
   await flush();
   const doc = window.document;
@@ -266,4 +277,29 @@ test('click with a stale session: late success is dropped (M-08)', async (t) => 
   await flush();
   assert.equal(navErrors.length, 0, 'no navigation from a dead session response');
   assert.notEqual(content.style.pointerEvents, 'none');
+});
+
+test('keyboard: Enter on the entry triggers the relay call', async (t) => {
+  const calls = [];
+  const { window } = setup(t, SIDEBAR_EN, {
+    token: liveToken,
+    fetch: (url, opts) => {
+      calls.push({ url, opts });
+      return Promise.resolve({
+        status: 200,
+        json: () => Promise.resolve({
+          status: 'success',
+          data: { redirect_url: 'https://global.suzu.party/?ticket=T3' },
+        }),
+      });
+    },
+  });
+  await flush();
+  const content = window.document.querySelector('[data-suzu-global-entry] .n-menu-item-content');
+  content.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await flush();
+  await flush();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, '/api/v1/user/sso/globalTicket');
+  assert.equal(calls[0].opts.method, 'POST');
 });
