@@ -12,6 +12,7 @@ use App\Http\Controllers\V1\User\EnterpriseLineController;
 use App\Http\Controllers\V1\User\PlanController;
 use App\Http\Controllers\V1\User\PoolDistributionController;
 use App\Http\Controllers\V1\User\ServerController;
+use App\Http\Controllers\V1\User\SsoController;
 use App\Http\Controllers\V1\User\StatController;
 use App\Http\Controllers\V1\User\TelegramController;
 use App\Http\Controllers\V1\User\TicketController;
@@ -45,6 +46,12 @@ class UserRoute
             $router->post('/changePassword', [UserController::class, 'changePassword']);
             $router->post('/update', [UserController::class, 'update']);
             $router->get('/getSubscribe', [UserController::class, 'getSubscribe']);
+            // GLOBAL-ENTRY-20261221: same-origin relay that exchanges
+            // the caller's own credential for a one-time global-site
+            // ticket (browser-api has no CORS headers, so the SPA
+            // cannot call it directly). target_origin is a server-side
+            // constant inside the controller - never client input.
+            $router->post('/sso/globalTicket', [SsoController::class, 'globalTicket'])->middleware('throttle:10,1');
             // S6: APK remote name list - only the caller's own cohort labels (PoolIssuanceGuard), no full-pool fallback.
             $router->get('/pool/names', [PoolDistributionController::class, 'names']);
             $router->get('/getStat', [UserController::class, 'getStat']);
