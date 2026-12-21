@@ -1,6 +1,7 @@
 /*
  * Suzu theme extension — the global-site entry in the user sidebar
- * (GLOBAL-ENTRY-20261221).
+ * (GLOBAL-ENTRY-20261221; G2 rework 2026-12-21 after the G3 live-DOM
+ * finding).
  *
  * The compiled SPA bundle in this codebase is never modified; UI
  * changes ship as theme extensions (same as suzu-home / suzu-topup /
@@ -20,6 +21,21 @@
  * served from rotating issuance names, so the SPA cannot call it
  * directly. The relay forwards the caller's own credential
  * server-side with a server-side target origin.
+ *
+ * Locating the Traffic item (rework): the live sidebar is a Naive UI
+ * div menu (.n-menu > .n-menu-item > .n-menu-item-content) — there
+ * are no <li>/<a> elements in it at all, which is why the first
+ * version (an a[href="#/traffic"] + closest('li') matcher) never
+ * matched and silently did nothing. The item is now identified by
+ * structural features, in this order:
+ *   1. an icon reference naming mdi:poll ([data-icon] left by the
+ *      iconify renderer), or the rendered single-path SVG whose
+ *      geometry is the mdi:poll glyph;
+ *   2. only if the icon route finds nothing, the item's header text
+ *      in one of the panel's known languages (the label varies with
+ *      the UI language, so text is never the primary anchor).
+ * A tier must yield exactly one candidate, otherwise no entry is
+ * built — a missing entry is acceptable, a wrong one is not.
  *
  * Discipline (shared with the other extension scripts):
  *   - exception isolation: any failure here only costs the entry
@@ -49,33 +65,46 @@
     }
   }
 
-  // Does an href point at the Traffic route? The SPA is hash-routed,
-  // so the live forms are "#/traffic" (possibly on a full URL);
-  // the plain-path form is accepted for completeness. Query strings
-  // and deeper paths do not match.
-  function isTrafficHref(href) {
-    if (!href) return false;
-    var s = String(href);
-    var hash = s.indexOf('#');
-    if (hash !== -1) {
-      var frag = s.slice(hash + 1);
-      return frag === '/traffic' || frag === '/traffic/';
-    }
-    var q = s.indexOf('?');
-    if (q !== -1) s = s.slice(0, q);
-    if (s.length > 1 && s.charAt(s.length - 1) === '/') s = s.slice(0, -1);
-    return s === '/traffic' || s.slice(-9) === '/traffic' && s.indexOf('://') !== -1;
+  // mdi-poll glyph (24x24, @mdi/js) — the Traffic route's icon
+  // (route meta icon:"mdi-poll" in the SPA bundle). Icons are
+  // fetched from the iconify runtime and rendered as single-path
+  // SVGs, so on the live DOM the glyph's geometry is the item's
+  // language-independent fingerprint.
+  var POLL_PATH = 'M3,22V8H7V22H3M10,22V2H14V22H10M17,22V14H21V22H17Z';
+  // The glyph's three bar segments, for a signature match that
+  // tolerates serialisation differences (spacing/commas) in the
+  // rendered path data.
+  var POLL_SEGMENTS = ['M3,22V8H7V22H3', 'M10,22V2H14V22', 'M17,22V14H21V22'];
+
+  function normalizePath(d) {
+    return String(d || '').replace(/[\s,]+/g, '');
   }
 
-  // mdi-earth glyph (24x24, @mdi/js), used only as the last-resort
-  // icon swap when the clone carries a pre-rendered SVG.
+  function isTrafficIconPath(d) {
+    if (!d) return false;
+    var n = normalizePath(d);
+    if (n === normalizePath(POLL_PATH)) return true;
+    for (var i = 0; i < POLL_SEGMENTS.length; i++) {
+      if (n.indexOf(normalizePath(POLL_SEGMENTS[i])) === -1) return false;
+    }
+    return true;
+  }
+
+  // The Traffic item's header text across the panel's UI languages.
+  // Fallback anchor only — see the header comment.
+  var TRAFFIC_LABELS = ['流量明细', '流量明細', 'Transfer Data Details', '流量詳細'];
+
+  // mdi-earth glyph (24x24, @mdi/js), swapped into the clone's
+  // rendered SVG.
   var EARTH_PATH = 'M17.9,17.39C17.64,16.59 16.89,16 16,16H15V13A1,1 0 0,0 14,12H8V10H10A1,1 0 0,0 11,9V7H13A2,2 0 0,0 15,5V4.59C17.93,5.77 20,8.64 20,12C20,14.08 19.2,15.97 17.9,17.39M11,19.93C7.05,19.44 4,16.08 4,12C4,11.38 4.08,10.78 4.21,10.21L9,15V16A2,2 0 0,0 11,18M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2Z';
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       parseSessionToken: parseSessionToken,
-      isTrafficHref: isTrafficHref,
-      EARTH_PATH: EARTH_PATH
+      isTrafficIconPath: isTrafficIconPath,
+      POLL_PATH: POLL_PATH,
+      EARTH_PATH: EARTH_PATH,
+      TRAFFIC_LABELS: TRAFFIC_LABELS
     };
   }
   if (typeof window === 'undefined' || !window.fetch) return;
@@ -105,106 +134,164 @@
     } catch (e) { /* feedback is best-effort only */ }
   }
 
-  /* ---- entry construction ---- */
+  /* ---- entry construction (live Naive UI div menu) ---- */
 
-  function findTrafficItem() {
-    var anchors = document.querySelectorAll('a[href]');
-    for (var i = 0; i < anchors.length; i++) {
-      var a = anchors[i];
-      var href = a.getAttribute('href') || a.href || '';
-      if (!isTrafficHref(href)) continue;
-      var li = a.closest ? a.closest('li') : null;
-      if (li) return { li: li, anchor: a };
+  function isOwnEntry(el) {
+    return !!(el.hasAttribute(ENTRY_ATTR) || (el.closest && el.closest('[' + ENTRY_ATTR + ']')));
+  }
+
+  function itemHeaderText(item) {
+    var header = item.querySelector('.n-menu-item-content-header');
+    var text = header ? header.textContent : item.textContent;
+    return (text || '').replace(/\s+/g, ' ').trim();
+  }
+
+  // Icon identity: an iconify data-icon reference to mdi:poll, or
+  // the rendered SVG path geometry of the poll glyph.
+  function itemMatchesIcon(item) {
+    var named = item.querySelectorAll('[data-icon]');
+    for (var i = 0; i < named.length; i++) {
+      var name = (named[i].getAttribute('data-icon') || '').trim();
+      if (name === 'mdi:poll' || name === 'mdi-poll') return true;
     }
-    return null;
+    var paths = item.querySelectorAll('svg path');
+    for (var j = 0; j < paths.length; j++) {
+      if (isTrafficIconPath(paths[j].getAttribute('d'))) return true;
+    }
+    return false;
+  }
+
+  // Exactly-one rule per tier: ambiguity means no entry.
+  function findTrafficItem() {
+    var items = document.querySelectorAll('.n-menu .n-menu-item');
+    var candidates = [];
+    var i;
+    for (i = 0; i < items.length; i++) {
+      if (isOwnEntry(items[i])) continue;
+      if (itemMatchesIcon(items[i])) candidates.push(items[i]);
+    }
+    if (candidates.length === 1) return candidates[0];
+    if (candidates.length > 1) return null;
+    candidates = [];
+    for (i = 0; i < items.length; i++) {
+      if (isOwnEntry(items[i])) continue;
+      if (TRAFFIC_LABELS.indexOf(itemHeaderText(items[i])) !== -1) candidates.push(items[i]);
+    }
+    return candidates.length === 1 ? candidates[0] : null;
   }
 
   function swapIcon(root) {
-    var swapped = false;
-    // Font-icon form: <i class="mdi mdi-poll">.
-    var fontIcons = root.querySelectorAll('[class*="mdi-"]');
-    for (var i = 0; i < fontIcons.length; i++) {
-      var cls = fontIcons[i].getAttribute('class') || '';
-      if (/(^|\s)mdi-poll(\s|$)/.test(cls)) {
-        fontIcons[i].setAttribute('class', cls.replace(/mdi-poll/g, 'mdi-earth'));
-        swapped = true;
-      }
-    }
-    // Iconify form: the (pre-render) element names its icon.
-    var named = root.querySelectorAll('[data-icon]');
-    for (var j = 0; j < named.length; j++) {
-      var name = named[j].getAttribute('data-icon') || '';
-      if (name.indexOf('poll') !== -1) {
-        named[j].setAttribute('data-icon', 'mdi:earth');
-        swapped = true;
-      }
-    }
-    if (swapped) return;
-    // Rendered-SVG form: keep the original svg element (size, class,
-    // viewBox) and swap only its single path's geometry.
+    // Live form: the clone carries a pre-rendered iconify SVG —
+    // keep the svg element (size, class, viewBox) and swap only
+    // its single path's geometry.
     var svg = root.querySelector('svg');
     if (svg) {
       var paths = svg.querySelectorAll('path');
       if (paths.length === 1) {
         paths[0].setAttribute('d', EARTH_PATH);
         svg.setAttribute('data-icon', 'mdi:earth');
+        return;
+      }
+    }
+    // Iconify reference form (pre-render): rename the icon.
+    var named = root.querySelectorAll('[data-icon]');
+    for (var j = 0; j < named.length; j++) {
+      var name = named[j].getAttribute('data-icon') || '';
+      if (name.indexOf('poll') !== -1) named[j].setAttribute('data-icon', 'mdi:earth');
+    }
+    // Font-icon form: <i class="mdi mdi-poll">.
+    var fontIcons = root.querySelectorAll('[class*="mdi-"]');
+    for (var i = 0; i < fontIcons.length; i++) {
+      var cls = fontIcons[i].getAttribute('class') || '';
+      if (/(^|\s)mdi-poll(\s|$)/.test(cls)) {
+        fontIcons[i].setAttribute('class', cls.replace(/mdi-poll/g, 'mdi-earth'));
       }
     }
   }
 
-  function relabel(root) {
-    var leaves = root.querySelectorAll('*');
+  function relabel(item) {
+    var header = item.querySelector('.n-menu-item-content-header');
+    if (header) {
+      header.textContent = '全球站';
+      return true;
+    }
+    // Fallback: a leaf element or bare text node carrying one of
+    // the known labels.
+    var leaves = item.querySelectorAll('*');
     for (var i = 0; i < leaves.length; i++) {
       var el = leaves[i];
-      if (el.children.length === 0 && (el.textContent || '').trim() === '流量明细') {
+      if (el.children.length === 0 && TRAFFIC_LABELS.indexOf((el.textContent || '').trim()) !== -1) {
         el.textContent = '全球站';
         return true;
       }
     }
-    // Fallback: a bare text node carrying the label.
-    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    var walker = document.createTreeWalker(item, NodeFilter.SHOW_TEXT);
     var node;
     while ((node = walker.nextNode())) {
-      if ((node.nodeValue || '').indexOf('流量明细') !== -1) {
-        node.nodeValue = node.nodeValue.replace('流量明细', '全球站');
-        return true;
+      for (var k = 0; k < TRAFFIC_LABELS.length; k++) {
+        if ((node.nodeValue || '').indexOf(TRAFFIC_LABELS[k]) !== -1) {
+          node.nodeValue = node.nodeValue.replace(TRAFFIC_LABELS[k], '全球站');
+          return true;
+        }
       }
     }
     return false;
   }
 
-  function buildEntry(found) {
-    var clone = found.li.cloneNode(true);
+  // The clone must not inherit the original's selected state:
+  // Naive marks it with --selected / --child-active /
+  // --parent-active modifier classes (plus aria state).
+  function stripSelectedState(root) {
+    var all = [root];
+    var descendants = root.querySelectorAll('*');
+    for (var i = 0; i < descendants.length; i++) all.push(descendants[i]);
+    all.forEach(function (el) {
+      if (!el.getAttribute) return;
+      var cls = el.getAttribute('class');
+      if (cls) {
+        var kept = cls.split(/\s+/).filter(function (t) {
+          return t && !/--(selected|child-active|parent-active)$/.test(t)
+            && !/^(active|selected|current)$/i.test(t);
+        });
+        if (kept.length) el.setAttribute('class', kept.join(' '));
+        else el.removeAttribute('class');
+      }
+      el.removeAttribute('aria-selected');
+      el.removeAttribute('aria-current');
+    });
+  }
+
+  function buildEntry(trafficItem) {
+    var clone = trafficItem.cloneNode(true);
     clone.setAttribute(ENTRY_ATTR, '1');
     clone.removeAttribute('id');
     var withIds = clone.querySelectorAll('[id]');
     for (var i = 0; i < withIds.length; i++) withIds[i].removeAttribute('id');
-    // The clone must not inherit the original's selected state.
-    var cls = (clone.getAttribute('class') || '').split(/\s+/).filter(function (t) {
-      return t && !/active|selected|current/i.test(t);
-    });
-    clone.setAttribute('class', cls.join(' '));
-    clone.removeAttribute('aria-current');
-
-    var anchor = clone.querySelector('a') || clone;
-    anchor.removeAttribute('href');
-    anchor.removeAttribute('target');
-    anchor.setAttribute('role', 'button');
-    anchor.setAttribute('tabindex', '0');
-    anchor.style.cursor = 'pointer';
+    stripSelectedState(clone);
+    // Defensive: the live menu has no anchors, but a clone must
+    // never keep a routable href if a future theme adds one.
+    var anchors = clone.querySelectorAll('a');
+    for (var j = 0; j < anchors.length; j++) {
+      anchors[j].removeAttribute('href');
+      anchors[j].removeAttribute('target');
+    }
 
     swapIcon(clone);
     if (!relabel(clone)) return null;
 
-    anchor.addEventListener('click', function (ev) {
+    var clickable = clone.querySelector('.n-menu-item-content') || clone;
+    clickable.setAttribute('role', 'button');
+    clickable.setAttribute('tabindex', '0');
+    clickable.style.cursor = 'pointer';
+    clickable.addEventListener('click', function (ev) {
       ev.preventDefault();
       ev.stopPropagation();
-      goGlobal(anchor);
+      goGlobal(clickable);
     });
-    anchor.addEventListener('keydown', function (ev) {
+    clickable.addEventListener('keydown', function (ev) {
       if (ev.key === 'Enter' || ev.key === ' ') {
         ev.preventDefault();
-        goGlobal(anchor);
+        goGlobal(clickable);
       }
     });
     return clone;
@@ -213,30 +300,30 @@
   function ensureEntry() {
     try {
       if (document.querySelector('[' + ENTRY_ATTR + ']')) return;
-      var found = findTrafficItem();
-      if (!found || !found.li.parentNode) return;
-      var entry = buildEntry(found);
+      var trafficItem = findTrafficItem();
+      if (!trafficItem || !trafficItem.parentNode) return;
+      var entry = buildEntry(trafficItem);
       if (!entry) return;
-      found.li.parentNode.insertBefore(entry, found.li.nextSibling);
+      trafficItem.parentNode.insertBefore(entry, trafficItem.nextSibling);
     } catch (e) { /* isolation: a failed build only costs the entry */ }
   }
 
   /* ---- click flow ---- */
 
-  function setBusy(anchor, busy) {
+  function setBusy(el, busy) {
     inFlight = busy;
     try {
-      anchor.style.pointerEvents = busy ? 'none' : '';
-      anchor.style.opacity = busy ? '0.55' : '';
-      anchor.setAttribute('aria-disabled', busy ? 'true' : 'false');
+      el.style.pointerEvents = busy ? 'none' : '';
+      el.style.opacity = busy ? '0.55' : '';
+      el.setAttribute('aria-disabled', busy ? 'true' : 'false');
     } catch (e) { /* cosmetic only */ }
   }
 
-  function goGlobal(anchor) {
+  function goGlobal(el) {
     if (inFlight) return;
     var ticket = sessionToken();
     if (!ticket) return;
-    setBusy(anchor, true);
+    setBusy(el, true);
 
     var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     var opts = {
@@ -252,21 +339,21 @@
       if (timer) clearTimeout(timer);
       // M-08: if the session changed while the request flew, the
       // answer belongs to a dead session - drop it whole.
-      if (sessionToken() !== ticket) { setBusy(anchor, false); return; }
+      if (sessionToken() !== ticket) { setBusy(el, false); return; }
       var url = res.body && res.body.data && res.body.data.redirect_url;
       if (res.status === 200 && res.body && res.body.status === 'success'
         && typeof url === 'string' && url) {
         window.location.assign(url);
         return; // navigating away; leave the entry in its busy state
       }
-      setBusy(anchor, false);
+      setBusy(el, false);
       var message = res.body && typeof res.body.message === 'string' && res.body.message
         ? res.body.message : '全球站暂时不可用，请稍后再试';
       notify(message);
     }).catch(function () {
       if (timer) clearTimeout(timer);
-      if (sessionToken() !== ticket) { setBusy(anchor, false); return; }
-      setBusy(anchor, false);
+      if (sessionToken() !== ticket) { setBusy(el, false); return; }
+      setBusy(el, false);
       notify('全球站暂时不可用，请稍后再试');
     });
   }
