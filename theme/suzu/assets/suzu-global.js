@@ -28,9 +28,11 @@
  * version (an a[href="#/traffic"] + closest('li') matcher) never
  * matched and silently did nothing. The item is now identified by
  * structural features, in this order:
- *   1. an icon reference naming mdi:poll ([data-icon] left by the
- *      iconify renderer), or the rendered single-path SVG whose
- *      geometry is the mdi:poll glyph;
+ *   1. the rendered single-path SVG whose parsed absolute
+ *      geometry is the mdi:poll glyph (serialisation-blind — see
+ *      pathGeometryKey below), or an icon reference naming
+ *      mdi:poll should a renderer ever emit one (the iconify
+ *      renderer used by the bundle emits no data-icon attribute);
  *   2. only if the icon route finds nothing, the item's header text
  *      in one of the panel's known languages (the label varies with
  *      the UI language, so text is never the primary anchor).
@@ -65,29 +67,113 @@
     }
   }
 
-  // mdi-poll glyph (24x24, @mdi/js) — the Traffic route's icon
-  // (route meta icon:"mdi-poll" in the SPA bundle). Icons are
-  // fetched from the iconify runtime and rendered as single-path
-  // SVGs, so on the live DOM the glyph's geometry is the item's
-  // language-independent fingerprint.
+  // mdi-poll glyph (24x24) — the Traffic route's icon (route meta
+  // icon:"mdi-poll" in the SPA bundle), written here in the
+  // @mdi/js absolute serialisation. The live icon is fetched from
+  // the iconify dataset at runtime and rendered as a single-path
+  // SVG, and the dataset serialises the same three bars with
+  // relative commands ("M3 22V8h4v14zm7 0V2h4v20zm7 0v-8h4v8z").
+  // The two serialisations share no usable string signature, so
+  // matching is done on parsed absolute geometry instead (see
+  // pathGeometryKey): blind to absolute-vs-relative commands,
+  // H/V-vs-L spelling, spacing/commas, and each subpath's start
+  // point and direction.
   var POLL_PATH = 'M3,22V8H7V22H3M10,22V2H14V22H10M17,22V14H21V22H17Z';
-  // The glyph's three bar segments, for a signature match that
-  // tolerates serialisation differences (spacing/commas) in the
-  // rendered path data.
-  var POLL_SEGMENTS = ['M3,22V8H7V22H3', 'M10,22V2H14V22', 'M17,22V14H21V22'];
 
-  function normalizePath(d) {
-    return String(d || '').replace(/[\s,]+/g, '');
+  // Parse path data into a canonical geometry key: each subpath
+  // becomes the sorted set of its undirected straight segments in
+  // absolute coordinates, and the subpaths themselves are sorted.
+  // Only the straight-line command family (M/L/H/V/Z, absolute
+  // and relative) is resolved; a path that uses curve or arc
+  // commands yields null. The poll glyph is straight lines only
+  // in every known serialisation, so an unparseable candidate is
+  // simply not the Traffic icon.
+  function pathGeometryKey(d) {
+    var tokens = String(d || '').match(/[MLHVCSQTAZmlhvcsqtaz]|-?\d*\.?\d+(?:[eE][-+]?\d+)?/g);
+    if (!tokens) return null;
+    var i = 0;
+    var cmd = null;
+    var cx = 0, cy = 0; // current point
+    var sx = 0, sy = 0; // start of the current subpath
+    var verts = null;   // vertices of the open subpath
+    var subpaths = [];
+
+    function num() { return parseFloat(tokens[i++]); }
+    function coord(n) { return Math.round(n * 10000) / 10000; }
+    function vertex(x, y) { return coord(x) + ',' + coord(y); }
+    function closeSubpath() {
+      if (!verts) return;
+      var edges = {};
+      for (var k = 0; k < verts.length; k++) {
+        var a = verts[k];
+        var b = verts[(k + 1) % verts.length];
+        if (a === b) continue;
+        edges[a < b ? a + '|' + b : b + '|' + a] = true;
+      }
+      var list = Object.keys(edges).sort();
+      if (list.length) subpaths.push(list.join(';'));
+      verts = null;
+    }
+    function moveTo(x, y) {
+      closeSubpath();
+      verts = [vertex(x, y)];
+      cx = sx = x;
+      cy = sy = y;
+    }
+    function lineTo(x, y) {
+      if (!verts) moveTo(cx, cy);
+      verts.push(vertex(x, y));
+      cx = x;
+      cy = y;
+    }
+
+    while (i < tokens.length) {
+      if (/^[A-Za-z]$/.test(tokens[i])) cmd = tokens[i++];
+      if (cmd === null) return null;
+      var rel = cmd >= 'a';
+      var up = rel ? cmd.toUpperCase() : cmd;
+      if (up === 'C' || up === 'S' || up === 'Q' || up === 'T' || up === 'A') return null;
+      if (up === 'Z') {
+        cx = sx;
+        cy = sy;
+        closeSubpath();
+        cmd = null;
+        continue;
+      }
+      if (up === 'M') {
+        var mx = num();
+        var my = num();
+        moveTo(rel ? cx + mx : mx, rel ? cy + my : my);
+        cmd = rel ? 'l' : 'L'; // trailing pairs are implicit linetos
+        continue;
+      }
+      if (up === 'L') {
+        var lx = num();
+        var ly = num();
+        lineTo(rel ? cx + lx : lx, rel ? cy + ly : ly);
+        continue;
+      }
+      if (up === 'H') {
+        var hx = num();
+        lineTo(rel ? cx + hx : hx, cy);
+        continue;
+      }
+      if (up === 'V') {
+        var vy = num();
+        lineTo(cx, rel ? cy + vy : vy);
+        continue;
+      }
+      return null;
+    }
+    closeSubpath();
+    return subpaths.length ? subpaths.sort().join(';;') : null;
   }
 
+  var POLL_GEOMETRY = pathGeometryKey(POLL_PATH);
+
   function isTrafficIconPath(d) {
-    if (!d) return false;
-    var n = normalizePath(d);
-    if (n === normalizePath(POLL_PATH)) return true;
-    for (var i = 0; i < POLL_SEGMENTS.length; i++) {
-      if (n.indexOf(normalizePath(POLL_SEGMENTS[i])) === -1) return false;
-    }
-    return true;
+    if (!d || !POLL_GEOMETRY) return false;
+    return pathGeometryKey(d) === POLL_GEOMETRY;
   }
 
   // The Traffic item's header text across the panel's UI languages.
