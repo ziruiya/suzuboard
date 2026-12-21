@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Exceptions\ApiException;
 use App\Jobs\OrderHandleJob;
+use App\Models\BalanceLog;
 use App\Models\Order;
 use App\Models\OrderOpenObligation;
 use App\Models\OrderPaymentAttempt;
@@ -156,7 +157,7 @@ class OrderService
             $orderService->setOrderType($user);
 
             if ($user->balance && $order->total_amount > 0) {
-                $orderService->handleUserBalance($user, $userService);
+                $orderService->applyBalanceSplit($user);
             }
 
             $orderService->setInvite(user: $user);
@@ -186,10 +187,11 @@ class OrderService
      * TrafficTopupService::PRICE_CENTS_PER_PORTION and the portions
      * are snapshotted onto the order (topup_portions), so open()
      * grants exactly what was paid for even if the price constant
-     * changes later. Account balance is applied exactly like plan
-     * orders (handleUserBalance), so a fully balance-covered order
-     * reaches checkout's free-process path and opens without a
-     * gateway round-trip.
+     * changes later. Account balance is split exactly like plan
+     * orders (applyBalanceSplit records the intended balance portion
+     * at creation; settleBalanceAtCheckout() deducts it at checkout),
+     * so a fully balance-covered order reaches checkout's free-process
+     * path and opens without a gateway round-trip.
      *
      * Eligibility (including the per-cycle portions cap) is decided
      * here, under the user row lock, with current reads — the same
@@ -233,7 +235,7 @@ class OrderService
             $order->freezePlan(Plan::lockForUpdate()->findOrFail($locked->plan_id));
             $orderService = new self($order);
             if ($locked->balance && $order->total_amount > 0) {
-                $orderService->handleUserBalance($locked, $userService);
+                $orderService->applyBalanceSplit($locked);
             }
 
             if (!$order->save()) {
@@ -908,14 +910,14 @@ class OrderService
             if (!(int) admin_setting('plan_change_enable', 1))
                 throw new ApiException('目前不允许更改订阅，请联系客服或提交工单操作');
             $order->type = Order::TYPE_UPGRADE;
-            if ((int) admin_setting('surplus_enable', 1))
-                $this->getSurplusValue($user, $order);
-            if ($order->surplus_amount >= $order->total_amount) {
-                $order->surplus_credit = (int) ($order->surplus_amount - $order->total_amount);
-                $order->total_amount = 0;
-            } else {
-                $order->total_amount = (int) ($order->total_amount - $order->surplus_amount);
-            }
+            // SURPLUS-RETIRED-20261221 (owner ruling 2026-12-21): the
+            // old-plan surplus offset （折抵） is discontinued. A plan
+            // change is a fresh purchase at full price — no surplus is
+            // computed, credited or netted here any more, so new orders
+            // never carry surplus_amount / surplus_credit /
+            // surplus_order_ids. Orders created before the retirement
+            // keep their recorded surplus fields; open() still honours
+            // them via applyReverifiedSurplusOnOpen() (legacy path).
         } else if (($user->expired_at === null || $user->expired_at > time()) && $order->plan_id == $user->plan_id) { // 用户订阅未过期或按流量订阅 且购买订阅与当前订阅相同 === 续费
             $order->type = Order::TYPE_RENEWAL;
         } else { // 新购
@@ -1229,8 +1231,21 @@ class OrderService
                 if (!$order) {
                     throw new \RuntimeException('Order not found.');
                 }
+                // BALANCE-CAP-20261221: the evidence-less balance/free
+                // path may only fulfil an order whose balance portion
+                // is actually settled — either the order never had one
+                // (fully discounted / zero-price), or the deduction
+                // verifiably happened (checkout settlement marker, or a
+                // legacy creation-time deduction in the balance
+                // ledger). Before this gate, any pending order whose
+                // recorded total_amount reached 0 completed on the
+                // strength of its creation-time fields alone, with no
+                // re-verification that the user's balance ever covered
+                // the recorded balance_amount.
                 $balance = $paymentEvidence === null && (int) $order->total_amount === 0
-                    && $callbackNo === $order->trade_no;
+                    && $callbackNo === $order->trade_no
+                    && ((int) ($order->balance_amount ?? 0) === 0
+                        || $this->balanceDeductionExists($order));
                 $admin = $paymentEvidence === null && trim($manual['note'] ?? '') !== ''
                     && $callbackNo === 'manual_operation_' . $order->trade_no;
                 $releaseState = app(PaymentReleaseStateService::class)->current(true);
@@ -1350,7 +1365,16 @@ class OrderService
                         }
                     }
                 }
-                if ($order->balance_amount) {
+                // BALANCE-CAP-20261221: refund the balance portion only
+                // when it was actually deducted. Orders whose balance
+                // split was recorded at creation but never settled at
+                // checkout hold no balance money, so cancelling them
+                // must credit nothing — the previous unconditional
+                // refund let a cancel mint balance whenever the
+                // recorded balance_amount exceeded what the user had
+                // truly paid in (the cancel-then-recreate recycling
+                // behind order 2026122114120189210986795).
+                if ($order->balance_amount && $this->balanceDeductionExists($order)) {
                     $userService = new UserService();
                     if (!$userService->addBalance($order->user_id, $order->balance_amount)) {
                         throw new \RuntimeException('Failed to add balance.');
@@ -1432,49 +1456,43 @@ class OrderService
 
     private function buyByPeriod(Order $order, Plan $plan)
     {
-        // change plan process
-        if ((int) $order->type === Order::TYPE_UPGRADE) {
-            $this->user->expired_at = time();
-        }
+        // COVER-20261221 (owner ruling 2026-12-21): EVERY period
+        // purchase covers the current subscription — the plan is
+        // replaced, traffic usage resets to the new plan's base, and
+        // the expiry is purchase-time + the new period. Nothing stacks
+        // and nothing carries over: no remaining-term extension on
+        // renewal (previously getTime() extended from the old
+        // expired_at) and no used-traffic carry-over on renewal /
+        // upgrade (previously the reset only ran for new purchases
+        // and one-time conversions).
+        //
         // TRAFFIC-TOPUP R2 (M-01/M-03, GPT option ③ — explicit intent,
         // never inferred from transfer_enable values): this method
         // overwrites transfer_enable with the new plan's authoritative
-        // base. Declare that intent before the overwrite:
-        //  - when a reset follows, deposit the TE-cover intent as a
-        //    static one-shot mark keyed by user id on
-        //    TrafficTopupService (markTeCoverForUser), which the
-        //    reset that runs next consumes, so the reset closes live
-        //    topup grants as superseded and leaves the new base
-        //    untouched (any value — including one numerically equal
-        //    to the old base + grant);
-        //  - when no reset follows (renewal / upgrade with a live
-        //    expiry), close the grants here, so the overwrite cannot
-        //    leave an 'applied' record pointing at bytes the new TE
-        //    no longer contains.
-        $resetFollows = $this->user->expired_at === NULL || $order->type === Order::TYPE_NEW_PURCHASE;
-        if ($resetFollows) {
-            TrafficTopupService::markTeCoverForUser((int) $this->user->id);
-        } else {
-            app(TrafficTopupService::class)
-                ->supersedeAppliedRecords($this->user, TrafficResetLog::SOURCE_ORDER);
-        }
+        // base. Declare that intent before the overwrite: deposit the
+        // TE-cover intent as a static one-shot mark keyed by user id
+        // on TrafficTopupService (markTeCoverForUser), which the
+        // reset that runs next consumes, so the reset closes live
+        // topup grants as superseded and leaves the new base
+        // untouched (any value — including one numerically equal
+        // to the old base + grant). A reset now always follows, so
+        // the former no-reset branch (closing grants in place via
+        // supersedeAppliedRecords) is gone.
+        TrafficTopupService::markTeCoverForUser((int) $this->user->id);
         $this->user->transfer_enable = $plan->transfer_enable * 1073741824;
-        // 从一次性转换到循环或者新购的时候，重置流量
-        if ($resetFollows) {
-            try {
-                $this->resetTrafficOrFail();
-            } finally {
-                // performReset() consumes the mark; clearing again
-                // here only matters when the reset never consumed it
-                // (a test double, or a failure before entry) — a
-                // stale mark must not leak into this user's next
-                // unrelated reset in the same process.
-                TrafficTopupService::clearTeCoverForUser((int) $this->user->id);
-            }
+        try {
+            $this->resetTrafficOrFail();
+        } finally {
+            // performReset() consumes the mark; clearing again
+            // here only matters when the reset never consumed it
+            // (a test double, or a failure before entry) — a
+            // stale mark must not leak into this user's next
+            // unrelated reset in the same process.
+            TrafficTopupService::clearTeCoverForUser((int) $this->user->id);
         }
         $this->user->plan_id = $plan->id;
         $this->user->group_id = $plan->group_id;
-        $this->user->expired_at = $this->getTime($order->period, $this->user->expired_at);
+        $this->user->expired_at = $this->getTime($order->period, time());
     }
 
     private function buyByOneTime(Plan $plan)
@@ -1527,27 +1545,135 @@ class OrderService
     }
 
     /**
-     * Summary of handleUserBalance
-     * @param User $user
-     * @param UserService $userService
-     * @return void
+     * BALANCE-CAP-20261221: record the intended balance/gateway split
+     * for a freshly created order. This NO LONGER moves money. The
+     * balance portion is a proposal capped at the user's current
+     * balance (balance_amount = min(balance, payable)); the actual
+     * deduction happens atomically at checkout in
+     * settleBalanceAtCheckout(), which re-reads the balance under the
+     * user row lock and re-caps against it.
+     *
+     * Deducting at creation (the previous behaviour of the removed
+     * handleUserBalance()) let a pending order's recorded
+     * balance_amount drift away from the user's real funds: a
+     * cancel-refund of a previous order transiently inflated the
+     * balance the creation check read, so order
+     * 2026122114120189210986795 recorded balance_amount 25908 against
+     * a standing balance of 25000 with total_amount 0 — a ¥0 checkout
+     * the user's balance never covered.
      */
-    protected function handleUserBalance(User $user, UserService $userService): void
+    protected function applyBalanceSplit(User $user): void
     {
-        $remainingBalance = $user->balance - $this->order->total_amount;
-
-        if ($remainingBalance >= 0) {
-            if (!$userService->addBalance($this->order->user_id, -$this->order->total_amount)) {
-                throw new ApiException(__('Insufficient balance'));
-            }
-            $this->order->balance_amount = $this->order->total_amount;
-            $this->order->total_amount = 0;
-        } else {
-            if (!$userService->addBalance($this->order->user_id, -$user->balance)) {
-                throw new ApiException(__('Insufficient balance'));
-            }
-            $this->order->balance_amount = $user->balance;
-            $this->order->total_amount = $this->order->total_amount - $user->balance;
+        $fromBalance = min((int) $user->balance, (int) $this->order->total_amount);
+        if ($fromBalance <= 0) {
+            return;
         }
+        $this->order->balance_amount = $fromBalance;
+        $this->order->total_amount = (int) $this->order->total_amount - $fromBalance;
+    }
+
+    /**
+     * BALANCE-CAP-20261221: settle the order's balance portion at
+     * checkout. Idempotent and fail-closed:
+     *  - no balance portion recorded -> nothing to settle;
+     *  - already settled (settlement marker set, or a legacy
+     *    creation-time deduction proven from the balance ledger) ->
+     *    no-op success; the marker is stamped for later fast-path
+     *    checks so a legacy order is never deducted twice;
+     *  - otherwise the user's CURRENT balance is re-read under the
+     *    user row lock and the deduction is capped at
+     *    min(current balance, recorded balance_amount); any shortfall
+     *    moves back into total_amount so it is collected through the
+     *    payment gateway instead of silently vanishing;
+     *  - the deduction goes through UserService::addBalance() with a
+     *    per-order idempotency key, so concurrent or repeated
+     *    checkouts can never deduct twice; if the deduction cannot be
+     *    made, the settlement transaction rolls back and checkout
+     *    fails — the order is never fulfilled on unsettled balance.
+     */
+    public function settleBalanceAtCheckout(): bool
+    {
+        try {
+            return DB::transaction(function (): bool {
+                $order = $this->lockCurrentOrderWhenStatus(Order::STATUS_PENDING);
+                if (!$order) {
+                    // Paid or cancelled in a race: nothing to settle,
+                    // and checkout must not proceed on this instance.
+                    return false;
+                }
+                $this->order = $order;
+
+                if ((int) ($order->balance_amount ?? 0) <= 0) {
+                    return true;
+                }
+                if ($this->balanceDeductionExists($order)) {
+                    if ($order->balance_deducted_at === null) {
+                        $order->balance_deducted_at = (int) $order->getRawOriginal('created_at');
+                        if (!$order->save()) {
+                            throw new \RuntimeException('Failed to save order balance settlement marker.');
+                        }
+                    }
+                    return true;
+                }
+
+                $user = User::lockForUpdate()->find($order->user_id);
+                if (!$user) {
+                    return false;
+                }
+                $fromBalance = min((int) $user->balance, (int) $order->balance_amount);
+                if ($fromBalance > 0) {
+                    $userService = app(UserService::class);
+                    if (!$userService->addBalance(
+                        (int) $order->user_id,
+                        -$fromBalance,
+                        'order_checkout_balance',
+                        'order.balance_settle:' . $order->trade_no,
+                        'order-balance:' . $order->trade_no
+                    )) {
+                        throw new \RuntimeException('Failed to deduct balance at checkout.');
+                    }
+                }
+                $shortfall = (int) $order->balance_amount - $fromBalance;
+                $order->balance_amount = $fromBalance;
+                $order->total_amount = (int) $order->total_amount + $shortfall;
+                $order->balance_deducted_at = time();
+                if (!$order->save()) {
+                    throw new \RuntimeException('Failed to save order balance settlement.');
+                }
+                return true;
+            });
+        } catch (\Exception $e) {
+            Log::error($e);
+            return false;
+        }
+    }
+
+    /**
+     * BALANCE-CAP-20261221: has this order's balance portion actually
+     * been deducted from the user's balance? True when the checkout
+     * settlement marker (balance_deducted_at) is set, when the ledger
+     * carries this order's checkout deduction (idempotency key), or
+     * when it carries a legacy creation-time deduction by the
+     * pre-20261221 handleUserBalance (caller-ref evidence, exact
+     * amount, at the order's creation time). Gates the refund in
+     * cancel() and the evidence-less free path in applyPayment().
+     */
+    public function balanceDeductionExists(Order $order): bool
+    {
+        if ((int) ($order->balance_amount ?? 0) <= 0) {
+            return false;
+        }
+        if ($order->balance_deducted_at !== null) {
+            return true;
+        }
+        if (BalanceLog::where('idempotency_key', 'order-balance:' . $order->trade_no)->exists()) {
+            return true;
+        }
+        $createdAt = (int) $order->getRawOriginal('created_at');
+        return BalanceLog::where('user_id', $order->user_id)
+            ->where('delta', -(int) $order->balance_amount)
+            ->where('source_ref', 'like', '%handleUserBalance%')
+            ->whereBetween('created_at', [$createdAt - 10, $createdAt + 120])
+            ->exists();
     }
 }

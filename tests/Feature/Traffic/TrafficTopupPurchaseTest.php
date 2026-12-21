@@ -218,13 +218,17 @@ class TrafficTopupPurchaseTest extends TestCase
 
     public function test_balance_covered_purchase_grants_on_paid(): void
     {
-        // Balance covers the whole price at creation (the checkout
-        // free-process path then completes with paid() and no
-        // gateway evidence).
+        // Balance covers the whole price: creation records the split
+        // without deducting (BALANCE-CAP-20261221); checkout settlement
+        // takes the money, then the free-process path completes with
+        // paid() and no gateway evidence.
         $user = $this->makeBuyer(null, ['balance' => 2500]);
         $order = OrderService::createTopupOrder($this->freshUser($user), 2);
         $this->assertSame(0, (int) $order->total_amount);
         $this->assertSame(2000, (int) $order->balance_amount);
+        $this->assertSame(2500, (int) $this->freshUser($user)->balance);
+
+        (new OrderService($order))->settleBalanceAtCheckout();
         $this->assertSame(500, (int) $this->freshUser($user)->balance);
 
         $this->payInFull($order);

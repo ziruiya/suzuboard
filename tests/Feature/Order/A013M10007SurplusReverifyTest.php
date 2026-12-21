@@ -80,6 +80,34 @@ class A013M10007SurplusReverifyTest extends TestCase
         ]);
     }
 
+
+    /**
+     * SURPLUS-RETIRED-20261221: order creation no longer computes the
+     * legacy subscription surplus (user ruling 2026-12-21). These tests
+     * guard the still-live open-time handling of pre-retirement orders
+     * that carry surplus fields, so the legacy creation-time state is
+     * reproduced here by running the retained legacy computation and
+     * applying the former setOrderType netting to the created order.
+     */
+    private function stampLegacySurplus(Order $order, User $user): Order
+    {
+        $service = new class($order) extends OrderService {
+            public function applyLegacySurplus(User $user, Order $order): void
+            {
+                $this->getSurplusValue($user, $order);
+                if ((int) $order->surplus_amount >= (int) $order->total_amount) {
+                    $order->surplus_credit = (int) $order->surplus_amount - (int) $order->total_amount;
+                    $order->total_amount = 0;
+                } else {
+                    $order->total_amount = (int) $order->total_amount - (int) $order->surplus_amount;
+                }
+            }
+        };
+        $service->applyLegacySurplus($user, $order);
+        $order->save();
+        return $order;
+    }
+
     public function test_source_order_cancelled_or_status_changed_reduces_credit_and_skips_ineligible_discounted_marking(): void
     {
         $oldPlan = $this->makePlan(['prices' => [Plan::PERIOD_MONTHLY => 100]]);
@@ -91,7 +119,7 @@ class A013M10007SurplusReverifyTest extends TestCase
         $srcA = $this->makeCompletedPeriodOrder($user, $oldPlan, 6000, -10 * 86400);
         $srcB = $this->makeCompletedPeriodOrder($user, $oldPlan, 6000, -9 * 86400);
 
-        $upgrade = OrderService::createFromRequest($user, $newPlan, Plan::PERIOD_MONTHLY);
+        $upgrade = $this->stampLegacySurplus(OrderService::createFromRequest($user, $newPlan, Plan::PERIOD_MONTHLY), $user);
         $this->assertGreaterThan(0, (int) $upgrade->surplus_credit);
         $this->assertSame([$srcA->id, $srcB->id], array_map('intval', $upgrade->surplus_order_ids));
         $createdCredit = (int) $upgrade->surplus_credit;
@@ -143,7 +171,7 @@ class A013M10007SurplusReverifyTest extends TestCase
         $user = $this->makeUser(['plan_id' => $oldPlan->id, 'expired_at' => time() + 20 * 86400]);
         $src = $this->makeCompletedPeriodOrder($user, $oldPlan, 10000, -10 * 86400);
 
-        $upgrade = OrderService::createFromRequest($user, $newPlan, Plan::PERIOD_MONTHLY);
+        $upgrade = $this->stampLegacySurplus(OrderService::createFromRequest($user, $newPlan, Plan::PERIOD_MONTHLY), $user);
         $createdCredit = (int) $upgrade->surplus_credit;
         $this->assertGreaterThan(3000, $createdCredit);
 
@@ -174,7 +202,7 @@ class A013M10007SurplusReverifyTest extends TestCase
         $userC = $this->makeUser(['plan_id' => $oldPlan->id, 'expired_at' => time() + 20 * 86400]);
         $this->makeCompletedPeriodOrder($userC, $oldPlan, 10000, -10 * 86400);
 
-        $upgradeC = OrderService::createFromRequest($userC, $newPlan, Plan::PERIOD_MONTHLY);
+        $upgradeC = $this->stampLegacySurplus(OrderService::createFromRequest($userC, $newPlan, Plan::PERIOD_MONTHLY), $userC);
         $createdCreditC = (int) $upgradeC->surplus_credit;
         $newPlan->update(['prices' => [Plan::PERIOD_MONTHLY => 10]]); // lowered after purchase
 
@@ -193,7 +221,7 @@ class A013M10007SurplusReverifyTest extends TestCase
         $userD = $this->makeUser(['plan_id' => $oldPlan->id, 'expired_at' => time() + 20 * 86400]);
         $this->makeCompletedPeriodOrder($userD, $oldPlan, 10000, -10 * 86400);
 
-        $upgradeD = OrderService::createFromRequest($userD, $newPlan, Plan::PERIOD_MONTHLY);
+        $upgradeD = $this->stampLegacySurplus(OrderService::createFromRequest($userD, $newPlan, Plan::PERIOD_MONTHLY), $userD);
         $createdCreditD = (int) $upgradeD->surplus_credit;
         DB::table('v2_user')->where('id', $userD->id)->update(['expired_at' => time() + 40 * 86400]);
 
@@ -209,7 +237,7 @@ class A013M10007SurplusReverifyTest extends TestCase
         $user = $this->makeUser(['plan_id' => $oldPlan->id, 'expired_at' => time() + 20 * 86400]);
         $src = $this->makeCompletedPeriodOrder($user, $oldPlan, 10000, -10 * 86400);
 
-        $upgrade = OrderService::createFromRequest($user, $newPlan, Plan::PERIOD_MONTHLY);
+        $upgrade = $this->stampLegacySurplus(OrderService::createFromRequest($user, $newPlan, Plan::PERIOD_MONTHLY), $user);
         $upgrade->status = Order::STATUS_PROCESSING;
         $upgrade->save();
 
@@ -242,7 +270,7 @@ class A013M10007SurplusReverifyTest extends TestCase
         // Initial completed order in segment 1.
         $oldSrc = $this->makeCompletedPeriodOrder($user, $oldPlan, 10000, -90 * 86400);
 
-        $upgrade = OrderService::createFromRequest($user, $newPlan, Plan::PERIOD_MONTHLY);
+        $upgrade = $this->stampLegacySurplus(OrderService::createFromRequest($user, $newPlan, Plan::PERIOD_MONTHLY), $user);
         $this->assertSame([$oldSrc->id], array_map('intval', $upgrade->surplus_order_ids));
 
         // A new completed order paid after oldSrc's 1-month window starts a new continuous segment.

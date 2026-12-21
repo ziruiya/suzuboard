@@ -172,12 +172,14 @@ namespace Tests\Feature\Payment {
 
         public function test_balance_covered_order_still_pays_without_evidence(): void
         {
-            // The checkout free process: balance covered the whole
-            // price at creation, total_amount is 0 and checkout calls
-            // paid() with the order's own trade_no.
+            // The checkout free process: the balance leg was settled
+            // at checkout (BALANCE-CAP-20261221: balance_deducted_at is
+            // the settlement receipt), total_amount is 0 and checkout
+            // calls paid() with the order's own trade_no.
             $order = $this->makeOrder($this->makeUser(), $this->makePlan(), [
                 'total_amount' => 0,
                 'balance_amount' => 2900,
+                'balance_deducted_at' => time(),
             ]);
 
             $this->assertTrue((new OrderService($order))->paid($order->trade_no));

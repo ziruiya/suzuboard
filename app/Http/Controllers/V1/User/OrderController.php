@@ -111,24 +111,13 @@ class OrderController extends Controller
         $order->coupon_id = $couponService->getId();
     }
 
-    protected function handleUserBalance(Order $order, User $user, UserService $userService): void
-    {
-        $remainingBalance = $user->balance - $order->total_amount;
-
-        if ($remainingBalance > 0) {
-            if (!$userService->addBalance($order->user_id, -$order->total_amount)) {
-                throw new ApiException(__('Insufficient balance'));
-            }
-            $order->balance_amount = $order->total_amount;
-            $order->total_amount = 0;
-        } else {
-            if (!$userService->addBalance($order->user_id, -$user->balance)) {
-                throw new ApiException(__('Insufficient balance'));
-            }
-            $order->balance_amount = $user->balance;
-            $order->total_amount = $order->total_amount - $user->balance;
-        }
-    }
+    // BALANCE-CAP-20261221: this controller previously carried a
+    // second, divergent copy of the creation-time balance deduction
+    // (deduct-at-creation semantics). It was uncalled dead code and a
+    // money-path landmine — a future caller would have re-introduced
+    // the exact defect this batch removes — so it is deleted. The one
+    // balance path is OrderService::applyBalanceSplit() at creation
+    // plus OrderService::settleBalanceAtCheckout() at checkout.
 
     public function checkout(Request $request)
     {
@@ -156,6 +145,18 @@ class OrderController extends Controller
             ->precheckPurchasable($request->user(), $checkoutPlan, time())) {
             return $this->fail([400, '该套餐已售罄，暂时无法支付']);
         }
+        // BALANCE-CAP-20261221: settle the recorded balance portion
+        // against the user's CURRENT balance before any fulfilment or
+        // gateway step. Settlement re-caps the split (any shortfall
+        // moves to the gateway side) and deducts atomically; it is
+        // idempotent across repeated checkouts. If settlement fails,
+        // the checkout fails closed — no free process, no gateway
+        // quote on unsettled balance.
+        $orderService = new OrderService($order);
+        if (!$orderService->settleBalanceAtCheckout()) {
+            return $this->fail([400, __('Request failed, please try again later')]);
+        }
+        $order = $order->fresh() ?? $order;
         // free process
         if ($order->total_amount <= 0) {
             $orderService = new OrderService($order);

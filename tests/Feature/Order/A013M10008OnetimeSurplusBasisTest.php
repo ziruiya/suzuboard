@@ -67,6 +67,34 @@ class A013M10008OnetimeSurplusBasisTest extends TestCase
         ], $overrides));
     }
 
+
+    /**
+     * SURPLUS-RETIRED-20261221: order creation no longer computes the
+     * legacy subscription surplus (user ruling 2026-12-21). These tests
+     * guard the still-live open-time handling of pre-retirement orders
+     * that carry surplus fields, so the legacy creation-time state is
+     * reproduced here by running the retained legacy computation and
+     * applying the former setOrderType netting to the created order.
+     */
+    private function stampLegacySurplus(Order $order, User $user): Order
+    {
+        $service = new class($order) extends OrderService {
+            public function applyLegacySurplus(User $user, Order $order): void
+            {
+                $this->getSurplusValue($user, $order);
+                if ((int) $order->surplus_amount >= (int) $order->total_amount) {
+                    $order->surplus_credit = (int) $order->surplus_amount - (int) $order->total_amount;
+                    $order->total_amount = 0;
+                } else {
+                    $order->total_amount = (int) $order->total_amount - (int) $order->surplus_amount;
+                }
+            }
+        };
+        $service->applyLegacySurplus($user, $order);
+        $order->save();
+        return $order;
+    }
+
     public function test_onetime_surplus_uses_source_snapshot_quota_when_plan_quota_increases_or_decreases(): void
     {
         $oldPlan = $this->makePlan(['transfer_enable' => 200, 'prices' => [Plan::PERIOD_ONETIME => 100]]);
@@ -85,13 +113,13 @@ class A013M10008OnetimeSurplusBasisTest extends TestCase
 
         // Case 1: plan transfer_enable is increased to 400 GiB after purchase -> surplus must still price at 200 GiB (5000).
         $oldPlan->update(['transfer_enable' => 400]);
-        $upgradeUp = OrderService::createFromRequest($user->fresh(), $newPlan, Plan::PERIOD_MONTHLY);
+        $upgradeUp = $this->stampLegacySurplus(OrderService::createFromRequest($user->fresh(), $newPlan, Plan::PERIOD_MONTHLY), $user->fresh());
         $this->assertSame(5000, (int) $upgradeUp->surplus_amount);
         $this->assertTrue((new OrderService($upgradeUp))->cancel());
 
         // Case 2: plan transfer_enable is decreased to 100 GiB after purchase -> surplus must still price at 200 GiB (5000).
         $oldPlan->update(['transfer_enable' => 100]);
-        $upgradeDown = OrderService::createFromRequest($user->fresh(), $newPlan, Plan::PERIOD_MONTHLY);
+        $upgradeDown = $this->stampLegacySurplus(OrderService::createFromRequest($user->fresh(), $newPlan, Plan::PERIOD_MONTHLY), $user->fresh());
         $this->assertSame(5000, (int) $upgradeDown->surplus_amount);
     }
 
@@ -129,7 +157,7 @@ class A013M10008OnetimeSurplusBasisTest extends TestCase
             }
         });
 
-        $upgrade = OrderService::createFromRequest($user->fresh(), $newPlan, Plan::PERIOD_MONTHLY);
+        $upgrade = $this->stampLegacySurplus(OrderService::createFromRequest($user->fresh(), $newPlan, Plan::PERIOD_MONTHLY), $user->fresh());
 
         // 100 GiB unused out of 200 GiB fallback -> 5000 cents.
         $this->assertSame(5000, (int) $upgrade->surplus_amount);
@@ -183,7 +211,7 @@ class A013M10008OnetimeSurplusBasisTest extends TestCase
         // surplus prices strictly off origin_quota_gb = 200 GiB -> 100 GiB unused -> 5000 cents,
         // and topupOrder is excluded from surplus_order_ids.
         $oldPlan->update(['transfer_enable' => 400]);
-        $upgrade = OrderService::createFromRequest($user->fresh(), $newPlan, Plan::PERIOD_MONTHLY);
+        $upgrade = $this->stampLegacySurplus(OrderService::createFromRequest($user->fresh(), $newPlan, Plan::PERIOD_MONTHLY), $user->fresh());
         $this->assertSame(5000, (int) $upgrade->surplus_amount);
         $this->assertSame([$oneTimeOrder->id], array_map('intval', $upgrade->surplus_order_ids));
         $this->assertTrue((new OrderService($upgrade))->cancel());
@@ -194,7 +222,7 @@ class A013M10008OnetimeSurplusBasisTest extends TestCase
             'u' => 150 * self::GB,
             'd' => 100 * self::GB,
         ]);
-        $upgradeOverused = OrderService::createFromRequest($user->fresh(), $newPlan, Plan::PERIOD_MONTHLY);
+        $upgradeOverused = $this->stampLegacySurplus(OrderService::createFromRequest($user->fresh(), $newPlan, Plan::PERIOD_MONTHLY), $user->fresh());
         $this->assertSame(0, (int) $upgradeOverused->surplus_amount);
     }
 }

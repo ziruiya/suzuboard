@@ -1,0 +1,432 @@
+<?php
+
+namespace Tests\Feature\Order;
+
+use App\Models\BalanceLog;
+use App\Models\Order;
+use App\Models\Plan;
+use App\Models\TrafficTopup;
+use App\Models\User;
+use App\Services\OrderService;
+use App\Services\UserService;
+use App\Support\Setting;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Str;
+use Tests\TestCase;
+
+/**
+ * BALANCE-CAP-20261221 — the order balance money path after the
+ * 2026-12-21 owner ruling, plus SURPLUS-RETIRED-20261221 and
+ * COVER-20261221 regression coverage.
+ *
+ * Incident being closed: order 2026122114120189210986795 recorded
+ * balance_amount 25908 against a standing balance of 25000 with
+ * total_amount 0, so the panel offered a ¥0 checkout the user's
+ * balance never covered. Root causes fixed in this batch:
+ *  - creation deducted immediately, so a cancel-refund of a previous
+ *    order could transiently inflate the balance the creation check
+ *    read, and the recorded split drifted from the user's real funds;
+ *  - checkout's free process (OrderService::paid() with
+ *    total_amount == 0) re-verified nothing.
+ *
+ * New contract under test:
+ *  - creation records the split only: balance_amount =
+ *    min(current balance, payable), no money moves;
+ *  - checkout settles atomically: re-read balance under lock,
+ *    deduct min(current balance, recorded balance_amount), move any
+ *    shortfall back to the gateway side, fail closed on error;
+ *  - cancel refunds only a verifiably deducted balance portion;
+ *  - the evidence-less free path refuses an unsettled balance order;
+ *  - surplus （折抵） is never computed for new orders;
+ *  - every period purchase covers: plan replaced, traffic reset,
+ *    expiry = purchase time + period (no stacking).
+ */
+class BalanceCapCheckoutTest extends TestCase
+{
+    use RefreshDatabase;
+
+    private const GB = 1073741824;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        config()->set('cache.stores.redis', ['driver' => 'array']);
+        Cache::forgetDriver('redis');
+        app()->forgetInstance(Setting::class);
+    }
+
+    // ---------------- creation: split only, no money moves ----------------
+
+    public function test_creation_caps_split_at_balance_and_moves_no_money(): void
+    {
+        $plan = $this->makePlan();
+        $user = $this->makeUser(['balance' => 25000]);
+
+        $order = OrderService::createFromRequest($user, $plan, Plan::PERIOD_YEARLY)->refresh();
+
+        // The incident's numbers, minus the retired surplus: payable
+        // 28800 against a standing balance of 25000.
+        $this->assertSame(25000, (int) $order->balance_amount);
+        $this->assertSame(3800, (int) $order->total_amount);
+        $this->assertNull($order->balance_deducted_at);
+        // No deduction at creation any more.
+        $this->assertSame(25000, (int) $user->fresh()->balance);
+        $this->assertSame(0, BalanceLog::where('user_id', $user->id)->count());
+    }
+
+    public function test_creation_split_balance_zero_and_balance_over(): void
+    {
+        $plan = $this->makePlan();
+
+        $broke = $this->makeUser(['balance' => 0]);
+        $order = OrderService::createFromRequest($broke, $plan, Plan::PERIOD_YEARLY)->refresh();
+        $this->assertSame(0, (int) ($order->balance_amount ?? 0));
+        $this->assertSame(28800, (int) $order->total_amount);
+
+        $rich = $this->makeUser(['balance' => 999999]);
+        $order = OrderService::createFromRequest($rich, $plan, Plan::PERIOD_YEARLY)->refresh();
+        $this->assertSame(28800, (int) $order->balance_amount);
+        $this->assertSame(0, (int) $order->total_amount);
+        $this->assertSame(999999, (int) $rich->fresh()->balance);
+    }
+
+    public function test_cancel_then_recreate_cannot_recycle_balance(): void
+    {
+        // The incident sequence: create, cancel, create again. The
+        // cancelled order held no deducted money, so its cancellation
+        // credits nothing and the second order faces the same
+        // standing balance as the first.
+        $plan = $this->makePlan();
+        $user = $this->makeUser(['balance' => 25000]);
+
+        $first = OrderService::createFromRequest($user, $plan, Plan::PERIOD_YEARLY)->refresh();
+        $this->assertTrue((new OrderService($first))->cancel());
+        $this->assertSame(25000, (int) $user->fresh()->balance);
+
+        $second = OrderService::createFromRequest($user->fresh(), $plan, Plan::PERIOD_YEARLY)->refresh();
+        $this->assertSame(25000, (int) $second->balance_amount);
+        $this->assertSame(3800, (int) $second->total_amount);
+    }
+
+    // ---------------- checkout settlement ----------------
+
+    public function test_checkout_settles_full_balance_and_order_completes(): void
+    {
+        $plan = $this->makePlan();
+        $user = $this->makeUser(['balance' => 28800]);
+
+        $order = OrderService::createFromRequest($user, $plan, Plan::PERIOD_YEARLY)->refresh();
+        $service = new OrderService($order);
+        $this->assertTrue($service->settleBalanceAtCheckout());
+
+        $order->refresh();
+        $this->assertSame(28800, (int) $order->balance_amount);
+        $this->assertSame(0, (int) $order->total_amount);
+        $this->assertNotNull($order->balance_deducted_at);
+        $this->assertSame(0, (int) $user->fresh()->balance);
+
+        $this->assertTrue($service->paid($order->trade_no));
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $order->fresh()->status);
+        $this->assertSame($plan->id, (int) $user->fresh()->plan_id);
+    }
+
+    public function test_checkout_shortfall_moves_back_to_gateway(): void
+    {
+        $plan = $this->makePlan();
+        $user = $this->makeUser(['balance' => 25000]);
+
+        $order = OrderService::createFromRequest($user, $plan, Plan::PERIOD_YEARLY)->refresh();
+        $this->assertSame(25000, (int) $order->balance_amount);
+        $this->assertSame(3800, (int) $order->total_amount);
+
+        // The user spends ¥150 of balance elsewhere before checkout.
+        $this->assertTrue(app(UserService::class)->addBalance($user->id, -15000));
+
+        $service = new OrderService($order);
+        $this->assertTrue($service->settleBalanceAtCheckout());
+
+        $order->refresh();
+        // Only the ¥100 actually present is taken from balance; the
+        // missing ¥150 returns to the gateway side (3800 + 15000).
+        $this->assertSame(10000, (int) $order->balance_amount);
+        $this->assertSame(18800, (int) $order->total_amount);
+        $this->assertSame(0, (int) $user->fresh()->balance);
+
+        // No free completion while a gateway remainder stands...
+        $this->assertFalse($service->paid($order->trade_no));
+        $this->assertSame(Order::STATUS_PENDING, (int) $order->fresh()->status);
+        // ...and the gateway remainder completes it with evidence.
+        $this->assertTrue($service->paid('GW-CB-1', [
+            'trade_no' => $order->trade_no,
+            'paid_currency' => 'CNY',
+            'paid_amount_cents' => 18800,
+        ]));
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $order->fresh()->status);
+    }
+
+    public function test_checkout_settlement_is_idempotent(): void
+    {
+        $plan = $this->makePlan();
+        $user = $this->makeUser(['balance' => 28800]);
+
+        $order = OrderService::createFromRequest($user, $plan, Plan::PERIOD_YEARLY)->refresh();
+        $service = new OrderService($order);
+        $this->assertTrue($service->settleBalanceAtCheckout());
+        $this->assertTrue($service->settleBalanceAtCheckout());
+
+        $this->assertSame(0, (int) $user->fresh()->balance);
+        $this->assertSame(
+            1,
+            BalanceLog::where('idempotency_key', 'order-balance:' . $order->trade_no)->count()
+        );
+    }
+
+    public function test_free_path_rejects_unsettled_balance_order(): void
+    {
+        // The incident fingerprint, isolated: a pending order whose
+        // fields claim full balance coverage (total 0) but for which
+        // no deduction ever happened must not complete for free.
+        $plan = $this->makePlan();
+        $user = $this->makeUser(['balance' => 25000]);
+        $order = $this->craftPendingOrder($user, $plan, [
+            'total_amount' => 0,
+            'balance_amount' => 25908,
+        ]);
+
+        $this->assertFalse((new OrderService($order))->paid($order->trade_no));
+        $this->assertSame(Order::STATUS_PENDING, (int) $order->fresh()->status);
+        $this->assertSame(25000, (int) $user->fresh()->balance);
+    }
+
+    public function test_legacy_creation_deduction_is_recognised_not_doubled(): void
+    {
+        // An order created by the pre-fix code WAS deducted at
+        // creation (ledger evidence). Settlement must recognise that
+        // and never deduct again — even though the user's current
+        // balance (1000) is below the recorded portion (2900).
+        $plan = $this->makePlan();
+        $user = $this->makeUser(['balance' => 1000]);
+        $order = $this->craftPendingOrder($user, $plan, [
+            'total_amount' => 0,
+            'balance_amount' => 2900,
+        ]);
+        BalanceLog::forceCreate([
+            'user_id' => $user->id,
+            'delta' => -2900,
+            'balance_after' => 1000,
+            'source_type' => BalanceLog::SOURCE_UNREGISTERED_CALLER,
+            'source_ref' => 'App\\Services\\OrderService::handleUserBalance:1540',
+            'idempotency_key' => 'auto:legacy-evidence',
+            'created_at' => (int) $order->getRawOriginal('created_at'),
+        ]);
+
+        $service = new OrderService($order);
+        $this->assertTrue($service->settleBalanceAtCheckout());
+        $this->assertSame(1000, (int) $user->fresh()->balance);
+        $this->assertNotNull($order->fresh()->balance_deducted_at);
+
+        $this->assertTrue($service->paid($order->trade_no));
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $order->fresh()->status);
+    }
+
+    // ---------------- cancel refunds ----------------
+
+    public function test_cancel_after_settlement_refunds_exactly_the_settled_amount(): void
+    {
+        $plan = $this->makePlan();
+        $user = $this->makeUser(['balance' => 28800]);
+
+        $order = OrderService::createFromRequest($user, $plan, Plan::PERIOD_YEARLY)->refresh();
+        $service = new OrderService($order);
+        $this->assertTrue($service->settleBalanceAtCheckout());
+        $this->assertSame(0, (int) $user->fresh()->balance);
+
+        $this->assertTrue($service->cancel());
+        $this->assertSame(28800, (int) $user->fresh()->balance);
+    }
+
+    // ---------------- topup orders share the same settlement ----------------
+
+    public function test_topup_balance_is_settled_at_checkout_not_creation(): void
+    {
+        $plan = $this->makePlan();
+        $user = $this->makeUser(['balance' => 10000]);
+
+        // Become a plan holder first (full balance purchase, settled
+        // at checkout, completed through the free path).
+        $planOrder = OrderService::createFromRequest($user, $plan, Plan::PERIOD_MONTHLY)->refresh();
+        $planService = new OrderService($planOrder);
+        $this->assertTrue($planService->settleBalanceAtCheckout());
+        $this->assertTrue($planService->paid($planOrder->trade_no));
+        $this->assertSame(7100, (int) $user->fresh()->balance);
+
+        $topup = OrderService::createTopupOrder($user->fresh(), 2)->refresh();
+        $this->assertSame(2000, (int) $topup->balance_amount);
+        $this->assertSame(0, (int) $topup->total_amount);
+        // Creation moved nothing.
+        $this->assertSame(7100, (int) $user->fresh()->balance);
+
+        $topupService = new OrderService($topup);
+        $this->assertTrue($topupService->settleBalanceAtCheckout());
+        $this->assertSame(5100, (int) $user->fresh()->balance);
+        $this->assertTrue($topupService->paid($topup->trade_no));
+
+        $record = TrafficTopup::where('user_id', $user->id)->sole();
+        $this->assertSame(2 * 100 * self::GB, (int) $record->amount_bytes);
+    }
+
+    // ---------------- surplus retired ----------------
+
+    public function test_upgrade_no_longer_computes_surplus(): void
+    {
+        $plan = $this->makePlan();
+        $user = $this->makeUser([
+            'balance' => 0,
+            'plan_id' => 5,
+            'expired_at' => now()->addDays(60)->timestamp,
+            'transfer_enable' => 100 * self::GB,
+        ]);
+
+        $order = OrderService::createFromRequest($user, $plan, Plan::PERIOD_YEARLY)->refresh();
+
+        $this->assertSame(Order::TYPE_UPGRADE, (int) $order->type);
+        $this->assertSame(0, (int) ($order->surplus_amount ?? 0));
+        $this->assertSame(0, (int) ($order->surplus_credit ?? 0));
+        $this->assertEmpty($order->surplus_order_ids);
+        // Full price stands: no offset was netted out of the total.
+        $this->assertSame(28800, (int) $order->total_amount);
+    }
+
+    // ---------------- repurchase covers ----------------
+
+    public function test_renewal_covers_instead_of_stacking(): void
+    {
+        $plan = $this->makePlan();
+        $oldExpiry = now()->addDays(60)->timestamp;
+        $user = $this->makeUser([
+            'plan_id' => $plan->id,
+            'expired_at' => $oldExpiry,
+            'transfer_enable' => 200 * self::GB,
+            'u' => 5 * self::GB,
+            'd' => 3 * self::GB,
+        ]);
+
+        $this->createAndOpen($user, $plan, Plan::PERIOD_MONTHLY);
+
+        $fresh = $user->fresh();
+        // Expiry is purchase time + one month, NOT old expiry + month.
+        $this->assertGreaterThan(time() + 27 * 86400, (int) $fresh->expired_at);
+        $this->assertLessThan(time() + 40 * 86400, (int) $fresh->expired_at);
+        // Traffic usage reset, quota is the plan base.
+        $this->assertSame(0, (int) $fresh->u);
+        $this->assertSame(0, (int) $fresh->d);
+        $this->assertSame(200 * self::GB, (int) $fresh->transfer_enable);
+    }
+
+    public function test_upgrade_covers_plan_traffic_and_expiry(): void
+    {
+        $plan = $this->makePlan();
+        $user = $this->makeUser([
+            'plan_id' => 5,
+            'expired_at' => now()->addDays(60)->timestamp,
+            'transfer_enable' => 100 * self::GB,
+            'u' => 9 * self::GB,
+            'd' => 1 * self::GB,
+        ]);
+
+        $this->createAndOpen($user, $plan, Plan::PERIOD_MONTHLY);
+
+        $fresh = $user->fresh();
+        $this->assertSame($plan->id, (int) $fresh->plan_id);
+        $this->assertGreaterThan(time() + 27 * 86400, (int) $fresh->expired_at);
+        $this->assertLessThan(time() + 40 * 86400, (int) $fresh->expired_at);
+        $this->assertSame(0, (int) $fresh->u);
+        $this->assertSame(0, (int) $fresh->d);
+        $this->assertSame(200 * self::GB, (int) $fresh->transfer_enable);
+    }
+
+    public function test_expired_repurchase_covers(): void
+    {
+        $plan = $this->makePlan();
+        $user = $this->makeUser([
+            'plan_id' => $plan->id,
+            'expired_at' => now()->subDays(10)->timestamp,
+            'transfer_enable' => 200 * self::GB,
+            'u' => 7 * self::GB,
+            'd' => 2 * self::GB,
+        ]);
+
+        $this->createAndOpen($user, $plan, Plan::PERIOD_MONTHLY);
+
+        $fresh = $user->fresh();
+        $this->assertGreaterThan(time() + 27 * 86400, (int) $fresh->expired_at);
+        $this->assertLessThan(time() + 40 * 86400, (int) $fresh->expired_at);
+        $this->assertSame(0, (int) $fresh->u);
+        $this->assertSame(0, (int) $fresh->d);
+    }
+
+    // ---------------- fixtures ----------------
+
+    private function createAndOpen(User $user, Plan $plan, string $period): Order
+    {
+        $order = OrderService::createFromRequest($user, $plan, $period)->refresh();
+        $order->status = Order::STATUS_PROCESSING;
+        $order->paid_at = time();
+        $order->save();
+
+        (new OrderService($order))->open();
+
+        return $order->refresh();
+    }
+
+    private function craftPendingOrder(User $user, Plan $plan, array $amounts): Order
+    {
+        $order = new Order();
+        $order->forceFill([
+            'user_id' => $user->id,
+            'plan_id' => $plan->id,
+            'period' => Plan::PERIOD_MONTHLY,
+            'trade_no' => 'TEST' . Str::upper(Str::random(20)),
+            'type' => Order::TYPE_NEW_PURCHASE,
+            'status' => Order::STATUS_PENDING,
+        ] + $amounts);
+        $order->save();
+        return $order->refresh();
+    }
+
+    private function makePlan(): Plan
+    {
+        return Plan::forceCreate([
+            'id' => 3,
+            'group_id' => 1,
+            'transfer_enable' => 200,
+            'name' => 'Balance cap test plan',
+            'show' => 1,
+            'sort' => 0,
+            'renew' => 1,
+            'prices' => [
+                Plan::PERIOD_MONTHLY => 29,
+                Plan::PERIOD_YEARLY => 288,
+            ],
+            'reset_traffic_method' => Plan::RESET_TRAFFIC_MONTHLY,
+            'capacity_limit' => null,
+            'sell' => 1,
+        ]);
+    }
+
+    private function makeUser(array $overrides = []): User
+    {
+        return User::forceCreate(array_replace([
+            'email' => 'balance-cap-' . Str::uuid() . '@example.com',
+            'password' => 'password',
+            'uuid' => (string) Str::uuid(),
+            'token' => bin2hex(random_bytes(16)),
+            'balance' => 0,
+            'transfer_enable' => 0,
+            'banned' => 0,
+            'expired_at' => 0,
+        ], $overrides));
+    }
+}

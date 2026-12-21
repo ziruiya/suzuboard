@@ -75,6 +75,11 @@ class A013M10006CancelTransactionTest extends EnterpriseTestCase
             'JP'
         );
 
+        // BALANCE-CAP-20261221: creation now only records the balance
+        // split; the deduction lands at checkout settlement. Settle to
+        // reach the state this test exercises (balance actually taken).
+        (new OrderService($order))->settleBalanceAtCheckout();
+
         $this->assertSame(0, (int) $user->fresh()->balance);
         $this->assertSame(4, (int) $coupon->fresh()->limit_use);
         $this->assertSame(EnterpriseInventoryKit::STATUS_HELD, $kit->fresh()->status);
@@ -125,6 +130,11 @@ class A013M10006CancelTransactionTest extends EnterpriseTestCase
             'JP'
         );
 
+        // BALANCE-CAP-20261221: creation now only records the balance
+        // split; the deduction lands at checkout settlement. Settle to
+        // reach the state this test exercises (balance actually taken).
+        (new OrderService($order))->settleBalanceAtCheckout();
+
         $intent = EnterpriseOrderIntent::where('order_id', $order->id)->firstOrFail();
         $fulfillment = MachineFulfillment::where('order_id', $order->id)->firstOrFail();
 
@@ -170,6 +180,11 @@ class A013M10006CancelTransactionTest extends EnterpriseTestCase
             'JP_TIKTOK',
             'JP'
         );
+
+        // BALANCE-CAP-20261221: creation now only records the balance
+        // split; the deduction lands at checkout settlement. Settle to
+        // reach the state this test exercises (balance actually taken).
+        (new OrderService($order))->settleBalanceAtCheckout();
 
         $intent = EnterpriseOrderIntent::where('order_id', $order->id)->firstOrFail();
         $fulfillment = MachineFulfillment::where('order_id', $order->id)->firstOrFail();

@@ -3,6 +3,7 @@
 namespace Tests\Unit\Services;
 
 use App\Exceptions\ApiException;
+use App\Models\BalanceLog;
 use App\Models\GiftCardCode;
 use App\Models\GiftCardTemplate;
 use App\Models\Order;
@@ -26,6 +27,19 @@ class OrderServiceConcurrencyTest extends TestCase
             'status' => Order::STATUS_PENDING,
             'balance_amount' => 100,
             'total_amount' => 1000,
+        ]);
+        // BALANCE-CAP-20261221: the crafted order stands for a legacy
+        // creation-deducted order; cancel() refunds only against real
+        // deduction evidence, so seed the legacy ledger row the old
+        // handleUserBalance would have written.
+        BalanceLog::forceCreate([
+            'user_id' => $user->id,
+            'delta' => -100,
+            'balance_after' => 0,
+            'source_type' => BalanceLog::SOURCE_UNREGISTERED_CALLER,
+            'source_ref' => 'App\\Services\\OrderService::handleUserBalance:1540',
+            'idempotency_key' => 'auto:legacy-evidence-unit',
+            'created_at' => (int) $order->getRawOriginal('created_at'),
         ]);
 
         $firstStaleOrder = Order::findOrFail($order->id);

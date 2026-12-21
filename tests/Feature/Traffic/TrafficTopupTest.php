@@ -1096,12 +1096,14 @@ class TrafficTopupTest extends TestCase
         // a cover starts a new quota). Bytes come back only to the
         // extent they exceed the new quota: a same-plan renewal
         // deducts the full portion (that is how TE returns to base),
-        // an upgrade/assign overwrite absorbs it (deducted 0). The
-        // closed record still counts toward this cycle's purchase
-        // cap. Further purchases remain possible; the free-claim
-        // one-per-cycle block is gone.
+        // an upgrade/assign overwrite absorbs it (deducted 0).
+        // COVER-20261221: every repurchase now resets traffic, so the
+        // cover also rolls the topup cycle — the closed record falls
+        // in the previous cycle and the fresh cycle starts at zero
+        // portions used. (The pre-COVER same-cycle cap counting no
+        // longer applies: a cover is a newly paid period.)
         $status = $this->topupService()->status($fresh);
-        $this->assertSame(1, $status['portions_used']);
+        $this->assertSame(0, $status['portions_used']);
         $this->buyTopup($fresh);
         $this->assertSame($base + self::TOPUP, (int) $this->freshUser($user)->transfer_enable);
         $this->assertSame(2, TrafficTopup::where('user_id', $user->id)->count());
@@ -1141,11 +1143,13 @@ class TrafficTopupTest extends TestCase
         // Paid-era verdict for the R3 M-03R1 family: a cover CLOSES
         // the paid record (superseded, 0 credited — topups are
         // per-cycle by the product terms and a cover starts a new
-        // quota), and the closed record still counts toward this
-        // cycle's purchase cap. Further purchases remain possible;
-        // the free-claim one-per-cycle block is gone.
+        // quota). COVER-20261221: the cover's traffic reset rolls the
+        // topup cycle, so the closed record belongs to the previous
+        // cycle and the fresh cycle starts at zero portions used.
+        // Further purchases remain possible; the free-claim
+        // one-per-cycle block is gone.
         $status = $this->topupService()->status($fresh);
-        $this->assertSame(1, $status['portions_used']);
+        $this->assertSame(0, $status['portions_used']);
         $this->buyTopup($fresh);
         $this->assertSame(300 * self::GB + self::TOPUP, (int) $this->freshUser($user)->transfer_enable);
         $this->assertSame(2, TrafficTopup::where('user_id', $user->id)->count());
@@ -1169,6 +1173,10 @@ class TrafficTopupTest extends TestCase
         // quota), and the closed record still counts toward this
         // cycle's purchase cap. Further purchases remain possible;
         // the free-claim one-per-cycle block is gone.
+        // NOTE (COVER-20261221): an admin assign is not a purchase —
+        // it closes the record via supersede without rolling the
+        // topup cycle (no purchase traffic reset), so same-cycle cap
+        // counting still applies here, unlike order repurchases.
         $status = $this->topupService()->status($fresh);
         $this->assertSame(1, $status['portions_used']);
         $this->buyTopup($fresh);

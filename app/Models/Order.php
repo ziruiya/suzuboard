@@ -19,6 +19,12 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property bool $human_service
  * @property int|null $handling_amount
  * @property int|null $balance_amount
+ * @property int|null $balance_deducted_at BALANCE-CAP-20261221: unix time
+ *   the order's balance portion was actually deducted from the user's
+ *   balance (at checkout settlement, or a legacy creation-time deduction
+ *   recognised at settlement). Null while no balance money has moved for
+ *   this order; cancel() refunds and the paid() free path both key off it
+ *   (via OrderService::balanceDeductionExists()).
  * @property int|null $surplus_credit
  * @property int|null $surplus_amount
  * @property int $type
@@ -68,6 +74,7 @@ class Order extends Model
         'updated_at' => 'timestamp',
         'surplus_order_ids' => 'array',
         'handling_amount' => 'integer',
+        'balance_deducted_at' => 'integer',
         'human_service' => 'boolean',
     ];
 
