@@ -76,11 +76,14 @@ class SuzuOriginPreflightService
         // 2. Probe credential: the patrol user's uuid, borrowed at runtime.
         $probeUuid = null;
         if ($overall === null) {
-            $probeUserId = (int) config('suzu_endpoint.probe.user_id', 429);
-            $probeUser = User::find($probeUserId);
+            $probeUserId = config('suzu_endpoint.probe.user_id');
+            $probeUserId = is_numeric($probeUserId) ? (int) $probeUserId : 0;
+            $probeUser = $probeUserId > 0 ? User::find($probeUserId) : null;
             $probeUuid = $probeUser?->uuid;
             if (!$probeUuid && $this->needsCredential($contract)) {
-                $checks[] = ['name' => 'probe_credential', 'ok' => false, 'detail' => "probe user {$probeUserId} missing or has no uuid"];
+                $checks[] = ['name' => 'probe_credential', 'ok' => false, 'detail' => $probeUserId > 0
+                    ? "probe user {$probeUserId} missing or has no uuid"
+                    : 'probe user is not configured (SUZU_ENDPOINT_PROBE_USER_ID is unset)'];
                 $overall = SuzuEndpointBinding::HEALTH_ERROR;
             }
         }

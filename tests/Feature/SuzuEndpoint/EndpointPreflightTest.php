@@ -60,6 +60,25 @@ class EndpointPreflightTest extends TestCase
         ]);
     }
 
+    public function test_preflight_errors_when_probe_user_is_not_configured(): void
+    {
+        // DA-12: the probe (patrol) account id must come from deployment
+        // configuration only. With no id configured, the preflight must
+        // fail explicitly instead of silently borrowing a baked-in
+        // production account id.
+        config()->set('suzu_endpoint.probe.user_id', null);
+        $server = $this->makeWsNode(59997);
+        $contract = $this->contracts->snapshotFromServer($server)['contract'];
+
+        $result = $this->preflight->run($contract, '127.0.0.1');
+
+        $this->assertSame('error', $result['overall']);
+        $probe = collect($result['checks'])->firstWhere('name', 'probe_credential');
+        $this->assertNotNull($probe);
+        $this->assertFalse($probe['ok']);
+        $this->assertStringContainsString('not configured', $probe['detail']);
+    }
+
     public function test_preflight_fails_when_origin_port_is_closed(): void
     {
         $server = $this->makeWsNode(59998); // nothing listens here

@@ -85,8 +85,13 @@ return [
     'probe' => [
         // Panel user whose uuid is borrowed at runtime as the probe
         // credential (patrol account). The uuid itself is never written
-        // to the contract tables.
-        'user_id' => (int) env('SUZU_ENDPOINT_PROBE_USER_ID', 429),
+        // to the contract tables. The account id is deployment-specific
+        // operational data: it is supplied only via the environment and
+        // deliberately has NO in-repo default, so the repository never
+        // names the production patrol account. Null = not configured;
+        // consumers must fail explicitly instead of borrowing an
+        // arbitrary account.
+        'user_id' => is_numeric(env('SUZU_ENDPOINT_PROBE_USER_ID')) ? (int) env('SUZU_ENDPOINT_PROBE_USER_ID') : null,
         // sing-box binary used as the full-fidelity probe engine. When it
         // is missing, PHP-native probes run instead and Reality contracts
         // can only reach "degraded" (auth cannot be verified natively).

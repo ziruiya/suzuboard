@@ -16,7 +16,8 @@ use Illuminate\Support\Facades\Schema;
  *
  * 回填：SG (subtoken-grace) 自 2026-11-30 上线后，所有轮换都记有审计
  * 事件 (保留 180 天)，凡有 reset_* 事件的用户按其最晚事件时间回填。
- * 显式排除 user 429 (巡逻账号红线：不动其任何字段值)。
+ * 显式排除巡检账号 (红线：不动其任何字段值)；其 user id 是部署专属
+ * 数据，只从环境变量 SUZU_ENDPOINT_PROBE_USER_ID 读取，仓库不写死。
  */
 return new class extends Migration
 {
@@ -29,14 +30,16 @@ return new class extends Migration
         // Query-builder form (no driver-specific UPDATE..JOIN syntax) so
         // the migration runs identically on MySQL in production and on
         // SQLite in the test suite. The user base is small; a per-user
-        // update loop is intentional and keeps user 429 untouched.
+        // update loop is intentional and keeps the configured patrol
+        // account (SUZU_ENDPOINT_PROBE_USER_ID) untouched.
+        $patrolUserId = (int) env('SUZU_ENDPOINT_PROBE_USER_ID', 0);
         $lastResets = DB::table('suzu_token_security_events')
             ->whereIn('event_type', ['reset_grace', 'reset_secure', 'reset_admin', 'reset_bulk'])
             ->groupBy('user_id')
             ->selectRaw('user_id, MAX(created_at) AS last_reset_at')
             ->get();
         foreach ($lastResets as $row) {
-            if ((int) $row->user_id === 429) {
+            if ($patrolUserId > 0 && (int) $row->user_id === $patrolUserId) {
                 continue;
             }
             DB::table('v2_user')
