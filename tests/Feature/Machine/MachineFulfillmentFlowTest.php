@@ -38,8 +38,12 @@ class MachineFulfillmentFlowTest extends MachineTestCase
             $this->buyMachinePlan($user, 'XX');
             $this->fail('expected ApiException for invalid region');
         } catch (ApiException $e) {
-            $this->assertTrue(true);
+            // F-TP-09-05: same oracle as the missing-region case above —
+            // the rejection must be the region rejection itself, not an
+            // ApiException thrown for any other reason.
+            $this->assertStringContainsString('region', strtolower($e->getMessage()));
         }
+        $this->assertSame(0, Order::count());
         $this->assertSame(0, MachineFulfillment::count());
     }
 

@@ -43,7 +43,8 @@ class Plan7ContractClockTest extends MachineTestCase
     public function test_contract_deadline_sends_separate_notice_and_high_priority_alert(): void
     {
         Carbon::setTestNow('2026-11-03 08:00:00');
-        $order = $this->buyMachinePlan($this->makeUser());
+        $user = $this->makeUser();
+        $order = $this->buyMachinePlan($user);
         $this->payOrder($order);
         $fulfillment = MachineFulfillment::where('order_id', $order->id)->firstOrFail();
 
@@ -53,11 +54,20 @@ class Plan7ContractClockTest extends MachineTestCase
 
         $this->assertTrue($fulfillment->contract_overdue);
         $this->assertSame(now()->toDateTimeString(), $fulfillment->contract_notice_at->toDateTimeString());
-        $this->assertTrue(EnterpriseInventoryAlert::where('alert_type', 'machine_contract_overdue')
-            ->where('message', 'like', '%72h%')->exists());
+        // F-TP-09-27: the alert table has no priority/severity column —
+        // high priority is carried by the "HIGH PRIORITY" message prefix
+        // written by MachineFulfillmentService::adminAlert()'s call site.
+        // Pin that prefix and the OPEN status, not just the 72h substring.
+        $alert = EnterpriseInventoryAlert::where('alert_type', 'machine_contract_overdue')
+            ->where('message', 'like', '%72h%')->firstOrFail();
+        $this->assertStringStartsWith('HIGH PRIORITY', $alert->message);
+        $this->assertSame(EnterpriseInventoryAlert::STATUS_OPEN, $alert->status);
         // F2-E / M-1: subjects are now the registry bilingual pair
         // "{app} 您的独享整机交付进度说明 / Dedicated Machine Delivery Progress".
-        $this->assertTrue(MailLog::where('subject', 'like', '%您的独享整机交付进度说明%')->exists());
+        // F-TP-09-27: the notice must be addressed to the purchasing
+        // user, not merely exist somewhere with a matching subject.
+        $mail = MailLog::where('subject', 'like', '%您的独享整机交付进度说明%')->firstOrFail();
+        $this->assertSame($user->email, $mail->email);
         Carbon::setTestNow();
     }
 

@@ -154,7 +154,23 @@ class Plan7LaunchCapTest extends MachineTestCase
         $this->assertSame(MachineFulfillment::STATUS_RECLAIM_PENDING, $fulfillmentA->fresh()->status);
     }
 
-    public function test_launch_cap_rejects_second_checkout_in_interleaved_transaction_race(): void
+    /**
+     * F-TP-09-36: this is NOT a cross-connection race test, and no
+     * longer claims to be one. Both createForOrder() calls run on the
+     * same connection, so the inner DB::beginTransaction() is only a
+     * savepoint and the second call necessarily sees the first call's
+     * uncommitted fulfilment. What is pinned here is the cap-counting
+     * behaviour itself: an in-flight (uncommitted) fulfilment already
+     * occupies the launch slot for a nested caller, and rolling the
+     * nested unit back leaves exactly the outer fulfilment. Genuine
+     * two-process contention for the slot (the InnoDB plan-row lock
+     * taken by lockForUpdate()) is covered only by
+     * Plan7LaunchCapMysqlRaceTest, gated on an isolated MySQL 5.7
+     * instance (P7_MYSQL_RACE) — lockForUpdate() is a no-op on
+     * SQLite, so the production guarantee cannot be reproduced in
+     * this default suite.
+     */
+    public function test_launch_cap_counts_uncommitted_fulfillment_within_nested_savepoints(): void
     {
         $this->setCap(0);
         $userA = $this->makeUser();

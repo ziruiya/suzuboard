@@ -170,6 +170,48 @@ class MachineWebSocketAuthorizationTest extends MachineTestCase
         $this->assertSame('untouched', Cache::get("node_ws_alive:{$legacyCode}"));
     }
 
+    public function test_standalone_legacy_alias_rejects_wrong_global_token(): void
+    {
+        $this->assertLegacyAliasRejected(['token' => 'wrong-standalone-token']);
+    }
+
+    public function test_standalone_legacy_alias_rejects_missing_token(): void
+    {
+        $this->assertLegacyAliasRejected([]);
+    }
+
+    /**
+     * F-TP-09-15: the legacy alias handshake (node code + global
+     * server_token) must refuse bad credentials without registering
+     * the connection, stamping the alive key, or clearing devices.
+     */
+    private function assertLegacyAliasRejected(array $extraParams): void
+    {
+        $node = $this->vipServer;
+        $legacyCode = 987654;
+        $node->forceFill(['code' => $legacyCode, 'show' => true])->save();
+        admin_setting(['server_token' => 'test-only-standalone-token']);
+        Cache::put("node_ws_alive:{$legacyCode}", 'untouched', 60);
+
+        $devices = Mockery::mock(DeviceStateService::class);
+        $devices->shouldNotReceive('clearAllNodeDevices');
+        $this->app->instance(DeviceStateService::class, $devices);
+
+        $worker = new NodeWorker('127.0.0.1', 0);
+        $conn = Mockery::mock(TcpConnection::class);
+        $conn->shouldReceive('getRemoteIp')->andReturn('127.0.0.1');
+        $conn->shouldReceive('close')->once()->with(Mockery::on(
+            fn ($payload) => is_string($payload) && str_contains($payload, 'invalid token')
+        ));
+        $worker->onWebSocketConnect($conn, '/?' . http_build_query(array_merge([
+            'node_id' => $legacyCode,
+        ], $extraParams)));
+
+        $this->assertNull(NodeRegistry::get($node->id));
+        $this->assertNull(Cache::get("node_ws_alive:{$node->id}"));
+        $this->assertSame('untouched', Cache::get("node_ws_alive:{$legacyCode}"));
+    }
+
     private function handshake(?string $token = null, int $epoch = 0): array
     {
         $service = Mockery::mock(DeviceStateService::class);
