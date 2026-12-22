@@ -37,3 +37,29 @@ storage/laravels-timer-process.pid
 **/key-*.json
 **/key_*.json
 **/application_default_credentials.json
+
+# Credential / key material, broad patterns (R2-P1-08 / F-O-01-12).
+# NOTE: patterns target key/credential *material* files only; code files whose
+# names merely contain "secret" (e.g. config/payment-secrets.php) are NOT matched.
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.keystore
+**/*.jks
+**/id_rsa*
+**/id_ed25519*
+**/id_ecdsa*
+**/id_dsa*
+**/credentials
+**/credentials.*
+**/*.credentials
+**/*.token
+**/*secret*.json
+**/*secret*.txt
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+**/.aws/**
+**/.ssh/**

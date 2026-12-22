@@ -51,6 +51,12 @@ COPY .docker /
 COPY --from=singbox /usr/local/bin/sing-box /usr/local/bin/sing-box
 # Build only the checked-out, reviewed repository content. No remote source clone.
 COPY . /www/
+# Build-time guard (R2-P1-08 / F-O-01-12): fail if credential/key material
+# slipped past .dockerignore into the build context. Runs before composer
+# install, so no vendor/ files exist yet to false-positive.
+RUN set -eu; \
+    offenders=$(find /www -type f \( -name '.env' -o -name '.env.*' -o -name '*.pem' -o -name '*.key' -o -name '*.p12' -o -name '*.pfx' -o -name '*.keystore' -o -name 'id_rsa*' -o -name 'id_ed25519*' -o -name 'id_ecdsa*' -o -name 'id_dsa*' -o -name '*service-account*.json' -o -name '*service_account*.json' -o -name 'googleCloudStorageKey*' -o -name 'key.json' -o -name 'credentials' -o -name 'credentials.json' -o -name '*.token' \) ! -name '.env.example' -print); \
+    if [ -n "$offenders" ]; then echo "Sensitive files must not enter the image:" >&2; echo "$offenders" >&2; exit 1; fi
 
 ARG VCS_REF=unknown
 ARG APP_KEY

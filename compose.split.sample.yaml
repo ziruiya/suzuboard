@@ -66,10 +66,20 @@ services:
       ENABLE_REDIS: "false"
       WS_HOST: "0.0.0.0"
 
+  # Redis socket hardening (R2-P1-08 / F-O-01-36): the redis-data volume is
+  # shared with the web/horizon/ws-server containers, so the unix socket is the
+  # only access path. --unixsocketperm 770 (owner+group only) replaces the old
+  # 777: never use 777, which exposes unauthenticated Redis (sessions/cache) to
+  # any process that can reach the volume. App containers must run with the
+  # redis group to connect (the app image creates a "redis" group; add
+  # "group_add" with that gid to the app services if your build differs).
+  # Stronger option: uncomment requirepass below with a real secret supplied
+  # from your secret store AND configure every client to authenticate.
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: redis-server --unixsocket /data/redis.sock --unixsocketperm 777 --save 900 1 --save 300 10 --save 60 10000
+    # command: redis-server --unixsocket /data/redis.sock --unixsocketperm 770 --requirepass "<inject-from-secret-store>" --save 900 1 --save 300 10 --save 60 10000
+    command: redis-server --unixsocket /data/redis.sock --unixsocketperm 770 --save 900 1 --save 300 10 --save 60 10000
     volumes:
       - redis-data:/data
 
