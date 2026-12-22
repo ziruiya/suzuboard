@@ -70,8 +70,16 @@ class Surfboard extends AbstractProtocol
 
         $config = $this->loadTextTemplate('surfboard');
         // Subscription link
+        // FIX-P11 sync (F-F-03-01): the request Host header is only
+        // reused, strictly validated, for the DOMAIN direct rule;
+        // anything malformed (e.g. containing a comma or newline that
+        // would inject extra config lines) falls back to the trusted
+        // subscribe link's host. Same validation as Surge (FIX-P11).
         $subsURL = Helper::getSubscribeUrl($user['token']);
         $subsDomain = request()->header('Host');
+        if (!is_string($subsDomain) || !preg_match('/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?$/D', $subsDomain)) {
+            $subsDomain = parse_url($subsURL, PHP_URL_HOST) ?: '';
+        }
 
         $config = str_replace('$subs_link', $subsURL, $config);
         $config = str_replace('$subs_domain', $subsDomain, $config);
