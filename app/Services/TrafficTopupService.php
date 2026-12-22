@@ -313,7 +313,13 @@ class TrafficTopupService
         if ($portions < 1 || $portions > self::MAX_PURCHASE_PORTIONS_PER_CYCLE) {
             return 'invalid_portions';
         }
-        if ($this->portionsInCurrentCycle($user, $currentRead) + $portions
+        // R2-P2-071 (F-P-33-01): the cap must also count portions
+        // committed by in-flight topup orders (created, not yet
+        // granted). Counting only landed TrafficTopup records let
+        // a buyer stack several unpaid orders in one cycle and pay
+        // them one by one straight through the cap.
+        if ($this->portionsInCurrentCycle($user, $currentRead)
+            + $this->inFlightPortions($user) + $portions
             > self::MAX_PURCHASE_PORTIONS_PER_CYCLE) {
             return 'cap_exceeded';
         }
@@ -418,6 +424,30 @@ class TrafficTopupService
             (int) $this->currentCycleRecordsQuery($user, $currentRead)->sum('amount_bytes'),
             self::AMOUNT_BYTES
         );
+    }
+
+    /**
+     * R2-P2-071 (F-P-33-01): portions committed by topup orders
+     * that exist but have not been granted yet - status PENDING or
+     * PROCESSING and no TrafficTopup record linked to the order.
+     * Cancelled orders never count (they will never grant), and a
+     * completed order's portions are already counted through its
+     * grant record in portionsInCurrentCycle(), never twice.
+     */
+    public function inFlightPortions(User $user): int
+    {
+        if (!Schema::hasColumn('v2_order', 'topup_portions')) {
+            return 0;
+        }
+        return (int) Order::where('user_id', $user->id)
+            ->where('type', Order::TYPE_TRAFFIC_TOPUP)
+            ->whereIn('status', [Order::STATUS_PENDING, Order::STATUS_PROCESSING])
+            ->whereNotExists(function ($q) {
+                $q->select(DB::raw(1))
+                    ->from('v2_traffic_topups')
+                    ->whereColumn('v2_traffic_topups.order_id', 'v2_order.id');
+            })
+            ->sum('topup_portions');
     }
 
     /**
@@ -588,6 +618,26 @@ class TrafficTopupService
             ->exists();
         if ($alreadyGranted) {
             return true;
+        }
+
+        // R2-P2-071 (F-P-33-01): re-check the per-cycle cap at
+        // grant time, with a current read on the caller's locked
+        // user row. Order creation is not the only way an order can
+        // come into existence, and an order created before the cap
+        // filled must not grant past it just because the
+        // creation-time check passed (or never ran). Returning
+        // false keeps the order PROCESSING for the order checker,
+        // exactly like other grant failures - payment is never
+        // re-taken on the retry.
+        if ($this->portionsInCurrentCycle($locked, true) + $portions
+            > self::MAX_PURCHASE_PORTIONS_PER_CYCLE) {
+            Log::warning('traffic_topup.grant_cap_exceeded', [
+                'user_id' => $locked->id,
+                'order_id' => (int) $order->id,
+                'portions' => $portions,
+                'portions_in_cycle' => $this->portionsInCurrentCycle($locked, true),
+            ]);
+            return false;
         }
 
         $amount = $portions * self::AMOUNT_BYTES;

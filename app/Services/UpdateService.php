@@ -12,7 +12,18 @@ use Illuminate\Support\Facades\File;
 class UpdateService
 {
     const UPDATE_CHECK_INTERVAL = 86400; // 24 hours
-    const GITHUB_API_URL = 'https://api.github.com/repos/ziruiya/suzuboard/commits';
+    // R2-P2-071 (F-P-33-07): the update source is THIS product's own
+    // repository, derived from the checkout's git origin at runtime
+    // (see remoteCommitsUrl()). The previously hardcoded third-party
+    // repository URL both fingerprinted this fork and made
+    // has_update/target_sha describe another product's history,
+    // contradicting executeUpdate()'s own-origin FETCH_HEAD check.
+    // R2-P2-071 (F-P-33-08): remote history is paged at this size
+    // until the current commit is found or history is exhausted,
+    // so a checkout more than one window behind is never misjudged
+    // as "local newer".
+    private const REMOTE_PAGE_SIZE = 100;
+    private const REMOTE_MAX_PAGES = 10;
     const CACHE_UPDATE_INFO = 'UPDATE_INFO';
     const CACHE_LAST_CHECK = 'LAST_UPDATE_CHECK';
     const CACHE_VERSION = 'CURRENT_VERSION';
@@ -84,19 +95,50 @@ class UpdateService
                 return $cache ? $this->getCachedUpdateInfo() : throw new \RuntimeException('Fresh update check failed');
             }
 
-            // Get remote latest commits
-            $response = Http::withHeaders([
-                'Accept' => 'application/vnd.github.v3+json',
-                'User-Agent' => 'Suzu-Update-Checker'
-            ])->get(self::GITHUB_API_URL . '?per_page=50');
-
-            if ($response->successful()) {
-                $commits = $response->json();
-                
-                if (empty($commits) || !is_array($commits)) {
-                    Log::error('Invalid GitHub response format');
-                    return $cache ? $this->getCachedUpdateInfo() : throw new \RuntimeException('Fresh update check failed');
+            // Get remote latest commits from this checkout's own
+            // origin repository (F-P-33-07).
+            $commitsUrl = $this->remoteCommitsUrl();
+            if ($commitsUrl === null) {
+                Log::error('Update check has no usable GitHub origin remote');
+                return $cache ? $this->getCachedUpdateInfo() : throw new \RuntimeException('Fresh update check failed');
+            }
+            // F-P-33-08: page through the remote history until the
+            // current commit is found, the history is exhausted, or
+            // the page budget runs out - a single fixed window can
+            // not distinguish "local ahead" from "local far behind".
+            $commits = [];
+            $fetchFailed = false;
+            for ($page = 1; $page <= self::REMOTE_MAX_PAGES; $page++) {
+                $response = Http::withHeaders([
+                    'Accept' => 'application/vnd.github.v3+json',
+                    'User-Agent' => 'Suzu-Update-Checker'
+                ])->get($commitsUrl . '?per_page=' . self::REMOTE_PAGE_SIZE . '&page=' . $page);
+                if (!$response->successful()) {
+                    $fetchFailed = true;
+                    break;
                 }
+                $pageCommits = $response->json();
+                if (!is_array($pageCommits)) {
+                    $fetchFailed = true;
+                    break;
+                }
+                if (empty($pageCommits)) {
+                    break;
+                }
+                $commits = array_merge($commits, $pageCommits);
+                $foundCurrent = false;
+                foreach ($pageCommits as $commit) {
+                    if (isset($commit['sha']) && is_string($commit['sha'])
+                        && $this->formatCommitHash($commit['sha']) === $currentCommit) {
+                        $foundCurrent = true;
+                        break;
+                    }
+                }
+                if ($foundCurrent || count($pageCommits) < self::REMOTE_PAGE_SIZE) {
+                    break;
+                }
+            }
+            if (!$fetchFailed && !empty($commits)) {
                 
                 $latestCommit = $this->formatCommitHash($commits[0]['sha']);
                 $currentIndex = -1;
@@ -111,29 +153,61 @@ class UpdateService
                     }
                 }
                 
-                // Check local version status
+                // Check local version status. F-P-33-08 rework:
+                // "local newer" is a positive fact - the local
+                // history must actually CONTAIN the remote latest
+                // commit, with local-only commits on top of it. The
+                // old loop marked every local commit "newer" until
+                // it happened to meet the remote latest, so a
+                // checkout that was simply far BEHIND (its history
+                // never meets the remote latest inside the window)
+                // was permanently misjudged as local-newer and never
+                // offered an update again.
                 $isLocalNewer = false;
                 if ($currentIndex === -1) {
-                    // Current version not found in remote history, check local commits
+                    $latestInLocal = false;
+                    $localOnlyLogs = [];
                     foreach ($localLogs as $localCommit) {
                         $localHash = $this->formatCommitHash($localCommit['hash']);
-                        // If latest remote commit found, local is not newer
                         if ($localHash === $latestCommit) {
-                            $isLocalNewer = false;
+                            $latestInLocal = true;
                             break;
                         }
-                        // Record additional local commits
-                        $updateLogs[] = [
+                        $localOnlyLogs[] = [
                             'version' => $localHash,
                             'message' => $localCommit['message'],
                             'author' => $localCommit['author'],
                             'date' => $localCommit['date'],
                             'is_local' => true
                         ];
-                        $isLocalNewer = true;
+                    }
+                    if ($latestInLocal) {
+                        // Local contains the remote latest: no update.
+                        // It is strictly "newer" only when it also
+                        // carries commits on top of that latest.
+                        $isLocalNewer = $latestCommit !== $currentCommit;
+                        $updateLogs = $isLocalNewer ? $localOnlyLogs : [];
+                    } else {
+                        // Current commit absent from the (paginated)
+                        // remote history AND the remote latest absent
+                        // from local history: far behind beyond the
+                        // window, or diverged. Never "local newer":
+                        // report an update toward the remote latest;
+                        // executeUpdate() still verifies ancestry
+                        // (merge-base --is-ancestor) and the exact
+                        // target SHA before applying anything, so a
+                        // diverged checkout fails closed there.
+                        $latest = $commits[0];
+                        $updateLogs = [[
+                            'version' => $latestCommit,
+                            'message' => $latest['commit']['message'] ?? '',
+                            'author' => $latest['commit']['author']['name'] ?? '',
+                            'date' => $latest['commit']['author']['date'] ?? '',
+                            'is_local' => false,
+                        ]];
                     }
                 }
-                
+
                 // If local is not newer, collect commits that need to be updated
                 if (!$isLocalNewer && $currentIndex > 0) {
                     $updateLogs = [];
@@ -150,7 +224,7 @@ class UpdateService
                     }
                 }
 
-                $hasUpdate = !$isLocalNewer && $currentIndex > 0;
+                $hasUpdate = !$isLocalNewer && $currentIndex !== 0;
                 
                 $updateInfo = [
                     'has_update' => $hasUpdate,
@@ -172,7 +246,7 @@ class UpdateService
 
                 return $updateInfo;
             }
-            
+
             return $cache ? $this->getCachedUpdateInfo() : throw new \RuntimeException('Fresh update check failed');
         } catch (\Exception $e) {
             Log::error('Update check failed: ' . $e->getMessage());
@@ -371,6 +445,41 @@ class UpdateService
         $this->run(['git', 'reset', '--hard', $sha]);
         if ($this->run(['git', 'rev-parse', 'HEAD']) !== $sha) {
             throw new \RuntimeException('Checkout SHA mismatch');
+        }
+    }
+
+    /**
+     * R2-P2-071 (F-P-33-07): map a git remote URL to the GitHub
+     * commits API URL of the SAME repository. Returns null for
+     * non-GitHub or unparseable remotes - the update check then
+     * fails closed instead of consulting another product's repo.
+     */
+    public static function githubApiUrlForRemote(?string $remoteUrl): ?string
+    {
+        if (!is_string($remoteUrl) || trim($remoteUrl) === '') {
+            return null;
+        }
+        $remoteUrl = trim($remoteUrl);
+        $repo = null;
+        if (preg_match('#^https://github\.com/([^/]+)/([^/]+?)(?:\.git)?$#', $remoteUrl, $m)
+            || preg_match('#^git@github\.com:([^/]+)/([^/]+?)(?:\.git)?$#', $remoteUrl, $m)
+            || preg_match('#^ssh://git@github\.com/([^/]+)/([^/]+?)(?:\.git)?$#', $remoteUrl, $m)) {
+            $repo = $m[1] . '/' . $m[2];
+        }
+        return $repo === null ? null : 'https://api.github.com/repos/' . $repo . '/commits';
+    }
+
+    private function remoteCommitsUrl(): ?string
+    {
+        try {
+            $result = Process::path(base_path())->run('git remote get-url origin');
+            if (!$result->successful()) {
+                return null;
+            }
+            return self::githubApiUrlForRemote(trim($result->output()));
+        } catch (\Throwable $e) {
+            Log::error('Failed to resolve origin remote: ' . $e->getMessage());
+            return null;
         }
     }
 

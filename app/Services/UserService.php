@@ -538,6 +538,24 @@ class UserService
     /**
      * 设置可选字段
      */
+    // R2-P2-071 (F-P-33-17): privileged optional fields. These set
+    // traffic quota, group, speed limit and expiry directly, so
+    // they may only be applied when the caller explicitly opts in
+    // with 'privileged_fields' => true - a marker only server-side
+    // system/admin code paths may set. A caller that merely passes
+    // request-shaped data through (registration-shaped arrays,
+    // future user-facing callers) can no longer mint quota, change
+    // group or extend expiry by including these keys. The plan
+    // path (setPlanForUser) is unaffected: it derives group /
+    // transfer_enable / speed_limit from the plan row itself and
+    // applies an explicit expired_at argument on its own.
+    private const PRIVILEGED_OPTIONAL_FIELDS = [
+        'transfer_enable',
+        'group_id',
+        'speed_limit',
+        'expired_at',
+    ];
+
     private function setOptionalFields(User $user, array $data): void
     {
         $optionalFields = [
@@ -550,6 +568,10 @@ class UserService
         ];
 
         foreach ($optionalFields as $field) {
+            if (in_array($field, self::PRIVILEGED_OPTIONAL_FIELDS, true)
+                && empty($data['privileged_fields'])) {
+                continue;
+            }
             if (array_key_exists($field, $data)) {
                 // FIX-P8 (F-G-01-174): a telegram_id may belong to at most
                 // one account; reject an explicit duplicate here with a
