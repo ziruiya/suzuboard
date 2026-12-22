@@ -777,6 +777,81 @@ class GovUsageProjectionTest extends TestCase
         $this->assertSame(1, DB::table('suzu_gov_projected_batches')->count());
     }
 
+
+    public function test_rebuild_failure_does_not_stamp_freshness_and_completion_does(): void
+    {
+        // F-P-21-06: freshness (last_run_at) must stay bound to the last
+        // COMPLETED run while a rebuild is in flight. A rebuild that
+        // dies midway - after the event table was already emptied -
+        // must leave the previous last_run_at untouched, so the
+        // enforcement freshness gate goes stale (fail-closed) instead
+        // of certifying a half-empty event table as fresh.
+        $now = now()->timestamp;
+        $user = $this->user();
+        $this->applied('freshness-1', $now - 30, [$user => [3, 5]]);
+        DB::table('suzu_gov_projection_state')->insert([
+            'id' => 1, 'last_scanned_id' => 0, 'last_run_at' => $now - 10000,
+        ]);
+
+        $this->forceInsertFailure('suzu_gov_usage_events', 'gov_reject_events_freshness');
+        try {
+            app(GovUsageProjector::class)->run($now, true);
+            $this->fail('Expected the forced insert failure to abort the rebuild');
+        } catch (QueryException $e) {
+            $this->assertStringContainsString('forced insert failure', $e->getMessage());
+        } finally {
+            $this->dropInsertFailure('gov_reject_events_freshness');
+        }
+        $this->assertSame(
+            $now - 10000,
+            (int) DB::table('suzu_gov_projection_state')->where('id', 1)->value('last_run_at')
+        );
+
+        // A rebuild that completes stamps freshness at completion.
+        app(GovUsageProjector::class)->run($now, true);
+        $this->assertSame(
+            $now,
+            (int) DB::table('suzu_gov_projection_state')->where('id', 1)->value('last_run_at')
+        );
+        $this->assertSame(1, DB::table('suzu_gov_usage_events')->count());
+    }
+
+    public function test_replay_with_divergent_bytes_basis_is_dead_lettered_not_silently_skipped(): void
+    {
+        // F-P-21-09: bytes_basis decides whether enforcement counts
+        // these bytes at all, so an existing event that matches on
+        // every other business field but diverges on bytes_basis is a
+        // conflict under the insertChunkStrict contract - it must be
+        // quarantined (dead-lettered), never silently treated as an
+        // identical replay.
+        $now = now()->timestamp;
+        $user = $this->user();
+        $this->applied('basis-clash', $now - 30, [$user => [140, 60]]);
+        $identity = hash('sha256', 'basis-clash');
+        $accountedAt = DB::table('suzu_gov_applied_batches')
+            ->where('batch_identity', $identity)->value('accounted_at');
+        // The projector fallback would stamp BASIS_UNVERIFIED for this
+        // batch (no inbox payload); the pre-existing event claims RAW.
+        DB::table('suzu_gov_usage_events')->insert([
+            'user_id' => $user, 'node_id' => 1, 'batch_identity' => $identity,
+            'collected_from' => $now - 30, 'collected_to' => $now - 30,
+            'bytes_up' => 140, 'bytes_down' => 60,
+            'bytes_basis' => GovUsageService::BASIS_RAW,
+            'accounted_at' => $accountedAt, 'projected_at' => $now,
+        ]);
+
+        $summary = app(GovUsageProjector::class)->run($now);
+
+        $this->assertSame(1, $summary['dead_lettered']);
+        $this->assertSame(0, $summary['inserted']);
+        // The conflicting row is left untouched, not overwritten.
+        $this->assertSame(
+            GovUsageService::BASIS_RAW,
+            (int) DB::table('suzu_gov_usage_events')
+                ->where('batch_identity', $identity)->value('bytes_basis')
+        );
+    }
+
     private function applied(string $key, ?int $to, array $data): void
     {
         DB::table('suzu_gov_applied_batches')->insert([

@@ -35,7 +35,17 @@ class GovUsageProjector
         $rebuildCap = null;
         DB::transaction(function () use ($now, $rebuild, $sources, &$rebuildCap) {
             DB::table('suzu_gov_projection_state')->insertOrIgnore(['id' => 1]);
-            DB::table('suzu_gov_projection_state')->where('id', 1)->update(['last_run_at' => $now]);
+            // F-P-21-06: on a rebuild, last_run_at must NOT be refreshed
+            // here. The rebuild deletes every usage event below and then
+            // re-projects the whole table; until that completes, the
+            // freshness signal has to keep pointing at the previous
+            // completed run, so GovSpeedEnforcementService::freshnessGate
+            // goes stale (fail-closed) instead of certifying a half-empty
+            // event table as fresh. last_run_at is stamped only in the
+            // completion transaction at the end of run().
+            if (!$rebuild) {
+                DB::table('suzu_gov_projection_state')->where('id', 1)->update(['last_run_at' => $now]);
+            }
             if ($rebuild) {
                 DB::table('suzu_gov_usage_events')->delete();
                 DB::table('suzu_gov_projected_batches')->delete();
@@ -131,7 +141,7 @@ class GovUsageProjector
             }
         }
 
-        DB::transaction(function () use ($now, $cutoff, $watermark, &$summary, $sources, $checkpoints) {
+        DB::transaction(function () use ($now, $rebuild, $cutoff, $watermark, &$summary, $sources, $checkpoints) {
             $summary['pruned_events'] = DB::table('suzu_gov_usage_events')->where('collected_to', '<', $cutoff)
                 ->orderBy('collected_to')->limit(self::MAX_PRUNED_EVENTS_PER_RUN)->delete();
             $summary['pruned_sources'] = $sources
@@ -146,10 +156,17 @@ class GovUsageProjector
                 })
                 ->orderBy('id')->limit(self::MAX_BATCHES_PER_RUN)->delete();
 
-            DB::table('suzu_gov_projection_state')->where('id', 1)->update([
+            $stateUpdate = [
                 'last_scanned_id' => $watermark,
                 'last_summary' => json_encode($summary, JSON_THROW_ON_ERROR),
-            ]);
+            ];
+            if ($rebuild) {
+                // F-P-21-06: the rebuild has completed and the event
+                // table is whole again - only now may freshness be
+                // stamped for this run.
+                $stateUpdate['last_run_at'] = $now;
+            }
+            DB::table('suzu_gov_projection_state')->where('id', 1)->update($stateUpdate);
         });
 
         Log::info('governance usage projection', $summary);
@@ -267,7 +284,11 @@ class GovUsageProjector
 
     private function sameBusinessFields(object $existing, array $row): bool
     {
-        foreach (['user_id', 'node_id', 'collected_from', 'collected_to', 'bytes_up', 'bytes_down', 'accounted_at'] as $field) {
+        // F-P-21-09: bytes_basis is a business field - it decides
+        // whether enforcement counts these bytes at all (BASIS_RAW vs
+        // BASIS_UNVERIFIED), so a replay diverging on it is a conflict
+        // under the insertChunkStrict contract, not an identical replay.
+        foreach (['user_id', 'node_id', 'collected_from', 'collected_to', 'bytes_up', 'bytes_down', 'bytes_basis', 'accounted_at'] as $field) {
             if ((int) $existing->{$field} !== (int) $row[$field]) {
                 return false;
             }

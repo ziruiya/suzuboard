@@ -139,4 +139,63 @@ class LocalCaptchaServiceTest extends TestCase
         $this->assertSame(140, unpack('N', substr($png, 16, 4))[1]);
         $this->assertSame(52, unpack('N', substr($png, 20, 4))[1]);
     }
+
+    public function test_code_length_gives_at_least_a_billion_combinations(): void
+    {
+        // F-P-21-13: 4 chars x 32 symbols (~1.05e6) was template/OCR
+        // grade; the hardened length must push the space past 1e9.
+        $this->assertSame(6, LocalCaptchaService::CODE_LENGTH);
+        $this->assertGreaterThan(1_000_000_000, strlen(LocalCaptchaService::CHARSET) ** LocalCaptchaService::CODE_LENGTH);
+    }
+
+    public function test_render_distorts_glyph_geometry_between_renders(): void
+    {
+        // F-P-21-13: with the old fixed-geometry renderer the ink-pixel
+        // count of a given code was identical on every render (only
+        // jitter/noise moved). Per-character scale/shear must make the
+        // glyph ink area itself vary from render to render.
+        $counts = [];
+        for ($i = 0; $i < 12; $i++) {
+            $counts[] = $this->inkPixelCount($this->service->renderPng('AB3K9Z'));
+        }
+        $this->assertGreaterThan(100, max($counts) - min($counts));
+    }
+
+    /**
+     * Count glyph-ink pixels in a rendered PNG. Ink colours are dark /
+     * saturated; background and noise are greys >= 140, so a pixel is
+     * ink when it is not a light grey.
+     */
+    private function inkPixelCount(string $png): int
+    {
+        $pos = 8;
+        $idat = '';
+        $width = $height = 0;
+        while ($pos < strlen($png)) {
+            $length = unpack('N', substr($png, $pos, 4))[1];
+            $type = substr($png, $pos + 4, 4);
+            $data = substr($png, $pos + 8, $length);
+            if ($type === 'IHDR') {
+                $width = unpack('N', substr($data, 0, 4))[1];
+                $height = unpack('N', substr($data, 4, 4))[1];
+            } elseif ($type === 'IDAT') {
+                $idat .= $data;
+            }
+            $pos += 12 + $length;
+        }
+        $raw = gzuncompress($idat);
+        $this->assertNotFalse($raw);
+        $stride = 1 + $width * 3;
+        $ink = 0;
+        for ($y = 0; $y < $height; $y++) {
+            for ($x = 0; $x < $width; $x++) {
+                $offset = $y * $stride + 1 + $x * 3;
+                [$r, $g, $b] = [ord($raw[$offset]), ord($raw[$offset + 1]), ord($raw[$offset + 2])];
+                if (!($r === $g && $g === $b && $r >= 140)) {
+                    $ink++;
+                }
+            }
+        }
+        return $ink;
+    }
 }

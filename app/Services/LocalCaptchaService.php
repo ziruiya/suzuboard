@@ -24,7 +24,10 @@ class LocalCaptchaService
 {
     public const TTL_SECONDS = 300;
 
-    public const CODE_LENGTH = 4;
+    // F-P-21-13: 6 characters from the 32-symbol charset (~1.07e9
+    // combinations, up from ~1.05e6 at length 4), rendered with
+    // per-character scale/shear distortion - see renderPng().
+    public const CODE_LENGTH = 6;
 
     /** Ambiguous glyphs (0/O, 1/I) are excluded on purpose. */
     public const CHARSET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -159,44 +162,71 @@ class LocalCaptchaService
             }
         };
 
-        // Noise dots.
-        for ($i = 0; $i < 110; $i++) {
+        // Noise dots (F-P-21-13: raised from 110).
+        for ($i = 0; $i < 350; $i++) {
             $g = random_int(140, 200);
             $set(random_int(0, $width - 1), random_int(0, $height - 1), [$g, $g, $g]);
         }
 
-        // Glyphs with per-character colour and vertical jitter.
-        $glyphWidth = 5 * $scale;
-        $glyphHeight = 7 * $scale;
-        $spacing = 7;
-        $textWidth = strlen($code) * $glyphWidth + (strlen($code) - 1) * $spacing;
+        // Glyphs with per-character colour, jitter and distortion
+        // (F-P-21-13). Each character gets its own horizontal scale
+        // (3-4), vertical scale (3-5) and shear (-1..1 px per row step
+        // from the middle row), so no two glyphs share one fixed
+        // template geometry. Horizontal scales are budgeted against
+        // the canvas: a character may only take scale 4 while the
+        // remaining characters still fit at minimum scale, so the
+        // whole code always fits inside the image.
+        $spacing = 5;
+        $chars = str_split($code);
+        $minGlyphWidth = 5 * 3;
+        $budget = $width - 12; // total text width incl. spacing, 6px margins + shear slack
+        $transforms = [];
+        $textWidth = (count($chars) - 1) * $spacing;
+        foreach ($chars as $index => $char) {
+            $remaining = count($chars) - $index - 1;
+            $maxWidth = $budget - $textWidth - $remaining * ($minGlyphWidth + $spacing);
+            $scaleX = $maxWidth >= 5 * 4 ? random_int(3, 4) : 3;
+            $transforms[] = [$scaleX, random_int(3, 5), random_int(-1, 1)];
+            $textWidth += 5 * $scaleX;
+        }
         $originX = intdiv($width - $textWidth, 2);
-        $originY = intdiv($height - $glyphHeight, 2);
+        $maxGlyphHeight = 7 * 5;
+        $originY = intdiv($height - $maxGlyphHeight, 2);
 
-        foreach (str_split($code) as $index => $char) {
+        $cursorX = $originX;
+        foreach ($chars as $index => $char) {
             $glyph = self::FONT[$char] ?? null;
             if ($glyph === null) {
                 continue;
             }
+            [$scaleX, $scaleY, $shear] = $transforms[$index];
             $color = self::INK_COLORS[random_int(0, count(self::INK_COLORS) - 1)];
-            $baseX = $originX + $index * ($glyphWidth + $spacing);
-            $baseY = $originY + random_int(-3, 3);
+            $baseX = $cursorX + random_int(-2, 2);
+            $baseY = $originY + intdiv($maxGlyphHeight - 7 * $scaleY, 2) + random_int(-3, 3);
+            $cursorX += 5 * $scaleX + $spacing;
             foreach ($glyph as $row => $line) {
+                $rowShift = $shear * (3 - $row);
                 foreach (str_split($line) as $col => $bit) {
                     if ($bit !== '#') {
                         continue;
                     }
-                    for ($dy = 0; $dy < $scale; $dy++) {
-                        for ($dx = 0; $dx < $scale; $dx++) {
-                            $set($baseX + $col * $scale + $dx, $baseY + $row * $scale + $dy, $color);
+                    for ($dy = 0; $dy < $scaleY; $dy++) {
+                        for ($dx = 0; $dx < $scaleX; $dx++) {
+                            $set($baseX + $rowShift + $col * $scaleX + $dx, $baseY + $row * $scaleY + $dy, $color);
                         }
                     }
                 }
             }
         }
 
-        // Noise lines across the text.
-        for ($i = 0; $i < 3; $i++) {
+        // Second noise pass over the rendered text (F-P-21-13).
+        for ($i = 0; $i < 150; $i++) {
+            $g = random_int(140, 200);
+            $set(random_int(0, $width - 1), random_int(0, $height - 1), [$g, $g, $g]);
+        }
+
+        // Noise lines across the text (F-P-21-13: raised from 3).
+        for ($i = 0; $i < 6; $i++) {
             $g = random_int(150, 190);
             $y0 = random_int(4, $height - 5);
             $y1 = random_int(4, $height - 5);

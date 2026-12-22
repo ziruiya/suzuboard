@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Support;
 
+use App\Exceptions\ApiException;
 use App\Jobs\SendEmailJob;
 use App\Models\GuestIdentity;
 use App\Models\InviteCode;
@@ -9,6 +10,7 @@ use App\Models\Plan;
 use App\Models\Ticket;
 use App\Models\TicketMessage;
 use App\Models\User;
+use App\Services\GuestSupportService;
 use App\Services\TicketService;
 use App\Support\AuthCookie;
 use App\Support\Setting;
@@ -507,5 +509,79 @@ class GuestSupportTest extends TestCase
         $this->guestCreate($this->guestEmail, '收到，谢谢', '333333')
             ->assertJsonPath('status', 'success');
         $this->assertSame(3, TicketMessage::count());
+    }
+
+    // ---------- F-P-21-10: atomic attempt counting ----------
+
+    private function attemptsKeyFor(string $email, string $code): string
+    {
+        // Mirrors GuestSupportService::codeAttemptsKey (private).
+        return CacheKey::get('GUEST_SUPPORT_CODE_ATTEMPTS', $email . ':' . hash('sha256', $code));
+    }
+
+    public function test_verify_email_code_counts_each_failure_and_burns_code_at_limit(): void
+    {
+        $this->seedCode($this->guestEmail, $this->code);
+        $service = app(GuestSupportService::class);
+        $attemptsKey = $this->attemptsKeyFor($this->guestEmail, $this->code);
+
+        for ($i = 1; $i < GuestSupportService::MAX_CODE_ATTEMPTS; $i++) {
+            try {
+                $service->verifyEmailCode($this->guestEmail, '000000');
+                $this->fail('A wrong code must be rejected');
+            } catch (ApiException) {
+            }
+            $this->assertSame($i, (int) Cache::get($attemptsKey, 0));
+            // Not yet burned: the live code entry survives.
+            $this->assertNotNull(Cache::get(CacheKey::get('EMAIL_VERIFY_CODE', $this->guestEmail)));
+        }
+
+        try {
+            $service->verifyEmailCode($this->guestEmail, '000000');
+            $this->fail('A wrong code must be rejected');
+        } catch (ApiException) {
+        }
+        $this->assertSame(GuestSupportService::MAX_CODE_ATTEMPTS, (int) Cache::get($attemptsKey, 0));
+        // The 5th failure burns the code: even the correct code now fails.
+        $this->assertNull(Cache::get(CacheKey::get('EMAIL_VERIFY_CODE', $this->guestEmail)));
+        $this->expectException(ApiException::class);
+        $service->verifyEmailCode($this->guestEmail, $this->code);
+    }
+
+    public function test_verify_email_code_never_writes_counter_via_read_modify_write_put(): void
+    {
+        // The race in F-P-21-10 (two parallel guesses reading the same
+        // counter and overwriting each other) cannot be interleaved on
+        // this single-threaded array store, so this test pins the
+        // mechanism that removes it: the attempts counter may only be
+        // seeded (put of 0 via Cache::add) and bumped through the
+        // store's atomic increment - never written by a put() carrying
+        // a value the caller computed from a prior get().
+        $store = new class extends \Illuminate\Cache\ArrayStore {
+            /** @var array<int, array{0: string, 1: mixed}> */
+            public array $puts = [];
+
+            public function put($key, $value, $seconds): bool
+            {
+                $this->puts[] = [(string) $key, $value];
+                return parent::put($key, $value, $seconds);
+            }
+        };
+        Cache::swap(new \Illuminate\Cache\Repository($store));
+        $this->seedCode($this->guestEmail, $this->code);
+        $attemptsKey = $this->attemptsKeyFor($this->guestEmail, $this->code);
+
+        try {
+            app(GuestSupportService::class)->verifyEmailCode($this->guestEmail, '000000');
+            $this->fail('A wrong code must be rejected');
+        } catch (ApiException) {
+        }
+
+        $this->assertSame(1, (int) Cache::get($attemptsKey, 0));
+        foreach ($store->puts as [$key, $value]) {
+            if ($key === $attemptsKey) {
+                $this->assertSame(0, (int) $value, 'counter must be seeded at 0, never put() with a computed count');
+            }
+        }
     }
 }

@@ -72,8 +72,13 @@ class GuestSupportService
         }
 
         if (!hash_equals((string) $cached, $code)) {
-            $attempts = (int) Cache::get($attemptsKey, 0) + 1;
-            Cache::put($attemptsKey, $attempts, self::CODE_ATTEMPT_WINDOW);
+            // F-P-21-10: atomic counting. The previous get/+1/put
+            // read-modify-write let parallel guesses overwrite each
+            // other, stretching the burn budget past MAX_CODE_ATTEMPTS.
+            // add() seeds a missing counter at 0 with the window TTL;
+            // increment() then bumps it atomically in the store.
+            Cache::add($attemptsKey, 0, self::CODE_ATTEMPT_WINDOW);
+            $attempts = (int) Cache::increment($attemptsKey);
             if ($attempts >= self::MAX_CODE_ATTEMPTS) {
                 Cache::forget(CacheKey::get('EMAIL_VERIFY_CODE', $email));
             }
