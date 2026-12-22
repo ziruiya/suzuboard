@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Passport;
 
+use App\Jobs\SendEmailJob;
 use App\Services\CaptchaService;
 use App\Services\LocalCaptchaService;
 use App\Support\Setting;
@@ -146,6 +147,14 @@ class LocalCaptchaFlowTest extends TestCase
 
         $response->assertOk();
         $response->assertJsonPath('status', 'success');
+        // F-TP-13-10: "success" must mean the verification mail was
+        // actually queued and its code stored — an endpoint that
+        // verifies the captcha and then sends nothing must fail here.
+        Queue::assertPushed(SendEmailJob::class, 1);
+        $code = Cache::get(CacheKey::get('EMAIL_VERIFY_CODE', 'newapp@example.com'));
+        $this->assertIsInt($code);
+        $this->assertGreaterThanOrEqual(100000, $code);
+        $this->assertLessThanOrEqual(999999, $code);
     }
 
     public function test_send_email_verify_with_wrong_answer_reports_captcha_invalid(): void

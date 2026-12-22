@@ -101,9 +101,43 @@ class PaymentFaultWindowsTest extends VerificationCase
 
     public function test_w5_poll_between_callback_query_and_lock(): void
     {
+        // F-TP-13-34: the old body ran the poll to completion FIRST
+        // and only then started the callback — strictly serial, so
+        // the claimed window (poll landing between the callback's
+        // gateway query and its lock/settle) was never reproduced.
+        // Now the callback fact is queried first, the callback's
+        // applyVerifiedPayment() is started, and the poll is fired
+        // from inside the callback's own transaction, at the moment
+        // the callback re-reads (locks) the order row — before its
+        // settle() runs. The poll must win exactly once and the
+        // callback must then observe the binding and replay.
         $fact = $this->fact(PaymentSource::CALLBACK_QUERY);
-        (new PollPaymentVerificationJob($this->order->id))->handle();
-        $this->assertSame(OrderService::PAYMENT_REPLAY, (new OrderService($this->order))->applyVerifiedPayment($fact));
+        $levelsBefore = count($this->levels);
+
+        $armed = true;
+        $pollRanInsideCallbackTransaction = false;
+        Order::retrieved(function ($order) use (&$armed, &$pollRanInsideCallbackTransaction) {
+            if (!$armed || (int) $order->id !== (int) $this->order->id) {
+                return;
+            }
+            $armed = false;
+            $pollRanInsideCallbackTransaction = \Illuminate\Support\Facades\DB::transactionLevel() > 0;
+            (new PollPaymentVerificationJob($this->order->id))->handle();
+        });
+
+        $result = (new OrderService($this->order))->applyVerifiedPayment($fact);
+
+        $this->assertSame(OrderService::PAYMENT_REPLAY, $result);
+        $this->assertTrue(
+            $pollRanInsideCallbackTransaction,
+            'poll must run inside the callback transaction window, not before/after it'
+        );
+        // The poll's own gateway query was issued while the callback
+        // transaction was open (the Http fake records the transaction
+        // level of every query): exactly one new query, at level >= 1.
+        $newLevels = array_slice($this->levels, $levelsBefore);
+        $this->assertCount(1, $newLevels);
+        $this->assertGreaterThanOrEqual(1, $newLevels[0]);
         $this->recovered();
     }
 

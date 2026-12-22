@@ -52,6 +52,16 @@ class EmailVerifyGuardTest extends TestCase
         $this->send('one@shared.example')->assertOk();
         $this->send('two@shared.example')->assertOk();
         $this->send('three@shared.example')->assertStatus(429);
+        // F-TP-13-08: the 429 must be a pure rejection — the limited
+        // request may not have sent mail, written a verify code,
+        // kept its cooldown slot, or consumed domain/global budget.
+        // (If the guard ran after any of those side effects, mail
+        // abuse would still happen while this test stayed green.)
+        Queue::assertPushed(SendEmailJob::class, 2);
+        $this->assertNull(Cache::get(CacheKey::get('EMAIL_VERIFY_CODE', 'three@shared.example')));
+        $this->assertNull(Cache::get(CacheKey::get('LAST_SEND_EMAIL_VERIFY_TIMESTAMP', 'three@shared.example')));
+        $this->assertSame(2, Cache::get(CacheKey::get('APP_EMAIL_VERIFY_DOMAIN_RATE_LIMIT', 'shared.example')));
+        $this->assertSame(2, Cache::get(CacheKey::get('APP_EMAIL_VERIFY_GLOBAL_RATE_LIMIT', 'ALL')));
         // A different domain is unaffected by the first domain's cap.
         $this->send('other@elsewhere.example')->assertOk();
     }
@@ -64,6 +74,14 @@ class EmailVerifyGuardTest extends TestCase
         $this->send('b@two.example')->assertOk();
         $this->send('c@three.example')->assertOk();
         $this->send('d@four.example')->assertStatus(429);
+        // F-TP-13-08: same no-side-effect oracle for the global cap —
+        // no job, no code, no cooldown, and neither the global budget
+        // nor the rejected domain's counter may have moved.
+        Queue::assertPushed(SendEmailJob::class, 3);
+        $this->assertNull(Cache::get(CacheKey::get('EMAIL_VERIFY_CODE', 'd@four.example')));
+        $this->assertNull(Cache::get(CacheKey::get('LAST_SEND_EMAIL_VERIFY_TIMESTAMP', 'd@four.example')));
+        $this->assertSame(3, Cache::get(CacheKey::get('APP_EMAIL_VERIFY_GLOBAL_RATE_LIMIT', 'ALL')));
+        $this->assertNull(Cache::get(CacheKey::get('APP_EMAIL_VERIFY_DOMAIN_RATE_LIMIT', 'four.example')));
     }
 
     public function test_anomaly_tripwire_counts_rejected_challenge_without_spending_send_budget(): void

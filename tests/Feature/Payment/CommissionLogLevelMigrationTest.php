@@ -72,8 +72,13 @@ class CommissionLogLevelMigrationTest extends TestCase
 
     private function hasTradeLevelUnique(): bool
     {
+        // F-TP-13-16: a same-named plain index, or one with reversed
+        // columns, must NOT satisfy this oracle — the migration's end
+        // state is specifically UNIQUE(trade_no, level).
         return collect(Schema::getIndexes('v2_commission_log'))
-            ->contains(fn($index) => ($index['name'] ?? null) === self::INDEX_NAME);
+            ->contains(fn($index) => ($index['name'] ?? null) === self::INDEX_NAME
+                && ($index['unique'] ?? false) === true
+                && ($index['columns'] ?? null) === ['trade_no', 'level']);
     }
 
     /** @return array<int, int|null> row id => level, in id order */
@@ -124,6 +129,53 @@ class CommissionLogLevelMigrationTest extends TestCase
         $this->runMigration();
         $this->assertSame([0, 1], array_values($this->levelsById('T-HALF-1')));
         $this->assertTrue($this->hasTradeLevelUnique());
+    }
+
+    public function test_duplicated_recorded_level_aborts_loudly_without_writing(): void
+    {
+        // 🔴 F-TP-13-15: the dirty half-finished state the existing
+        // tests never staged — two rows of one trade_no already carry
+        // the SAME non-null level. Adding UNIQUE(trade_no, level)
+        // over this state cannot succeed, and backfilling must not
+        // guess: the migration's defined behaviour is to abort loudly
+        // (recorded levels are the book of record, never overwritten
+        // or de-duplicated silently), leaving every row and the
+        // schema exactly as found, with no unique index added.
+        $this->stripLevelSchema();
+        $this->addLevelColumnOnly();
+        $first = $this->insertRow('T-DUP-1', 1);
+        $second = $this->insertRow('T-DUP-1', 1);
+        $unlevelled = $this->insertRow('T-DUP-1');
+
+        try {
+            $this->runMigration();
+            $this->fail('Migration must refuse a duplicated recorded level');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('duplicated', $e->getMessage());
+            $this->assertStringContainsString('T-DUP-1', $e->getMessage());
+        }
+
+        $levels = $this->levelsById('T-DUP-1');
+        $this->assertSame(1, $levels[$first]);
+        $this->assertSame(1, $levels[$second]);
+        $this->assertNull($levels[$unlevelled]);
+        $this->assertFalse($this->hasTradeLevelUnique());
+    }
+
+    public function test_same_named_plain_index_does_not_satisfy_the_unique_oracle(): void
+    {
+        // F-TP-13-16 (oracle self-check): stage a plain, non-unique
+        // index carrying the unique index's name and columns. The
+        // name-only helper this replaces reported "unique present"
+        // for exactly this state; the strengthened oracle must not.
+        $this->assertTrue($this->hasTradeLevelUnique());
+        Schema::table('v2_commission_log', function (Blueprint $table) {
+            $table->dropUnique(self::INDEX_NAME);
+        });
+        Schema::table('v2_commission_log', function (Blueprint $table) {
+            $table->index(['trade_no', 'level'], self::INDEX_NAME);
+        });
+        $this->assertFalse($this->hasTradeLevelUnique());
     }
 
     public function test_existing_levels_are_never_overwritten(): void

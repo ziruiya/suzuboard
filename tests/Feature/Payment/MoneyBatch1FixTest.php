@@ -182,6 +182,68 @@ class MoneyBatch1FixTest extends TestCase
         $this->assertSame(Order::STATUS_PENDING, Order::findOrFail($order->id)->status);
     }
 
+    // ---------------- F-TP-13-23: forged / tampered callbacks ----------------
+
+    public function test_callback_with_forged_signature_is_rejected_and_books_nothing(): void
+    {
+        // 🔴 epayCallback() always signs correctly, so until now the
+        // gateway's primary attack path — a callback whose signature
+        // does not verify — had zero coverage in this file: a broken
+        // verifySign() would have let forged callbacks complete
+        // orders while every test stayed green.
+        $gateway = $this->makeEpayGateway();
+        $user = $this->makeUser();
+        $plan = $this->makePlan();
+        $order = $this->makeOrder($user, $plan);
+
+        $params = $this->epayCallback($order, '29.00', 'EPAY-FORGED-1');
+        $params['sign'] = str_repeat('0', 32);
+
+        $response = $this->call('POST', "/api/v1/guest/payment/notify/EPay/{$gateway->uuid}", $params);
+
+        $response->assertStatus(422);
+        $fresh = Order::findOrFail($order->id);
+        $this->assertSame(Order::STATUS_PENDING, $fresh->status);
+        $this->assertNull($fresh->callback_no);
+        $this->assertNull($fresh->paid_at);
+        // The rejection is recorded before order binding, so the
+        // event carries the verdict with a null order_id.
+        $this->assertDatabaseHas('suzu_payment_verification_events', [
+            'order_id' => null,
+            'verdict' => 'REJECTED_SIGNATURE',
+        ]);
+        $this->assertDatabaseCount('suzu_payment_txn_bindings', 0);
+        $this->assertDatabaseCount('suzu_order_receipts', 0);
+    }
+
+    public function test_callback_with_amount_tampered_after_signing_is_rejected(): void
+    {
+        // 🔴 F-TP-13-23 (tamper variant): the signature was valid for
+        // the ORIGINAL amount; changing money afterwards must break
+        // verification just as a wholly forged signature does.
+        $gateway = $this->makeEpayGateway();
+        $user = $this->makeUser();
+        $plan = $this->makePlan();
+        $order = $this->makeOrder($user, $plan);
+
+        $params = $this->epayCallback($order, '29.00', 'EPAY-TAMPER-1');
+        $params['money'] = '0.01';
+
+        $response = $this->call('POST', "/api/v1/guest/payment/notify/EPay/{$gateway->uuid}", $params);
+
+        $response->assertStatus(422);
+        $fresh = Order::findOrFail($order->id);
+        $this->assertSame(Order::STATUS_PENDING, $fresh->status);
+        $this->assertNull($fresh->callback_no);
+        $this->assertNull($fresh->paid_at);
+        $this->assertDatabaseHas('suzu_payment_verification_events', [
+            'order_id' => null,
+            'verdict' => 'REJECTED_SIGNATURE',
+        ]);
+        $this->assertDatabaseCount('suzu_payment_txn_bindings', 0);
+        $this->assertDatabaseCount('suzu_order_receipts', 0);
+    }
+
     // ---------------- SB-MONEY-002 ----------------
 
     public function test_verified_receipt_after_cancellation_is_recorded_in_ledger(): void
