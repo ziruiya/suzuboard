@@ -171,3 +171,148 @@ test('layer 2: cancelling settles the held XHR with its original GET', async (t)
   assert.equal(xhr.sent[0].method, 'GET');
   assert.equal(doc.getElementById('suzu-subreset-modal'), null, 'modal closed');
 });
+
+/* ---- F-T-03-10: English import list on the dashboard gets the guidance ---- */
+
+const EN_LIST = '<ul class="n-list">'
+  + '<li>Copy Subscription Address</li>'
+  + '<li>Import to Clash Mi</li>'
+  + '<li>Scan QR code to Subscribe</li></ul>';
+
+function setupDashboard(t, fetchImpl) {
+  const dom = new JSDOM('<!doctype html><html><body>' + EN_LIST + '</body></html>', {
+    url: 'https://panel.example/#/dashboard',
+    runScripts: 'outside-only',
+  });
+  const { window } = dom;
+  t.after(() => window.close());
+  window.XMLHttpRequest = makeFakeXHR();
+  window.fetch = fetchImpl;
+  window.localStorage.setItem('VUE_NAIVE_ACCESS_TOKEN',
+    JSON.stringify({ value: 'Bearer <redacted>', time: Date.now(), expire: Date.now() + 3600000 }));
+  window.eval(script);
+  return { window };
+}
+
+test('F-T-03-10: non-Chinese (English) import list is swapped for the guidance block', async (t) => {
+  const { window } = setupDashboard(t, () => Promise.resolve({
+    status: 200,
+    json: () => Promise.resolve({ status: 'success', data: { token_migration: { needed: true, migrated_at: null } } }),
+  }));
+  const doc = window.document;
+  await flush(); await flush();
+  assert.ok(doc.getElementById('suzu-subreset-guide'), 'guidance block inserted for English UI');
+  assert.equal(doc.querySelector('ul.n-list').style.display, 'none', 'stock list hidden');
+});
+
+/* ---- F-T-03-12: hung requests time out and release their guards ---- */
+
+function clampTimers(window) {
+  const orig = window.setTimeout.bind(window);
+  window.setTimeout = (fn, ms, ...a) => orig(fn, Math.min(ms || 0, 25), ...a);
+}
+
+test('F-T-03-12: hung getSubscribe times out; a later sync retries and renders', async (t) => {
+  let calls = 0;
+  const { window } = setupDashboard(t, (url, opts) => {
+    calls++;
+    if (calls === 1) {
+      // Hung request: settles only when the caller's AbortSignal fires.
+      return new Promise((resolve, reject) => {
+        opts.signal.addEventListener('abort', () => reject(new Error('aborted')));
+      });
+    }
+    return Promise.resolve({
+      status: 200,
+      json: () => Promise.resolve({ status: 'success', data: { token_migration: { needed: true, migrated_at: null } } }),
+    });
+  });
+  clampTimers(window);
+  const doc = window.document;
+  await flush(); await flush(); await flush();
+  assert.equal(doc.getElementById('suzu-subreset-guide'), null, 'nothing rendered while hung/timed out');
+  // A later mutation-driven sync must retry (loadedFor was released),
+  // where the baseline pinned loadedFor and never retried.
+  doc.body.appendChild(doc.createElement('div'));
+  await flush(); await flush(); await flush();
+  assert.ok(calls >= 2, 'getSubscribe retried after the timeout, calls=' + calls);
+  assert.ok(doc.getElementById('suzu-subreset-guide'), 'guidance rendered after the retry');
+});
+
+test('F-T-03-12: hung resetSecurity times out; busy is released and a retry goes through', async (t) => {
+  let resetCalls = 0;
+  const { window } = setupDashboard(t, (url, opts) => {
+    if (String(url).indexOf('resetSecurity') >= 0) {
+      resetCalls++;
+      if (resetCalls === 1) {
+        return new Promise((resolve, reject) => {
+          opts.signal.addEventListener('abort', () => reject(new Error('aborted')));
+        });
+      }
+      return Promise.resolve({
+        status: 200,
+        json: () => Promise.resolve({ status: 'success', data: { subscribe_url: 'https://sub.example/s/after-retry', client_update_notice: null } }),
+      });
+    }
+    return Promise.resolve({
+      status: 200,
+      json: () => Promise.resolve({ status: 'success', data: { token_migration: { needed: true, migrated_at: null } } }),
+    });
+  });
+  clampTimers(window);
+  const doc = window.document;
+  await flush(); await flush();
+  const pw = doc.getElementById('suzu-subreset-password');
+  assert.ok(pw, 'guide password field present');
+  pw.value = 'secret';
+  doc.getElementById('suzu-subreset-go').click();
+  await flush(); await flush(); await flush();
+  assert.equal(resetCalls, 1);
+  assert.match(doc.getElementById('suzu-subreset-guide').textContent, /重置失败/, 'timeout surfaces as a retryable failure');
+  // busy must be released: clicking again issues a second request.
+  doc.getElementById('suzu-subreset-password').value = 'secret';
+  doc.getElementById('suzu-subreset-go').click();
+  await flush(); await flush(); await flush();
+  assert.equal(resetCalls, 2, 'second click went through after the timeout');
+  assert.ok(doc.getElementById('suzu-subreset-result'), 'result block rendered after the retry');
+});
+
+/* ---- F-T-03-13: two held XHRs queue instead of discarding each other ---- */
+
+test('layer 2 queue: a second held XHR waits for the first modal, then gets its own', async (t) => {
+  const { window, FakeXHR } = setup(t, '');
+  const doc = window.document;
+
+  const first = new FakeXHR();
+  first.open('GET', 'https://panel.example/api/v1/user/resetSecurity');
+  first.send();
+  const second = new FakeXHR();
+  second.open('GET', 'https://panel.example/api/v1/user/resetSecurity');
+  second.send();
+  assert.equal(first.sent.length, 0);
+  assert.equal(second.sent.length, 0);
+  assert.equal(doc.querySelectorAll('#suzu-subreset-modal').length, 1, 'exactly one modal at a time');
+
+  // Confirm the FIRST request: only it is sent, as POST.
+  doc.getElementById('suzu-subreset-modal-password').value = 'pw-one';
+  doc.getElementById('suzu-subreset-modal-confirm').click();
+  assert.equal(first.sent.length, 1);
+  assert.equal(first.sent[0].method, 'POST');
+  assert.equal(first.sent[0].body, 'password=pw-one');
+  assert.equal(second.sent.length, 0, 'second still held while the first is in flight');
+
+  first.deliver(200, { status: 'success', data: { subscribe_url: 'https://sub.example/s/first', client_update_notice: null } });
+  assert.match(doc.getElementById('suzu-subreset-modal-result').textContent, /s\/first/,
+    'first response rendered into the first modal');
+
+  // Closing the first modal opens the second request's own modal.
+  doc.getElementById('suzu-subreset-modal-cancel').click();
+  assert.ok(doc.getElementById('suzu-subreset-modal-password'), 'second modal opened after the first closed');
+  assert.equal(second.sent.length, 0, 'second still held until its own confirmation');
+
+  // Cancel the second: it settles with its original GET.
+  doc.getElementById('suzu-subreset-modal-cancel').click();
+  assert.equal(second.sent.length, 1);
+  assert.equal(second.sent[0].method, 'GET');
+  assert.equal(doc.getElementById('suzu-subreset-modal'), null, 'all modals closed, nothing left hanging');
+});

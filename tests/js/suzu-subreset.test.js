@@ -7,7 +7,7 @@
 'use strict';
 const assert = require('node:assert');
 const path = require('node:path');
-const { parseMigration, parseResetResult, classifyResetCall, isResetCardTitle } = require(path.join(__dirname, '..', '..', 'theme', 'suzu', 'assets', 'suzu-subreset.js'));
+const { parseMigration, parseResetResult, classifyResetCall, isResetCardTitle, isImportListText } = require(path.join(__dirname, '..', '..', 'theme', 'suzu', 'assets', 'suzu-subreset.js'));
 
 // Missing block (old cache / pre-fix API) must default to "not needed":
 // the stock page stays untouched rather than showing a phantom prompt.
@@ -54,5 +54,22 @@ assert.strictEqual(isResetCardTitle('  重置订阅信息  '), true);
 assert.strictEqual(isResetCardTitle('重置订阅'), false);
 assert.strictEqual(isResetCardTitle('我的钱包'), false);
 assert.strictEqual(isResetCardTitle(null), false);
+
+/* ---- isImportListText: F-T-03-10 locale-independent anchor ---- */
+// Chinese (baseline behaviour, unchanged)
+assert.strictEqual(isImportListText('复制订阅地址 导入到 Clash Mi 扫描二维码订阅'), true);
+// English
+assert.strictEqual(isImportListText('Copy Subscription Address Import to Clash Mi Scan QR code'), true);
+// Japanese
+assert.strictEqual(isImportListText('订阅地址をコピー Clash Miにインポート QRコードをスキャン'), true);
+// Vietnamese / Korean / Russian (phrase-group coverage)
+assert.strictEqual(isImportListText('Sao chép địa chỉ đăng ký Nhập vào Clash Quét mã QR'), true);
+assert.strictEqual(isImportListText('구독 주소 복사 Clash으로 가져오기 QR 코드 스캔'), true);
+assert.strictEqual(isImportListText('Скопировать адрес подписки Импортировать в Clash Сканировать QR-код'), true);
+// All three concepts are required; partial or unrelated lists never match.
+assert.strictEqual(isImportListText('Copy Subscription Address Import to Clash'), false);
+assert.strictEqual(isImportListText('我的订单 充值 邀请好友'), false);
+assert.strictEqual(isImportListText(''), false);
+assert.strictEqual(isImportListText(null), false);
 
 console.log('suzu-subreset.test.js: all assertions passed');

@@ -50,3 +50,31 @@ test('hides ticket anchors injected after load (SPA re-render)', async (t) => {
   await flush();
   assert.equal(li.style.display, 'none');
 });
+
+test('F-T-03-07: hides hash-routed ticket anchors (#/ticket)', async (t) => {
+  const window = setup(t, `
+    <ul class="menu">
+      <li id="h-dash"><a href="#/dashboard">仪表盘</a></li>
+      <li id="h-ticket"><a href="#/ticket">我的工单</a></li>
+      <li id="h-ticket-id"><a href="#/ticket/46">工单详情</a></li>
+      <li id="h-abs"><a href="https://www.nopei.com/#/ticket">工单(绝对)</a></li>
+    </ul>
+  `);
+  await flush();
+  const doc = window.document;
+  assert.equal(doc.getElementById('h-ticket').style.display, 'none');
+  assert.equal(doc.getElementById('h-ticket-id').style.display, 'none');
+  assert.equal(doc.getElementById('h-abs').style.display, 'none');
+  assert.notEqual(doc.getElementById('h-dash').style.display, 'none');
+});
+
+test('F-T-03-07: direct hash visit to #/ticket is routed back to the dashboard', async (t) => {
+  const { window } = new JSDOM('<body></body>', {
+    url: 'https://www.nopei.com/#/ticket',
+    runScripts: 'outside-only',
+  });
+  t.after(() => window.close());
+  window.eval(script);
+  await flush();
+  assert.equal(window.location.hash, '#/dashboard');
+});

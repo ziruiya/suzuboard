@@ -83,6 +83,31 @@
   // matching and layer 2 still covers the flow.
   var RESET_CARD_TITLES = ['重置订阅信息', '重置訂閱信息',
     'Reset Subscription Information', 'Reset subscription information'];
+  // Import-list anchor phrases (F-T-03-10): see findImportList.
+  var IMPORT_COPY_PHRASES = ['复制订阅地址', '複製訂閱地址', '複製訂閱網址',
+    'Copy Subscription Address', 'Copy subscription address', 'Copy Subscription URL',
+    '订阅地址をコピー', '購読アドレスをコピー', 'Sao chép địa chỉ đăng ký',
+    '구독 주소 복사', 'Скопировать адрес подписки', 'کپی آدرس اشتراک'];
+  var IMPORT_TO_PHRASES = ['导入到', '導入到', 'Import to', 'Import into',
+    'にインポート', 'へインポート', 'Nhập vào', '가져오기', '으로 가져오기',
+    'Импортировать в', 'Импорт в', 'وارد کردن به'];
+  var IMPORT_QR_PHRASES = ['扫描二维码订阅', '掃描二維碼訂閱', '掃描 QR',
+    'Scan QR Code to Subscribe', 'Scan QR code', 'Scan the QR',
+    'QRコードをスキャン', 'QRコードで購読', 'Quét mã QR', 'QR 코드 스캔',
+    'QR 코드로 구독', 'Сканировать QR-код', 'اسکن کد QR'];
+  function textHasAny(text, phrases) {
+    for (var i = 0; i < phrases.length; i++) {
+      if (text.indexOf(phrases[i]) >= 0) return true;
+    }
+    return false;
+  }
+  function isImportListText(text) {
+    var t = String(text == null ? '' : text);
+    return textHasAny(t, IMPORT_COPY_PHRASES)
+      && textHasAny(t, IMPORT_TO_PHRASES)
+      && textHasAny(t, IMPORT_QR_PHRASES);
+  }
+
   function isResetCardTitle(text) {
     return RESET_CARD_TITLES.indexOf(String(text == null ? '' : text).trim()) !== -1;
   }
@@ -92,7 +117,8 @@
       parseMigration: parseMigration,
       parseResetResult: parseResetResult,
       classifyResetCall: classifyResetCall,
-      isResetCardTitle: isResetCardTitle
+      isResetCardTitle: isResetCardTitle,
+      isImportListText: isImportListText
     };
   }
   if (typeof window === 'undefined' || !window.fetch) return;
@@ -100,6 +126,29 @@
   window.__suzuSubreset = true;
 
   var origFetch = window.fetch.bind(window);
+  var REQUEST_TIMEOUT_MS = 15000;
+
+  // Every fetch this file issues is time-bounded (F-T-03-12, same
+  // pattern as suzu-topup.js): without it a hung getSubscribe left
+  // loadedFor pinned so sync() never retried, and a hung
+  // resetSecurity left doReset's busy flag set for the whole session.
+  // Aborting rejects the promise, which routes into the callers'
+  // existing failure paths (they clear loadedFor / busy).
+  function timedFetch(url, opts) {
+    var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var o = opts || {};
+    if (ctrl) o.signal = ctrl.signal;
+    var promise = origFetch(url, o);
+    if (!ctrl) return promise;
+    var timer = setTimeout(function () { ctrl.abort(); }, REQUEST_TIMEOUT_MS);
+    return promise.then(function (v) {
+      clearTimeout(timer);
+      return v;
+    }, function (e) {
+      clearTimeout(timer);
+      throw e;
+    });
+  }
   var tokenKey = 'VUE_NAIVE_ACCESS_TOKEN';
   var authHeader = null;
   var armed = false;       // server says this account still owes a migration
@@ -125,12 +174,12 @@
   }
 
   function api(path) {
-    return origFetch('/api/v1' + path, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+    return timedFetch('/api/v1' + path, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
       .then(function (r) { return r.json(); });
   }
 
   function apiPost(path, bodyObj) {
-    return origFetch('/api/v1' + path, {
+    return timedFetch('/api/v1' + path, {
       method: 'POST',
       headers: { 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/json' },
       body: JSON.stringify(bodyObj)
@@ -152,14 +201,15 @@
 
   // The stock import action list: the ul.n-list whose rows are the QR /
   // copy / one-click-import actions of the dashboard's third shortcut step.
+  // All three concepts (copy / import-to / scan-QR) must be present, in
+  // ANY of the SPA's shipped locales: the previous Chinese-only anchor
+  // never matched for en/ja/vi/ko/ru/fa users, so the upgrade guidance
+  // silently never rendered for them (F-T-03-10; the same defect
+  // suzu-topup.js already fixed for its own anchor).
   function findImportList() {
     var lists = document.querySelectorAll('ul.n-list');
     for (var i = 0; i < lists.length; i++) {
-      var text = lists[i].textContent || '';
-      if (text.indexOf('复制订阅地址') >= 0 && text.indexOf('导入到') >= 0
-        && text.indexOf('扫描二维码订阅') >= 0) {
-        return lists[i];
-      }
+      if (isImportListText(lists[i].textContent || '')) return lists[i];
     }
     return null;
   }
@@ -339,6 +389,12 @@
 
   var MODAL_ID = 'suzu-subreset-modal';
   var modalApi = null;
+  var modalHandlers = null;
+  // Layer-2 held requests queue here (F-T-03-13): only one password
+  // modal may exist at a time, and a queued request's modal opens
+  // when the previous one closes — never by discarding it.
+  var heldQueue = [];
+  var heldModalActive = false;
 
   // One modal, three callers (layer 1, layer 2, and — via its own
   // inline form — none other). handlers: onConfirm(password, api),
@@ -346,6 +402,7 @@
   // showTerminalError (flow over, close-only), close().
   function openPasswordModal(handlers) {
     closePasswordModal();
+    modalHandlers = handlers;
     var wrap = document.createElement('div');
     wrap.id = MODAL_ID;
     wrap.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(9,9,11,.55);display:flex;align-items:center;justify-content:center;padding:16px;';
@@ -425,6 +482,9 @@
     var d = document.getElementById(MODAL_ID);
     if (d) d.remove();
     modalApi = null;
+    var handlers = modalHandlers;
+    modalHandlers = null;
+    if (handlers && handlers.onClose) handlers.onClose();
   }
 
   /* ---- stock account-page reset, layer 1: capture the button ---- */
@@ -462,7 +522,7 @@
         // dies at once. authHeader tracks the session via sync(); read
         // the token fresh so a just-logged-in session works.
         var token = sessionToken();
-        origFetch('/api/v1/user/resetSecurity', {
+        timedFetch('/api/v1/user/resetSecurity', {
           method: 'POST',
           headers: { 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/json' },
           body: JSON.stringify({ password: password })
@@ -510,14 +570,32 @@
     xhrProto.send = function (body) {
       var track = this.__suzuReset;
       if (!track || track.converted) return origSend.apply(this, arguments);
-      var xhr = this;
+      // Hold the request unsent and queue it (F-T-03-13): previously a
+      // second held XHR's modal discarded the first one's via
+      // closePasswordModal(), leaving the first request neither sent
+      // nor timed out — the SPA hung forever. Each queued request now
+      // gets its own modal, in arrival order, when the previous modal
+      // closes, and its response is rendered into ITS OWN modal api.
+      heldQueue.push({ xhr: this, track: track, body: body });
+      pumpHeldQueue();
+      return undefined;
+    };
+
+    function pumpHeldQueue() {
+      if (heldModalActive) return;
+      var item = heldQueue.shift();
+      if (!item) return;
+      heldModalActive = true;
+      var xhr = item.xhr;
+      var track = item.track;
       // The SPA's axios instance arms a 12 s timeout; the password
       // prompt must not race it.
       try { xhr.timeout = 0; } catch (err) { /* read-only in some engines */ }
+      var itemApi = null;
       xhr.addEventListener('load', function () {
-        try { onHeldResetResponse(xhr); } catch (err) { /* never surface */ }
+        try { onHeldResetResponse(xhr, itemApi); } catch (err) { /* never surface */ }
       });
-      openPasswordModal({
+      itemApi = openPasswordModal({
         onConfirm: function (password) {
           track.converted = true;
           origOpen.call(xhr, 'POST', track.url);
@@ -532,25 +610,28 @@
           // the backend's 422 (password now required) is the honest
           // outcome of backing out of the password step.
           track.converted = true;
-          origSend.call(xhr, body);
+          origSend.call(xhr, item.body);
+        },
+        onClose: function () {
+          heldModalActive = false;
+          pumpHeldQueue();
         }
       });
-      return undefined;
-    };
+    }
 
-    function onHeldResetResponse(xhr) {
-      if (!modalApi) return;
+    function onHeldResetResponse(xhr, api) {
+      if (!api) return;
       var body = null;
       try { body = JSON.parse(xhr.responseText); } catch (err) { body = null; }
       var parsed = body && body.status === 'success'
         ? parseResetResult(body.data) : { ok: false };
       if (xhr.status === 200 && parsed.ok) {
-        modalApi.showDone(parsed.url, parsed.notice);
+        api.showDone(parsed.url, parsed.notice);
       } else if (xhr.status === 422) {
         // This XHR is spent; a retry needs a fresh click on the page.
-        modalApi.showTerminalError('密码不正确，重置未执行。请重新点击页面上的「重置」按钮再试。');
+        api.showTerminalError('密码不正确，重置未执行。请重新点击页面上的「重置」按钮再试。');
       } else {
-        modalApi.showTerminalError('重置失败，请稍后重试。');
+        api.showTerminalError('重置失败，请稍后重试。');
       }
     }
   }

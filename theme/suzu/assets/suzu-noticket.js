@@ -8,6 +8,9 @@
  *     (the "我的工单" menu entry and the home-page "N tickets being
  *     processed" prompt bar), and
  *   - redirects direct visits to /ticket or /ticket/<id> back home.
+ * The SPA routes by location.hash (#/login, #/dashboard, ...), so the
+ * ticket route can arrive as a hash route (#/ticket) as well as a plain
+ * pathname; both shapes are recognised (F-T-03-07).
  * The /api/v1/user/ticket/* endpoints that remain are the transport of
  * the floating online-consultation widget, not a ticket UI.
  * Everything is exception-isolated: if anything here fails, the native
@@ -34,11 +37,27 @@
     return p === '/ticket' || p.indexOf('/ticket/') === 0;
   }
 
+  /* The hash-route path of a URL/href ("#/ticket/46" or
+     "https://host/#/ticket/46" -> "/ticket/46"), or null when the
+     value carries no "#/..." route. */
+  function hashPathOf(s) {
+    var i = String(s).indexOf('#/');
+    return i === -1 ? null : String(s).slice(i + 1);
+  }
+
   /* Extract the path of an href value (absolute or relative) and tell
-     whether it points at the removed ticket pages. */
+     whether it points at the removed ticket pages. Hash-routed hrefs
+     ("#/ticket", "https://host/#/ticket/46") are resolved through
+     their hash route first: normalizePath alone would truncate at
+     '#' and the ticket target would be lost (F-T-03-07). */
   function ticketPathOf(href) {
     if (!href) return null;
     var s = String(href);
+    var hashPath = hashPathOf(s);
+    if (hashPath !== null) {
+      var hp = normalizePath(hashPath);
+      return isTicketPath(hp) ? hp : null;
+    }
     var path = s;
     var scheme = s.indexOf('://');
     if (scheme !== -1) {
@@ -48,6 +67,14 @@
     }
     var p = normalizePath(path);
     return isTicketPath(p) ? p : null;
+  }
+
+  /* The route the SPA is actually showing: the hash route when one
+     is present, the pathname otherwise. */
+  function effectiveRoutePath(pathname, hash) {
+    var h = hash || '';
+    if (h.indexOf('#/') === 0) return normalizePath(h.slice(1));
+    return normalizePath(pathname || '');
   }
 
   /* The node to hide for a ticket anchor: the enclosing <li> when the
@@ -72,7 +99,7 @@
   }
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { normalizePath, isTicketPath, ticketPathOf, removalTargetFor };
+    module.exports = { normalizePath, isTicketPath, ticketPathOf, removalTargetFor, hashPathOf, effectiveRoutePath };
   }
 
   /* ---- browser bootstrap ---- */
@@ -83,7 +110,13 @@
 
   function guardRoute() {
     try {
-      if (isTicketPath(window.location.pathname)) {
+      var route = effectiveRoutePath(window.location.pathname, window.location.hash);
+      if (!isTicketPath(route)) return;
+      if ((window.location.hash || '').indexOf('#/') === 0) {
+        // Hash-routed visit: send the SPA itself back to the dashboard
+        // instead of reloading the shell.
+        window.location.hash = '/dashboard';
+      } else {
         window.location.replace('/');
       }
     } catch (e) { /* never break the SPA */ }
