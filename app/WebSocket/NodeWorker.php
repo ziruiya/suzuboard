@@ -192,7 +192,11 @@ class NodeWorker
         // credential (dual-accept transition, NodeCredentialService).
         $node = ServerService::getServer($requestedNodeId, null);
         $credentialClass = $node ? NodeCredentialService::classify($node, $token) : null;
-        if ($node && $credentialClass === 'invalid') {
+        // F-P-34-36: fail-closed allowlist. Only the two positively
+        // verified classes may register; 'invalid', null, or any
+        // unexpected/future classify() result is rejected here instead
+        // of being trusted to mean "not invalid".
+        if ($node && !self::nodeCredentialAccepted($credentialClass)) {
             $conn->close(json_encode([
                 'event' => 'error',
                 'data' => ['message' => 'invalid token'],
@@ -246,6 +250,16 @@ class NodeWorker
             ]));
             NodeEventHandlers::pushFullSync($node);
         };
+    }
+
+    /**
+     * F-P-34-36: the credential classes under which a resolved node's
+     * connection may be registered by authenticateNode(). Everything
+     * else (including null and unrecognised values) is rejected.
+     */
+    public static function nodeCredentialAccepted(?string $credentialClass): bool
+    {
+        return $credentialClass === 'node' || $credentialClass === 'legacy';
     }
 
     /**

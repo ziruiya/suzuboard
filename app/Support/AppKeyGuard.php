@@ -22,7 +22,10 @@ class AppKeyGuard
     /** The sample APP_KEY that shipped in .env.example up to v1.4.56. */
     public const KNOWN_SAMPLE_KEY = 'base64:PZXk5vTuTinfeEVG5FpYv2l6WEhLsyvGpiWK7IgJJ60=';
 
-    /** Commands that must be able to run in order to *fix* a bad key. */
+    /** Commands that must be able to run in order to *fix* a bad key.
+     *  Exemption applies only when the command itself is argv[1]
+     *  (F-P-34-01): an exempt name appearing in any later argument
+     *  position must not disable the guard for an unrelated command. */
     private const EXEMPT_COMMANDS = ['xboard:install', 'key:generate'];
 
     public static function check(): void
@@ -46,7 +49,7 @@ class AppKeyGuard
             return;
         }
 
-        if ($runningInConsole && array_intersect(self::EXEMPT_COMMANDS, $argv)) {
+        if ($runningInConsole && in_array($argv[1] ?? null, self::EXEMPT_COMMANDS, true)) {
             // Installing / generating a key must stay possible with a bad key.
             return;
         }

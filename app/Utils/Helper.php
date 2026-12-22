@@ -44,6 +44,24 @@ class Helper
      */
     public static function getServerKey($timestamp, $length)
     {
+        // F-P-34-28: the accept_legacy_key switch is enforced here, in
+        // the derivation itself, not only by caller discipline. With
+        // the switch off, no code path -- present or future -- can
+        // obtain the enumerable legacy key from this method.
+        $accepted = true;
+        try {
+            if (function_exists('config')) {
+                $accepted = config('ss2022.accept_legacy_key', true);
+            }
+        } catch (\Throwable) {
+            $accepted = true;
+        }
+        if ($accepted === false) {
+            throw new \RuntimeException(
+                'Helper::getServerKey: legacy SS2022 key derivation is disabled '
+                . '(ss2022.accept_legacy_key is off); refusing to derive an enumerable key.'
+            );
+        }
         return base64_encode(substr(md5($timestamp), 0, $length));
     }
 
@@ -93,11 +111,13 @@ class Helper
             ));
         }
 
+        // F-P-34-29: this helper feeds invite codes, coupon codes and
+        // payment uuids, so it must draw from a CSPRNG. shuffle() and
+        // mt_rand() are predictable and are no longer used here.
         $charsLen = count($chars) - 1;
-        shuffle($chars);
         $str = '';
         for ($i = 0; $i < $len; $i++) {
-            $str .= $chars[mt_rand(0, $charsLen)];
+            $str .= $chars[random_int(0, $charsLen)];
         }
         return $str;
     }

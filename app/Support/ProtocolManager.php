@@ -112,7 +112,7 @@ class ProtocolManager
                 $instanceForFlags = $reflection->newInstanceWithoutConstructor();
                 $flags = $instanceForFlags->flags;
 
-                if (collect($flags)->contains(fn($f) => stripos($flag, (string) $f) !== false)) {
+                if (collect($flags)->contains(fn($f) => self::flagMatches($flag, (string) $f))) {
                     return $protocolClassString; // 返回类名字符串
                 }
             } catch (\ReflectionException $e) {
@@ -121,6 +121,32 @@ class ProtocolManager
             }
         }
         return null;
+    }
+
+    /**
+     * F-P-34-11: a protocol flag matches a request identifier only on a
+     * real boundary -- exact match, prefix at the very start of the
+     * identifier (client names lead a User-Agent, e.g.
+     * "clashforandroid/..."), or as a delimited token inside it
+     * (e.g. "...; shadowrocket/2.0"). A bare substring anywhere inside
+     * another word must not hijack routing, and an empty flag never
+     * matches.
+     */
+    private static function flagMatches(string $flag, string $candidate): bool
+    {
+        if ($candidate === '' || $flag === '') {
+            return false;
+        }
+        if (strcasecmp($flag, $candidate) === 0) {
+            return true;
+        }
+        if (stripos($flag, $candidate) === 0) {
+            return true;
+        }
+        return preg_match(
+            '/(?:^|[^A-Za-z0-9])' . preg_quote($candidate, '/') . '(?:$|[^A-Za-z0-9])/',
+            $flag
+        ) === 1;
     }
 
     /**
