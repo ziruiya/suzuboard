@@ -47,11 +47,28 @@ final class ShardDeliveryGuard
             return $servers;
         }
 
-        // doSubscribe has legacy callers that pass the user as an
-        // array; normalise to a model for the authorisation call.
-        $user = $user instanceof User ? $user : (new User())->forceFill((array) $user);
-
-        $authorised ??= ServerService::getAvailableServers($user);
+        if ($authorised === null) {
+            // The authorised set must be computed from a trusted
+            // user. A User model is trusted as-is. The array form
+            // (legacy callers / tests) is NOT: F-P-30-32 — filling
+            // it wholesale into a model let the array itself decide
+            // plan_id / group_id / shard_id / shard_kind, so any
+            // caller splicing request-side data into the array
+            // could forge the attribution being authorised against
+            // and void this guard's fail-closed premise. An array
+            // now only IDENTIFIES the user: attribution is read
+            // back from the database row for its id, every other
+            // array field is ignored, and an array that cannot be
+            // resolved to a stored user fails closed (empty set).
+            if (!$user instanceof User) {
+                $id = (int) (((array) $user)['id'] ?? 0);
+                $user = $id > 0 ? User::query()->find($id) : null;
+                if (!$user instanceof User) {
+                    return [];
+                }
+            }
+            $authorised = ServerService::getAvailableServers($user);
+        }
         $byId = [];
         foreach ($authorised as $entry) {
             $byId[(int) ($entry['id'] ?? 0)] = $entry;

@@ -234,7 +234,16 @@ class ServerService
             ->whereIn('v2_user.group_id', $groupIds)
             ->leftJoin('v2_plan', 'v2_plan.id', '=', 'v2_user.plan_id')
             ->where(function ($query) {
+                // F-P-30-01: traffic predicate aligned with the
+                // getAvailableServers口径 — a NULL or 0
+                // transfer_enable means unlimited, not "never
+                // deliverable". Without these branches an unlimited
+                // user whose plan is not machine-region scoped could
+                // see the servers in the subscription yet never be
+                // handed to the node agent.
                 $query->whereRaw('v2_plan.machine_region_required = 1')
+                    ->orWhereNull('v2_user.transfer_enable')
+                    ->orWhere('v2_user.transfer_enable', 0)
                     ->orWhereRaw('v2_user.u + v2_user.d < v2_user.transfer_enable');
             })
             ->where(function ($query) {

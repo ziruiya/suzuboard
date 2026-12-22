@@ -658,10 +658,12 @@ final class ShardAttributionService
      * prepared from, asserts the target status is in the caller's
      * allowed set (commit: SERVING only; rollback-to-origin: SERVING
      * or EXIT_ONLY), and - for commits - asserts the target capacity
-     * gate with the move's own prepared pre-occupation included in
-     * the occupancy count (the pre-occupation converts into the real
-     * attribution, it is not double-counted). The audit row is
-     * reason=admin_move with order_id NULL.
+     * gate: the move's own prepared pre-occupation, when still
+     * counted in occupancy, converts into the real attribution (it
+     * is not double-counted), and the gate is evaluated net of that
+     * pre-occupation so it holds no matter what state the executor
+     * has advanced the move row to before calling (F-P-30-17). The
+     * audit row is reason=admin_move with order_id NULL.
      *
      * Rollback calls pass $enforceCapacity = false: returning a user
      * to their origin group is a recovery action (design 7.1 /
@@ -707,8 +709,25 @@ final class ShardAttributionService
                     throw new ShardException(self::EXC_NO_CANDIDATE,
                         "target shard {$toShardId} has no calibrated capacity (fail-closed)");
                 }
-                $occupancy = $this->occupancyCount($toShardId, time(), $this->countConnection());
-                if ($occupancy > (int) $target->capacity) {
+                $conn = $this->countConnection();
+                $occupancy = $this->occupancyCount($toShardId, time(), $conn);
+                // F-P-30-17: occupancyCount counts this move's
+                // pre-occupation only while its row is still in
+                // STATE_PREPARED. The bare "occupancy > capacity"
+                // gate therefore silently depended on the executor
+                // not having advanced the move row before calling.
+                // Make the gate state-order independent: subtract
+                // this user's own prepared pre-occupation for the
+                // target (at most one — the move being switched),
+                // then require room for the one real attribution
+                // this switch is about to write.
+                $selfPrepared = (int) $conn->table('v2_shard_move')
+                    ->where('user_id', (int) $locked->id)
+                    ->where('to_shard_id', $toShardId)
+                    ->where('state', ShardMove::STATE_PREPARED)
+                    ->count();
+                $netOccupancy = $occupancy - min($selfPrepared, 1);
+                if ($netOccupancy + 1 > (int) $target->capacity) {
                     throw new ShardException(self::EXC_NO_CANDIDATE,
                         "target shard {$toShardId} occupancy {$occupancy} exceeds capacity {$target->capacity}");
                 }
