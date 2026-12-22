@@ -76,6 +76,23 @@ class General extends AbstractProtocol
         return $url;
     }
 
+    /**
+     * Pick a header path/Host value that may be configured either as a
+     * plain string or as a list of candidates. Strings are used as-is,
+     * non-empty arrays yield one random element, anything else falls
+     * back to $default. (Arr::random() would throw on strings/empties.)
+     */
+    private static function randomHeaderValue($value, $default = null)
+    {
+        if (is_string($value) && $value !== '') {
+            return $value;
+        }
+        if (is_array($value) && $value !== []) {
+            return Arr::random($value);
+        }
+        return $default;
+    }
+
     public static function buildVmess($uuid, $server)
     {
         $protocol_settings = $server['protocol_settings'];
@@ -103,10 +120,9 @@ class General extends AbstractProtocol
             case 'tcp':
                 if (data_get($protocol_settings, 'network_settings.header.type', 'none') !== 'none') {
                     $config['type'] = data_get($protocol_settings, 'network_settings.header.type', 'http');
-                    $config['path'] = Arr::random(data_get($protocol_settings, 'network_settings.header.request.path', ['/']));
-                    $config['host'] =
-                        data_get($protocol_settings, 'network_settings.header.request.headers.Host')
-                        ? Arr::random(data_get($protocol_settings, 'network_settings.header.request.headers.Host', ['/']), )
+                    $config['path'] = self::randomHeaderValue(data_get($protocol_settings, 'network_settings.header.request.path'), '/');
+                    $config['host'] = data_get($protocol_settings, 'network_settings.header.request.headers.Host')
+                        ? self::randomHeaderValue(data_get($protocol_settings, 'network_settings.header.request.headers.Host'))
                         : null;
                 }
                 break;
@@ -440,10 +456,20 @@ class General extends AbstractProtocol
         return $uri;
     }
 
+    /**
+     * Base64 for URI userinfo: standard base64 can contain '+' and '/',
+     * and '/' would truncate the URI authority segment. Use the same
+     * URL-safe transform buildShadowsocks() already applies.
+     */
+    private static function urlSafeBase64(string $value): string
+    {
+        return str_replace(['+', '/', '='], ['-', '_', ''], base64_encode($value));
+    }
+
     public static function buildSocks($password, $server)
     {
         $name = rawurlencode($server['name']);
-        $credentials = base64_encode("{$password}:{$password}");
+        $credentials = self::urlSafeBase64("{$password}:{$password}");
         $addr = Helper::wrapIPv6($server['host']);
         return "socks://{$credentials}@{$addr}:{$server['port']}#{$name}\r\n";
     }
@@ -453,7 +479,7 @@ class General extends AbstractProtocol
         $protocol_settings = data_get($server, 'protocol_settings', []);
         $name = rawurlencode($server['name']);
         $addr = Helper::wrapIPv6($server['host']);
-        $credentials = base64_encode("{$password}:{$password}");
+        $credentials = self::urlSafeBase64("{$password}:{$password}");
 
         $params = [];
         if (data_get($protocol_settings, 'tls')) {

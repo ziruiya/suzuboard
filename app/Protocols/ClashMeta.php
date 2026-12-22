@@ -201,9 +201,15 @@ class ClashMeta extends AbstractProtocol
             }
         }
 
-        $config['proxies'] = array_merge($config['proxies'] ? $config['proxies'] : [], $proxy);
+        $config['proxies'] = array_merge(is_array($config['proxies'] ?? null) ? $config['proxies'] : [], $proxy);
+        if (!is_array($config['proxy-groups'] ?? null)) {
+            $config['proxy-groups'] = [];
+        }
         foreach ($config['proxy-groups'] as $k => $v) {
-            if (!is_array($config['proxy-groups'][$k]['proxies']))
+            if (!is_array($v)) {
+                $config['proxy-groups'][$k] = ['proxies' => []];
+            }
+            if (!is_array($config['proxy-groups'][$k]['proxies'] ?? null))
                 $config['proxy-groups'][$k]['proxies'] = [];
             $isFilter = false;
             foreach ($config['proxy-groups'][$k]['proxies'] as $src) {
@@ -224,7 +230,7 @@ class ClashMeta extends AbstractProtocol
             $config['proxy-groups'][$k]['proxies'] = array_merge($config['proxy-groups'][$k]['proxies'], $proxies);
         }
         $config['proxy-groups'] = array_filter($config['proxy-groups'], function ($group) {
-            return $group['proxies'];
+            return is_array($group) && !empty($group['proxies']);
         });
         $config['proxy-groups'] = array_values($config['proxy-groups']);
 
@@ -260,15 +266,18 @@ class ClashMeta extends AbstractProtocol
      */
     public function buildRules($config)
     {
+        if (!is_array($config['rules'] ?? null)) {
+            $config['rules'] = [];
+        }
+
         // AI domain split rules go ahead of every generic template rule
         // (only the subscription-domain DIRECT rule below stays in front).
         if ($this->aiSplitGroup !== null) {
-            $config['rules'] = $config['rules'] ?? [];
             array_unshift($config['rules'], ...AiDomainSplit::clashRules($this->aiSplitGroup));
         }
 
         // Force the current subscription domain to be a direct rule
-        $subsDomain = request()->header('Host');
+        $subsDomain = self::subscriptionDomain(request()->header('Host'));
         if ($subsDomain) {
             array_unshift($config['rules'], "DOMAIN,{$subsDomain},DIRECT");
         }
@@ -281,6 +290,32 @@ class ClashMeta extends AbstractProtocol
         // });
 
         return $config;
+    }
+
+    /**
+     * Validate a Host header value before it is interpolated into a
+     * comma-separated Clash rule. Returns the bare lower-case domain
+     * (optional port stripped) or null when the value is not a plain
+     * DNS name / IPv4 literal, so a crafted Host can never inject
+     * extra rule fields.
+     */
+    private static function subscriptionDomain(?string $host): ?string
+    {
+        if ($host === null) {
+            return null;
+        }
+        $host = trim($host);
+        if (str_contains($host, ':')) {
+            $host = explode(':', $host, 2)[0];
+        }
+        $host = strtolower($host);
+        if ($host === '' || strlen($host) > 253) {
+            return null;
+        }
+        if (!preg_match('/^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/', $host)) {
+            return null;
+        }
+        return $host;
     }
 
     public static function buildShadowsocks($password, $server)

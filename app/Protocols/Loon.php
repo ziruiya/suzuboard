@@ -60,6 +60,40 @@ class Loon extends AbstractProtocol
     }
 
 
+    /**
+     * Loon config lines are comma-separated and CRLF-terminated, so a
+     * comma or line break inside any interpolated field would inject
+     * extra fields or whole forged lines. Strip those characters from
+     * every field before the line is assembled (the hysteria2 obfs
+     * password was already guarded this way; now all fields are).
+     */
+    private static function sanitizeFields(array $config): array
+    {
+        return array_map(static function ($field) {
+            if (is_array($field)) {
+                $field = $field[0] ?? '';
+            }
+            return str_replace([',', "\r", "\n"], '', (string) $field);
+        }, $config);
+    }
+
+    /**
+     * Pick a header path/Host value configured either as a plain string
+     * or as a list of candidates; null when there is no usable value.
+     * (array_rand() would throw on strings and empty arrays.)
+     */
+    private static function pickHeaderValue($value): ?string
+    {
+        if (is_string($value) && $value !== '') {
+            return $value;
+        }
+        if (is_array($value) && $value !== []) {
+            $picked = $value[array_rand($value)];
+            return is_scalar($picked) ? (string) $picked : null;
+        }
+        return null;
+    }
+
     public static function buildShadowsocks($password, $server)
     {
         $protocol_settings = $server['protocol_settings'];
@@ -91,7 +125,9 @@ class Loon extends AbstractProtocol
                 ->all();
             switch ($plugin) {
                 case 'obfs':
-                    $config[] = "obfs-name={$parsedOpts['obfs']}";
+                    if (isset($parsedOpts['obfs'])) {
+                        $config[] = "obfs-name={$parsedOpts['obfs']}";
+                    }
                     if (isset($parsedOpts['obfs-host'])) {
                         $config[] = "obfs-host={$parsedOpts['obfs-host']}";
                     }
@@ -103,7 +139,7 @@ class Loon extends AbstractProtocol
         }
 
         $config = array_filter($config);
-        $uri = implode(',', $config) . "\r\n";
+        $uri = implode(',', self::sanitizeFields($config)) . "\r\n";
         return $uri;
     }
 
@@ -137,14 +173,10 @@ class Loon extends AbstractProtocol
                 $tcpSettings = data_get($protocol_settings, 'network_settings');
                 if (data_get($tcpSettings, 'header.type'))
                     $config = str_replace('transport=tcp', "transport={$tcpSettings['header']['type']}", $config);
-                if (data_get($tcpSettings, key: 'header.request.path')) {
-                    $paths = data_get($tcpSettings, key: 'header.request.path');
-                    $path = $paths[array_rand($paths)];
+                if ($path = self::pickHeaderValue(data_get($tcpSettings, key: 'header.request.path'))) {
                     $config[] = "path={$path}";
                 }
-                if (data_get($tcpSettings, key: 'header.request.headers.Host')) {
-                    $hosts = data_get($tcpSettings, key: 'header.request.headers.Host');
-                    $host = $hosts[array_rand($hosts)];
+                if ($host = self::pickHeaderValue(data_get($tcpSettings, key: 'header.request.headers.Host'))) {
                     $config[] = "host={$host}";
                 }
                 break;
@@ -177,7 +209,7 @@ class Loon extends AbstractProtocol
                 break;
         }
 
-        $uri = implode(',', $config);
+        $uri = implode(',', self::sanitizeFields($config));
         $uri .= "\r\n";
         return $uri;
     }
@@ -244,7 +276,7 @@ class Loon extends AbstractProtocol
         }
 
         $config = array_filter($config);
-        $uri = implode(',', $config);
+        $uri = implode(',', self::sanitizeFields($config));
         $uri .= "\r\n";
         return $uri;
     }
@@ -335,22 +367,23 @@ class Loon extends AbstractProtocol
 		}
 
 		$config = array_filter($config);
-		$uri = implode(',', $config) . "\r\n";
+		$uri = implode(',', self::sanitizeFields($config)) . "\r\n";
 		return $uri;
 	}
 
     public static function buildHysteria($password, $server, $user)
     {
-        $protocol_settings = $server['protocol_settings'];
-        if ($protocol_settings['version'] != 2) {
-            return;
+        $protocol_settings = data_get($server, 'protocol_settings', []);
+        if ((int) data_get($protocol_settings, 'version', 0) !== 2) {
+            return '';
         }
+        $sni = data_get($protocol_settings, 'tls.server_name');
         $config = [
             "{$server['name']}=Hysteria2",
             $server['host'],
             $server['port'],
             $password,
-            $protocol_settings['tls']['server_name'] ? "sni={$protocol_settings['tls']['server_name']}" : "(null)"
+            $sni ? "sni={$sni}" : "(null)"
         ];
         if (data_get($protocol_settings, 'tls.allow_insecure'))
             $config[] = "skip-cert-verify=true";
@@ -367,7 +400,7 @@ class Loon extends AbstractProtocol
             $config[] = "salamander-password={$obfsPassword}";
         }
         $config = array_filter($config);
-        $uri = implode(',', $config);
+        $uri = implode(',', self::sanitizeFields($config));
         $uri .= "\r\n";
         return $uri;
     }
@@ -394,6 +427,6 @@ class Loon extends AbstractProtocol
  
         $config = array_filter($config);
     
-        return implode(',', $config) . "\r\n";
+        return implode(',', self::sanitizeFields($config)) . "\r\n";
     }
 }
