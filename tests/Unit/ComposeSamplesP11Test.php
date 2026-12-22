@@ -17,7 +17,11 @@ class ComposeSamplesP11Test extends TestCase
         foreach (['compose.sample.yaml', 'compose.host.sample.yaml', 'compose.1panel.sample.yaml', 'compose.split.sample.yaml'] as $file) {
             $content = file_get_contents(base_path($file));
             $this->assertStringNotContainsString('ghcr.io/cedar2025/xboard', $content, $file);
-            $this->assertStringContainsString('ghcr.io/ziruiya/suzuboard:latest', $content, $file);
+            // R2-P2-040 (F-O-01-29/32/34/35): samples now pin the immutable
+            // digest instead of the floating :latest tag, per the release
+            // workflow's own "deploy the digest" rule.
+            $this->assertStringNotContainsString(':latest', $content, $file);
+            $this->assertStringContainsString('ghcr.io/ziruiya/suzuboard@sha256:', $content, $file);
         }
     }
 

@@ -29,13 +29,21 @@ add_safe_directory "$repo_root/public/assets/admin"
 # Equivalent safe behaviour: refuse to run on a dirty tree (nothing is
 # clobbered), fast-forward only, and install exactly what the committed
 # lockfile pins.
-if ! git diff --quiet || ! git diff --cached --quiet; then
-  echo "Working tree has uncommitted changes. Commit or stash them first; refusing to overwrite local state."
+# F-O-01-58: porcelain covers untracked files too (plain git diff misses
+# them), and submodule-internal changes are checked separately - the old
+# diff-only guard did not cover either, yet the forced submodule update
+# below could still clobber them.
+if [ -n "$(git status --porcelain)" ]; then
+  echo "Working tree is not clean (modified, staged or untracked files present). Commit or stash them first; refusing to overwrite local state."
+  exit 1
+fi
+if ! git submodule foreach --recursive --quiet 'git diff --quiet && git diff --cached --quiet && test -z "$(git status --porcelain)"'; then
+  echo "A submodule has uncommitted or untracked changes. Commit or stash them first; refusing to overwrite local state."
   exit 1
 fi
 
 git fetch --all
-git pull --ff-only origin master
+git pull --ff-only origin main
 
 COMPOSER_VERSION="2.11.4"
 COMPOSER_SHA256="564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de"
@@ -51,7 +59,7 @@ fetch_composer() {
 
 fetch_composer
 # Install from the committed lockfile; never delete it, never `composer update`.
-php composer.phar install --no-interaction
+php composer.phar install --no-interaction --no-dev
 git submodule update --init --recursive --force
 php artisan xboard:update
 

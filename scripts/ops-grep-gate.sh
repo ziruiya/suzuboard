@@ -16,12 +16,12 @@
 # A hit is whitelisted when its path matches and its line content matches
 # the pattern. Every whitelist entry must carry a reason.
 #
-# Modes: --mode=warn (default in phase 1: print hits, exit 0)
-#        --mode=block (exit 1 when unlisted hits exist)
+# Modes: --mode=block (default, F-O-01-44: exit 1 when unlisted hits exist)
+#        --mode=warn (print hits, exit 0; explicit opt-in only)
 set -u
 cd "$(dirname "$0")/.."
 
-MODE="warn"
+MODE="block"
 for arg in "$@"; do
   case "$arg" in
     --mode=warn) MODE="warn" ;;
@@ -59,6 +59,23 @@ is_whitelisted() {
   return 1
 }
 
+# F-O-01-45: a failed scan must never look like a clean scan. Missing
+# directories and grep errors (exit >= 2) abort the gate with exit 2.
+for d in $DIRS; do
+  if [ ! -d "$d" ]; then
+    echo "ops-grep-gate: scan directory missing: $d" >&2
+    exit 2
+  fi
+done
+MATCH_FILE="$(mktemp)"
+trap 'rm -f "$MATCH_FILE"' EXIT
+grep -RnE "$PATTERN" $DIRS > "$MATCH_FILE" 2>/dev/null
+grep_rc=$?
+if [ "$grep_rc" -ge 2 ]; then
+  echo "ops-grep-gate: grep failed (exit $grep_rc); scan incomplete, refusing to pass" >&2
+  exit 2
+fi
+
 hits=0
 listed=0
 while IFS= read -r match; do
@@ -76,7 +93,7 @@ while IFS= read -r match; do
     hits=$((hits + 1))
     echo "HIT $path:$lineno: $line"
   fi
-done < <(grep -RnE "$PATTERN" $DIRS 2>/dev/null || true)
+done < "$MATCH_FILE"
 
 echo "ops-grep-gate: mode=$MODE unlisted_hits=$hits whitelisted=$listed"
 if [ "$MODE" = "block" ] && [ "$hits" -gt 0 ]; then

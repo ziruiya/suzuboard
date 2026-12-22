@@ -5,6 +5,6 @@ services:
     restart: unless-stopped
     network_mode: host
     volumes:
-      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${JUMP_LAYER_STATE_DIR:-/root/jump-layer-staging}/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./neutral:/srv/neutral:ro
       - ./app-static:/srv/app-static:ro

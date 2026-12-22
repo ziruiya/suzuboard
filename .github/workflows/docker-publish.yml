@@ -43,7 +43,7 @@ jobs:
           docker run --rm -v "$PWD:/src:ro" -w /src php:8.2-cli-alpine sh -c 'find app database/migrations -name "*.php" -print0 | xargs -0 -n1 php -l >/dev/null'
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
-          php-version: '8.4'
+          php-version: '8.2'  # F-O-01-05: match the production runtime (Dockerfile php8.2); tests must prove the version that ships
           extensions: redis, pdo_sqlite, bcmath, curl, mbstring, xml
           coverage: none
           tools: composer:v2
@@ -119,6 +119,12 @@ jobs:
         (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) ||
        (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-24.04
+    # F-O-01-07 (partial, repo setting required): the "release" environment
+    # must be configured in the repository settings with required reviewers
+    # who are NOT the receipt author below, so a single compromised account
+    # cannot both issue the receipt and approve the deployment protection
+    # gate. Without that setting this job still runs - configure it.
+    environment: release
     permissions:
       contents: read
       packages: write
@@ -162,6 +168,10 @@ jobs:
           latest = max(receipts, key=lambda c: c["id"])
           if latest["commit_id"] != sha or latest["body"] != "SUZUBOARD-RELEASE PASS " + sha:
               raise SystemExit("Invalid decision or SHA mismatch")
+          # F-O-01-07: an edited receipt is not evidence - the audit trail
+          # must show the PASS text was never altered after posting.
+          if latest["created_at"] != latest["updated_at"]:
+              raise SystemExit("Release receipt was edited after posting")
           print("Approved receipt", latest["id"], sha)
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

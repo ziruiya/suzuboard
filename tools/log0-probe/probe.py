@@ -366,6 +366,30 @@ def validate_config(config):
 
     entry_ids = set()
     for entry in config["entries"]:
+        # F-O-01-47: the sing_box path is executed, so it must be the bare
+        # name "sing-box" (resolved via PATH) or an absolute path to a
+        # file named exactly "sing-box". Anything else lets whoever can
+        # write this config execute an arbitrary local binary.
+        sing_box = entry.get("sing_box", "sing-box")
+        if sing_box != "sing-box":
+            candidate = Path(sing_box)
+            if not candidate.is_absolute() or candidate.name != "sing-box" or not candidate.is_file():
+                raise ValueError()
+        # Outbound keys are allow-listed and plugin hooks (which make
+        # sing-box execute external programs / read local files) are
+        # refused outright.
+        outbound = entry["outbound"]
+        if not isinstance(outbound, dict):
+            raise ValueError()
+        allowed_keys = {"type", "tag", "server", "server_port", "password", "uuid",
+                        "security", "alter_id", "flow", "network", "packet_encoding",
+                        "multiplex", "transport", "tls", "server_name", "insecure",
+                        "alpn", "detour", "domain_strategy", "fallback"}
+        if not set(outbound) <= allowed_keys:
+            raise ValueError()
+        tls = outbound.get("tls")
+        if isinstance(tls, dict) and ({"certificate_path", "key_path", "certificate", "key"} & set(tls)):
+            raise ValueError()
         entry_id = entry["entry_id"]
         if type(entry_id) is not int or entry_id < 1 or entry_id in entry_ids:
             raise ValueError()
@@ -455,6 +479,16 @@ def main():
     parser.add_argument("state_dir", type=Path)
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
+    # F-O-01-49: the config carries the Bearer key and every node's
+    # outbound credentials. Refuse to start when other local users can
+    # read it, matching the state dir's 0700/umask 077 posture. Checked
+    # before the guarded try block so the reason reaches the operator.
+    try:
+        config_mode = args.config.stat().st_mode
+    except OSError:
+        config_mode = 0o077
+    if config_mode & 0o077:
+        parser.exit(1, "LOG-0 probe config file must not be group/other accessible (chmod 600)\n")
     try:
         config = json.loads(args.config.read_text())
         validate_config(config)

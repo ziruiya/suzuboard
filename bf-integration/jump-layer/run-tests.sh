@@ -13,6 +13,12 @@ cleanup(){ rm -rf "$TMPD"; rm -f /tmp/jsub429.yaml /tmp/jsub440.yaml /tmp/dsub42
 trap cleanup EXIT
 PW=$(grep MYSQL_ROOT_PASSWORD /opt/suzuboard-staging/mysql.env | cut -d= -f2)
 Q(){ docker exec -e MYSQL_PWD="$PW" staging-mysql mysql -uroot suzuboard_staging -N -e "$1" 2>/dev/null; }
+# F-O-01-18 (R2-P2-040): verify the staging schema exists on the
+# staging-mysql container before any write.
+if [ "$(docker exec -e MYSQL_PWD="$PW" staging-mysql mysql -uroot -N -e "select schema_name from information_schema.schemata where schema_name='suzuboard_staging'" 2>/dev/null)" != "suzuboard_staging" ]; then
+  echo "refusing to run: staging schema suzuboard_staging not found on staging-mysql" >&2
+  exit 1
+fi
 # fixture: revive staging-clone user 440 (expired in snapshot) for group-visibility pull
 Q "update v2_user set expired_at=1888384784 where id=440;"
 T429=$(Q "select token from v2_user where id=429")
@@ -66,9 +72,21 @@ PY
   say "sub$U profile-title: $(grep -i '^profile-title' "$TMPD/jsub$U.hdr" || echo MISSING) via: $(grep -ci '^Via' "$TMPD/jsub$U.hdr") server-hdr: $(grep -i '^Server' "$TMPD/jsub$U.hdr")"
 done
 # landing IP scan on 429 body
-IPS=$(grep -oE "[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+" "$TMPD/jsub429.yaml" | sort -u); say "ipv4-literals-in-429-body: $(echo $IPS | tr "\n" " ")"
-lh=0; for ip in $IPS; do grep -q "$ip" "$TMPD/jsub429.yaml" && { say "  LANDING-IP HIT $ip"; lh=$((lh+1)); }; done
-say "landing-IP scan: checked=$(echo "$IPS"|grep -c .) hits=$lh"
+# F-O-01-20: the old scan extracted IPs from the body and grepped the SAME
+# body for them, so it always reported 100% hits and proved nothing. The
+# real check compares the body against the fleet landing/panel IP list,
+# which is operational data kept outside the repo in $FLEET_IPS_FILE.
+FLEET_IPS_FILE="${FLEET_IPS_FILE:-/root/jump-layer-staging/fleet-ips.txt}"
+if [ ! -s "$FLEET_IPS_FILE" ]; then
+  say "landing-IP scan: SKIPPED (fleet IP list $FLEET_IPS_FILE missing) - this check did NOT run"
+else
+  lh=0; checked=0
+  for ip in $(grep -oE "[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+" "$FLEET_IPS_FILE" | sort -u); do
+    checked=$((checked+1))
+    grep -qF "$ip" "$TMPD/jsub429.yaml" && { say "  LANDING-IP HIT $ip"; lh=$((lh+1)); }
+  done
+  say "landing-IP scan: checked=$checked hits=$lh"
+fi
 # sing-box UA segments jump vs direct
 for UA in 'sing-box/1.14.10' 'sing-box/1.11.15'; do
   curl -s -m 30 -A "$UA" $HD $J/s/$T429 -o "$TMPD/jsb.json"; curl -s -m 30 -A "$UA" $D/s/$T429 -o "$TMPD/dsb.json"

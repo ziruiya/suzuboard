@@ -1,6 +1,14 @@
+# WARNING (F-O-01-33): network_mode: host removes ALL port isolation -
+# the container shares the host network namespace and can bind or reach
+# every host port, including services listening only on host loopback.
+# Use this sample only when a host-network reverse proxy truly requires
+# it; prefer compose.sample.yaml (bridge) otherwise.
+# Pin the immutable digest printed by the release workflow summary
+# ("Deploy the digest, not a floating tag"); replace the all-zero
+# placeholder with that digest before deploying - it fails closed on pull.
 services:
   xboard:
-    image: ghcr.io/ziruiya/suzuboard:latest
+    image: ghcr.io/ziruiya/suzuboard@sha256:0000000000000000000000000000000000000000000000000000000000000000
     restart: unless-stopped
     network_mode: host
     volumes:

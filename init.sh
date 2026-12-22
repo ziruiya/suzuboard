@@ -13,8 +13,27 @@ fetch_composer() {
   mv composer.phar.tmp composer.phar
 }
 
+# F-O-01-42: refuse to run anywhere that is not this repository's root -
+# below this script downloads and executes composer.phar, runs artisan and
+# recursively chowns "$(pwd)"; in the wrong directory that is destructive.
+repo_root="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [ -z "$repo_root" ] || [ "$repo_root" != "$(pwd)" ] || [ ! -f artisan ] || ! grep -q '"name": "ziruiya/suzuboard"' composer.json 2>/dev/null; then
+  echo "init.sh must run from the root of the ziruiya/suzuboard checkout." >&2
+  exit 1
+fi
+
+# F-O-01-41: never let the forced submodule update clobber local work.
+if ! git diff --quiet || ! git diff --cached --quiet; then
+  echo "Working tree has uncommitted changes. Commit or stash them first; refusing to overwrite local state." >&2
+  exit 1
+fi
+if ! git submodule foreach --recursive --quiet 'git diff --quiet && git diff --cached --quiet'; then
+  echo "A submodule has uncommitted changes. Commit or stash them first; refusing to overwrite local state." >&2
+  exit 1
+fi
+
 fetch_composer
-php composer.phar install --no-interaction
+php composer.phar install --no-interaction --no-dev
 git submodule update --init --recursive --force
 php artisan xboard:install
 

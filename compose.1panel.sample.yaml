@@ -11,7 +11,10 @@
 #   - Redis: choose the built-in Redis (already provided by this image)
 services:
   xboard:
-    image: ghcr.io/ziruiya/suzuboard:latest
+# Pin the immutable digest printed by the release workflow summary
+# ("Deploy the digest, not a floating tag"); replace the all-zero
+# placeholder with that digest before deploying - it fails closed on pull.
+    image: ghcr.io/ziruiya/suzuboard@sha256:0000000000000000000000000000000000000000000000000000000000000000
     restart: unless-stopped
     ports:
       - "7001:7001"

@@ -11,6 +11,18 @@ started=$(php -r 'echo hrtime(true);')
 # When ENABLE_CADDY=false (e.g. an external reverse proxy or split mode),
 # Octane takes the public port directly to keep behaviour identical to the
 # pre-Caddy releases.
+# F-O-01-01: fail closed. Only an exact "false" (any case) disables the
+# embedded Caddy; every other value - unset, misspelled, "True", "1" -
+# keeps the localhost-only binding instead of silently exposing Octane/WS.
+case "$(printf '%s' "${ENABLE_CADDY:-true}" | tr '[:upper:]' '[:lower:]')" in
+    true)  ENABLE_CADDY=true ;;
+    false) ENABLE_CADDY=false ;;
+    *)
+        echo "[entrypoint] Unrecognised ENABLE_CADDY value; treating as true (fail-closed, localhost binding)." >&2
+        ENABLE_CADDY=true
+        ;;
+esac
+export ENABLE_CADDY
 if [ "${ENABLE_CADDY}" = "true" ]; then
     : "${OCTANE_HOST:=127.0.0.1}"
     : "${OCTANE_PORT:=7002}"
@@ -173,6 +185,20 @@ else
             active && /^autostart=/ { exit }
             active { printf "%s ", $0 }' /etc/supervisor/conf.d/supervisord.conf)
         [ -n "$redis_cmd" ] || exit 1
+        # F-O-01-02: the extracted string is later handed to "/bin/sh -c
+        # exec ...", so it must be a plain redis-server invocation: exact
+        # program name and no shell metacharacters at all. Anything else
+        # (tampered or reformatted supervisord.conf) aborts the upgrade.
+        case "$redis_cmd" in
+            "redis-server "*) ;;
+            *) echo "[entrypoint] Unexpected redis command in supervisord.conf; aborting." >&2; exit 1 ;;
+        esac
+        case "$redis_cmd" in
+            *';'*|*'|'*|*'&'*|*'$'*|*'`'*|*'"'*|*"'"*|*'<'*|*'>'*|*'('*|*')'*|*'\'*|*'{'*|*'}'*|*'~'*|*'#'*)
+                echo "[entrypoint] Redis command contains shell metacharacters; aborting." >&2
+                exit 1
+                ;;
+        esac
         php -r '
             $user = posix_getpwnam("redis");
             if (!$user || !posix_initgroups("redis", $user["gid"]) ||
