@@ -1129,7 +1129,16 @@ class OrderService
 
             $orderAmountSum = $orders->sum(fn($item) => $item->total_amount + $item->balance_amount + $item->surplus_amount - $item->surplus_credit);
             $orderMonthSum = $orders->sum(fn($item) => self::STR_TO_TIME[PlanService::getPeriodKey($item->period)] ?? 0);
-            $firstOrderAt = $orders->min('created_at');
+            // F-P-26-02: $orders->min('created_at') returns the Eloquent
+            // date-cast value (a Carbon object), not an int. Normalise it
+            // to a unix timestamp before the subtraction below — int minus
+            // Carbon throws TypeError on PHP 8, which escaped open()'s
+            // surplus re-verification and stranded legacy surplus orders
+            // in STATUS_PROCESSING forever.
+            $firstOrderAtRaw = $orders->min('created_at');
+            $firstOrderAt = $firstOrderAtRaw instanceof \DateTimeInterface
+                ? $firstOrderAtRaw->getTimestamp()
+                : (int) $firstOrderAtRaw;
             // SB-AUD-009: the authoritative expiry is the user's real
             // expired_at. Reconstructing it from historical orders (first
             // order + summed months) drifts whenever expiry was extended,
@@ -1654,8 +1663,10 @@ class OrderService
      * settlement marker (balance_deducted_at) is set, when the ledger
      * carries this order's checkout deduction (idempotency key), or
      * when it carries a legacy creation-time deduction by the
-     * pre-20261221 handleUserBalance (caller-ref evidence, exact
-     * amount, at the order's creation time). Gates the refund in
+     * pre-20261221 handleUserBalance that is uniquely attributable
+     * to this order (F-P-26-01: exactly one matching ledger row and
+     * exactly one possible claimant order; ambiguous matches fail
+     * closed). Gates the refund in
      * cancel() and the evidence-less free path in applyPayment().
      */
     public function balanceDeductionExists(Order $order): bool
@@ -1669,11 +1680,30 @@ class OrderService
         if (BalanceLog::where('idempotency_key', 'order-balance:' . $order->trade_no)->exists()) {
             return true;
         }
+        // F-P-26-01: the legacy branch below is NOT order-bound evidence
+        // on its own — a pre-20261221 handleUserBalance ledger row carries
+        // no order reference, so any same-amount legacy deduction inside
+        // the time window could previously impersonate this order's
+        // deduction (minting a cancel() refund, or fulfilling an order
+        // whose balance was never deducted). Accept the legacy row only
+        // when the attribution is unique in BOTH directions: exactly one
+        // matching ledger row in this order's window, and exactly one
+        // order of this user with the same balance_amount whose creation
+        // window could claim that row. Any ambiguity fails closed.
         $createdAt = (int) $order->getRawOriginal('created_at');
-        return BalanceLog::where('user_id', $order->user_id)
+        $legacyRows = BalanceLog::where('user_id', $order->user_id)
             ->where('delta', -(int) $order->balance_amount)
             ->where('source_ref', 'like', '%handleUserBalance%')
             ->whereBetween('created_at', [$createdAt - 10, $createdAt + 120])
-            ->exists();
+            ->get(['id', 'created_at']);
+        if ($legacyRows->count() !== 1) {
+            return false;
+        }
+        $legacyAt = (int) $legacyRows->first()->getRawOriginal('created_at');
+        $claimants = Order::where('user_id', $order->user_id)
+            ->where('balance_amount', (int) $order->balance_amount)
+            ->whereBetween('created_at', [$legacyAt - 120, $legacyAt + 10])
+            ->count();
+        return $claimants === 1;
     }
 }
