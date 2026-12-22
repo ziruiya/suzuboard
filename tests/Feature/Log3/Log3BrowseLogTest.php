@@ -188,7 +188,7 @@ class Log3BrowseLogTest extends TestCase
         $this->postBatch($this->batch($this->otherNode, $this->hour, $rowsB, $rowsB, 1, 1, $this->otherMachine))->assertOk();
         $this->assertDatabaseCount('browse_facts', 2);
 
-        $this->artisan('log3:browse-repair-hour', ['hour' => (string) $this->hour, '--by' => 'tester'])
+        $this->artisan('log3:browse-repair-hour', ['hour' => (string) $this->hour, '--by' => 'tester', '--force' => true])
             ->assertExitCode(0);
         $this->assertDatabaseCount('browse_facts', 0);
         $this->assertDatabaseCount('browse_ingest_log', 0);
@@ -214,7 +214,7 @@ class Log3BrowseLogTest extends TestCase
         $this->assertSame(900, (int) $fact->last_off);
 
         // Unrepairable path: repair again, node A reports the hour gone.
-        $this->artisan('log3:browse-repair-hour', ['hour' => (string) $this->hour, '--by' => 'tester'])->assertExitCode(0);
+        $this->artisan('log3:browse-repair-hour', ['hour' => (string) $this->hour, '--by' => 'tester', '--force' => true])->assertExitCode(0);
         $this->assertDatabaseCount('browse_repair_requests', 2);
         $this->postJson('/api/v2/diagnostics/browse-log/batches', [
             'machine_id' => $this->machine->id, 'token' => $this->machine->token,
@@ -225,6 +225,21 @@ class Log3BrowseLogTest extends TestCase
         $audit = DB::table('log3_access_audit')->where('action', 'ingest')
             ->where('target_id', $this->node->id . ':' . $this->hour)->orderByDesc('id')->first();
         $this->assertSame('repair_unavailable', json_decode($audit->scope, true)['outcome']);
+    }
+
+    public function test_repair_command_refuses_without_force(): void
+    {
+        $rowsA = [$this->row(42, 'shared.example', 0, 100, 200)];
+        $this->postBatch($this->batch($this->node, $this->hour, $rowsA, $rowsA))->assertOk();
+        $this->assertDatabaseCount('browse_facts', 1);
+        $this->assertDatabaseCount('browse_ingest_log', 1);
+
+        $this->artisan('log3:browse-repair-hour', ['hour' => (string) $this->hour, '--by' => 'tester'])
+            ->assertExitCode(1);
+
+        $this->assertDatabaseCount('browse_facts', 1);
+        $this->assertDatabaseCount('browse_ingest_log', 1);
+        $this->assertDatabaseCount('browse_repair_requests', 0);
     }
 
     public function test_part_sha_mismatch_rejected_and_nothing_staged(): void

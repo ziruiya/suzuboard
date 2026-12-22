@@ -22,7 +22,8 @@ class Log3BrowseRepairHour extends Command
     protected $signature = 'log3:browse-repair-hour
         {hour : UTC hour start: epoch seconds or "Y-m-d H:00" / ISO-8601}
         {--by= : operator identity recorded in the audit row}
-        {--reason= : why this hour is being rebuilt}';
+        {--reason= : why this hour is being rebuilt}
+        {--force : Required: actually delete the hour\'s merged facts and ingest fingerprint ledger}';
 
     protected $description = 'Rebuild one BrowseLog hour: drop merged facts and request re-export from every reporting node';
 
@@ -47,6 +48,13 @@ class Log3BrowseRepairHour extends Command
             $this->info("browse hour {$hourTs}: no applied data, nothing to repair");
 
             return self::SUCCESS;
+        }
+
+        if (!$this->option('force')) {
+            $facts = DB::table('browse_facts')->where('hour_ts', $hourTs)->count();
+            $this->error("refusing to repair browse hour {$hourTs} without --force: it would delete {$facts} merged fact rows and the ingest fingerprint ledger for " . count($nodes) . ' node(s); nothing was deleted');
+
+            return self::FAILURE;
         }
 
         $by = (string) ($this->option('by') ?: 'cli');

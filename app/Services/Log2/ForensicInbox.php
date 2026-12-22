@@ -285,6 +285,25 @@ class ForensicInbox
         if ((clone $newer)->where('first_window_utc', '<=', $windowStart)->exists()) {
             return 'superseded';
         }
+
+        // Conflict detection must precede any mutation (F-P-22-11): the
+        // generation-registration block below deletes old-generation facts
+        // for this window, so an incoming-user conflict has to be decided
+        // here, before it runs -- a conflict must delete nothing. The
+        // identical check after the window lock stays as a backstop.
+        $payload = json_decode($receipt->report_rows, true, 16, JSON_THROW_ON_ERROR);
+        $incomingUserIds = array_map(
+            static fn (array $row): int => (int) $row['user_id'],
+            $payload['forensic_rows'],
+        );
+        if ($incomingUserIds && DB::table('log_user_node_forensic_5m')
+            ->where('window_start_utc', $windowStart)
+            ->where('node_id', $node)
+            ->where('agent_generation', $generation)
+            ->whereIn('user_id', $incomingUserIds)
+            ->exists()) {
+            return 'conflict';
+        }
         $upper = $newer->min('first_window_utc');
         $current = (clone $generations)->where('agent_generation', $generation)->value('first_window_utc');
         if ($current === null || $windowStart < $current) {

@@ -51,10 +51,28 @@ class A015ClearUserFundGateTest extends TestCase
             'commission_balance' => 0,
         ]);
 
-        $this->artisan('clear:user')->assertSuccessful();
+        $this->artisan('clear:user', ['--force' => true])->assertSuccessful();
 
         $this->assertNotNull(User::find($withBalance->id), 'User with positive balance must be retained');
         $this->assertNotNull(User::find($withCommission->id), 'User with positive commission_balance must be retained');
         $this->assertNull(User::find($bothZero->id), 'User with zero balance and zero commission_balance must be deleted');
+    }
+
+    public function test_clear_user_without_force_deletes_nothing(): void
+    {
+        $bothZero = $this->makeUnsubscribedUser();
+
+        $this->artisan('clear:user')->assertSuccessful();
+
+        $this->assertNotNull(User::find($bothZero->id), 'Without --force the command must only preview and delete nothing');
+    }
+
+    public function test_clear_user_dry_run_deletes_nothing_even_with_force(): void
+    {
+        $bothZero = $this->makeUnsubscribedUser();
+
+        $this->artisan('clear:user', ['--force' => true, '--dry-run' => true])->assertSuccessful();
+
+        $this->assertNotNull(User::find($bothZero->id), '--dry-run must delete nothing even when --force is given');
     }
 }

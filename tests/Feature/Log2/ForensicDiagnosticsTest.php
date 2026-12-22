@@ -838,6 +838,66 @@ class ForensicDiagnosticsTest extends TestCase
         ]);
     }
 
+    public function test_r2_p1_02_conflict_is_decided_before_generation_registration_deletes_anything(): void
+    {
+        // A real applied generation-6 window/fact for user 99 at 11:00.
+        $this->postJson(self::ROUTE, $this->report(generation: 6, userId: 99))->assertAccepted();
+        $this->artisan('log2:drain')->assertSuccessful();
+        $this->assertDatabaseHas('log_user_node_forensic_5m', [
+            'node_id' => $this->node->id, 'agent_generation' => 6, 'user_id' => 99,
+            'window_start_utc' => '2026-12-01 11:00:00',
+        ]);
+
+        // Generation 8 is registered with a LATER first window (12:00), so a
+        // generation-8 shard for 11:00 would run the generation-registration
+        // block, which deletes generation<8 facts for the window. A
+        // generation-8 fact for user 20 already exists at 11:00, so the
+        // staged generation-8 shard below conflicts on user 20 and must
+        // delete nothing (F-P-22-11).
+        $window8 = (array) DB::table('log_forensic_windows')
+            ->where('node_id', $this->node->id)->where('agent_generation', 6)->first();
+        $window8['agent_generation'] = 8;
+        DB::table('log_forensic_windows')->insert($window8);
+        $fact8 = (array) DB::table('log_user_node_forensic_5m')
+            ->where('node_id', $this->node->id)->where('agent_generation', 6)->first();
+        $fact8['agent_generation'] = 8;
+        $fact8['user_id'] = 20;
+        DB::table('log_user_node_forensic_5m')->insert($fact8);
+        DB::table('log_forensic_generations')->insert([
+            'node_id' => $this->node->id, 'agent_generation' => 8,
+            'first_window_utc' => '2026-12-01 12:00:00',
+        ]);
+        DB::table('log_forensic_inbox')->insert([
+            'machine_id' => $this->machine->id, 'node_id' => $this->node->id,
+            'agent_generation' => 8, 'window_start_utc' => '2026-12-01 11:00:00',
+            'shard_index' => 7, 'received_at' => '2026-12-01 11:30:00',
+            'digest' => str_repeat('b', 64),
+            'report_rows' => json_encode(['forensic_rows' => [['user_id' => 20]]]),
+            'status' => 'pending',
+        ]);
+        DB::table('log_forensic_state')->where('id', 1)->update(['pending_count' => 1]);
+
+        $this->artisan('log2:drain')->assertSuccessful();
+
+        $this->assertDatabaseHas('log_forensic_inbox', [
+            'node_id' => $this->node->id, 'agent_generation' => 8, 'shard_index' => 7,
+            'status' => 'conflict',
+        ]);
+        // Conflict means zero deletions: the generation-6 fact and window
+        // survive and generation 8's first window is untouched.
+        $this->assertDatabaseHas('log_user_node_forensic_5m', [
+            'node_id' => $this->node->id, 'agent_generation' => 6, 'user_id' => 99,
+            'window_start_utc' => '2026-12-01 11:00:00',
+        ]);
+        $this->assertDatabaseHas('log_forensic_windows', [
+            'node_id' => $this->node->id, 'agent_generation' => 6,
+            'window_start_utc' => '2026-12-01 11:00:00', 'superseded_by_generation' => null,
+        ]);
+        $this->assertSame('2026-12-01 12:00:00', DB::table('log_forensic_generations')
+            ->where('node_id', $this->node->id)->where('agent_generation', 8)
+            ->value('first_window_utc'));
+    }
+
     public function test_cv_08_conflicting_shard_total_is_rejected_without_mutating_the_window(): void
     {
         $this->postJson(self::ROUTE, $this->report(shardIndex: 1, shardTotal: 2))->assertAccepted();

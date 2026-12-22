@@ -12,7 +12,7 @@ class ClearUser extends Command
      *
      * @var string
      */
-    protected $signature = 'clear:user';
+    protected $signature = 'clear:user {--dry-run : Only report how many users would be deleted; delete nothing} {--force : Actually delete the matched users}';
 
     /**
      * The console command description.
@@ -36,7 +36,7 @@ class ClearUser extends Command
      *
      * @return mixed
      */
-    public function handle()
+    public function handle(): int
     {
         $builder = User::where('plan_id', NULL)
             ->where('transfer_enable', 0)
@@ -51,8 +51,15 @@ class ClearUser extends Command
                     ->orWhereNull('commission_balance');
             });
         $count = $builder->count();
-        if ($builder->delete()) {
-            $this->info("已删除{$count}位没有任何数据的用户");
+        $this->info("匹配到{$count}位没有任何数据的用户");
+        if ($this->option('dry-run') || !$this->option('force')) {
+            $this->warn('未删除任何用户：本命令默认只预览，实际删除请加 --force 运行（--dry-run 仅预览，即使同时给出 --force 也不删除）');
+
+            return self::SUCCESS;
         }
+        $builder->delete();
+        $this->info("已删除{$count}位没有任何数据的用户");
+
+        return self::SUCCESS;
     }
 }

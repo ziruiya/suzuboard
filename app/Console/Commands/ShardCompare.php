@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Services\ServerService;
 use App\Services\Shard\ShardCompareExpectation;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Log;
 
 /**
  * shard:compare — the B3 three-way authorisation comparison tool
@@ -28,9 +29,12 @@ use Illuminate\Console\Command;
  * exactly that outcome (serve-baseline vs reject).
  *
  * The tool is read-only except for `verify --boundary=on|off`, which
- * sets the shard_boundary_enabled settings row inside the isolated
- * replica so both switch states can be exercised; it never touches
- * any other state.
+ * temporarily sets the shard_boundary_enabled settings row so both
+ * switch states can be exercised. That write is guarded: it is only
+ * allowed when SHARD_COMPARE_REPLICA is truthy (i.e. the tool is
+ * running against an isolated replica), the actor and the original
+ * value are logged, and the original value is restored when the run
+ * ends. It never touches any other state.
  */
 class ShardCompare extends Command
 {
@@ -109,18 +113,54 @@ class ShardCompare extends Command
     private function verify(string $file): int
     {
         $boundary = $this->option('boundary');
-        if ($boundary !== null) {
-            if (!in_array($boundary, ['on', 'off'], true)) {
-                $this->error('--boundary must be on|off');
-                return self::FAILURE;
-            }
-            Setting::query()->updateOrCreate(
-                ['name' => 'shard_boundary_enabled'],
-                ['value' => $boundary === 'on' ? '1' : '0']
-            );
-            $this->info('shard_boundary_enabled set to ' . ($boundary === 'on' ? '1' : '0') . ' for this run');
+        if ($boundary === null) {
+            return $this->runVerify($file);
+        }
+        if (!in_array($boundary, ['on', 'off'], true)) {
+            $this->error('--boundary must be on|off');
+            return self::FAILURE;
+        }
+        if (!filter_var(env('SHARD_COMPARE_REPLICA'), FILTER_VALIDATE_BOOLEAN)) {
+            $this->error('--boundary writes the shard_boundary_enabled setting and is only allowed against an isolated replica (set SHARD_COMPARE_REPLICA=1 in the replica environment); refusing to write');
+            return self::FAILURE;
         }
 
+        $existing = Setting::query()->where('name', 'shard_boundary_enabled')->first();
+        $existed = $existing !== null;
+        $original = $existed ? (string) $existing->value : null;
+        $applied = $boundary === 'on' ? '1' : '0';
+        Setting::query()->updateOrCreate(
+            ['name' => 'shard_boundary_enabled'],
+            ['value' => $applied]
+        );
+        Log::info('shard:compare boundary override', [
+            'actor' => getenv('USER') ?: 'unknown',
+            'boundary' => $boundary,
+            'original_value' => $original,
+            'applied_value' => $applied,
+            'restored_after_run' => true,
+        ]);
+        $this->info("shard_boundary_enabled temporarily set to {$applied} for this run; the original value will be restored when the run ends");
+        try {
+            return $this->runVerify($file);
+        } finally {
+            if ($existed) {
+                Setting::query()->updateOrCreate(
+                    ['name' => 'shard_boundary_enabled'],
+                    ['value' => $original]
+                );
+            } else {
+                Setting::query()->where('name', 'shard_boundary_enabled')->delete();
+            }
+            Log::info('shard:compare boundary restored', [
+                'actor' => getenv('USER') ?: 'unknown',
+                'restored_value' => $original,
+            ]);
+        }
+    }
+
+    private function runVerify(string $file): int
+    {
         $raw = file_get_contents($file);
         if ($raw === false) {
             $this->error("baseline not readable: {$file}");
