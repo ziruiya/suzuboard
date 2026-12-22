@@ -87,8 +87,10 @@
   function classifyOrder(order) {
     var planId = Number(order.plan_id);
     var period = legacyPeriods[order.period] || order.period;
-    var checkbox = document.getElementById('suzu-human-service-check');
-    if (planId === 3 && currentRoute() === '/plan/3' && checkbox && checkbox.checked &&
+    // Judge the human-service choice from the tracked state variable,
+    // not the live DOM checkbox: an SPA re-render at submit time can
+    // remove the checkbox row while the priced-in choice still stands.
+    if (planId === 3 && currentRoute() === '/plan/3' && humanService.checked &&
         Object.prototype.hasOwnProperty.call(SERVICE_SURCHARGES, period)) return 'human-service';
     return classifyMachineOrder(order, planId, period);
   }
@@ -100,26 +102,73 @@
     return 'passthrough';
   }
 
+  // Synchronously readable text form of a request body, or null when
+  // the body type cannot be inspected synchronously (Blob is read by
+  // the callers and handed in as text). FormData file parts carry no
+  // order fields and are skipped.
+  function bodyTextSync(body) {
+    if (typeof body === 'string') return body;
+    if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) return body.toString();
+    if (typeof FormData !== 'undefined' && body instanceof FormData) {
+      var params = new URLSearchParams();
+      body.forEach(function (value, key) {
+        if (typeof value === 'string') params.append(key, value);
+      });
+      return params.toString();
+    }
+    if (body && (body instanceof ArrayBuffer || ArrayBuffer.isView(body))) {
+      try {
+        var view = body instanceof ArrayBuffer ? new Uint8Array(body)
+          : new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+        return new TextDecoder().decode(view);
+      } catch (e) { return null; }
+    }
+    return null;
+  }
+
   function readOrder(method, path, body) {
     if (path !== '/api/v1/user/order/save' || String(method).toUpperCase() !== 'POST' ||
-        typeof body !== 'string' || !authHeader || sessionToken() !== authHeader) return null;
+        !authHeader || sessionToken() !== authHeader) return null;
+    var text = bodyTextSync(body);
+    if (text == null) return null;
     try {
-      var order = JSON.parse(body);
+      var order = JSON.parse(text);
       return order && order.plan_id != null ? order : null;
     } catch (e) {
-      var params = new URLSearchParams(body);
+      var params = new URLSearchParams(text);
       return params.has('plan_id') ? Object.fromEntries(params) : null;
     }
   }
 
   function setOrderField(body, key, value) {
-    if (body.trim().startsWith('{')) {
-      return JSON.stringify(Object.assign({}, JSON.parse(body), { [key]: value }));
+    var text = bodyTextSync(body);
+    if (text != null && text.trim().startsWith('{')) {
+      try {
+        return JSON.stringify(Object.assign({}, JSON.parse(text), { [key]: value }));
+      } catch (e) {
+        // Malformed JSON: leave the original body untouched so the
+        // native order flow still runs (and fails server-side)
+        // instead of the interceptor throwing before any request.
+        return body;
+      }
     }
-    var params = new URLSearchParams(body);
     // Form bodies must carry booleans as 1/0: URLSearchParams serializes
     // true as the string "true", which the backend boolean rule rejects (422).
-    params.set(key, typeof value === "boolean" ? (value ? "1" : "0") : value);
+    var serialized = typeof value === "boolean" ? (value ? "1" : "0") : value;
+    if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
+      var clonedParams = new URLSearchParams(body);
+      clonedParams.set(key, serialized);
+      return clonedParams;
+    }
+    if (typeof FormData !== 'undefined' && body instanceof FormData) {
+      var clonedForm = new FormData();
+      body.forEach(function (entryValue, entryKey) { clonedForm.append(entryKey, entryValue); });
+      clonedForm.delete(key);
+      clonedForm.append(key, serialized);
+      return clonedForm;
+    }
+    var params = new URLSearchParams(text != null ? text : '');
+    params.set(key, serialized);
     return params.toString();
   }
 
@@ -270,8 +319,15 @@
     var action = classifyOrder(order);
     var attempt = startCheckout(order.plan_id, action, (init && init.signal) || input.signal);
     try {
-      var next = orderBody(order, body, action, attempt);
-      if (next instanceof Promise) next = await next;
+      var next;
+      try {
+        next = orderBody(order, body, action, attempt);
+        if (next instanceof Promise) next = await next;
+      } catch (e) {
+        // An interceptor failure must not swallow the native order:
+        // send it with the original body untouched.
+        return await origFetch(input, init);
+      }
       if (next.message || !attempt.active()) return orderFailure(next.message || cancelled);
       if (next.body !== body) init = Object.assign({}, init, { body: next.body });
       return await origFetch(input, init);
@@ -297,7 +353,13 @@
         return fetchOrder(input, init, method, path, body);
       }, function () { return origFetch(input, init); });
     }
-    return fetchOrder(input, init, method, path, init && init.body);
+    var fetchBody = init && init.body;
+    if (fetchBody && typeof Blob !== 'undefined' && fetchBody instanceof Blob) {
+      return fetchBody.text().then(function (text) {
+        return fetchOrder(input, init, method, path, text);
+      }, function () { return origFetch(input, init); });
+    }
+    return fetchOrder(input, init, method, path, fetchBody);
   };
 
   if (window.XMLHttpRequest) {
@@ -369,42 +431,62 @@
           xhr.removeEventListener('readystatechange', capture, true);
         }, { once: true });
       }
-      var order = readOrder(details.method, details.path, body);
-      if (!order) return send.apply(xhr, arguments);
-      if (hasPendingCheckout(order.plan_id)) {
-        xhrFeedback(duplicate);
-        abortUnsent(xhr, details);
-        return;
-      }
-      var feedback = document.getElementById('suzu-checkout-message');
-      if (feedback) feedback.remove();
-      var action = classifyOrder(order);
-      var attempt = startCheckout(order.plan_id, action);
-      details.pending = attempt;
-      function finish(next) {
-        if (details.pending !== attempt) return;
-        if (next.message || !attempt.active()) {
-          if (attempt.active()) xhrFeedback(next.message);
-          xhr.abort();
+      function startOrder(parseText, sendBody) {
+        var order = readOrder(details.method, details.path, parseText);
+        if (!order) return send.call(xhr, sendBody);
+        if (hasPendingCheckout(order.plan_id)) {
+          xhrFeedback(duplicate);
+          abortUnsent(xhr, details);
           return;
         }
-        details.pending = null;
-        xhr.addEventListener('loadend', attempt.release, { once: true });
-        try { send.call(xhr, next.body); }
-        catch (error) {
-          xhr.removeEventListener('loadend', attempt.release);
+        var feedback = document.getElementById('suzu-checkout-message');
+        if (feedback) feedback.remove();
+        var action = classifyOrder(order);
+        var attempt = startCheckout(order.plan_id, action);
+        details.pending = attempt;
+        function finish(next) {
+          if (details.pending !== attempt) return;
+          if (next.message || !attempt.active()) {
+            if (attempt.active()) xhrFeedback(next.message);
+            xhr.abort();
+            return;
+          }
+          details.pending = null;
+          xhr.addEventListener('loadend', attempt.release, { once: true });
+          try { send.call(xhr, next.body); }
+          catch (error) {
+            xhr.removeEventListener('loadend', attempt.release);
+            attempt.release();
+            throw error;
+          }
+        }
+        var next;
+        try {
+          next = orderBody(order, sendBody, action, attempt);
+        } catch (e) {
+          // An interceptor failure must not swallow the native order:
+          // send it with the original body untouched.
+          details.pending = null;
           attempt.release();
-          throw error;
+          return send.call(xhr, sendBody);
+        }
+        if (next instanceof Promise) {
+          next.then(finish).catch(function () {
+            if (details.pending === attempt) finish({ message: unavailable });
+            else xhr.dispatchEvent(new ProgressEvent('error'));
+          });
+        } else {
+          finish(next);
         }
       }
-      var next = orderBody(order, body, action, attempt);
-      if (next instanceof Promise) {
-        next.then(finish).catch(function () {
-          if (details.pending === attempt) finish({ message: unavailable });
-          else xhr.dispatchEvent(new ProgressEvent('error'));
-        });
+      var syncText = bodyTextSync(body);
+      if (syncText != null || body == null || typeof body === 'string') {
+        startOrder(syncText, body);
+      } else if (typeof Blob !== 'undefined' && body instanceof Blob) {
+        body.text().then(function (text) { startOrder(text, text); },
+          function () { send.call(xhr, body); });
       } else {
-        finish(next);
+        return send.apply(xhr, arguments);
       }
     };
   }
@@ -750,7 +832,14 @@
     if (!context || !current(context) || submitting) return;
     submitting = true;
     var card = document.getElementById('suzu-biz-card');
-    var feedback = card.querySelector('#suzu-biz-msg');
+    var feedback = card && card.querySelector('#suzu-biz-msg');
+    if (!feedback) {
+      // The card was already removed by another sync path: never
+      // leave the submitting latch set, or every later submit on
+      // this page is silently dropped until a reload.
+      submitting = false;
+      return;
+    }
     feedback.textContent = '正在提交…';
     api(path, context, data).then(function (result) {
       if (!current(context)) return;

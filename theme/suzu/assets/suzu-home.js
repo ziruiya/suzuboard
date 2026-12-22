@@ -22,7 +22,10 @@
     const out = {};
     for (const key of Object.keys(map)) {
       const value = src[map[key]];
-      if (typeof value === 'string' && value) out[key] = value;
+      // Same gate as markdown URLs (isSafeUrl below, hoisted): a
+      // poisoned runtime-config must not be able to hand the user a
+      // javascript:/data: href or an arbitrary installer address.
+      if (typeof value === 'string' && value && isSafeUrl(value)) out[key] = value;
     }
     if (Object.keys(out).length === 0 && typeof console !== 'undefined' && console.warn) {
       console.warn('[suzu-home] window.__SUZU_OPS__.download_urls has no usable entries; download links disabled');
@@ -725,7 +728,11 @@
           steps[2].subtitle.classList.add(hiddenSubtitle);
         }
       }
-      if (!hiddenRow) {
+      // Re-track on node identity, not first capture only: when the
+      // SPA re-renders the step card, steps[3].row is a fresh node
+      // and the detached old row must not keep the hidden state.
+      if (hiddenRow !== steps[3].row) {
+        if (hiddenRow && hiddenRow.isConnected) hiddenRow.style.display = hiddenDisplay;
         hiddenRow = steps[3].row;
         hiddenDisplay = hiddenRow.style.display;
       }

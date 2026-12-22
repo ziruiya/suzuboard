@@ -67,6 +67,20 @@
     }
   }
 
+  // Only web URLs may be navigated to: a relay answer carrying a
+  // javascript:/data: URL, a scheme-relative or otherwise non-web
+  // redirect must never reach location.assign (open redirect /
+  // script injection through a poisoned ticket response).
+  function isSafeRedirectUrl(raw) {
+    if (typeof raw !== 'string' || !raw) return false;
+    try {
+      var parsed = new URL(raw);
+      return (parsed.protocol === 'https:' || parsed.protocol === 'http:') && Boolean(parsed.hostname);
+    } catch (e) {
+      return false;
+    }
+  }
+
   // mdi-poll glyph (24x24) — the Traffic route's icon (route meta
   // icon:"mdi-poll" in the SPA bundle), written here in the
   // @mdi/js absolute serialisation. The live icon is fetched from
@@ -187,6 +201,7 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       parseSessionToken: parseSessionToken,
+      isSafeRedirectUrl: isSafeRedirectUrl,
       isTrafficIconPath: isTrafficIconPath,
       POLL_PATH: POLL_PATH,
       EARTH_PATH: EARTH_PATH,
@@ -434,7 +449,7 @@
       if (sessionToken() !== ticket) { setBusy(el, false); return; }
       var url = res.body && res.body.data && res.body.data.redirect_url;
       if (res.status === 200 && res.body && res.body.status === 'success'
-        && typeof url === 'string' && url) {
+        && typeof url === 'string' && url && isSafeRedirectUrl(url)) {
         window.location.assign(url);
         return; // navigating away; leave the entry in its busy state
       }
