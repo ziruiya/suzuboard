@@ -43,8 +43,8 @@ class EnterpriseRelayMigrationR2Test extends TestCase
     private const LANDING_IP = '203.0.113.10';
 
     private ServerMachine $landing;
-    private ServerMachine $primaryRelay; // id 22 (LisaHost in production)
-    private ServerMachine $backupRelay;  // id 20 (DMIT in production)
+    private ServerMachine $primaryRelay; // fixture primary relay
+    private ServerMachine $backupRelay;  // fixture backup relay
     private array $cfRecords = [];       // fake Cloudflare store, id => record
     private int $cfSeq = 0;
 
@@ -70,8 +70,8 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         ]);
         $this->landing->forceFill(['public_address' => self::LANDING_IP])->save();
 
-        $this->primaryRelay = $this->makeRelayMachine(EnterpriseRelayMigrationService::PRIMARY_MACHINE_ID, 'LisaHost HK relay');
-        $this->backupRelay = $this->makeRelayMachine(EnterpriseRelayMigrationService::BACKUP_MACHINE_ID, 'DMIT HK relay');
+        $this->primaryRelay = $this->makeRelayMachine(EnterpriseRelayMigrationService::PRIMARY_MACHINE_ID, 'RelayVendorA HK relay');
+        $this->backupRelay = $this->makeRelayMachine(EnterpriseRelayMigrationService::BACKUP_MACHINE_ID, 'RelayVendorB HK relay');
 
         $this->makeEntKit(1, 'JP_TIKTOK', 'ent-jp-tiktok-001.example.com', 8501, 10101);
         $this->makeEntKit(19, 'JP_TRADE', 'ent-jp-trade-001.example.com', 8507, 10113);
@@ -251,7 +251,7 @@ class EnterpriseRelayMigrationR2Test extends TestCase
     private function simulateAgentAck(): void
     {
         RelayRule::query()->update(['status' => RelayRule::STATUS_APPLIED]);
-        foreach (ServerMachine::whereIn('id', [20, 22])->get() as $machine) {
+        foreach (ServerMachine::whereIn('id', [$this->primaryRelay->id, $this->backupRelay->id])->get() as $machine) {
             $machine->forceFill(['relay_applied_version' => $machine->relay_config_version])->save();
         }
     }

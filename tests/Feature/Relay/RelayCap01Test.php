@@ -12,11 +12,11 @@ use App\Services\Relay\RelayValidationException;
  * total-rows capacity model itself is unchanged: creating a new row at
  * the limit still fails, and disabled rows still count toward it.
  *
- * Production shape (ENT-R3 fault injection): LisaHost 33/33 and DMIT
- * 32/32 — a rule stopped for the injection could not be re-enabled
- * through the service layer, and the tier limit had to be raised
- * temporarily instead; GPT ruled that workaround must not become the
- * standing procedure.
+ * Fixture shape (mirrors an at-limit fault injection): RelayVendorA
+ * 41/41 and RelayVendorB 40/40 — a rule stopped for the injection
+ * could not be re-enabled through the service layer, and the tier
+ * limit had to be raised temporarily instead; GPT ruled that
+ * workaround must not become the standing procedure.
  */
 class RelayCap01Test extends RelayTestCase
 {

@@ -238,7 +238,7 @@ class EntR4SnapshotTest extends EnterpriseTestCase
             'inventory_node_id' => $node->id,
             'inventory_rule_id' => 1,
             'server_id' => $node->server_id,
-            'relay_machine_id' => 22,
+            'relay_machine_id' => 101,
             'relay_rule_id' => null,
             'ingress_port' => (int) $node->port + 555,
             'dns_alias' => $node->dns_alias,
@@ -263,11 +263,11 @@ class EntR4SnapshotTest extends EnterpriseTestCase
             'inventory_node_id' => $node->id,
             'inventory_rule_id' => 1,
             'server_id' => $node->server_id,
-            // Primary and backup live on different relays in
-            // production (LisaHost 22 / DMIT 20) and may share the
-            // ingress port number; the binding table is unique per
-            // (relay_machine_id, ingress_port).
-            'relay_machine_id' => $role === 'primary' ? 22 : 20,
+            // Primary and backup live on different fixture relays
+            // (RelayVendorA 101 / RelayVendorB 102) and may share
+            // the ingress port number; the binding table is unique
+            // per (relay_machine_id, ingress_port).
+            'relay_machine_id' => $role === 'primary' ? 101 : 102,
             'relay_rule_id' => null,
             'ingress_port' => (int) $node->port,
             'dns_alias' => $node->dns_alias,
