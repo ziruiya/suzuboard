@@ -111,7 +111,7 @@ abstract class EnterpriseTestCase extends TestCase
         $this->purpose = EnterprisePurpose::where('code', 'JP_TIKTOK')->firstOrFail();
         $this->purpose->machine_id = $this->machine->id;
         $this->purpose->entry_provider = EnterprisePurpose::PROVIDER_CSMZZMB;
-        $this->purpose->entry_host = 'aws353.xdfzfzf.xin';
+        $this->purpose->entry_host = 'entry.example.test';
         $this->purpose->landing_port_base = 21000;
         $this->purpose->entry_port_base = 31000;
         $this->purpose->dns_alias_suffix = 'ent.example.com';

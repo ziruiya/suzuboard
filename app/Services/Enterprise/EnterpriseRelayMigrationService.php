@@ -103,7 +103,20 @@ class EnterpriseRelayMigrationService
     public const PRIMARY_RULE_LIMIT = 33;   // 9 existing + 24 ENT primaries
     public const BACKUP_RULE_LIMIT = 32;    // 8 existing + 24 ENT backups
 
-    public const LEGACY_CNAME_TARGET = 'aws353.xdfzfzf.xin';
+    /**
+     * Frozen legacy CNAME target (deployment-injected, DA-01): the real
+     * shared entry hostname is operational data and must never be
+     * hard-coded in the repository. Missing injection fails closed,
+     * exactly like primaryIp()/backupIp() above.
+     */
+    public static function legacyCnameTarget(): string
+    {
+        $target = (string) (config('enterprise_relay.legacy_cname_target') ?? '');
+        if ($target === '') {
+            throw new RuntimeException('ENTERPRISE_RELAY_LEGACY_CNAME_TARGET is not configured; enterprise relay migration cannot run');
+        }
+        return $target;
+    }
 
 
     /** Production panel baselines the migration must not move. */
@@ -1164,7 +1177,7 @@ class EnterpriseRelayMigrationService
                     throw new RuntimeException("legacy DNS name {$legacyName} is not in the frozen legacy set; refusing to delete");
                 }
                 $identityOk = (string) ($legacy['type'] ?? '') === 'CNAME'
-                    && rtrim((string) ($legacy['content'] ?? ''), '.') === self::LEGACY_CNAME_TARGET
+                    && rtrim((string) ($legacy['content'] ?? ''), '.') === self::legacyCnameTarget()
                     && (string) $legacy['id'] === $expectedId;
                 if (!$identityOk) {
                     $this->step($batch, 'dns', 'kit_legacy_dns', (int) $kitId, ['record' => $legacy], null, EnterpriseMigrationStep::RESULT_FAILED,

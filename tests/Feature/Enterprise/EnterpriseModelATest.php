@@ -58,7 +58,7 @@ class EnterpriseModelATest extends EnterpriseTestCase
     {
         $purpose->machine_id = $this->machine->id;
         $purpose->entry_provider = EnterprisePurpose::PROVIDER_CSMZZMB;
-        $purpose->entry_host = 'aws353.xdfzfzf.xin';
+        $purpose->entry_host = 'entry.example.test';
         $purpose->landing_port_base = 21000;
         $purpose->entry_port_base = 31000;
         $purpose->dns_alias_suffix = 'ent.example.com';

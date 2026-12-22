@@ -73,7 +73,7 @@ class EnterpriseMissingInjectionTest extends TestCase
         // phases need them), but the legacy record-id map is deliberately
         // NOT injected: config carries an empty map, exactly as a
         // deployment that forgot ENTERPRISE_RELAY_LEGACY_RECORD_IDS_JSON.
-        config(['enterprise_relay.primary_ip' => '192.0.2.21', 'enterprise_relay.backup_ip' => '192.0.2.22', 'enterprise_relay.zone_name' => 'example.com', 'enterprise_relay.legacy_record_ids' => []]);
+        config(['enterprise_relay.primary_ip' => '192.0.2.21', 'enterprise_relay.backup_ip' => '192.0.2.22', 'enterprise_relay.zone_name' => 'example.com', 'enterprise_relay.legacy_record_ids' => [], 'enterprise_relay.legacy_cname_target' => 'entry.example.test']);
 
         $this->landing = ServerMachine::create([
             'name' => 'JP-LANDING-1', 'token' => Str::random(40), 'is_active' => true,
@@ -135,7 +135,7 @@ class EnterpriseMissingInjectionTest extends TestCase
         $purpose->forceFill([
             'machine_id' => $this->landing->id,
             'entry_provider' => EnterprisePurpose::PROVIDER_CSMZZMB,
-            'entry_host' => 'aws353.xdfzfzf.xin',
+            'entry_host' => 'entry.example.test',
             'dns_alias_suffix' => 'example.com',
         ])->save();
 
@@ -195,7 +195,7 @@ class EnterpriseMissingInjectionTest extends TestCase
         $frozenId = 'legacy-uninjected-' . $kitId;
         $this->cfRecords[$frozenId] = [
             'id' => $frozenId, 'type' => 'CNAME', 'name' => $baseAlias,
-            'content' => 'aws353.xdfzfzf.xin', 'ttl' => 120, 'proxied' => false,
+            'content' => 'entry.example.test', 'ttl' => 120, 'proxied' => false,
         ];
         return $kit->fresh();
     }
@@ -291,6 +291,16 @@ class EnterpriseMissingInjectionTest extends TestCase
         $this->expectExceptionMessage('ENTERPRISE_RELAY_PRIMARY_IP is not configured');
 
         EnterpriseRelayMigrationService::primaryIp();
+    }
+
+    public function test_legacy_cname_target_throws_when_not_injected(): void
+    {
+        config(['enterprise_relay.legacy_cname_target' => null]);
+
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('ENTERPRISE_RELAY_LEGACY_CNAME_TARGET is not configured');
+
+        EnterpriseRelayMigrationService::legacyCnameTarget();
     }
 
     public function test_zone_id_throws_when_enterprise_relay_zone_not_injected(): void

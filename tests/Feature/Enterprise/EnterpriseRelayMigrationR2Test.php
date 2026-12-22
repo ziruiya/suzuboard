@@ -62,7 +62,7 @@ class EnterpriseRelayMigrationR2Test extends TestCase
                 }
             }
         }
-        config(['enterprise_relay.primary_ip' => '192.0.2.21', 'enterprise_relay.backup_ip' => '192.0.2.22', 'enterprise_relay.zone_name' => 'example.com', 'enterprise_relay.legacy_record_ids' => $fixtureLegacy]);
+        config(['enterprise_relay.primary_ip' => '192.0.2.21', 'enterprise_relay.backup_ip' => '192.0.2.22', 'enterprise_relay.zone_name' => 'example.com', 'enterprise_relay.legacy_record_ids' => $fixtureLegacy, 'enterprise_relay.legacy_cname_target' => 'entry.example.test']);
 
         $this->landing = ServerMachine::create([
             'name' => 'JP-LANDING-1', 'token' => Str::random(40), 'is_active' => true,
@@ -124,7 +124,7 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         $purpose->forceFill([
             'machine_id' => $this->landing->id,
             'entry_provider' => EnterprisePurpose::PROVIDER_CSMZZMB,
-            'entry_host' => 'aws353.xdfzfzf.xin',
+            'entry_host' => 'entry.example.test',
             'dns_alias_suffix' => 'example.com',
         ])->save();
 
@@ -183,7 +183,7 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         $frozenId = EnterpriseRelayMigrationService::legacyRecordIds()[$baseAlias];
         $this->cfRecords[$frozenId] = [
             'id' => $frozenId, 'type' => 'CNAME', 'name' => $baseAlias,
-            'content' => 'aws353.xdfzfzf.xin', 'ttl' => 120, 'proxied' => false,
+            'content' => 'entry.example.test', 'ttl' => 120, 'proxied' => false,
         ];
         return $kit->fresh();
     }
