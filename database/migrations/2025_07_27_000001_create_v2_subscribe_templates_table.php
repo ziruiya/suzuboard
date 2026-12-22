@@ -10,14 +10,25 @@ return new class extends Migration
 {
     public function up(): void
     {
-        Schema::create('v2_subscribe_templates', function (Blueprint $table) {
-            $table->id();
-            $table->string('name')->unique()->comment('Template key, e.g. singbox, clash');
-            $table->mediumText('content')->nullable()->comment('Template content');
-            $table->timestamps();
-        });
+        // R2-P2-003 (F-D-02-09): create + seed + settings cleanup used to run
+        // as three unguarded steps. A failure mid-seed left the settings rows
+        // deleted with no verified copy anywhere (down() can only write back
+        // what the new table holds). The data steps now run in one
+        // transaction so a failure rolls the delete back together with the
+        // inserts, the create is re-runnable, and the seed inserts are
+        // idempotent so a rerun after a failed attempt converges instead of
+        // dying on the unique name. (MySQL DDL still implicit-commits the
+        // CREATE itself; the transaction covers every data change.)
+        if (!Schema::hasTable('v2_subscribe_templates')) {
+            Schema::create('v2_subscribe_templates', function (Blueprint $table) {
+                $table->id();
+                $table->string('name')->unique()->comment('Template key, e.g. singbox, clash');
+                $table->mediumText('content')->nullable()->comment('Template content');
+                $table->timestamps();
+            });
+        }
 
-        $this->seedDefaults();
+        DB::transaction(fn () => $this->seedDefaults());
     }
 
     public function down(): void
@@ -108,7 +119,7 @@ return new class extends Migration
                 }
             }
 
-            DB::table('v2_subscribe_templates')->insert([
+            DB::table('v2_subscribe_templates')->insertOrIgnore([
                 'name' => $name,
                 'content' => $content,
                 'created_at' => now(),

@@ -70,7 +70,7 @@ return new class extends Migration
             $table->json('invite_rewards')->nullable()->comment('邀请人获得的奖励');
             $table->integer('user_level_at_use')->nullable()->comment('使用时用户等级');
             $table->integer('plan_id_at_use')->nullable()->comment('使用时用户套餐ID');
-            $table->decimal('multiplier_applied', 3, 2)->default(1.00)->comment('应用的倍率');
+            $table->decimal('multiplier_applied', 8, 2)->default(1.00)->comment('应用的倍率'); // R2-P2-003 (F-D-02-03): was decimal(3,2) capped at 9.99; level/festival multipliers above 9.99 were truncated or rejected, so the recorded multiplier diverged from the amount actually credited. decimal(8,2) keeps the 2dp recording precision with ample headroom.
             $table->string('ip_address', 45)->nullable()->comment('使用IP地址');
             $table->text('user_agent')->nullable()->comment('用户代理');
             $table->text('notes')->nullable()->comment('备注');

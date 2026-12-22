@@ -124,7 +124,7 @@ return new class extends Migration {
             $table->string('entry_address', 255);
             $table->unsignedInteger('entry_port');
             $table->string('protocol', 32);                            // vless_reality | vless_tls_ws
-            $table->string('uuid', 64);
+            $table->string('uuid', 64);                            // SHA-256 hash of the connection UUID (see EnterpriseKitContractSnapshot::setUuidAttribute); never the plaintext credential
             $table->string('short_id', 64)->nullable();
             $table->string('sni', 255)->nullable();
             $table->text('public_key')->nullable();

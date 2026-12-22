@@ -64,14 +64,14 @@ class MigrationDestructiveGuardTest extends TestCase
         // N1 (not a true risk): down() deletes only rows whose codes this
         // migration introduced, after reference checks that throw.
         "2026_11_24_000003_enterprise_model_a_sku_catalog.php" => [
-            123 => "DB::table('suzu_enterprise_inventory_config')->whereIn('purpose_id', \$ids)->delete();",
-            124 => "DB::table('suzu_enterprise_purpose')->whereIn('id', \$ids)->delete();",
+            122 => "DB::table('suzu_enterprise_inventory_config')->whereIn('purpose_id', \$ids)->delete();",
+            123 => "DB::table('suzu_enterprise_purpose')->whereIn('id', \$ids)->delete();",
         ],
         // N2 (not a true risk): up() seed step deletes source rows only
         // after copying them into the new table; down() writes them back
         // with verification before dropping its own table.
         "2025_07_27_000001_create_v2_subscribe_templates_table.php" => [
-            122 => "->delete();",
+            133 => "->delete();",
         ],
     ];
 

@@ -96,7 +96,9 @@ class EntR4SnapshotTest extends EnterpriseTestCase
         $v3 = EnterpriseKitContractSnapshot::where('kit_id', $kit->id)->where('contract_version', 3)->get();
         $this->assertCount(2, $v3);
         foreach ($v3 as $row) {
-            $this->assertSame($buyer->uuid, $row->uuid, 'assignment snapshot binds the buyer credential');
+            // R2-P2-003 (F-D-02-53): the snapshot binds the buyer credential by its SHA-256 hash, never the plaintext uuid.
+            $this->assertSame(hash('sha256', $buyer->uuid), $row->uuid, 'assignment snapshot binds the buyer credential (hashed)');
+            $this->assertNotSame($buyer->uuid, $row->uuid, 'snapshot must never store the plaintext credential');
             $this->assertSame(21101, (int) $row->entry_port, 'snapshot must carry the CURRENT entry facts, not the retired v1 entry');
         }
     }
@@ -120,7 +122,7 @@ class EntR4SnapshotTest extends EnterpriseTestCase
         $v4 = EnterpriseKitContractSnapshot::where('kit_id', $kit->id)->where('contract_version', 4)->get();
         $this->assertCount(2, $v4);
         foreach ($v4 as $row) {
-            $this->assertSame($buyer->uuid, $row->uuid);
+            $this->assertSame(hash('sha256', $buyer->uuid), $row->uuid); // R2-P2-003 (F-D-02-53): hashed binding, see above
             $this->assertSame(21101, (int) $row->entry_port);
         }
     }

@@ -116,29 +116,55 @@ return new class extends Migration {
 
     private function assertNoEmailCollisions(): void
     {
-        $seen = [];
+        // R2-P2-003 (F-D-02-40): the original implementation accumulated
+        // every normalized email in a PHP array, so memory grew without
+        // bound with the user count and a large table could OOM the
+        // deployment mid-migration. The seen-set now lives in a TEMPORARY
+        // table on the same connection (chunkById and the temp table share
+        // the default connection), keeping memory flat per chunk; the
+        // table disappears with the connection and is also dropped
+        // explicitly in the finally block.
+        $connection = DB::connection();
+        // SQLite has no DROP TEMPORARY TABLE syntax; its DROP TABLE drops
+        // the temp table of the same name on this connection.
+        $dropTemp = DB::getDriverName() === 'sqlite'
+            ? 'DROP TABLE IF EXISTS email_collision_check'
+            : 'DROP TEMPORARY TABLE IF EXISTS email_collision_check';
+        $connection->statement($dropTemp);
+        $connection->statement('CREATE TEMPORARY TABLE email_collision_check (email VARCHAR(191) NOT NULL PRIMARY KEY, user_id BIGINT NOT NULL)');
 
-        DB::table('v2_user')
-            ->select('id', 'email')
-            ->orderBy('id')
-            ->chunkById(500, function ($users) use (&$seen) {
-                foreach ($users as $user) {
-                    $email = User::normalizeEmail((string) $user->email);
+        try {
+            DB::table('v2_user')
+                ->select('id', 'email')
+                ->orderBy('id')
+                ->chunkById(500, function ($users) use ($connection) {
+                    foreach ($users as $user) {
+                        $email = User::normalizeEmail((string) $user->email);
 
-                    if (mb_strlen($email, 'UTF-8') > 64) {
-                        throw new RuntimeException(
-                            "Normalized email exceeds the 64-character column limit for user ID {$user->id}."
-                        );
+                        if (mb_strlen($email, 'UTF-8') > 64) {
+                            throw new RuntimeException(
+                                "Normalized email exceeds the 64-character column limit for user ID {$user->id}."
+                            );
+                        }
+
+                        $existing = $connection->table('email_collision_check')
+                            ->where('email', $email)
+                            ->value('user_id');
+
+                        if ($existing !== null) {
+                            throw new RuntimeException(
+                                "Email normalization collision between user IDs {$existing} and {$user->id}. Resolve these accounts before rerunning the migration."
+                            );
+                        }
+
+                        $connection->table('email_collision_check')->insert([
+                            'email' => $email,
+                            'user_id' => $user->id,
+                        ]);
                     }
-
-                    if (isset($seen[$email])) {
-                        throw new RuntimeException(
-                            "Email normalization collision between user IDs {$seen[$email]} and {$user->id}. Resolve these accounts before rerunning the migration."
-                        );
-                    }
-
-                    $seen[$email] = $user->id;
-                }
-            });
+                });
+        } finally {
+            $connection->statement($dropTemp);
+        }
     }
 };

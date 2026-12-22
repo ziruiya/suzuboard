@@ -3,6 +3,7 @@
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -40,6 +41,38 @@ return new class extends Migration {
              WHERE relay_enabled = 1
                AND NOT EXISTS (SELECT 1 FROM v2_server WHERE v2_server.machine_id = v2_server_machine.id)"
         );
+
+        // R2-P2-003 (F-D-02-70): machines that host nodes keep role
+        // 'landing', which silently inerted their relay_enabled flag the
+        // moment the panel started gating on role — an in-service relay
+        // function was switched off with no warning and no record. The
+        // role outcome itself is the owner's ruling (a machine is one or
+        // the other, never both), but it is no longer silent: every
+        // affected machine is named in the migration log AND in a
+        // persistent relay audit row, so the disablement is discoverable
+        // after the fact.
+        $inerted = DB::table('v2_server_machine')
+            ->where('relay_enabled', 1)
+            ->where('role', 'landing')
+            ->pluck('id');
+
+        foreach ($inerted as $machineId) {
+            Log::warning('relay role backfill: machine keeps role=landing and hosts nodes; its relay_enabled flag is inert from now on', [
+                'machine_id' => (int) $machineId,
+            ]);
+
+            if (Schema::hasTable('suzu_relay_audit_logs')) {
+                DB::table('suzu_relay_audit_logs')->insert([
+                    'machine_id' => (int) $machineId,
+                    'rule_id' => null,
+                    'actor_type' => 'system',
+                    'actor_id' => null,
+                    'action' => 'relay_role_backfill_inerted',
+                    'detail' => 'Machine hosts nodes, so the role backfill kept role=landing; its relay_enabled=1 flag is inert from this migration on (owner ruling: a machine is landing or relay, never both).',
+                    'created_at' => now(),
+                ]);
+            }
+        }
     }
 
     public function down(): void

@@ -1,6 +1,5 @@
 <?php
 
-use App\Models\EnterpriseInventoryConfig;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
@@ -78,7 +77,7 @@ return new class extends Migration {
             if (!$configExists) {
                 DB::table('suzu_enterprise_inventory_config')->insert([
                     'purpose_id' => $purposeId,
-                    'target_level' => EnterpriseInventoryConfig::DEFAULT_TARGET_LEVEL,
+                    'target_level' => 3, // R2-P2-003 (F-D-02-57): frozen literal snapshot of the DEFAULT_TARGET_LEVEL constant (= 3) of the inventory config model at this migration's date; migrations must be self-contained and must not reference application classes that can be renamed or changed later.
                     'current_level' => 0,
                     'lead_days' => 3,
                     'created_at' => $now,

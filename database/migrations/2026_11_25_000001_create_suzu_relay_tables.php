@@ -144,7 +144,7 @@ return new class extends Migration {
             $table->bigIncrements('id');
             $table->unsignedBigInteger('machine_id')->nullable();
             $table->unsignedBigInteger('rule_id')->nullable();
-            $table->string('actor_type', 8)->default('admin');        // admin | agent | system
+            $table->string('actor_type', 8)->default('system');       // admin | agent | system (R2-P2-003 (F-D-02-61): default was 'admin', so rows written without an explicit actor were misattributed to an administrator; 'system' matches every other audit table in this batch)
             $table->unsignedBigInteger('actor_id')->nullable();
             $table->string('action', 48);
             $table->text('detail')->nullable();
