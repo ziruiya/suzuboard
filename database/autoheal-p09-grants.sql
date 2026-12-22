@@ -17,10 +17,12 @@
 -- from the deployment environment / secret store, e.g.:
 --   sed -e "s/__AUTOHEAL_RUNTIME_PASSWORD__/$AUTOHEAL_DB_PASSWORD/g" \
 --       database/autoheal-p09-grants.sql | mysql -u <admin> <panel_db>
--- If a token is left unsubstituted the CREATE USER statements below
--- fail closed on the IDENTIFIED BY '__...' literal only if the deploy
--- wrapper asserts it; the wrapper MUST grep for '__AUTOHEAL' and abort
--- when any token remains.
+-- If a token is left unsubstituted this script NOW FAILS CLOSED BY
+-- ITSELF: the placeholder guard in section 0 below runs inside MySQL
+-- before any CREATE USER and SIGNALs an error that aborts execution
+-- (F-D-01-01). The deploy wrapper SHOULD still grep for '__AUTOHEAL'
+-- and abort when any token remains, but that is now defence in depth,
+-- not the only check.
 --
 -- Placeholders to set at deploy time (documented, not secrets):
 --   __PANEL_DB__        panel database name (same DB the panel uses)
@@ -35,6 +37,42 @@
 -- (no DELETE for runtime anywhere, no writes outside autoheal_*,
 -- no DDL / GRANT OPTION) and is safe to re-run.
 -- =====================================================================
+
+-- ---------------------------------------------------------------------
+-- 0. PLACEHOLDER GUARD (F-D-01-01) — this script aborts ITSELF, inside
+--    MySQL, if any deploy-time token below is still unsubstituted.
+--    The would-be values are first captured into session variables;
+--    sed substitution (see header) rewrites the SET literals AND every
+--    other occurrence, so an unsubstituted run leaves the literal
+--    token text in the variables. The expected token strings are built
+--    with CONCAT() from fragments on purpose: the full token text must
+--    NOT appear in the comparisons, otherwise sed would rewrite the
+--    expectation as well and the guard could never fire.
+--    SIGNAL makes the mysql client abort the script at this point,
+--    before any CREATE USER / GRANT is reached.
+-- ---------------------------------------------------------------------
+SET @autoheal_runtime_password     := '__AUTOHEAL_RUNTIME_PASSWORD__';
+SET @autoheal_maintenance_password := '__AUTOHEAL_MAINTENANCE_PASSWORD__';
+SET @autoheal_panel_db             := '__PANEL_DB__';
+SET @autoheal_app_host             := '__APP_HOST__';
+
+DROP PROCEDURE IF EXISTS `autoheal_assert_placeholders_substituted`;
+DELIMITER $$
+CREATE PROCEDURE `autoheal_assert_placeholders_substituted`()
+BEGIN
+    IF @autoheal_runtime_password = CONCAT('__AUTOHEAL', '_RUNTIME_PASSWORD__')
+        OR @autoheal_maintenance_password = CONCAT('__AUTOHEAL', '_MAINTENANCE_PASSWORD__')
+        OR @autoheal_panel_db = CONCAT('__PANEL', '_DB__')
+        OR @autoheal_app_host = CONCAT('__APP', '_HOST__')
+        OR @autoheal_runtime_password LIKE '%AUTOHEAL%'
+        OR @autoheal_maintenance_password LIKE '%AUTOHEAL%' THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT = 'autoheal grants: placeholder token not substituted, aborting';
+    END IF;
+END$$
+DELIMITER ;
+CALL `autoheal_assert_placeholders_substituted`();
+DROP PROCEDURE IF EXISTS `autoheal_assert_placeholders_substituted`;
 
 -- ---------------------------------------------------------------------
 -- 1. autoheal_runtime — the ONLY identity the AUTOHEAL runtime uses.

@@ -181,7 +181,16 @@ return new class extends Migration {
                     'obfs' => [
                         'open' => $server->is_obfs,
                         'type' => 'salamander',
-                        'password' => Helper::getServerKey($server->created_at, 16),
+                        // F-D-01-21: was Helper::getServerKey($server->created_at, 16),
+                        // a deterministic base64(md5(created_at)) derivation that anyone
+                        // knowing the row's creation time could recompute. Fresh installs
+                        // now get a random password in the same base64 shape. Existing installs keep their
+                        // already-derived passwords; rotating them is a separate operation.
+                        // Note: down() still only auto-rolls-back Hysteria rows whose obfs
+                        // password equals the legacy derivation (it is recomputable); a
+                        // random password is not, so rollback of obfs-open Hysteria rows
+                        // migrated by this version fails closed there by design.
+                        'password' => base64_encode(random_bytes(16)),
                     ],
                     'tls' => [
                         'server_name' => $server->server_name,
