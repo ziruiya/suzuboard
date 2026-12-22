@@ -32,6 +32,14 @@ class DistributionHardeningTest extends TestCase
         $this->domainA = $this->makeDomain('alpha-example.com');
         $this->domainB = $this->makeDomain('bravo-example.net');
         config(['distribution.landing_names' => ['landing-example.com']]);
+        // DB-06: pin a literal admin secure_path and re-register routes
+        // so adminUrl()/apiUrl() need no production formula replica.
+        config(['cache.stores.redis' => ['driver' => 'array']]);
+        \Illuminate\Support\Facades\Cache::forgetDriver('redis');
+        admin_setting(['secure_path' => 'dist-hard-admin']);
+        \Illuminate\Support\Facades\Route::setRoutes(new \Illuminate\Routing\RouteCollection());
+        (new \App\Providers\RouteServiceProvider($this->app))->map();
+        \Illuminate\Support\Facades\Route::getRoutes()->refreshNameLookups();
     }
 
     private function makeDomain(string $domain, bool $enabled = true): PoolParentDomain
@@ -70,12 +78,15 @@ class DistributionHardeningTest extends TestCase
 
     private function adminUrl(): string
     {
-        return '/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu-distribution';
+        // DB-06: literal secure path set by this suite in setUp (routes
+        // re-registered there); the production fallback derivation
+        // (crc32b of app.key) is no longer replicated in the test.
+        return '/dist-hard-admin/suzu-distribution';
     }
 
     private function apiUrl(): string
     {
-        return '/api/v2/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu/distribution/status';
+        return '/api/v2/dist-hard-admin/suzu/distribution/status';
     }
 
     private function makeUser(array $overrides = []): User

@@ -320,13 +320,16 @@ class A016GiftCardRedeemMatrixTest extends TestCase
         $service = (new GiftCardService($code->code))->setUser($user);
         $eligibility = $service->checkUserEligibility();
         $this->assertFalse($eligibility['can_redeem']);
-        $this->assertNotEmpty($eligibility['reason']);
+        // DB-06 golden: the rejection reason is pinned to the literal
+        // user-facing message, not read back from the same eligibility
+        // result the exception is then compared against.
+        $this->assertSame('企业或机器类套餐暂不支持通过礼品卡兑换', $eligibility['reason']);
 
         try {
             $service->redeem();
             $this->fail('Machine-flagged plan card must be rejected.');
         } catch (ApiException $e) {
-            $this->assertSame($eligibility['reason'], $e->getMessage());
+            $this->assertSame('企业或机器类套餐暂不支持通过礼品卡兑换', $e->getMessage());
         }
 
         $code->refresh();

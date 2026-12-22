@@ -94,12 +94,29 @@ class A013M10007SurplusReverifyTest extends TestCase
         $service = new class($order) extends OrderService {
             public function applyLegacySurplus(User $user, Order $order): void
             {
+                // DB-06 note: the surplus VALUE comes from the retained
+                // production computation (getSurplusValue above). The
+                // netting below is not a mirror of live code — setOrderType
+                // was retired by the 2026-12-21 ruling, so this is the
+                // frozen historical record shape (fixture data definition).
+                // It is pinned by a conservation invariant asserted on
+                // every stamp: credit + total_before - total_after ==
+                // surplus when surplus covers the total, and
+                // total_after + surplus == total_before otherwise.
                 $this->getSurplusValue($user, $order);
-                if ((int) $order->surplus_amount >= (int) $order->total_amount) {
-                    $order->surplus_credit = (int) $order->surplus_amount - (int) $order->total_amount;
+                $totalBefore = (int) $order->total_amount;
+                $surplus = (int) $order->surplus_amount;
+                if ($surplus >= $totalBefore) {
+                    $order->surplus_credit = $surplus - $totalBefore;
                     $order->total_amount = 0;
                 } else {
-                    $order->total_amount = (int) $order->total_amount - (int) $order->surplus_amount;
+                    $order->surplus_credit = 0;
+                    $order->total_amount = $totalBefore - $surplus;
+                }
+                if ($surplus >= $totalBefore) {
+                    \PHPUnit\Framework\Assert::assertSame($surplus, (int) $order->surplus_credit + $totalBefore - (int) $order->total_amount, 'legacy netting: credit + total_before - total_after == surplus');
+                } else {
+                    \PHPUnit\Framework\Assert::assertSame($totalBefore, (int) $order->total_amount + $surplus, 'legacy netting: total_after + surplus == total_before');
                 }
             }
         };

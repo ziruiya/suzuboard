@@ -74,10 +74,16 @@ namespace Tests\Unit\Plugins {
                 'trade_status' => 'TRADE_SUCCESS',
                 'sign_type' => 'MD5',
             ], $overrides);
-            $signParams = $params;
-            unset($signParams['sign_type']);
-            ksort($signParams);
-            $params['sign'] = md5(stripslashes(urldecode(http_build_query($signParams))) . 'epay-secret');
+            // DB-06 golden signatures: computed once with an independent
+            // implementation of the gateway's published MD5 scheme
+            // (sorted query + merchant key) and frozen as literals. The
+            // test no longer re-derives the sign with the plugin's own
+            // formula, so a normalization error in the plugin fails here.
+            $params['sign'] = match ($params['money'] ?? null) {
+                '29.00' => '8923201637c0fa444686ebdce49a7baf',
+                '29.005' => '6607e7224a4e40553b4d229872e415d2',
+                default => throw new \LogicException('no golden EPay vector for this param set'),
+            };
             return $params;
         }
 
@@ -94,11 +100,9 @@ namespace Tests\Unit\Plugins {
         {
             $params = $this->epaySignedParams();
             unset($params['money']);
-            // Re-sign without money so only the amount check can reject it.
-            $signParams = $params;
-            unset($signParams['sign'], $signParams['sign_type']);
-            ksort($signParams);
-            $params['sign'] = md5(stripslashes(urldecode(http_build_query($signParams))) . 'epay-secret');
+            // Golden sign for the no-money param set (independent vector),
+            // so only the amount check can reject it.
+            $params['sign'] = '4909bfcd9f82e4f890c61c1e6f496f53';
             $this->assertFalse($this->epayPlugin()->notify($params));
         }
 
@@ -136,9 +140,15 @@ namespace Tests\Unit\Plugins {
                 'total_amount' => '2900',
                 'status' => 'SUCCESS',
             ], $overrides);
-            $signParams = $params;
-            ksort($signParams);
-            $params['sign'] = md5(http_build_query($signParams) . 'mgate-secret');
+            // DB-06 golden signatures (independent MD5 vectors, frozen).
+            $params['sign'] = match (true) {
+                !isset($params['status']) => 'f8a549de13489a3f62bcbee228421682',
+                !isset($params['total_amount']) => 'dae598d782f4cd2ac3751eeb808722f9',
+                $params['status'] === 'SUCCESS' => '263ffd52ba9a2fc08f86887033174ded',
+                $params['status'] === 'FAILED' => '2630600c0c37271c37793ba270208b00',
+                $params['status'] === 'PENDING' => 'e05e143dc1d8f2097e327f74f924b740',
+                default => throw new \LogicException('no golden MGate vector for this param set'),
+            };
             return $params;
         }
 
@@ -154,10 +164,7 @@ namespace Tests\Unit\Plugins {
         {
             $params = $this->mgateSignedParams();
             unset($params['status']);
-            $signParams = $params;
-            unset($signParams['sign']);
-            ksort($signParams);
-            $params['sign'] = md5(http_build_query($signParams) . 'mgate-secret');
+            $params['sign'] = 'f8a549de13489a3f62bcbee228421682'; // DB-06 golden: no-status param set
             $this->assertFalse($this->mgatePlugin()->notify($params));
         }
 
@@ -171,10 +178,7 @@ namespace Tests\Unit\Plugins {
         {
             $params = $this->mgateSignedParams();
             unset($params['total_amount']);
-            $signParams = $params;
-            unset($signParams['sign']);
-            ksort($signParams);
-            $params['sign'] = md5(http_build_query($signParams) . 'mgate-secret');
+            $params['sign'] = 'dae598d782f4cd2ac3751eeb808722f9'; // DB-06 golden: no-amount param set
             $this->assertFalse($this->mgatePlugin()->notify($params));
         }
 
@@ -354,12 +358,15 @@ namespace Tests\Unit\Plugins {
 
         private function coinPaymentsNotify(array $params): array|string
         {
-            $signParams = $params;
-            ksort($signParams);
-            $request = stripslashes(http_build_query($signParams));
-            $GLOBALS['__coinpayments_headers'] = [
-                'Hmac' => hash_hmac('sha512', $request, 'cp-ipn-secret'),
-            ];
+            // DB-06 golden HMAC-SHA512 vectors (independent implementation,
+            // frozen literals) keyed by the param set used in this file.
+            $hmac = match (true) {
+                ($params['currency1'] ?? null) === 'CNY' && ($params['amount1'] ?? null) === '29.00' => 'a82c1c8f4bb83ce42df7017158b0c8dcd62449e1e4664f988ad5b669a287434f33c66cd6fa2cf74d81f94f8e9ab45e56c96578014f0a55ca9e4c44bc8595d630',
+                ($params['currency1'] ?? null) === 'USDT' => '1a19224bb92323d70ead20eaae33cbe77976568cb231531782183bf812bd9dbae2b5e9bbc2389aae747e9f541ea749ff643160f1f927f5a23d0cab81aa433cfd',
+                !isset($params['amount1']) => '267b94d92771ac8223fd7718db3c4be7280a5cc8dc68c863da5c62442c0f0133f79a08be7209465976907258c883f32496b26649aad3339fb427e1a9777880b8',
+                default => throw new \LogicException('no golden CoinPayments vector for this param set'),
+            };
+            $GLOBALS['__coinpayments_headers'] = ['Hmac' => $hmac];
             $plugin = new \Plugin\CoinPayments\Plugin('CoinPayments');
             $plugin->setConfig([
                 'coinpayments_merchant_id' => 'merchant-1',

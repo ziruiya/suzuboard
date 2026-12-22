@@ -46,6 +46,7 @@ class EnterpriseRelayMigrationR2Test extends TestCase
     private ServerMachine $primaryRelay; // fixture primary relay
     private ServerMachine $backupRelay;  // fixture backup relay
     private array $cfRecords = [];       // fake Cloudflare store, id => record
+    private array $frozenBaseline = [];  // DB-06: measured at end of setUp
     private int $cfSeq = 0;
 
     protected function setUp(): void
@@ -78,6 +79,16 @@ class EnterpriseRelayMigrationR2Test extends TestCase
 
         $this->fakeCloudflare();
         $this->app->instance(EnterpriseRelayDnsService::class, new EnterpriseRelayDnsService('test-token', 'example.com'));
+        // DB-06: freeze the verify baseline by measuring the fixture DB
+        // NOW (end of setUp, before any migration phase runs).
+        $plan6 = \App\Models\Plan::find(6);
+        $this->frozenBaseline = [
+            'users' => \App\Models\User::count(),
+            'orders' => \App\Models\Order::count(),
+            'servers' => Server::count(),
+            'machines' => ServerMachine::count(),
+            'plan6_hidden' => $plan6 ? !(bool) $plan6->show : false,
+        ];
     }
 
     private function makeRelayMachine(int $id, string $name): ServerMachine
@@ -244,7 +255,12 @@ class EnterpriseRelayMigrationR2Test extends TestCase
 
     private function testBaseline(): array
     {
-        return ['users' => 0, 'orders' => 0, 'servers' => 4, 'machines' => 3, 'plan6_hidden' => false];
+        // DB-06: returns the baseline measured and frozen at the end of
+        // setUp (see there), instead of the old hand-copied constants
+        // (users 0 / orders 0 / servers 4 / machines 3) that restated the
+        // fixture recipe. phaseVerify compares post-migration counts
+        // against this pre-migration measurement.
+        return $this->frozenBaseline;
     }
 
     /** Simulate the relay agents applying the published config documents. */

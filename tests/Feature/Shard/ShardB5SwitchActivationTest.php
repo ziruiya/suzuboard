@@ -259,10 +259,19 @@ class ShardB5SwitchActivationTest extends TestCase
         } catch (ShardException $e) {
             $this->assertSame('autosign_suspended', $e->reason);
         }
-        // And the queue-side record for that refusal carries the
-        // same reason value end to end.
-        $row = app(ShardAttributionService::class)
-            ->recordException((int) $order->id, (int) $user->id, 'autosign_suspended');
+        // DB-06: the queue-side record must be produced by the real
+        // production compensation path — OrderService::open() catching
+        // the ShardException and recording it — not by the test calling
+        // recordException() itself and reading its own input back.
+        $this->assertSame(0, \App\Models\ShardFulfillmentException::where('order_id', $order->id)->count());
+        try {
+            (new \App\Services\OrderService($order->fresh()))->open();
+            $this->fail('open() must surface the autosign refusal');
+        } catch (ShardException $e) {
+            $this->assertSame('autosign_suspended', $e->reason);
+        }
+        $row = \App\Models\ShardFulfillmentException::where('order_id', $order->id)->first();
+        $this->assertNotNull($row, 'open() compensation must queue the exception');
         $this->assertSame('autosign_suspended', $row->reason);
     }
 

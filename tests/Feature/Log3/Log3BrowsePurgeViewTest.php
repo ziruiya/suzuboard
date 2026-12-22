@@ -252,7 +252,11 @@ class Log3BrowsePurgeViewTest extends TestCase
     public function test_page_landing_renders_form_without_query(): void
     {
         $this->makeAdmin();
-        $expectedVersion = app(\App\Services\UpdateService::class)->getCurrentVersion();
+        // DB-06: the release version truth is config('app.version')
+        // (docs/RELEASE-PROCESS; UpdateService falls back to it when no
+        // git stamp exists). Pin the page against the config value, not
+        // against the same UpdateService the page itself uses.
+        $expectedVersion = (string) config('app.version');
         $this->assertNotSame('', $expectedVersion);
         $this->get($this->pageUrl())
             ->assertOk()

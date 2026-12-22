@@ -31,8 +31,16 @@ class NodeAliveSnapshotTest extends MachineTestCase
             $one->id => ['192.0.2.10', '192.0.2.11'],
             $two->id => ['192.0.2.12'],
         ], true);
-        $prefix = config('database.redis.options.prefix', '') . 'user_devices:';
-        $redis->hashes[$prefix . $two->id]['999:192.0.2.20'] = (string) time();
+        // DB-06: the "stale entry from another node" is seeded through a
+        // real report from node 999 (complete snapshot), not by hand-writing
+        // the internal Redis hash field format ('999:192.0.2.20') into the
+        // fake's storage the way the implementation happens to lay it out.
+        $staleConn = Mockery::mock(TcpConnection::class);
+        $staleConn->nodeId = 999;
+        (new NodeWorker('127.0.0.1', 0))->onMessage($staleConn, json_encode([
+            'event' => 'report.devices',
+            'data' => ['devices' => [$two->id => ['192.0.2.20']], 'alive_complete' => true],
+        ]));
 
         $this->report($transport, [$one->id => ['192.0.2.11:443']], null);
         $this->report($transport, [$one->id => []], null);

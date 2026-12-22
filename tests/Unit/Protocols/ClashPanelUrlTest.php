@@ -56,7 +56,11 @@ class ClashPanelUrlTest extends TestCase
                 }
                 $registry = new OpsRegistryService($defaults, null, $path, $root . '/snapshots');
                 $this->app->instance(OpsRegistryService::class, $registry);
-                $this->assertSame($expected, $registry->get('app_url'));
+                // DB-06: the old first-round get('app_url') assertion compared
+                // the registry against the very $defaults array injected into
+                // it (always true). The behaviour that matters is the response
+                // header asserted below in both rounds (injected default, then
+                // the local-file override).
                 $response = (new Clash(['u' => 0, 'd' => 0, 'transfer_enable' => 1, 'expired_at' => 0], []))->handle();
                 $this->assertSame($expected, $response->headers->get('profile-web-page-url'));
             }

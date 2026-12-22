@@ -363,9 +363,10 @@ class SubscribeUrlRenderingTest extends TestCase
         $this->artisan('pool:export-nginx-map', ['path' => $path])->assertExitCode(0);
         $content = file_get_contents($path);
         $this->assertStringContainsString('# Legacy companion set (F7a)', $content);
-        $legacy = (array) config('pool.subscribe.legacy_names', []);
-        $this->assertNotEmpty($legacy);
-        foreach ($legacy as $name) {
+        // DB-06: the companion names and their exact map-line format are
+        // pinned literally (the names were set by this test as input;
+        // reading them back from config as the expectation was circular).
+        foreach (['legacy-a.example.com', 'legacy-b.example.com'] as $name) {
             $this->assertStringContainsString('\\"' . $name . '\\" \\"' . $name . '\\";', $content);
         }
         unlink($path);

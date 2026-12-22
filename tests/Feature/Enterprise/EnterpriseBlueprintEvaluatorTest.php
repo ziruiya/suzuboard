@@ -83,16 +83,21 @@ class EnterpriseBlueprintEvaluatorTest extends EnterpriseTestCase
                 'target_host' => $rule->target_ip, 'target_port' => $rule->target_port,
                 'enabled' => false, 'status' => RelayRule::STATUS_DOWN,
             ]);
-            Binding::create([
+            $binding = Binding::create([
                 'kit_id' => $kit->id, 'node_role' => $role, 'inventory_node_id' => $node->id,
                 'inventory_rule_id' => $rule->id, 'server_id' => $server->id,
                 'relay_machine_id' => $machine->id, 'relay_rule_id' => $relayRule->id,
                 'ingress_port' => $port, 'dns_alias' => $alias, 'legacy_dns_alias' => $legacyAlias,
                 'status' => Binding::STATUS_COMPLETE,
             ]);
+            // DB-06: snapshot entry facts are taken FROM the binding row,
+            // exactly as the real ENT-R2 phaseSnapshots() builds them
+            // (entry_address = binding.dns_alias, entry_port =
+            // binding.ingress_port), instead of re-typing the same local
+            // variables in parallel — a hand-mirrored shape.
             Snapshot::create([
                 'kit_id' => $kit->id, 'server_id' => $server->id, 'contract_version' => 2,
-                'entry_address' => $alias, 'entry_port' => $port, 'dns_alias' => $alias,
+                'entry_address' => $binding->dns_alias, 'entry_port' => $binding->ingress_port, 'dns_alias' => $binding->dns_alias,
                 'protocol' => $purpose->protocol, 'uuid' => '', 'target_ip' => $rule->target_ip,
                 'target_port' => $rule->target_port, 'captured_at' => now(),
             ]);
@@ -352,7 +357,13 @@ class EnterpriseBlueprintEvaluatorTest extends EnterpriseTestCase
     public function test_production_shape_resolves_eight_alerts_without_replenishing(): void
     {
         $purposes = EnterprisePurpose::orderBy('id')->get();
-        $this->assertCount(8, $purposes);
+        // DB-06: pin the seeded purpose set by identity (the catalog's
+        // 2 regions x 4 usages), not by a count that merely restates how
+        // many rows the seeder loop created.
+        $this->assertSame(
+            ['HK_GENERAL', 'HK_SHOPPING', 'HK_TIKTOK', 'HK_TRADE', 'JP_GENERAL', 'JP_SHOPPING', 'JP_TIKTOK', 'JP_TRADE'],
+            $purposes->pluck('code')->sort()->values()->all()
+        );
         $alerts = [];
         foreach ($purposes as $purpose) {
             $purpose->update([
@@ -365,7 +376,17 @@ class EnterpriseBlueprintEvaluatorTest extends EnterpriseTestCase
             }
             $alerts[$purpose->id] = $this->alert($purpose);
         }
-        $this->assertSame(48, Binding::where('status', Binding::STATUS_COMPLETE)->count());
+        // DB-06: 3 active kits x 2 roles per purpose, asserted per purpose
+        // by kit identity instead of one global hand-derived total (48).
+        foreach ($purposes as $purpose) {
+            $kitIds = Kit::where('purpose_id', $purpose->id)->where('status', Kit::STATUS_READY)->pluck('id');
+            $this->assertSame(
+                $kitIds->count() * 2,
+                Binding::whereIn('kit_id', $kitIds)->where('status', Binding::STATUS_COMPLETE)->count(),
+                "purpose {$purpose->code}: every active kit must carry both role bindings COMPLETE"
+            );
+            $this->assertSame(3, $kitIds->count(), "purpose {$purpose->code} active kit count");
+        }
         $models = [Kit::class, Binding::class, Rule::class, RelayRule::class, Node::class, Snapshot::class];
         $before = $this->tableState($models);
         $results = app(EnterpriseBlueprintAlertService::class)->evaluateAlerts();
@@ -384,8 +405,13 @@ class EnterpriseBlueprintEvaluatorTest extends EnterpriseTestCase
             $this->assertSame($createdAt, $alert->getRawOriginal('created_at'));
         }
         $logs = Log::where('event', 'blueprint.alert_auto_resolved')->get();
-        $this->assertCount(8, $logs);
-        $this->assertSame(8, Log::count());
+        // DB-06: the auto-resolved log set must cover exactly the alerted
+        // purposes (identity), not just match the alert count numerically.
+        $this->assertSame(
+            collect($alerts)->keys()->sort()->values()->all(),
+            $logs->map(fn ($l) => json_decode($l->detail, true)['purpose_id'])->sort()->values()->all()
+        );
+        $this->assertSame($logs->count(), Log::count());
         foreach ($logs as $log) {
             $detail = json_decode($log->detail, true, flags: JSON_THROW_ON_ERROR);
             $this->assertSame($alerts[$detail['purpose_id']]->id, $detail['alert_id']);

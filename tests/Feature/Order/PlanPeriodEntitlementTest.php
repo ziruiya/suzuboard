@@ -24,6 +24,8 @@ use Tests\TestCase;
  */
 class PlanPeriodEntitlementTest extends TestCase
 {
+    private array $dualGroupIds = [];   // DB-06: seeded dual-group server ids
+    private array $group2OnlyIds = [];  // DB-06: seeded group-2-only server ids
     use RefreshDatabase;
 
     protected function setUp(): void
@@ -152,11 +154,18 @@ class PlanPeriodEntitlementTest extends TestCase
 
         $quarterlyUser = $this->makeUser();
         $this->createAndOpen($quarterlyUser, $plan, Plan::PERIOD_QUARTERLY);
-        $this->assertCount(22, ServerService::getAvailableServers($quarterlyUser->fresh()));
+        // DB-06: pin WHICH servers each tier sees by name identity, not
+        // just counts that restate the seeding loops (22 seeded dual-group
+        // + 22 seeded group-2-only).
+        $quarterlyIds = collect(ServerService::getAvailableServers($quarterlyUser->fresh()))->map(fn ($s) => (int) $s->id)->sort()->values()->all();
+        $this->assertSame($this->dualGroupIds, $quarterlyIds);
 
         $halfYearlyUser = $this->makeUser();
         $this->createAndOpen($halfYearlyUser, $plan, Plan::PERIOD_HALF_YEARLY);
-        $this->assertCount(44, ServerService::getAvailableServers($halfYearlyUser->fresh()));
+        $halfYearlyIds = collect(ServerService::getAvailableServers($halfYearlyUser->fresh()))->map(fn ($s) => (int) $s->id)->sort()->values()->all();
+        $expectedAll = array_merge($this->dualGroupIds, $this->group2OnlyIds);
+        sort($expectedAll);
+        $this->assertSame($expectedAll, $halfYearlyIds);
     }
 
     // ---------------- helpers ----------------
@@ -178,11 +187,13 @@ class PlanPeriodEntitlementTest extends TestCase
         // Production shape: 22 B+C nodes visible to groups 1 and 2;
         // 11 A nodes + 11 VIP-only nodes visible to group 2 only.
         for ($i = 0; $i < 22; $i++) {
-            $this->makeServer(['1', '2']);
+            $this->dualGroupIds[] = (int) $this->makeServer(['1', '2'])->id;
         }
         for ($i = 0; $i < 22; $i++) {
-            $this->makeServer(['2']);
+            $this->group2OnlyIds[] = (int) $this->makeServer(['2'])->id;
         }
+        sort($this->dualGroupIds);
+        sort($this->group2OnlyIds);
     }
 
     private function makeServer(array $groupIds): Server

@@ -197,7 +197,10 @@ class OpsRegistryServiceTest extends TestCase
 
         $this->assertSame('https://www.example.com', $effective['app_url']);
         $this->assertSame('https://www.example.com/download/logo.png', $effective['brand']['logo_url']);
-        $this->assertCount(23, $effective['hosts']);
+        // DB-06 golden: the roster is pinned by name and order (the
+        // pre-FIX-F1 baseline shape), not by a bare count copied from the
+        // fixture definition.
+        $this->assertSame(['s1.example.com', 's2.example.com', 's3.example.com', 's4.example.com', 'web.example.com', 'proxy.example.com', 'www.example.com', 'www.example.net', 'cb.example.com', 'sub.example.org', 'pay.example.org', 'example.com', 'old1.example.org', 'old2.example.org', 'old3.example.org', 'old4.example.org', 'old5.example.org', 'old6.example.org', 'old7.example.org', 'old8.example.org', 'old9.example.org', 'mail.example.org', 'login.example.org'], array_column($effective['hosts'], 'host'));
         $this->assertSame(
             ['s1.example.com', 's2.example.com', 's3.example.com', 's4.example.com'],
             $service->issuanceHosts()
@@ -576,7 +579,7 @@ class OpsRegistryServiceTest extends TestCase
         $this->assertSame(1, $export['version']);
         $this->assertArrayHasKey('exported_at', $export);
         $this->assertNotEmpty($export['hosts']);
-        $this->assertCount(23, $export['hosts']);
+        $this->assertSame(['s1.example.com', 's2.example.com', 's3.example.com', 's4.example.com', 'web.example.com', 'proxy.example.com', 'www.example.com', 'www.example.net', 'cb.example.com', 'sub.example.org', 'pay.example.org', 'example.com', 'old1.example.org', 'old2.example.org', 'old3.example.org', 'old4.example.org', 'old5.example.org', 'old6.example.org', 'old7.example.org', 'old8.example.org', 'old9.example.org', 'mail.example.org', 'login.example.org'], array_column($export['hosts'], 'host')); // DB-06 golden roster
     }
 
     public function test_ops_publish_command_reaches_verified_and_syncs_settings(): void

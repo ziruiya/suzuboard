@@ -112,8 +112,10 @@ class SubtokenGraceTest extends TestCase
 
         $fresh = $this->user->fresh();
         $this->assertSame($this->tokenA, $fresh->prev_token);
-        $this->assertGreaterThan(time() + SubscriptionTokenService::GRACE_SECONDS - 120, $fresh->prev_token_expires_at);
-        $this->assertLessThanOrEqual(time() + SubscriptionTokenService::GRACE_SECONDS, $fresh->prev_token_expires_at);
+        // DB-06 golden: the frozen spec is seven days (604800s); pin the
+        // literal instead of the service's own GRACE_SECONDS constant.
+        $this->assertGreaterThan(time() + 604800 - 120, $fresh->prev_token_expires_at);
+        $this->assertLessThanOrEqual(time() + 604800, $fresh->prev_token_expires_at);
 
         // R-07/R-15(1): the prev pull renders the CURRENT uuid, never the old one.
         $viaPrev = $this->subscribeWith($this->tokenA);
@@ -235,12 +237,33 @@ class SubtokenGraceTest extends TestCase
 
     public function test_prev_token_never_matches_the_telegram_bind_lookup(): void
     {
-        // C-2 (plugins-core/Telegram handleBindCommand) resolves users with
-        // User::where('token', ...) — the prev slot must stay invisible to
-        // that lookup (ratified handling: current token only, zero changes).
+        // DB-06: exercise the real attack path — the Telegram plugin's
+        // handleBindCommand entry (plugins-core/Telegram) — instead of
+        // re-running the lookup query it is assumed to use. The prev
+        // token must not bind; the current token must (control).
+        require_once __DIR__ . '/../../../plugins-core/Telegram/Plugin.php';
         $this->service()->resetForUser($this->user, 'grace');
-        $this->assertNull(User::where('token', $this->tokenA)->first());
-        $this->assertNotNull(User::where('token', $this->user->fresh()->token)->first());
+        $captured = [];
+        $service = $this->createMock(\App\Services\TelegramService::class);
+        $service->method('sendMessage')->willReturnCallback(function ($chatId, $text) use (&$captured) {
+            $captured[] = $text;
+        });
+        $plugin = new \Plugin\Telegram\Plugin('Telegram');
+        $prop = new \ReflectionProperty(\Plugin\Telegram\Plugin::class, 'telegramService');
+        $prop->setAccessible(true);
+        $prop->setValue($plugin, $service);
+        $bindMsg = fn (string $token) => (object) [
+            'command' => '/bind',
+            'args' => ['https://example.test/subscribe?token=' . $token],
+            'chat_id' => 424242001, 'message_id' => 1, 'message_type' => 'message',
+            'text' => '/bind', 'is_private' => true,
+        ];
+        $plugin->handleBindCommand($bindMsg($this->tokenA)); // prev token
+        $this->assertNull($this->user->fresh()->telegram_id, 'prev token must not bind via the real plugin entry');
+        $this->assertNotContains('绑定成功', $captured);
+        $plugin->handleBindCommand($bindMsg($this->user->fresh()->token)); // current token (control)
+        $this->assertSame(424242001, (int) $this->user->fresh()->telegram_id);
+        $this->assertContains('绑定成功', $captured);
     }
 
     public function test_prev_pulls_have_no_private_rate_bucket_and_anomaly_is_observation_only(): void

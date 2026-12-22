@@ -46,9 +46,19 @@ abstract class VerificationCase extends TestCase
             if (($this->reply['code'] ?? 1) !== 1) {
                 return Http::response($this->reply);
             }
+            // DB-06: the upstream amount is read from the queried order's
+            // own payment attempt, not frozen at '29.00' — a derived case
+            // whose attempt payable differs now gets a matching upstream
+            // amount instead of a constant that silently matched only the
+            // 2900-cent fixture.
+            $queried = Order::where('trade_no', $trade)->first();
+            $payable = $queried
+                ? (OrderPaymentAttempt::where('order_id', $queried->id)->latest('id')->value('payable_cents')
+                    ?? ((int) $queried->total_amount + (int) ($queried->handling_amount ?? 0)))
+                : 2900;
             return Http::response($this->reply + [
                 'code' => 1, 'status' => '1', 'pid' => '1001', 'type' => 'alipay',
-                'out_trade_no' => $trade, 'trade_no' => 'TX-' . $trade, 'money' => '29.00',
+                'out_trade_no' => $trade, 'trade_no' => 'TX-' . $trade, 'money' => sprintf('%.2f', $payable / 100),
                 'api_trade_no' => 'CHANNEL-ONLY',
             ]);
         });

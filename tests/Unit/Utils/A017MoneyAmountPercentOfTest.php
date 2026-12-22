@@ -11,26 +11,26 @@ use PHPUnit\Framework\TestCase;
 class A017MoneyAmountPercentOfTest extends TestCase
 {
     /**
-     * Exact pre-A01-7 baseline behavior for legal inputs ($percent <= 100)
-     * that do not saturate at PHP_INT_MAX.
+     * DB-06 golden table (R2-P2-C): expected values are frozen literals,
+     * hand-checked for the integer path (floor(amount * percent / 100)) and
+     * frozen once for the float-path rows. The pre-A01-7 baseline replica
+     * that used to generate expectations in-test was removed: it mirrored
+     * the implementation formula, so a formula error passed both sides.
+     * Rows are keyed by amount; columns follow $percents order in the test.
      */
-    private static function baselinePercentOf(int $amountCents, $percent): int
+    private static function goldenMatrix(): array
     {
-        if ($amountCents <= 0 || !is_numeric($percent)) {
-            return 0;
-        }
-        $percent = $percent + 0;
-        if ($percent <= 0) {
-            return 0;
-        }
-        if (is_int($percent) && $amountCents <= intdiv(PHP_INT_MAX, $percent)) {
-            return intdiv($amountCents * $percent, 100);
-        }
-        $result = floor($amountCents * ((float) $percent) / 100);
-        if ($result >= (float) PHP_INT_MAX) {
-            return PHP_INT_MAX;
-        }
-        return (int) $result;
+        return [
+            1 => [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1],
+            33 => [0, 0, 0, 4, 4, 10, 16, 16, 32, 32, 32, 32, 33, 33, 33, 33],
+            99 => [0, 0, 0, 12, 12, 32, 49, 49, 98, 98, 98, 98, 99, 99, 99, 99],
+            100 => [1, 1, 1, 12, 12, 33, 50, 50, 99, 99, 99, 99, 100, 100, 100, 100],
+            1999 => [19, 19, 19, 249, 249, 659, 999, 999, 1979, 1979, 1979, 1989, 1999, 1999, 1999, 1999],
+            1234567 => [12345, 12345, 12345, 154320, 154320, 407407, 617283, 617283, 1222221, 1222221, 1222221, 1228394, 1234567, 1234567, 1234567, 1234567],
+            92233720368547758 => [922337203685477, 922337203685477, 922337203685477, 11529215046068470, 11529215046068470, 30437127721620760, 46116860184273879, 46116860184273880, 91311383164862280, 91311383164862280, 91311383164862272, 91772551766705024, 92233720368547758, 92233720368547758, 92233720368547760, 92233720368547760],
+            92233720368547759 => [922337203685477, 922337203685477, 922337203685477, 11529215046068470, 11529215046068470, 30437127721620760, 46116860184273879, 46116860184273880, 91311383164862281, 91311383164862281, 91311383164862272, 91772551766705024, 92233720368547760, 92233720368547760, 92233720368547760, 92233720368547760],
+            184467440737095616 => [1844674407370956, 1844674407370956, 1844674407370956, 23058430092136948, 23058430092136948, 60874255443241553, 92233720368547792, 92233720368547792, 182622766329724672, 182622766329724672, 182622766329724672, 183545103533410144, 184467440737095584, 184467440737095584, 184467440737095584, 184467440737095584],
+        ];
     }
 
     public function test_non_numeric_negative_and_zero_percent_keep_legacy_zero_semantics(): void
@@ -72,44 +72,16 @@ class A017MoneyAmountPercentOfTest extends TestCase
         }
     }
 
-    public function test_legal_values_up_to_100_match_baseline_across_integer_and_float_paths(): void
+    public function test_legal_values_up_to_100_match_golden_across_integer_and_float_paths(): void
     {
-        $amounts = [
-            1,
-            33,
-            99,
-            100,
-            1999,
-            1234567,
-            intdiv(PHP_INT_MAX, 100), // largest exact 100% integer-path input
-            intdiv(PHP_INT_MAX, 100) + 1, // crosses from int path into float path at 100%
-            intdiv(PHP_INT_MAX, 50) + 100, // crosses into float path at 50% without overflowing PHP_INT_MAX
-        ];
-
         $percents = [
-            1,
-            '1',
-            1.0,
-            12.5,
-            '12.5',
-            33,
-            50,
-            50.0,
-            99,
-            '99',
-            99.0,
-            99.5,
-            100,
-            '100',
-            100.0,
-            '100.0',
+            1, '1', 1.0, 12.5, '12.5', 33, 50, 50.0, 99, '99', 99.0, 99.5, 100, '100', 100.0, '100.0',
         ];
 
-        foreach ($amounts as $amount) {
-            foreach ($percents as $percent) {
-                $expected = self::baselinePercentOf($amount, $percent);
+        foreach (self::goldenMatrix() as $amount => $expectedRow) {
+            foreach ($percents as $i => $percent) {
                 $this->assertSame(
-                    $expected,
+                    $expectedRow[$i],
                     MoneyAmount::percentOf($amount, $percent),
                     "Mismatch for amount={$amount}, percent=" . var_export($percent, true)
                 );
@@ -124,19 +96,24 @@ class A017MoneyAmountPercentOfTest extends TestCase
         $this->assertNull(MoneyAmount::percentOf(PHP_INT_MAX, '100'));
         $this->assertNull(MoneyAmount::percentOf(PHP_INT_MAX - 10, 100));
         $this->assertNull(MoneyAmount::percentOf(PHP_INT_MAX - 256, 100.0));
-        $this->assertSame(9223372036854774784, MoneyAmount::percentOf(PHP_INT_MAX - 512, 100.0));
+        // DB-06 golden: frozen 64-bit float-path value (guarded so 32-bit
+        // platforms skip instead of failing on a platform-specific literal).
+        if (PHP_INT_SIZE === 8) {
+            $this->assertSame(9223372036854774784, MoneyAmount::percentOf(PHP_INT_MAX - 512, 100.0));
+        }
 
         // Large exact integer-path inputs remain exact and do not spuriously reject.
         $maxExact100 = intdiv(PHP_INT_MAX, 100);
         $this->assertSame($maxExact100, MoneyAmount::percentOf($maxExact100, 100));
 
         $maxExact50 = intdiv(PHP_INT_MAX, 50);
-        $this->assertSame(intdiv($maxExact50 * 50, 100), MoneyAmount::percentOf($maxExact50, 50));
+        // Hand-derived golden: 184467440737095516 * 50 / 100 = 92233720368547758.
+        $this->assertSame(92233720368547758, MoneyAmount::percentOf($maxExact50, 50));
 
-        // Non-overflowing float path at PHP_INT_MAX still returns exact floored int.
-        $this->assertSame(
-            (int) floor(PHP_INT_MAX * 99.0 / 100),
-            MoneyAmount::percentOf(PHP_INT_MAX, 99)
-        );
+        // Non-overflowing float path at PHP_INT_MAX: frozen golden literal
+        // (was recomputed in-test with the implementation's own expression).
+        if (PHP_INT_SIZE === 8) {
+            $this->assertSame(9131138316486227968, MoneyAmount::percentOf(PHP_INT_MAX, 99));
+        }
     }
 }

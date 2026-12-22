@@ -51,7 +51,14 @@ class SingBoxProbeConfigTest extends TestCase
         $contract->transport = 'tcp';
         $contract->flow = 'xtls-rprx-vision';
         $contract->sni = 'www.icloud.com';
-        $contract->reality_public_key_fingerprint = hash('sha256', $publicKey);
+        // DB-06 golden: fingerprints are frozen literals computed
+        // independently (sha256 of the public key string), not re-derived
+        // in the fixture with the production formula.
+        $contract->reality_public_key_fingerprint = match ($publicKey) {
+            'NiaYMCJi0BmseArZXhHUNo8jp0HX4bmE7KtNYcMwy2w' => '1b137f493c1fa674b98a290c88566280101878d9e6ba68368a25c3db772772f8',
+            'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' => '0f007385b6f9d4b7eeb2748605afe1a984a0a3bfa3f014d09e2a784ce9e5cd1a',
+            default => throw new \LogicException('no golden fingerprint for this key'),
+        };
         $contract->short_id = 'ab12cd34';
         $contract->auth_namespace = 'user-uuid';
         return $contract;

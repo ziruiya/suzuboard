@@ -24,8 +24,10 @@ class P11MachineSurfaceTest extends TestCase
 
         $command = MachineNodeProvisioner::installCommand($machine, 'https://panel.example.com');
 
-        $this->assertStringContainsString('ziruiya/xboard-node/' . MachineNodeProvisioner::INSTALLER_COMMIT . '/install.sh', $command);
-        $this->assertStringContainsString(MachineNodeProvisioner::INSTALLER_SHA256, $command);
+        // DB-06 golden: the pinned commit + SHA-256 are asserted as
+        // literals, not read back from the provisioner's own constants.
+        $this->assertStringContainsString('ziruiya/xboard-node/9499a9b4ac3ff37a99dd443babba7ce8baebd47a/install.sh', $command);
+        $this->assertStringContainsString('bba7ad372cd3a7955e7621ee1b1d49a8f5e29117641779762b832db342b29400', $command);
         $this->assertStringContainsString('sha256sum --check', $command);
         $this->assertStringNotContainsString('v1.13/install.sh', $command);
         $this->assertStringNotContainsString('| sudo bash', $command);
@@ -33,9 +35,42 @@ class P11MachineSurfaceTest extends TestCase
 
     public function test_get_token_endpoint_is_audited(): void
     {
-        // FIX-P11 (F-P-07-7): token retrieval writes an audit log line.
-        $source = file_get_contents(app_path('Http/Controllers/V2/Admin/Server/MachineController.php'));
-        $this->assertStringContainsString("Log::info('machine.token.retrieved'", $source);
-        $this->assertStringNotContainsString('仅展示一次', $source);
+        // DB-06 (was FIX-P11 source string match): call the real admin
+        // endpoint and observe the audit log + the authorisation boundary.
+        config(['cache.stores.redis' => ['driver' => 'array']]);
+        \Illuminate\Support\Facades\Cache::forgetDriver('redis');
+        admin_setting(['secure_path' => 'p11-admin']);
+        \Illuminate\Support\Facades\Route::setRoutes(new \Illuminate\Routing\RouteCollection());
+        (new \App\Providers\RouteServiceProvider($this->app))->map();
+        \Illuminate\Support\Facades\Route::getRoutes()->refreshNameLookups();
+
+        $machine = ServerMachine::create(['name' => 'p11-node', 'token' => 'machine-token-xyz', 'is_active' => true]);
+        $admin = \App\Models\User::forceCreate([
+            'email' => 'p11-admin@example.test', 'password' => bcrypt('test-password'),
+            'uuid' => \Illuminate\Support\Str::uuid()->toString(), 'token' => \Illuminate\Support\Str::random(32),
+            'is_admin' => 1,
+        ]);
+        $plain = \App\Models\User::forceCreate([
+            'email' => 'p11-user@example.test', 'password' => bcrypt('test-password'),
+            'uuid' => \Illuminate\Support\Str::uuid()->toString(), 'token' => \Illuminate\Support\Str::random(32),
+            'is_admin' => 0,
+        ]);
+
+        \Illuminate\Support\Facades\Log::spy();
+        \Laravel\Sanctum\Sanctum::actingAs($admin);
+        $this->getJson("/api/v2/p11-admin/server/machine/getToken?id={$machine->id}")
+            ->assertOk()
+            ->assertJsonPath('data.token', 'machine-token-xyz');
+        \Illuminate\Support\Facades\Log::shouldHaveReceived('info')
+            ->with('machine.token.retrieved', \Mockery::on(
+                fn ($ctx) => ($ctx['machine_id'] ?? null) === (int) $machine->id
+                    && ($ctx['admin_id'] ?? null) === (int) $admin->id
+                    && !str_contains(json_encode($ctx), 'machine-token-xyz')
+            ))
+            ->once();
+
+        \Laravel\Sanctum\Sanctum::actingAs($plain);
+        $this->getJson("/api/v2/p11-admin/server/machine/getToken?id={$machine->id}")
+            ->assertForbidden();
     }
 }

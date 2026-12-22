@@ -52,6 +52,32 @@ class MailEventRegistryTest extends TestCase
         }
     }
 
+    public function test_all_event_subjects_are_pinned_literally(): void
+    {
+        // DB-06 golden: every non-caller event's composed subject is
+        // pinned to a literal, so a wrong subject string in the registry
+        // fails here (the loop test only checks the registry against
+        // itself). Format: 'Suzu ' . subject_zh . ' / ' . subject_en.
+        $expected = [
+            'email_verify' => 'Suzu 邮箱验证码 / Email Verification Code',
+            'mail_login' => 'Suzu 登录链接 / Login Link',
+            'subscription_reset_admin' => 'Suzu 订阅链接已重置 / Subscription Link Reset',
+            'subscription_reset_security' => 'Suzu 订阅链接已重置 / Subscription Link Reset',
+            'subscription_reset_grace' => 'Suzu 订阅链接已重置 / Subscription Link Reset',
+            'remind_expire' => 'Suzu 服务即将到期 / Service Expiring Soon',
+            'remind_traffic' => 'Suzu 流量使用提醒 / Traffic Usage Alert',
+            'guest_support_reply' => 'Suzu 客服回复通知 / Support Reply Notification',
+            'machine_overdue_3h' => 'Suzu 您的独享整机部署进度说明 / Dedicated Machine Deployment Progress',
+            'machine_overdue_72h' => 'Suzu 您的独享整机交付进度说明 / Dedicated Machine Delivery Progress',
+            'machine_progress' => 'Suzu 您的独享整机部署进度更新 / Dedicated Machine Deployment Update',
+            'machine_delivered' => 'Suzu 您的独享整机已交付 / Your Dedicated Machine Has Been Delivered',
+            'admin_test' => 'Suzu 测试邮件 / Test Email',
+        ];
+        foreach ($expected as $key => $subject) {
+            $this->assertSame($subject, MailEventRegistry::subjectFor($key, 'Suzu'), $key);
+        }
+    }
+
     public function test_contract_subjects(): void
     {
         $this->assertSame('Suzu 邮箱验证码 / Email Verification Code', MailEventRegistry::subjectFor('email_verify', 'Suzu'));

@@ -114,6 +114,21 @@ class Log3RetentionPurgeTest extends TestCase
 
         // Old window, expiry extended far into the future: ceiling must force-expire it.
         $sliceExtended = $this->seedSlice($freezeOldSlice, $this->now->subDays(31), $this->now->addDays(10), 33);
+        // DB-06: seed the slice's actual evidence rows (previously the
+        // fixture wrote only the header row_count=33 and never a single
+        // row, so the audit number had no real rows beneath it).
+        $evidenceRows = [];
+        for ($i = 0; $i < 33; $i++) {
+            $evidenceRows[] = [
+                'slice_id' => $sliceExtended, 'window_start_utc' => $this->ts($this->now->subDays(31)),
+                'node_id' => 1, 'user_id' => 1, 'agent_generation' => 1,
+                'dest_domain' => 'evidence.example', 'dest_ip' => null, 'dest_port' => 443,
+                'fact_source' => 'requested_domain', 'sessions' => 1, 'established' => 1,
+                'dial_fail' => 0, 'bytes_up' => 10, 'bytes_down' => 20, 'evidence_quality' => 1,
+            ];
+        }
+        DB::table('log3_evidence_rows')->insert($evidenceRows);
+        $this->assertSame(33, DB::table('log3_evidence_rows')->where('slice_id', $sliceExtended)->count());
         // Recent window, extended expiry: untouched.
         $sliceNew = $this->seedSlice($freezeNew, $this->now->subDay(), $this->now->addDays(10), 5);
         // Old window, expiry already in the past: left for log3:cleanup, unchanged here.

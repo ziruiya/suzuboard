@@ -125,7 +125,10 @@ class EnterpriseModelATest extends EnterpriseTestCase
 
     public function test_legacy_codes_normalize_to_the_same_model_a_sku(): void
     {
-        foreach (EnterpriseSkuCatalog::LEGACY_CODE_MAP as $legacy => $sku) {
+        // DB-06 golden: the legacy map is an identity mapping frozen in the
+        // catalog design; pin it literally instead of iterating the very
+        // constant under test (a wrong target in the map passed both sides).
+        foreach (['JP_TIKTOK' => 'JP_TIKTOK', 'JP_SHOPPING' => 'JP_SHOPPING', 'HK_TRADE' => 'HK_TRADE', 'HK_GENERAL' => 'HK_GENERAL'] as $legacy => $sku) {
             $this->assertSame($sku, EnterpriseSkuCatalog::normalizeCode($legacy));
             $this->assertSame($sku, EnterpriseSkuCatalog::normalizeCode(strtolower($legacy)));
             $this->assertSame($sku, EnterpriseSkuCatalog::normalizeCode(' ' . $legacy . ' '));

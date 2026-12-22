@@ -103,8 +103,11 @@ class Plan7ReclaimEvidenceGateTest extends MachineTestCase
         $fulfillment = $this->revokeAccess($this->reclaimPending());
         $evidence = $fulfillment->reclaim_checklist['_evidence'];
 
+        // DB-06 golden: after the token step, the still-missing evidence
+        // keys are pinned literally (was array_slice of the model's own
+        // RECLAIM_EVIDENCE_KEYS constant, which drifts with the code).
         $this->assertSame(
-            array_slice(MachineFulfillment::RECLAIM_EVIDENCE_KEYS, 4),
+            ['f02e_vendor_disposal', 'f02f_fee_termination', 'f02g_vendor_record'],
             app(MachineFulfillmentService::class)->missingReclaimEvidence($fulfillment)
         );
         $this->assertSame($fulfillment->nodeIds(), $evidence['f02a_subscription_excluded']['node_ids']);

@@ -26,11 +26,16 @@ class A017OrderAssignValidationTest extends TestCase
     {
         parent::setUp();
 
-        $adminPrefix = '/api/v2/' . admin_setting(
-            'secure_path',
-            admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())
-        );
-        $this->assignPath = $adminPrefix . '/order/assign';
+        // DB-06: pin the admin path with a literal secure_path set by the
+        // test and re-register routes, instead of replicating the
+        // production fallback derivation (crc32b of app.key) in the test.
+        config(['cache.stores.redis' => ['driver' => 'array']]);
+        \Illuminate\Support\Facades\Cache::forgetDriver('redis');
+        admin_setting(['secure_path' => 'a017-admin']);
+        \Illuminate\Support\Facades\Route::setRoutes(new \Illuminate\Routing\RouteCollection());
+        (new \App\Providers\RouteServiceProvider($this->app))->map();
+        \Illuminate\Support\Facades\Route::getRoutes()->refreshNameLookups();
+        $this->assignPath = '/api/v2/a017-admin/order/assign';
 
         $admin = $this->makeUser(['is_admin' => 1]);
         Sanctum::actingAs($admin);

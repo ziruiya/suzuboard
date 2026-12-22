@@ -99,7 +99,11 @@ class ApkDistributionListTest extends TestCase
         $response->assertJsonPath('data.cohort_id', $cohortA->id);
 
         $names = $response->json('data.names');
-        $expected = $cohortA->activeLabels()->pluck('fqdn')->all();
+        // DB-06: the expected set is built from the cohort's label rows
+        // filtered by the literal ACTIVE state in the test, not from the
+        // same activeLabels() scope the endpoint's registry query uses.
+        $expected = \App\Models\PoolLabel::where('cohort_id', $cohortA->id)
+            ->where('state', 'ACTIVE')->pluck('fqdn')->all();
         $this->assertCount(3, $names);
         $this->assertEqualsCanonicalizing($expected, array_column($names, 'fqdn'));
         // PRIMARY first, every entry carries fqdn + slot_role + state.

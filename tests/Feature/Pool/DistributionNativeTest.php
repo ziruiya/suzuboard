@@ -34,6 +34,14 @@ class DistributionNativeTest extends TestCase
         // configured landing name, so the suite configures a fictional
         // non-conflicting one by default; G-1 tests override it.
         config(['distribution.landing_names' => ['landing-example.com']]);
+        // DB-06: pin a literal admin secure_path and re-register routes
+        // so adminUrl()/apiUrl() need no production formula replica.
+        config(['cache.stores.redis' => ['driver' => 'array']]);
+        \Illuminate\Support\Facades\Cache::forgetDriver('redis');
+        admin_setting(['secure_path' => 'dist-native-admin']);
+        \Illuminate\Support\Facades\Route::setRoutes(new \Illuminate\Routing\RouteCollection());
+        (new \App\Providers\RouteServiceProvider($this->app))->map();
+        \Illuminate\Support\Facades\Route::getRoutes()->refreshNameLookups();
     }
 
     private function makeDomain(string $domain, bool $enabled = true): PoolParentDomain
@@ -69,12 +77,15 @@ class DistributionNativeTest extends TestCase
 
     private function adminUrl(): string
     {
-        return '/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu-distribution';
+        // DB-06: literal secure path set by this suite in setUp (routes
+        // re-registered there); the production fallback derivation
+        // (crc32b of app.key) is no longer replicated in the test.
+        return '/dist-native-admin/suzu-distribution';
     }
 
     private function apiUrl(): string
     {
-        return '/api/v2/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu/distribution/status';
+        return '/api/v2/dist-native-admin/suzu/distribution/status';
     }
 
     private function makeUser(array $overrides = []): User
@@ -256,21 +267,19 @@ class DistributionNativeTest extends TestCase
         $service = app(DistributionService::class);
         $names = $service->issuableNames();
         $this->assertSame([$first->fqdn, $second->fqdn], $names);
-        foreach (['alpha', 'beta', 'gamma', 'delta'] as $vid) {
-            // FIX2-D1 G-2: expectations recomputed independently with
-            // the new rendezvous (HRW) formula — argmax of
-            // sha256(vid . '|' . name) over the set (the old
-            // sha256(vid) mod N formula was replaced by design).
-            $expected = null;
-            $bestScore = null;
-            foreach ($names as $candidate) {
-                $score = hash('sha256', $vid . '|' . $candidate);
-                if ($bestScore === null || strcmp($score, $bestScore) > 0) {
-                    $expected = $candidate;
-                    $bestScore = $score;
-                }
-            }
-            $this->assertSame($expected, $service->pickName($vid, $names));
+        // DB-06 golden HRW picks, computed once with an independent
+        // implementation of the rendezvous spec (argmax of
+        // sha256(vid . '|' . name)) and frozen as literals — the test no
+        // longer re-derives the formula in-test. Candidates in id order:
+        // lbl0000001.bravo-example.net, lbl0000002.alpha-example.com.
+        $goldenPicks = [
+            'alpha' => 'lbl0000001.bravo-example.net',
+            'beta' => 'lbl0000001.bravo-example.net',
+            'gamma' => 'lbl0000001.bravo-example.net',
+            'delta' => 'lbl0000002.alpha-example.com',
+        ];
+        foreach ($goldenPicks as $vid => $expected) {
+            $this->assertSame($expected, $service->pickName($vid, $names), "vid {$vid}");
         }
     }
 
@@ -301,11 +310,13 @@ class DistributionNativeTest extends TestCase
         $this->assertContains($good->fqdn, $response->json('issuableNames'));
         $excludedFqdns = array_column($response->json('excluded'), 'fqdn');
         $this->assertContains($dead->fqdn, $excludedFqdns);
-        // Counts match the database / service definitions.
-        $service = app(DistributionService::class);
-        $this->assertSame($service->activeCount(), $response->json('activeTotal'));
-        $this->assertSame($service->issuableNames(), $response->json('issuableNames'));
-        $this->assertSame($service->landingNames(), $response->json('landingNames'));
+        // DB-06: status values pinned against the fixture's known state
+        // (one ACTIVE label, one QUARANTINED, landing configured in
+        // setUp), not read back from the same DistributionService the
+        // endpoint proxies.
+        $this->assertSame(1, $response->json('activeTotal'));
+        $this->assertSame([$good->fqdn], $response->json('issuableNames'));
+        $this->assertSame(['landing-example.com'], $response->json('landingNames'));
     }
 
     public function test_admin_status_page_blocks_unauthenticated_and_non_admin(): void

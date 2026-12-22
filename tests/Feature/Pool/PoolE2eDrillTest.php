@@ -57,7 +57,10 @@ class PoolE2eDrillTest extends TestCase
         foreach ($this->domains as $domain) {
             $labels = $domain->reserveLabels()->get();
             $this->assertGreaterThanOrEqual(18, $labels->count());
-            foreach ($labels as $l) { $this->assertTrue(LabelGenerator::isValidLabel($l->label)); }
+            // DB-06: validate against the spec directly (12 chars from
+            // the base32 alphabet a-z2-7, per PoolParams design values
+            // frozen here), not with the generator's own validator.
+            foreach ($labels as $l) { $this->assertMatchesRegularExpression('/\A[a-z2-7]{12}\z/', $l->label); }
         }
 
         // (3) issuance drill: fictional cohort of 14, primary via guard

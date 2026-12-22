@@ -165,7 +165,9 @@ class NodeCredentialTest extends TestCase
         $new = NodeCredentialService::issue($node->refresh());
         $this->assertTrue(NodeCredentialService::verifyNode($node->refresh(), $new));
         $this->assertTrue(NodeCredentialService::verifyNode($node->refresh(), $old));
-        $expired = time() + NodeCredentialService::PREV_GRACE_SECONDS + 1;
+        // DB-06 golden: the rotation grace is 24h by spec; pin the literal
+        // (was derived from the service's own PREV_GRACE_SECONDS constant).
+        $expired = time() + 86400 + 1;
         $this->assertFalse(NodeCredentialService::verifyNode($node->refresh(), $old, $expired));
     }
 

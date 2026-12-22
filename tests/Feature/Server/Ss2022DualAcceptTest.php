@@ -349,4 +349,18 @@ class Ss2022DualAcceptTest extends TestCase
         $this->assertSame(ServerKeyResolver::STAGE_DUAL_SUBSCRIPTION_LEGACY, ServerKeyResolver::stage($node));
         $this->assertCount(2, ServerKeyResolver::acceptedKeys($node));
     }
+
+    public function test_key_derivation_known_answer_vectors(): void
+    {
+        // DB-06 golden vectors (computed independently of Helper and of
+        // the resolver's normalization code, frozen as literals):
+        // legacy key for the fixture creation timestamp
+        // '2026-01-02 03:04:05' is base64(md5(ts)[0..32)).
+        $node = $this->makeSsNode();
+        $this->assertSame('YTM5N2M0MjJkMzMwMmY0Y2MxM2Y1NzE5ZDdmZWM4MmU=', $this->legacyKey($node));
+        // Stored-key normalization: a 48-byte stored key truncates to its
+        // first 32 bytes, re-encoded.
+        $node->forceFill(['ss2022_key' => 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4v'])->saveQuietly();
+        $this->assertSame('AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=', $this->storedKey($node->refresh()));
+    }
 }

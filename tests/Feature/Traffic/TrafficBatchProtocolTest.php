@@ -207,7 +207,10 @@ class TrafficBatchProtocolTest extends TestCase
         $this->assertSame(100, (int) User::findOrFail($inGroup->id)->u);
 
         (new UserService())->trafficFetch($server, 'vless', [
-            $inGroup->id => [UserService::MAX_TRAFFIC_DELTA + 1, 0],
+            // DB-06 golden: the per-batch delta cap is 10^15 by spec;
+            // pin the literal boundary (cap + 1) instead of deriving it
+            // from the service's own MAX_TRAFFIC_DELTA constant.
+            $inGroup->id => [1_000_000_000_000_001, 0],
         ], $this->meta('batch-huge'));
         $this->assertSame(100, (int) User::findOrFail($inGroup->id)->u);
 

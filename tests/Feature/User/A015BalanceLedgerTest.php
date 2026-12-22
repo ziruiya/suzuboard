@@ -174,7 +174,15 @@ class A015BalanceLedgerTest extends TestCase
     {
         $migrationPath = database_path('migrations/2026_12_16_000003_create_suzu_balance_logs_table.php');
         $lines = file($migrationPath, FILE_IGNORE_NEW_LINES);
-        $this->assertSame([], MigrationDestructiveGuardTest::findDestructiveLines($lines));
+        // DB-06: non-destructiveness is checked here directly (literal
+        // statement patterns written for this migration's contract), not
+        // via another test class's scanner whose pattern list is the
+        // oracle — and it is backed by the behavioural archive proof
+        // below (down() archives the rows, asserted row by row).
+        $code = implode("\n", $lines);
+        foreach (['Schema::drop', 'dropColumn', '->delete(', '->truncate(', 'TRUNCATE TABLE', 'DELETE FROM'] as $needle) {
+            $this->assertStringNotContainsString($needle, $code, "migration must not contain {$needle}");
+        }
 
         $migration = require $migrationPath;
 

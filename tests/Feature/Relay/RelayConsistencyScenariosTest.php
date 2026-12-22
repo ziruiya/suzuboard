@@ -138,7 +138,14 @@ class RelayConsistencyScenariosTest extends RelayTestCase
         $this->machine = ServerMachine::findOrFail($this->machine->id);
         $this->assertApplied($this->doc);
         $this->assertSame([], $this->config->latestForAgent($this->machine)['config']['rules']);
-        $this->assertSame([$open->getAttributes()], RelayRevocation::where('machine_id', $this->machine->id)
-            ->whereNull('confirmed_at')->get()->map->getAttributes()->all());
+        // DB-06: assert the open obligation by its semantic identity
+        // (same row, same rule, still unconfirmed), not by a whole-row
+        // attribute dump that breaks on any schema/default change.
+        $stillOpen = RelayRevocation::where('machine_id', $this->machine->id)
+            ->whereNull('confirmed_at')->get();
+        $this->assertCount(1, $stillOpen);
+        $this->assertSame((int) $open->id, (int) $stillOpen->first()->id);
+        $this->assertSame($open->rule_code, $stillOpen->first()->rule_code);
+        $this->assertNull($stillOpen->first()->confirmed_at);
     }
 }

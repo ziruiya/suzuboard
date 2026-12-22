@@ -38,18 +38,29 @@ class PlanPriceMigrationDownTest extends TestCase
         config(['database.default' => 'plan_price_down']);
         DB::purge('plan_price_down');
 
-        // Schema as up() leaves v2_plan (only the columns down() touches).
+        // DB-06: build the PRE-up schema (legacy price columns, as in
+        // 2023_03_19_000000_create_v2_tables) and run the real up() so the
+        // post-up shape under test is produced by the migration itself,
+        // not by a hand-built mirror of what up() is assumed to leave.
         Schema::create('v2_plan', function (Blueprint $table) {
             $table->increments('id');
+            $table->integer('group_id');
+            $table->integer('transfer_enable');
             $table->string('name')->nullable();
-            $table->json('prices')->nullable();
-            $table->boolean('sell')->default(false);
-            $table->unsignedInteger('group_id')->nullable();
-            $table->unsignedBigInteger('transfer_enable')->nullable();
-            $table->unsignedInteger('speed_limit')->nullable();
-            $table->integer('reset_traffic_method')->nullable()->default(0);
-            $table->unsignedInteger('capacity_limit')->nullable()->default(0);
+            $table->integer('speed_limit')->nullable();
+            $table->boolean('show')->default(false);
+            $table->integer('month_price')->nullable();
+            $table->integer('quarter_price')->nullable();
+            $table->integer('half_year_price')->nullable();
+            $table->integer('year_price')->nullable();
+            $table->integer('two_year_price')->nullable();
+            $table->integer('three_year_price')->nullable();
+            $table->integer('onetime_price')->nullable();
+            $table->integer('reset_price')->nullable();
+            $table->integer('reset_traffic_method')->nullable();
+            $table->integer('capacity_limit')->nullable();
         });
+        $this->migration()->up();
     }
 
     protected function tearDown(): void

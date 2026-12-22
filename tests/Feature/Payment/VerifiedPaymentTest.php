@@ -208,13 +208,17 @@ class VerifiedPaymentTest extends VerificationCase
 
     public function test_digest_and_provider_are_bound_to_upstream_response(): void
     {
+        // DB-06 golden digest: the order trade_no is fixed to a literal
+        // and the expected SHA-256 of the canonical upstream response
+        // (sorted keys, unescaped slashes/unicode JSON) was computed with
+        // an independent implementation and frozen — the test no longer
+        // re-derives the digest with the production formula.
+        $this->order->forceFill(['trade_no' => 'ORDER-DIGEST-1'])->save();
         $this->reply = ['code' => 1, 'status' => '1', 'trade_no' => 'TX-ABC',
-            'out_trade_no' => $this->order->trade_no, 'pid' => '1001', 'money' => '29.00',
+            'out_trade_no' => 'ORDER-DIGEST-1', 'pid' => '1001', 'money' => '29.00',
             'type' => 'alipay', 'api_trade_no' => '渠道/123'];
         $this->notifyGateway()->assertOk();
-        ksort($this->reply);
-        $digest = hash('sha256', json_encode($this->reply, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
-        $this->assertDatabaseHas(PaymentEvents::TABLE, ['raw_digest' => $digest]);
+        $this->assertDatabaseHas(PaymentEvents::TABLE, ['raw_digest' => '12bf0f937c21477f16206bded3ff00256ecf3cb3d80c842c96462d85fc50c175']);
         $this->assertDatabaseHas(PaymentEvents::BINDINGS, [
             'namespace' => $this->payment->id . ':1001', 'upstream_trade_no' => 'TX-ABC',
         ]);

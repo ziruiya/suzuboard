@@ -27,7 +27,11 @@ class TrustProxiesChainTest extends TestCase
 
     public function test_bunny_then_cloudflare(): void
     {
-        $edge = explode('/', (require config_path('trustedproxy-bunny.php'))[0])[0];
+        // DB-06 golden: first Bunny range in config/trustedproxy-bunny.php as
+        // generated 2026-12-15 is 5.9.71.119/32. Pin the literal so a wrong or
+        // reordered config head fails instead of being read back as oracle.
+        $edge = '5.9.71.119';
+        $this->assertSame('5.9.71.119/32', (require config_path('trustedproxy-bunny.php'))[0]);
         $this->assertSame('192.0.2.1', $this->resolveIp('173.245.48.1', "192.0.2.1, $edge"));
     }
 

@@ -3,6 +3,10 @@
 namespace Tests\Unit\Shard;
 
 use App\Services\Shard\ShardBackfillClassifier as C;
+
+// DB-06 (R2-P2-C): expectations are frozen literal category/kind values from
+// design-final §5.1, NOT the classifier's own constants, so a remapped
+// constant value fails here instead of drifting with the implementation.
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -14,15 +18,15 @@ class ShardBackfillClassifierTest extends TestCase
     public function test_user_classification_per_plan(): void
     {
         $expect = [
-            1 => [C::U_ADMIN, true, 1, C::KIND_FORMAL],
-            2 => [C::U_LEGACY, true, 1, C::KIND_LEGACY],
-            3 => [C::U_PAID, true, 1, C::KIND_FORMAL],
-            4 => [C::U_TRIAL, true, 1, C::KIND_TEMPORARY],
-            5 => [C::U_PAID, true, 1, C::KIND_FORMAL],
-            6 => [C::U_ENTERPRISE, false, null, C::KIND_UNASSIGNED],
-            7 => [C::U_ENTERPRISE, false, null, C::KIND_UNASSIGNED],
-            8 => [C::U_OTHER_PLAN, false, null, C::KIND_UNASSIGNED],
-            99 => [C::U_OTHER_PLAN, false, null, C::KIND_UNASSIGNED],
+            1 => ['admin_plan_1', true, 1, 1],
+            2 => ['legacy_plan_2', true, 1, 3],
+            3 => ['paid_plan_3_5', true, 1, 1],
+            4 => ['trial_plan_4', true, 1, 2],
+            5 => ['paid_plan_3_5', true, 1, 1],
+            6 => ['enterprise_plan_6_7_untouched', false, null, 0],
+            7 => ['enterprise_plan_6_7_untouched', false, null, 0],
+            8 => ['other_plan_pending', false, null, 0],
+            99 => ['other_plan_pending', false, null, 0],
         ];
         foreach ($expect as $plan => [$cat, $assign, $shard, $kind]) {
             $c = C::classifyUser($plan);
@@ -36,7 +40,7 @@ class ShardBackfillClassifierTest extends TestCase
     public function test_plan_null_is_never_backfilled(): void
     {
         $c = C::classifyUser(null);
-        $this->assertSame(C::U_PLAN_NULL, $c['category']);
+        $this->assertSame('plan_null_pending', $c['category']);
         $this->assertFalse($c['assign']);
         $this->assertNull($c['shard_id']);
     }
@@ -60,7 +64,7 @@ class ShardBackfillClassifierTest extends TestCase
         $this->assertFalse(C::isEnterpriseGroupNonEnterprisePlan(3, 1, $ent));
         $this->assertFalse(C::isEnterpriseGroupNonEnterprisePlan(3, null, $ent));
         // plan still decides: plan 3 in group 8 is formal, group untouched
-        $this->assertSame(C::KIND_FORMAL, C::classifyUser(3)['kind']);
+        $this->assertSame(1, C::classifyUser(3)['kind']);
     }
 
     public function test_special_form_empty_group(): void
@@ -75,26 +79,26 @@ class ShardBackfillClassifierTest extends TestCase
         $ent = [6, 7, 8];
         $entNodes = [61];
         $lines = [1, 2, 26];
-        $this->assertSame(C::S_LINE, C::classifyServer(1, ['3', '2', '1'], $ent, $entNodes, $lines)['category']);
+        $this->assertSame('line_shard_1', C::classifyServer(1, ['3', '2', '1'], $ent, $entNodes, $lines)['category']);
         $this->assertSame(1, C::classifyServer(26, ['2'], $ent, $entNodes, $lines)['shard_id']);
-        $this->assertSame(C::S_ENTERPRISE, C::classifyServer(70, ['8'], $ent, $entNodes, $lines)['category']);
-        $this->assertSame(C::S_ENTERPRISE, C::classifyServer(61, ['99'], $ent, $entNodes, $lines)['category']);
+        $this->assertSame('enterprise_exclusive', C::classifyServer(70, ['8'], $ent, $entNodes, $lines)['category']);
+        $this->assertSame('enterprise_exclusive', C::classifyServer(61, ['99'], $ent, $entNodes, $lines)['category']);
         $this->assertNull(C::classifyServer(70, ['8'], $ent, $entNodes, $lines)['shard_id']);
-        foreach (C::AGENT_INFRA_SERVER_IDS as $id) {
+        foreach ([52, 53, 54, 55] as $id) { // DB-06 golden: AGENT_INFRA_SERVER_IDS frozen literal
             $c = C::classifyServer($id, ['2'], $ent, $entNodes, $lines);
-            $this->assertSame(C::S_AGENT_INFRA, $c['category'], 'plugin nodes are not enterprise (修-6)');
+            $this->assertSame('agent_infrastructure', $c['category'], 'plugin nodes are not enterprise (修-6)');
             $this->assertNull($c['shard_id']);
         }
         // B3 per-row final dispositions (chief-review-b1 items 4/5,
         // discharged in B3): 15 is a retired line node -> shard 1;
         // 118 is the BF-STAGING rehearsal node -> excluded by ruling.
         $c15 = C::classifyServer(15, ['2'], $ent, $entNodes, $lines);
-        $this->assertSame(C::S_LINE, $c15['category']);
+        $this->assertSame('line_shard_1', $c15['category']);
         $this->assertSame(1, $c15['shard_id']);
         $c118 = C::classifyServer(118, [], $ent, $entNodes, $lines);
-        $this->assertSame(C::S_EXCLUDED_STAGING, $c118['category']);
+        $this->assertSame('excluded_staging', $c118['category']);
         $this->assertNull($c118['shard_id']);
-        $this->assertSame(C::S_UNCLASSIFIED, C::classifyServer(119, null, $ent, $entNodes, $lines)['category']);
+        $this->assertSame('unclassified_pending', C::classifyServer(119, null, $ent, $entNodes, $lines)['category']);
     }
 
     public function test_line_set_conflicting_with_enterprise_or_agent_is_refused(): void
@@ -111,7 +115,7 @@ class ShardBackfillClassifierTest extends TestCase
 
     public function test_machine_carries_enterprise(): void
     {
-        $cat = [1 => C::S_LINE, 61 => C::S_ENTERPRISE, 62 => C::S_ENTERPRISE, 52 => C::S_AGENT_INFRA, 15 => C::S_UNCLASSIFIED];
+        $cat = [1 => 'line_shard_1', 61 => 'enterprise_exclusive', 62 => 'enterprise_exclusive', 52 => 'agent_infrastructure', 15 => 'unclassified_pending'];
         $this->assertSame(['carries_enterprise' => 1, 'enterprise_server_ids' => [61, 62]], C::classifyMachine([62, 1, 61], $cat));
         $this->assertSame(['carries_enterprise' => 0, 'enterprise_server_ids' => []], C::classifyMachine([1, 52, 15], $cat));
         $this->assertSame(['carries_enterprise' => 0, 'enterprise_server_ids' => []], C::classifyMachine([], $cat));

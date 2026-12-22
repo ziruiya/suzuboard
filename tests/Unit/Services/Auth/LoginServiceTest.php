@@ -76,18 +76,27 @@ class LoginServiceTest extends TestCase
 
     public function test_forget_password_validation_rejects_boolean_email_code(): void
     {
+        // DB-06: validate with the production FormRequest's own rules
+        // (App\Http\Requests\Passport\AuthForget), not a hand-copied
+        // rule array in the test that drifts from the real request class
+        // (the copy had already lost the email max:64 rule).
+        $rules = (new \App\Http\Requests\Passport\AuthForget())->rules();
         $validator = Validator::make([
             'email' => 'victim@example.com',
             'password' => 'new-password',
             'email_code' => false,
-        ], [
-            'email' => 'required|email:strict',
-            'password' => 'required|min:8',
-            'email_code' => 'required|digits:6',
-        ]);
+        ], $rules);
 
         $this->assertTrue($validator->fails());
         $this->assertArrayHasKey('email_code', $validator->errors()->toArray());
+
+        // And the production rules accept a well-formed submission.
+        $ok = Validator::make([
+            'email' => 'victim@example.com',
+            'password' => 'new-password',
+            'email_code' => '123456',
+        ], $rules);
+        $this->assertFalse($ok->fails());
     }
 
     public function test_failed_login_for_missing_account_records_failure_under_email_ip_key(): void

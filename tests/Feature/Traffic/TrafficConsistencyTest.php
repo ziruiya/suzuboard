@@ -260,16 +260,20 @@ class TrafficConsistencyTest extends TestCase
         $serverArray['rate'] = 1.0;
         $data = [$user->id => [100, 200]];
 
-        (new StatUserJob($serverArray, $data, 'vless', 'd', TrafficBatchGuard::hashFor($server->id, 'vless|d', $data)))->handle();
-        (new StatUserJob($serverArray, $data, 'vless', 'm', TrafficBatchGuard::hashFor($server->id, 'vless|m', $data)))->handle();
+        // DB-06: claim keys come from the production batch-id key
+        // derivation (keyForBatchId) with distinct batch identities, not
+        // from hand-joined 'vless|d'-style protocol strings that imitate
+        // an internal convention the job never actually uses.
+        (new StatUserJob($serverArray, $data, 'vless', 'd', TrafficBatchGuard::keyForBatchId($server->id, 'consistency-user-d', 0)))->handle();
+        (new StatUserJob($serverArray, $data, 'vless', 'm', TrafficBatchGuard::keyForBatchId($server->id, 'consistency-user-m', 0)))->handle();
 
         $rows = StatUser::where('user_id', $user->id)->orderBy('record_type')->get();
         $this->assertCount(2, $rows);
         $this->assertSame(100, (int) $rows->firstWhere('record_type', 'd')->u);
         $this->assertSame(100, (int) $rows->firstWhere('record_type', 'm')->u);
 
-        (new StatServerJob($serverArray, $data, 'vless', 'd', TrafficBatchGuard::hashFor($server->id, 'vless|sd', $data)))->handle();
-        (new StatServerJob($serverArray, $data, 'vless', 'm', TrafficBatchGuard::hashFor($server->id, 'vless|sm', $data)))->handle();
+        (new StatServerJob($serverArray, $data, 'vless', 'd', TrafficBatchGuard::keyForBatchId($server->id, 'consistency-server-d', 0)))->handle();
+        (new StatServerJob($serverArray, $data, 'vless', 'm', TrafficBatchGuard::keyForBatchId($server->id, 'consistency-server-m', 0)))->handle();
 
         $serverRows = StatServer::where('server_id', $server->id)->get();
         $this->assertCount(2, $serverRows);

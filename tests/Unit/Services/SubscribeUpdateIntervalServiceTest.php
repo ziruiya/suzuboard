@@ -37,11 +37,23 @@ class SubscribeUpdateIntervalServiceTest extends TestCase
         $this->assertSame($expected, SubscribeUpdateIntervalService::normalize($input));
     }
 
-    public function test_spec_constants(): void
+    public function test_spec_is_pinned_by_behaviour_not_constant_mirror(): void
     {
+        // DB-06: the frozen spec (key 'subscribe_update_interval_hours',
+        // default 6h, range 1..72h) is pinned through observable behaviour
+        // against literal bounds, so changing a constant without the
+        // behaviour (or vice versa) fails here.
         $this->assertSame('subscribe_update_interval_hours', SubscribeUpdateIntervalService::SETTING_KEY);
-        $this->assertSame(6, SubscribeUpdateIntervalService::DEFAULT_HOURS);
+        // Range edges as literals (independent of MIN/MAX constants):
+        $this->assertSame(1, SubscribeUpdateIntervalService::normalize(1));
+        $this->assertSame(72, SubscribeUpdateIntervalService::normalize(72));
+        $this->assertNull(SubscribeUpdateIntervalService::normalize(0));
+        $this->assertNull(SubscribeUpdateIntervalService::normalize(73));
+        // The constants must agree with those literal behavioural bounds:
         $this->assertSame(1, SubscribeUpdateIntervalService::MIN_HOURS);
         $this->assertSame(72, SubscribeUpdateIntervalService::MAX_HOURS);
+        $this->assertSame(6, SubscribeUpdateIntervalService::DEFAULT_HOURS);
+        // And the default must itself be a valid (normalizable) value:
+        $this->assertSame(6, SubscribeUpdateIntervalService::normalize(SubscribeUpdateIntervalService::DEFAULT_HOURS));
     }
 }

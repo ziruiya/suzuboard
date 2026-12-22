@@ -82,9 +82,13 @@ class RelayIsolationMatrixTest extends RelayTestCase
         $node = $this->makeNode($this->a, ['cert_config' => $cert])->fresh();
         $allows = fn (ServerMachine $machine) => fn (Server $candidate) =>
             $candidate->machine_id === $machine->id && ServerService::isMachineDeliverable($candidate);
-        $this->assertNull(NodeStateSnapshot::read($node->id, 'config', $allows($this->b)));
+        // DB-06: exercise the production entry NodeSyncService::snapshot
+        // (the path UniProxyController calls for 'sync.config') rather
+        // than NodeStateSnapshot::read in isolation. The $allows predicate
+        // is the controller's own shape (own machine + machine-deliverable).
+        $this->assertNull(\App\Services\NodeSyncService::snapshot($node->id, 'sync.config', $allows($this->b)));
         $this->assertSame($cert, NodeConfigProjection::project($node)['cert_config']);
-        $own = NodeStateSnapshot::read($node->id, 'config', $allows($this->a));
-        $this->assertSame($cert, $own['data']['config']['cert_config']);
+        $own = \App\Services\NodeSyncService::snapshot($node->id, 'sync.config', $allows($this->a));
+        $this->assertSame($cert, $own['config']['cert_config']);
     }
 }

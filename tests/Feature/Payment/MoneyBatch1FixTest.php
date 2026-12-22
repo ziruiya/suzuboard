@@ -495,8 +495,12 @@ class MoneyBatch1FixTest extends TestCase
             // Only the current segment participates: the lapsed order is
             // neither in the credit base nor marked for discounting.
             $this->assertSame([$current->id], $upgradeOrder->surplus_order_ids);
-            $expected = (int) (7900 * ($expiredAt - $now) / ($expiredAt - $segmentStart));
-            $this->assertSame($expected, $upgradeOrder->surplus_amount);
+            // DB-06 golden, hand-derived independently of the service
+            // formula: 7900 cents bought a 92-day segment
+            // (2025-11-14T16:00Z + 3 months = 2026-02-14T16:00Z); at
+            // 2025-11-24T16:00Z exactly 82 of 92 days remain, so the
+            // remaining value is floor(7900 * 82 / 92) = 7041 cents.
+            $this->assertSame(7041, $upgradeOrder->surplus_amount);
         } finally {
             Carbon::setTestNow();
         }

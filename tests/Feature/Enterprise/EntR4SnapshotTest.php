@@ -71,6 +71,20 @@ class EntR4SnapshotTest extends EnterpriseTestCase
         // (port 21101), uuid still unbound; v1 keeps the stale entry.
         $this->carryForward($kit, 21101, '');
         $this->assertSame(2, (int) $kit->fresh()->current_contract_version);
+        // DB-06 golden: the carried-forward v2 rows are pinned field by
+        // field against literals (version/revision 2, entry port 21101,
+        // uuid still unbound), so a drift in what the fixture produces is
+        // visible here rather than silently absorbed by the assignment
+        // assertions below. (The fixture itself is retained because the
+        // real phaseSnapshots() needs the full synced-binding gate; the
+        // real migration path is exercised in EnterpriseRelayMigrationR2Test.)
+        $v2 = EnterpriseKitContractSnapshot::where('kit_id', $kit->id)->where('contract_version', 2)->get();
+        $this->assertNotEmpty($v2);
+        foreach ($v2 as $row) {
+            $this->assertSame(2, (int) $row->revision);
+            $this->assertSame(21101, (int) $row->entry_port);
+            $this->assertSame('', (string) $row->uuid);
+        }
 
         $buyer = $this->makeUser();
         $order = $this->purchaseAndPay($buyer);
@@ -418,5 +432,17 @@ class EntR4SnapshotTest extends EnterpriseTestCase
         $this->assertSame($versionBefore, (int) $kitAfter->current_contract_version, 'fail-closed: no assignment snapshot version may be written');
         $this->assertNull($buyer->fresh()->plan_id, 'fail-closed: the buyer must not be bound to a plan');
         $this->assertSame(0, EnterpriseKitContractSnapshot::where('kit_id', $kit->id)->where('contract_version', '>', 1)->count());
+    }
+
+    public function test_underpaid_callback_is_rejected_and_order_stays_pending(): void
+    {
+        // DB-06 (with DB-07): purchaseAndPay() derives the evidence amount
+        // from the order itself in three near-identical copies; pin the
+        // amount check independently here with a one-cent-short callback.
+        $buyer = $this->makeUser();
+        $order = OrderService::createFromRequest($buyer, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+        $full = (int) $order->total_amount + (int) ($order->handling_amount ?? 0);
+        $this->assertFalse((new OrderService($order))->paid('CB-R4-UNDER-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => $full - 1, 'paid_currency' => 'CNY']));
+        $this->assertSame(Order::STATUS_PENDING, (int) $order->fresh()->status);
     }
 }

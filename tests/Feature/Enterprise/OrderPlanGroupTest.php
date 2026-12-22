@@ -29,7 +29,12 @@ class OrderPlanGroupTest extends EnterpriseTestCase
         $plan->machine_region_required = $machine;
         $plan->prices = [Plan::PERIOD_YEARLY => 199];
         $plan->save();
-        $this->assertSame(2, config('plan_period_groups.overrides.3.yearly'));
+        // DB-06: override map is test-controlled input keyed by the actual
+        // fixture plan id, not a production-config readback (see Gate E-4).
+        config(['plan_period_groups.overrides' => [$plan->id => [
+            Plan::PERIOD_HALF_YEARLY => 2, Plan::PERIOD_YEARLY => 2,
+            Plan::PERIOD_TWO_YEARLY => 2, Plan::PERIOD_THREE_YEARLY => 2,
+        ]]]);
         return $plan;
     }
 

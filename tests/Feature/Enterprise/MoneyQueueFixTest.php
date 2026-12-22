@@ -37,6 +37,26 @@ class MoneyQueueFixTest extends EnterpriseTestCase
         return $order->fresh();
     }
 
+
+    public function test_underpaid_or_wrong_currency_callback_is_rejected(): void
+    {
+        // DB-06/DB-07: purchaseAndPay derives the paid amount from the order
+        // itself, so the amount check was never independently exercised.
+        // Pin it with adversarial evidence: one cent short, and full amount
+        // in the wrong currency, must both be refused.
+        $user = $this->makeUser();
+        $order = OrderService::createFromRequest($user, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+        $full = (int) $order->total_amount + (int) ($order->handling_amount ?? 0);
+        $this->assertGreaterThan(1, $full);
+        $svc = new OrderService($order);
+        $this->assertFalse($svc->paid('CB-UNDER-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => $full - 1, 'paid_currency' => 'CNY']));
+        $this->assertSame(Order::STATUS_PENDING, (int) $order->fresh()->status);
+        $this->assertFalse($svc->paid('CB-FX-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => $full, 'paid_currency' => 'USD']));
+        $this->assertSame(Order::STATUS_PENDING, (int) $order->fresh()->status);
+        $this->assertFalse($svc->paid('CB-OVER-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => $full + 1, 'paid_currency' => 'CNY']));
+        $this->assertSame(Order::STATUS_PENDING, (int) $order->fresh()->status);
+    }
+
     public function test_stockout_enterprise_purchase_keeps_machine_group_and_delivery(): void
     {
         $machineGroup = $this->makeGroup('独享整机交付组');

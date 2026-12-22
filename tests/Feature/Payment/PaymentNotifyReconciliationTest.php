@@ -261,4 +261,23 @@ class PaymentNotifyReconciliationTest extends TestCase
             Carbon::setTestNow();
         }
     }
+
+    public function test_epay_signature_known_answer_vector(): void
+    {
+        // DB-06 KAT: fixed param set + signature computed independently of
+        // the plugin (gateway MD5 scheme, frozen literal). If the plugin's
+        // normalization drifts from the gateway spec, this fails even
+        // though the dynamic epayCallback fixture would still agree with it.
+        $plugin = new \Plugin\Epay\Plugin('EPay');
+        $plugin->setConfig(['pid' => '1001', 'key' => 'epay-secret', 'url' => 'https://pay.example.com', 'type' => 'alipay']);
+        $verify = $plugin->notify([
+            'pid' => '1001', 'type' => 'alipay', 'out_trade_no' => 'ORDER20261125001',
+            'trade_no' => 'EPAY-TX-1', 'name' => 'ORDER20261125001', 'money' => '29.00',
+            'trade_status' => 'TRADE_SUCCESS', 'sign_type' => 'MD5',
+            'sign' => '8923201637c0fa444686ebdce49a7baf',
+        ]);
+        $this->assertIsArray($verify);
+        $this->assertSame('ORDER20261125001', $verify['trade_no']);
+        $this->assertSame(2900, $verify['paid_amount_cents']);
+    }
 }

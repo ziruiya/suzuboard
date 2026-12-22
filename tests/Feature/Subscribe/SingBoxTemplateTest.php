@@ -34,20 +34,22 @@ class SingBoxTemplateTest extends RelayTestCase
         $this->postJson($url, [$key => null])->assertOk();
         $this->assertNull(SubscribeTemplate::getContent('singbox'));
         $default = $this->generate();
-        $expectedDefault = json_decode(file_get_contents(resource_path('rules/default.sing-box.json')), true);
-        // Generation without a client version emits the modern form, where
-        // the local DNS server's detour to the empty direct outbound is
-        // stripped by design (sing-box >= 1.12 refuses to start with it).
-        foreach ($expectedDefault['dns']['servers'] as &$tplServer) {
-            if (($tplServer['tag'] ?? null) === 'local') {
-                unset($tplServer['detour']);
-            }
+        $generated = json_decode($default, true);
+        $template = json_decode(file_get_contents(resource_path('rules/default.sing-box.json')), true);
+        // DB-06: the one transformation generation applies (strip the
+        // local DNS server's detour, sing-box >= 1.12) is asserted with
+        // literal expected entries, not by re-applying the same rule to
+        // the template in the test. All other sections must pass through
+        // from the template file verbatim (data passthrough).
+        $this->assertSame([
+            ['type' => 'https', 'server' => '1.1.1.1', 'detour' => '节点选择', 'tag' => 'remote'],
+            ['type' => 'https', 'server' => '223.5.5.5', 'tag' => 'local'],
+        ], $generated['dns']['servers']);
+        $this->assertSame($template['dns']['rules'], $generated['dns']['rules']);
+        $this->assertSame($template['dns']['strategy'], $generated['dns']['strategy']);
+        foreach (['experimental', 'inbounds', 'outbounds', 'route'] as $section) {
+            $this->assertSame($template[$section], $generated[$section], "section {$section} passthrough");
         }
-        unset($tplServer);
-        $this->assertSame(
-            $expectedDefault,
-            json_decode($default, true),
-        );
 
         Log::spy();
         SubscribeTemplate::setContent('singbox', '{"outbounds":{}}');

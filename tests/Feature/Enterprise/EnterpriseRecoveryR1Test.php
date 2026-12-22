@@ -710,21 +710,34 @@ class EnterpriseRecoveryR1Test extends EnterpriseTestCase
     {
         EnterpriseInventoryConfig::where('purpose_id', $this->purpose->id)->update(['target_level' => 1]);
         $this->registerRulePair();
-        $replenishment = app(EnterpriseReplenishmentService::class);
 
-        $held = \Illuminate\Support\Facades\Cache::lock("enterprise-replenish-{$this->purpose->id}", 300);
-        $this->assertTrue($held->acquire());
-        try {
-            $this->assertNull($replenishment->replenishIfNeeded($this->purpose));
-            $this->assertSame(0, EnterpriseInventoryKit::where('purpose_id', $this->purpose->id)->count());
-        } finally {
-            $held->release();
-        }
+        // DB-06: concurrency is simulated behaviourally — a builder whose
+        // buildKit() re-enters replenishIfNeeded() for the same purpose
+        // while the outer call is mid-build. The inner call must be refused
+        // by whatever mutual-exclusion the service actually uses; the test
+        // no longer copies the internal lock name 'enterprise-replenish-{id}'.
+        $innerResult = 'not-called';
+        $replenishment = null;
+        $this->mock(\App\Services\Enterprise\EnterpriseKitBuilderService::class, function ($mock) use (&$innerResult, &$replenishment) {
+            $mock->shouldReceive('buildKit')->once()->andReturnUsing(function ($purpose) use (&$innerResult, &$replenishment) {
+                $innerResult = $replenishment->replenishIfNeeded($purpose);
+                $group = new \App\Models\ServerGroup();
+                $group->name = '[STOCK] ENT-REENTRANT';
+                $group->save();
+                return \App\Models\EnterpriseInventoryKit::create([
+                    'purpose_id' => $purpose->id, 'stock_group_id' => $group->id,
+                    'sequence' => 1, 'status' => \App\Models\EnterpriseInventoryKit::STATUS_BUILDING,
+                    'build_reason' => 'replenish',
+                ]);
+            });
+        });
+        $replenishment = app(EnterpriseReplenishmentService::class);
 
         $built = $replenishment->replenishIfNeeded($this->purpose);
         $this->assertNotNull($built);
+        $this->assertNull($innerResult, 're-entrant replenish during a build must be refused (mutex held)');
         $this->assertSame(1, EnterpriseInventoryKit::where('purpose_id', $this->purpose->id)->count());
-        // Gap is now covered (in-flight or ready): no second shell.
+        // Gap is now covered (in-flight BUILDING kit): no second shell.
         $this->assertNull($replenishment->replenishIfNeeded($this->purpose));
         $this->assertSame(1, EnterpriseInventoryKit::where('purpose_id', $this->purpose->id)->count());
     }

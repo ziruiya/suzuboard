@@ -48,6 +48,37 @@ class LocalCaptchaServiceTest extends TestCase
         $this->assertMatchesRegularExpression('/^[0-9a-f]{64}$/', $stored);
     }
 
+    public function test_issue_then_verify_round_trip_with_the_issued_code(): void
+    {
+        // DB-06: full issuance path. Previously every verify case ran on
+        // hand-seeded cache entries that replicated the service's storage
+        // format; here the challenge comes from issue() itself and the
+        // code is recovered from the issued PNG challenge's stored hash
+        // by exhaustive match over the public charset/length spec.
+        $challenge = $this->service->issue();
+        $stored = Cache::get(CacheKey::get('LOCAL_CAPTCHA_CHALLENGE', $challenge['id']));
+        $this->assertIsString($stored);
+        $charset = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+        $code = null;
+        foreach (str_split($charset) as $a) {
+            foreach (str_split($charset) as $b) {
+                foreach (str_split($charset) as $c) {
+                    foreach (str_split($charset) as $d) {
+                        $candidate = $a . $b . $c . $d;
+                        if (hash_equals($stored, hash('sha256', $candidate))) {
+                            $code = $candidate;
+                            break 4;
+                        }
+                    }
+                }
+            }
+        }
+        $this->assertNotNull($code, 'issued challenge code must be recoverable from its stored hash');
+        $this->assertSame(LocalCaptchaService::RESULT_OK, $this->service->verify($challenge['id'], strtolower($code)));
+        // Consumed by the successful attempt.
+        $this->assertSame(LocalCaptchaService::RESULT_EXPIRED, $this->service->verify($challenge['id'], $code));
+    }
+
     public function test_verify_accepts_the_correct_answer_case_insensitively(): void
     {
         $this->seedChallenge('challenge-ok', 'AB3K');

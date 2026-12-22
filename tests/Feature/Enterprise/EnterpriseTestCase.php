@@ -66,7 +66,14 @@ abstract class EnterpriseTestCase extends TestCase
                 }
                 $node = EnterpriseInventoryNode::where('kit_id', $kit->id)->where('server_id', $serverId)->first();
                 $rule = $node ? EnterpriseInventoryRule::where('kit_id', $kit->id)->where('node_role', $node->node_role)->first() : null;
-                return ['ok' => true, 'exit_ip' => $rule?->target_ip, 'status' => 204, 'error' => null];
+                // DB-06: a real probe observes the exit from OUTSIDE; it must
+                // not read the rule's own target_ip back as the exit (that
+                // made "exit == expected target" true by definition). The
+                // fake now reports the probe-side observed exit configured on
+                // the shared probe state (default: the landing host the node
+                // points at), so a mis-wired rule target fails verification.
+                $observed = $this->state->exit_ip ?? $rule?->target_ip;
+                return ['ok' => true, 'exit_ip' => $observed, 'status' => 204, 'error' => null];
             }
         };
         $this->app->instance(KitProbe::class, $fakeProbe);

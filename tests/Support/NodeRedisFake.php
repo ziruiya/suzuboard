@@ -1,5 +1,9 @@
 <?php
 
+// DB-06 (F-TP-25-16): this fake re-implements the production Lua
+// scripts in PHP. Its observable semantics are pinned by
+// Tests\Unit\Support\NodeRedisFakeContractTest; keep the two in step.
+
 namespace Tests\Support;
 
 class NodeRedisFake

@@ -97,9 +97,22 @@ class AutohealH0Test extends TestCase
 
     public function test_registry_seed_retired_batch(): void
     {
+        // DB-06: pin the retired objects by identity (the four deployment
+        // IPs from the design's first retired batch), not just a count that
+        // merely mirrors how many IPs the fixture injected.
+        $keeper = $this->object('machine', 'machine:ip:203.0.113.77');
         $this->registry->seedRetired();
-        $retired = DB::table('autoheal_objects')->where('lifecycle_state', 'RETIRED')->count();
-        $this->assertSame(4, $retired);
+        $keys = DB::table('autoheal_objects')->where('lifecycle_state', 'RETIRED')
+            ->pluck('object_key')->sort()->values()->all();
+        $this->assertSame([
+            'machine:ip:154.36.148.215',
+            'machine:ip:185.151.146.61',
+            'machine:ip:38.47.120.70',
+            'machine:ip:81.31.232.170',
+        ], $keys);
+        $this->assertSame(4, count($keys));
+        // A machine outside the retired list must not be swept in.
+        $this->assertNotSame('RETIRED', DB::table('autoheal_objects')->find($keeper)->lifecycle_state);
     }
 
     public function test_v02_agent_lost_but_data_plane_normal_is_control_plane_not_down(): void

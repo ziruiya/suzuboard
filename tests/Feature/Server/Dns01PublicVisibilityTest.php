@@ -138,8 +138,17 @@ class Dns01PublicVisibilityTest extends TestCase
         $this->fake->cfTxt = self::DIGEST;
 
         $this->fake->seen = ['cloudflare' => true, 'google' => false];
-        $this->expectException(AcmeException::class);
-        $this->challenge()->waitVisible('node1.suzu.club', self::DIGEST);
+        // DB-06: pin the rejection REASON (all-sources gate unmet) and
+        // that both public sources were actually consulted — a bare
+        // expectException passed on any AcmeException from any stage.
+        try {
+            $this->challenge()->waitVisible('node1.suzu.club', self::DIGEST);
+            $this->fail('waitVisible released although google did not see the digest');
+        } catch (AcmeException $e) {
+            $this->assertStringContainsString('public resolvers', $e->getMessage());
+        }
+        $this->assertGreaterThan(0, $this->fake->queries['cloudflare']);
+        $this->assertGreaterThan(0, $this->fake->queries['google']);
     }
 
     public function test_a_single_public_source_is_not_enough_mirrored(): void
@@ -147,8 +156,14 @@ class Dns01PublicVisibilityTest extends TestCase
         $this->fake->cfTxt = self::DIGEST;
 
         $this->fake->seen = ['cloudflare' => false, 'google' => true];
-        $this->expectException(AcmeException::class);
-        $this->challenge()->waitVisible('node1.suzu.club', self::DIGEST);
+        try {
+            $this->challenge()->waitVisible('node1.suzu.club', self::DIGEST);
+            $this->fail('waitVisible released although cloudflare did not see the digest');
+        } catch (AcmeException $e) {
+            $this->assertStringContainsString('public resolvers', $e->getMessage());
+        }
+        $this->assertGreaterThan(0, $this->fake->queries['cloudflare']);
+        $this->assertGreaterThan(0, $this->fake->queries['google']);
     }
 
     /** TXT data habits differ per provider; quoted and multi-string forms must compare equal. */
@@ -174,7 +189,13 @@ class Dns01PublicVisibilityTest extends TestCase
         $this->fake->seen = ['cloudflare' => true, 'google' => true];
         $this->fake->dataOverride['google'] = '"b2xkLXN0YWxlLWRpZ2VzdA"';
 
-        $this->expectException(AcmeException::class);
-        $this->challenge()->waitVisible('node1.suzu.club', self::DIGEST);
+        try {
+            $this->challenge()->waitVisible('node1.suzu.club', self::DIGEST);
+            $this->fail('waitVisible released on a stale public digest');
+        } catch (AcmeException $e) {
+            $this->assertStringContainsString('public resolvers', $e->getMessage());
+        }
+        $this->assertGreaterThan(0, $this->fake->queries['cloudflare']);
+        $this->assertGreaterThan(0, $this->fake->queries['google']);
     }
 }

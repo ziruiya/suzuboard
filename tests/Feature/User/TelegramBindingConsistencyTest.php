@@ -224,6 +224,15 @@ class TelegramBindingConsistencyTest extends TestCase
         $first = $this->makeUser(424242);
         $second = $this->makeUser(424242);
         $third = $this->makeUser(424242);
+        // DB-06: give the duplicates created_at values in REVERSE id
+        // order. If the migration's dedupe criterion were binding time
+        // (created_at) the LAST-created row below would win; the
+        // migration's actual deterministic criterion is smallest id, so
+        // $first must win despite having the latest created_at.
+        $base = time() - 10000;
+        $first->forceFill(['created_at' => $base + 300])->saveQuietly();
+        $second->forceFill(['created_at' => $base + 200])->saveQuietly();
+        $third->forceFill(['created_at' => $base + 100])->saveQuietly();
         $solo = $this->makeUser(313131);
         $soloDup = $this->makeUser(313131);
         $unique = $this->makeUser(606060);
@@ -231,7 +240,9 @@ class TelegramBindingConsistencyTest extends TestCase
 
         $migration->up();
 
-        // Earliest binding (smallest id) wins; later duplicates are nulled.
+        // Smallest id wins (the migration's criterion, proven distinct
+        // from created_at by the reversed fixture above); later
+        // duplicates are nulled.
         $this->assertSame(424242, (int) $first->fresh()->telegram_id);
         $this->assertNull($second->fresh()->telegram_id);
         $this->assertNull($third->fresh()->telegram_id);

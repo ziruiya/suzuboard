@@ -232,8 +232,11 @@ class ShardB3BoundaryTest extends TestCase
     {
         $statuses = [1 => ServerShard::STATUS_SERVING, 2 => ServerShard::STATUS_DISABLED];
 
-        $serve = ShardCompareExpectation::SERVE_BASELINE;
-        $reject = ShardCompareExpectation::REJECT;
+        // DB-06 golden: disposition values pinned as literals (was the
+        // classifier's own constants), and the REJECT combos are
+        // cross-checked below against the production predicate itself.
+        $serve = 'serve_baseline';
+        $reject = 'reject';
 
         $this->assertSame($serve, ShardCompareExpectation::classify(3, 1, 1, 1, $statuses)['disposition']);
         $this->assertSame($reject, ShardCompareExpectation::classify(3, 1, 2, 1, $statuses)['disposition'], 'disabled shard');
@@ -244,6 +247,20 @@ class ShardB3BoundaryTest extends TestCase
         // 修-1 stock forms: classified, behaviour unchanged.
         $this->assertSame($serve, ShardCompareExpectation::classify(null, 8, null, 0, $statuses)['disposition'], '修-1 form 1 (451)');
         $this->assertSame($serve, ShardCompareExpectation::classify(null, null, null, 0, $statuses)['disposition'], '修-1 form 2 (479)');
+
+        // DB-06 cross-check: the production predicate (ServerService)
+        // must actually reject the three REJECT combos above — the
+        // classifier alone agreeing with itself proves nothing.
+        $this->boundaryOn();
+        $this->shardRow(1, ServerShard::STATUS_SERVING);
+        $this->shardRow(2, ServerShard::STATUS_DISABLED);
+        $this->server(1, [1]);
+        $disabledShardUser = $this->userModel(3, ['group_id' => 1, 'shard_id' => 2, 'shard_kind' => 1]);
+        $this->assertSame([], $this->availableIds($disabledShardUser), 'production predicate: disabled shard');
+        $kindZeroUser = $this->userModel(5, ['group_id' => 2, 'shard_id' => null, 'shard_kind' => 0]);
+        $this->assertSame([], $this->availableIds($kindZeroUser), 'production predicate: kind=0');
+        $missingShardUser = $this->userModel(3, ['group_id' => 1, 'shard_id' => 99, 'shard_kind' => 1]);
+        $this->assertSame([], $this->availableIds($missingShardUser), 'production predicate: missing shard');
     }
 
     // ---------------------------------------------------------------

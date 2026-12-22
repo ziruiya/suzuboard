@@ -92,21 +92,12 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
 
     public function test_whitelist_constant_structure_and_fail_closed_defaults(): void
     {
+        // DB-06 golden: status strings pinned literally; building the
+        // expectation from the models' own STATUS_* constants let a typo'd
+        // constant value drift on both sides at once.
         $this->assertSame([
-            'enterprise' => [
-                EnterpriseOrderIntent::STATUS_DELIVERED,
-                EnterpriseOrderIntent::STATUS_RESERVED,
-                EnterpriseOrderIntent::STATUS_PAID_WAITING_INVENTORY,
-            ],
-            'machine' => [
-                MachineFulfillment::STATUS_DELIVERED,
-                MachineFulfillment::STATUS_PAID_PENDING_PURCHASE,
-                MachineFulfillment::STATUS_PURCHASING,
-                MachineFulfillment::STATUS_WAITING_IP,
-                MachineFulfillment::STATUS_WAITING_INSTALL,
-                MachineFulfillment::STATUS_INSTALLING,
-                MachineFulfillment::STATUS_VERIFYING,
-            ],
+            'enterprise' => ['DELIVERED', 'RESERVED', 'PAID_WAITING_INVENTORY'],
+            'machine' => ['DELIVERED', 'PAID_PENDING_PURCHASE', 'PURCHASING', 'WAITING_IP', 'WAITING_INSTALL', 'INSTALLING', 'VERIFYING'],
         ], OrderService::COMPLETION_STATUS_WHITELIST);
 
         // Machine unenumerated status fails closed through the real MachineFulfillmentService.
@@ -236,7 +227,14 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $longPlan->id = 3;
         $longPlan->prices = [Plan::PERIOD_YEARLY => 199];
         $longPlan->save();
-        $this->assertSame(2, config('plan_period_groups.overrides.3.yearly'));
+        // DB-06: the period-group override is an INPUT this test controls,
+        // not an oracle read back from production config. Set the full
+        // override map for the fixture plan id explicitly (mirrors the
+        // 2026-12-03 ruling for plan 3: half-year+ opens group 2).
+        config(['plan_period_groups.overrides' => [$longPlan->id => [
+            Plan::PERIOD_HALF_YEARLY => 2, Plan::PERIOD_YEARLY => 2,
+            Plan::PERIOD_TWO_YEARLY => 2, Plan::PERIOD_THREE_YEARLY => 2,
+        ]]]);
 
         // Same-cell verification of M10-003 + M10-002 (first purchase: null group preserved, order completed).
         $firstUser = $this->makeUser(['group_id' => null]);
@@ -674,5 +672,24 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $this->assertTrue((new OrderService($topupOrder))->paid('CB-' . $topupOrder->trade_no, ['trade_no' => $topupOrder->trade_no, 'paid_amount_cents' => (int) $topupOrder->total_amount + (int) ($topupOrder->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_COMPLETED, (int) $topupOrder->fresh()->status);
         $this->assertSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+    }
+
+    public function test_underpaid_or_wrong_currency_callback_is_rejected(): void
+    {
+        // DB-06/DB-07: purchaseAndPay derives the paid amount from the order
+        // itself, so the amount check was never independently exercised.
+        // Pin it with adversarial evidence: one cent short, and full amount
+        // in the wrong currency, must both be refused.
+        $user = $this->makeUser();
+        $order = OrderService::createFromRequest($user, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+        $full = (int) $order->total_amount + (int) ($order->handling_amount ?? 0);
+        $this->assertGreaterThan(1, $full);
+        $svc = new OrderService($order);
+        $this->assertFalse($svc->paid('CB-UNDER-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => $full - 1, 'paid_currency' => 'CNY']));
+        $this->assertSame(Order::STATUS_PENDING, (int) $order->fresh()->status);
+        $this->assertFalse($svc->paid('CB-FX-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => $full, 'paid_currency' => 'USD']));
+        $this->assertSame(Order::STATUS_PENDING, (int) $order->fresh()->status);
+        $this->assertFalse($svc->paid('CB-OVER-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => $full + 1, 'paid_currency' => 'CNY']));
+        $this->assertSame(Order::STATUS_PENDING, (int) $order->fresh()->status);
     }
 }
