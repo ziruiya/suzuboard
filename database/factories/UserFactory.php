@@ -1,28 +1,38 @@
 <?php
 
-/** @var \Illuminate\Database\Eloquent\Factory $factory */
+namespace Database\Factories;
 
-use App\User;
-use Faker\Generator as Faker;
+use App\Models\User;
+use Illuminate\Database\Eloquent\Factories\Factory;
 use Illuminate\Support\Str;
 
-/*
-|--------------------------------------------------------------------------
-| Model Factories
-|--------------------------------------------------------------------------
-|
-| This directory should contain each of the model factory definitions for
-| your application. Factories provide a convenient way to generate new
-| model instances for testing / seeding your application's database.
-|
-*/
+/**
+ * F-D-01-06: this factory previously used the removed legacy
+ * $factory->define() API, referenced the non-existent App\User class,
+ * and produced the old stock `users` table shape (name,
+ * email_verified_at, remember_token) - none of which exist on this
+ * application's v2_user table, so it could only fail or write to
+ * non-existent columns. It is now a class-based factory for
+ * App\Models\User whose definition only writes real v2_user columns
+ * (see 2023_03_19_000000_create_v2_tables.php): the non-nullable
+ * columns email / password / uuid / token; everything else has a
+ * database default or is nullable.
+ *
+ * @extends Factory<User>
+ */
+class UserFactory extends Factory
+{
+    protected $model = User::class;
 
-$factory->define(User::class, function (Faker $faker) {
-    return [
-        'name' => $faker->name,
-        'email' => $faker->unique()->safeEmail,
-        'email_verified_at' => now(),
-        'password' => password_hash(bin2hex(random_bytes(16)), PASSWORD_BCRYPT), // FIX-G1 M-0331: no known-plaintext factory credential
-        'remember_token' => Str::random(10),
-    ];
-});
+    public function definition(): array
+    {
+        return [
+            'email' => fake()->unique()->safeEmail(),
+            // Random per-instance credential, never a known plaintext
+            // (keeps the FIX-G1 M-0331 property of the legacy factory).
+            'password' => password_hash(bin2hex(random_bytes(16)), PASSWORD_BCRYPT),
+            'uuid' => (string) Str::uuid(),
+            'token' => Str::random(32),
+        ];
+    }
+}

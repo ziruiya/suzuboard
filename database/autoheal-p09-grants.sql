@@ -240,6 +240,15 @@ REVOKE DELETE ON `__PANEL_DB__`.`autoheal_system_checks` FROM 'autoheal_runtime'
 REVOKE DELETE ON `__PANEL_DB__`.`autoheal_credential_checks` FROM 'autoheal_runtime'@'__APP_HOST__';
 REVOKE DELETE ON `__PANEL_DB__`.`autoheal_alerts` FROM 'autoheal_runtime'@'__APP_HOST__';
 REVOKE DELETE ON `__PANEL_DB__`.`autoheal_cert_registry` FROM 'autoheal_runtime'@'__APP_HOST__';
+-- F-D-01-02: the five autoheal_* tables below were granted to runtime
+-- above (SELECT/INSERT or SELECT/INSERT/UPDATE) but were missing from
+-- this REVOKE list, so an out-of-band DELETE grant on them would have
+-- survived this negative-space re-assertion.
+REVOKE DELETE ON `__PANEL_DB__`.`autoheal_observations` FROM 'autoheal_runtime'@'__APP_HOST__';
+REVOKE DELETE ON `__PANEL_DB__`.`autoheal_external_events` FROM 'autoheal_runtime'@'__APP_HOST__';
+REVOKE DELETE ON `__PANEL_DB__`.`autoheal_evaluations` FROM 'autoheal_runtime'@'__APP_HOST__';
+REVOKE DELETE ON `__PANEL_DB__`.`autoheal_shadow_audit` FROM 'autoheal_runtime'@'__APP_HOST__';
+REVOKE DELETE ON `__PANEL_DB__`.`autoheal_corrections` FROM 'autoheal_runtime'@'__APP_HOST__';
 
 -- =====================================================================
 -- 4. autoheal_maintenance — ENABLED by R-03 (GPT SC review 2026-12-06).
@@ -264,9 +273,21 @@ GRANT SELECT, DELETE ON `__PANEL_DB__`.`autoheal_observations`
     TO 'autoheal_maintenance'@'__APP_HOST__';
 GRANT SELECT, DELETE ON `__PANEL_DB__`.`autoheal_evaluations`
     TO 'autoheal_maintenance'@'__APP_HOST__';
-GRANT SELECT, INSERT, UPDATE, DELETE ON `__PANEL_DB__`.`autoheal_objects`
+-- F-D-01-03: maintenance previously held full DML (SELECT, INSERT,
+-- UPDATE, DELETE) on autoheal_objects / autoheal_object_edges, beyond
+-- the section 2.3 whitelist (retention tables + registry edges).
+-- Ground truth (code): the ONLY maintenance-connection write path is
+-- ShadowAudit::deleteWhere(), whose call sites delete from
+-- autoheal_object_edges (ObjectRegistry::syncEdges),
+-- autoheal_observations and autoheal_evaluations
+-- (SystemChecks::retention) and INSERT the audit row into
+-- autoheal_shadow_audit. Object/edge INSERT and UPDATE always run on
+-- the runtime connection (ShadowAudit::insert()/update()), never on
+-- the maintenance connection, so INSERT/UPDATE are removed here;
+-- SELECT, DELETE is retained so deleteWhere() keeps working.
+GRANT SELECT, DELETE ON `__PANEL_DB__`.`autoheal_objects`
     TO 'autoheal_maintenance'@'__APP_HOST__';
-GRANT SELECT, INSERT, UPDATE, DELETE ON `__PANEL_DB__`.`autoheal_object_edges`
+GRANT SELECT, DELETE ON `__PANEL_DB__`.`autoheal_object_edges`
     TO 'autoheal_maintenance'@'__APP_HOST__';
 GRANT SELECT, INSERT ON `__PANEL_DB__`.`autoheal_shadow_audit`
     TO 'autoheal_maintenance'@'__APP_HOST__';

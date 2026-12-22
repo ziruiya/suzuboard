@@ -4,6 +4,7 @@ namespace App\Models;
 
 use App\Utils\Helper;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Laravel\Sanctum\HasApiTokens;
@@ -67,7 +68,9 @@ class User extends Authenticatable
     /** D-P1-12: true when UserService generated a random placeholder password (system batch creation); the account must go through the email password-reset flow. Not a DB column. */
     public bool $passwordWasPlaceholder = false;
 
-    use HasApiTokens;
+    // F-D-01-06: HasFactory wires User::factory() to the corrected
+    // Database\Factories\UserFactory (v2_user column shape).
+    use HasFactory, HasApiTokens;
     protected $table = 'v2_user';
     protected $dateFormat = 'U';
     // D-P1-18: mass assignment is an allow-list of profile-class fields

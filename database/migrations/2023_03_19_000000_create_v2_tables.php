@@ -489,8 +489,16 @@ return new class extends Migration {
         Schema::dropIfExists('v2_notice');
         // migration-guard: exempt - down() rollback drops table 'v2_ticket' created by up(); its rows are discarded on rollback by design | approval: PENDING-OWNER (stock registration, J2 2026-12-10)
         Schema::dropIfExists('v2_ticket');
-        // migration-guard: exempt - down() drops 'v2_settings' which is created by 2023_08_14 migration, not this one (audit P2 #58: cross-migration drop, registered as-is) | approval: PENDING-OWNER (stock registration, J2 2026-12-10)
-        Schema::dropIfExists('v2_settings');
+        // F-D-01-07: up() creates 'v2_payment' (see above) but down()
+        // previously never dropped it, leaving an orphan table behind
+        // after rollback.
+        // migration-guard: exempt - down() rollback drops table 'v2_payment' created by up(); its rows are discarded on rollback by design | approval: PENDING-OWNER (stock registration, J2 2026-12-10)
+        Schema::dropIfExists('v2_payment');
+        // F-D-01-08: 'v2_settings' is NOT dropped here: it is created by
+        // the 2023_08_14_221234 migration, not by this one. The previous
+        // cross-migration drop here destroyed that migration's table and
+        // data when only this migration was rolled back; that migration's
+        // own down() drops it.
         // migration-guard: exempt - down() rollback drops table 'v2_ticket_message' created by up(); its rows are discarded on rollback by design | approval: PENDING-OWNER (stock registration, J2 2026-12-10)
         Schema::dropIfExists('v2_ticket_message');
         // migration-guard: exempt - down() rollback drops table 'v2_invite_code' created by up(); its rows are discarded on rollback by design | approval: PENDING-OWNER (stock registration, J2 2026-12-10)

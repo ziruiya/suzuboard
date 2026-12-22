@@ -14,7 +14,18 @@ class AddColumnAlpnToServerHysteriaTable extends Migration
     public function up()
     {
         Schema::table('v2_server_hysteria', function (Blueprint $table) {
-            $table->tinyInteger('alpn',false,true)->default(0)->comment('ALPN,0:hysteria、1:http/1.1、2:h2、3:h3');
+            // F-D-01-13: alpn was created as a tinyInteger enum
+            // (0:hysteria, 1:http/1.1, 2:h2, 3:h3), but ALPN values are
+            // strings ('h2', 'h3', ...) everywhere downstream: the
+            // unified-table migration 2025_01_05 rebuilds this column as
+            // string in its down() and current protocol code reads
+            // protocol_settings.alpn as string/array. The column is
+            // created as string here so the type lineage is consistent.
+            // NOTE: this migration has already run in production; editing
+            // the source only affects fresh installs / replays (Laravel
+            // records migration name + batch only) and does not alter
+            // any already-migrated database.
+            $table->string('alpn')->nullable()->comment('ALPN (string form, e.g. h2, h3)');
         });
     }
 

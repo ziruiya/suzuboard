@@ -51,7 +51,12 @@ return new class extends Migration {
                 ->comment('Transfer limit in bytes')->change();
             $table->unsignedInteger('speed_limit')->nullable()
                 ->comment('Speed limit in Mbps, 0 for unlimited')->change();
-            $table->integer('reset_traffic_method')->nullable()->default(0)
+            // F-D-01-18: no ->default(0) here. null means "follow the
+            // system setting" (Plan::RESET_TRAFFIC_FOLLOW_SYSTEM === null);
+            // a non-null default of 0 (reset on the 1st of each month)
+            // silently changed the semantics of every new row that did
+            // not set the column explicitly.
+            $table->integer('reset_traffic_method')->nullable()
                 ->comment('重置流量方式:null跟随系统设置、0每月1号、1按月重置、2不重置、3每年1月1日、4按年重置')->change();
             $table->unsignedInteger('capacity_limit')->nullable()->default(0)
                 ->comment('0 for unlimited')->change();
@@ -91,13 +96,20 @@ return new class extends Migration {
         });
 
         // Step 2: Restore data from new format to old format
-        DB::table('v2_plan')->orderBy('id')->chunk(100, function ($plans) {
+        // F-D-01-19: up() filled the new 'sell' column from the existing
+        // 'show' column; down() must write 'sell' back into 'show'
+        // before 'sell' is dropped in Step 3, otherwise every sell
+        // change made after up() is lost on rollback. ('show' is only
+        // written when the column exists, e.g. it is absent from some
+        // partial test schemas.)
+        $hasShow = Schema::hasColumn('v2_plan', 'show');
+        DB::table('v2_plan')->orderBy('id')->chunk(100, function ($plans) use ($hasShow) {
             foreach ($plans as $plan) {
                 $prices = json_decode($plan->prices, true) ?? [];
 
                 DB::table('v2_plan')
                     ->where('id', $plan->id)
-                    ->update([
+                    ->update(array_merge([
                         'month_price' => isset($prices['monthly']) ? (int) round($prices['monthly'] * 100) : null,
                         'quarter_price' => isset($prices['quarterly']) ? (int) round($prices['quarterly'] * 100) : null,
                         'half_year_price' => isset($prices['half_yearly']) ? (int) round($prices['half_yearly'] * 100) : null,
@@ -106,7 +118,7 @@ return new class extends Migration {
                         'three_year_price' => isset($prices['three_yearly']) ? (int) round($prices['three_yearly'] * 100) : null,
                         'onetime_price' => isset($prices['onetime']) ? (int) round($prices['onetime'] * 100) : null,
                         'reset_price' => isset($prices['reset_traffic']) ? (int) round($prices['reset_traffic'] * 100) : null,
-                    ]);
+                    ], $hasShow ? ['show' => $plan->sell] : []));
             }
         });
 
@@ -120,6 +132,23 @@ return new class extends Migration {
         });
 
         // Step 4: Restore column types to original
+        // F-D-01-20: up() widened group_id to unsigned+nullable and
+        // transfer_enable to unsignedBigInteger+nullable. Restoring the
+        // original signed integer types below cannot represent NULLs or
+        // values above 2147483647 accumulated while up() was in effect;
+        // fail explicitly and identifiably BEFORE touching the schema
+        // instead of overflowing / erroring midway through the change.
+        $unrestorable = DB::table('v2_plan')
+            ->whereNull('group_id')
+            ->orWhereNull('transfer_enable')
+            ->orWhere('group_id', '>', 2147483647)
+            ->orWhere('transfer_enable', '>', 2147483647)
+            ->count();
+        if ($unrestorable > 0) {
+            throw new RuntimeException(
+                "Cannot roll back plan table optimisation: {$unrestorable} v2_plan row(s) hold NULL or >2147483647 group_id/transfer_enable values that the original signed integer columns cannot represent. Resolve those rows first."
+            );
+        }
         Schema::table('v2_plan', function (Blueprint $table) {
             $table->integer('group_id')->change();
             $table->integer('transfer_enable')->change();

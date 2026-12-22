@@ -5,6 +5,7 @@ use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 return new class extends Migration {
     /**
@@ -12,6 +13,14 @@ return new class extends Migration {
      */
     public function up(): void
     {
+        // F-D-01-24: up() previously created v2_server and read the five
+        // legacy tables unconditionally, so a fresh install (or an
+        // environment where the legacy tables were already cleaned up)
+        // failed midway. Creation is now hasTable-guarded and each
+        // legacy read below is hasTable-guarded (missing table = no
+        // rows to carry over). NOTE: already executed in production;
+        // source-only change, no effect on migrated databases.
+        if (!Schema::hasTable('v2_server')) {
         Schema::create('v2_server', function (Blueprint $table) {
             $table->id('id');
             $table->string('type')->comment('Server Type');
@@ -31,9 +40,10 @@ return new class extends Migration {
             $table->timestamps();
             $table->unique(['type', 'code']);
         });
+        }
 
         // Migrate Trojan servers
-        $trojanServers = DB::table('v2_server_trojan')->get();
+        $trojanServers = Schema::hasTable('v2_server_trojan') ? DB::table('v2_server_trojan')->get() : collect();
         foreach ($trojanServers as $server) {
             DB::table('v2_server')->insert([
                 'type' => 'trojan',
@@ -55,7 +65,11 @@ return new class extends Migration {
                         'server_name' => $server->server_name,
                     ],
                     'network' => $server->network,
-                    'network_settings' => json_decode($server->networkSettings ?? 'null', true)
+                    'network_settings' => json_decode($server->networkSettings ?? 'null', true),
+                    // F-D-01-27: carry excludes/ips over (all five legacy
+                    // tables have them) instead of losing them on drop.
+                    'excludes' => $server->excludes ?? null,
+                    'ips' => $server->ips ?? null
                 ]),
                 'show' => $server->show,
                 'sort' => $server->sort,
@@ -65,7 +79,7 @@ return new class extends Migration {
         }
 
         // Migrate VMess servers
-        $vmessServers = DB::table('v2_server_vmess')->get();
+        $vmessServers = Schema::hasTable('v2_server_vmess') ? DB::table('v2_server_vmess')->get() : collect();
         foreach ($vmessServers as $server) {
             DB::table('v2_server')->insert([
                 'type' => 'vmess',
@@ -85,6 +99,15 @@ return new class extends Migration {
                     'rules' => json_decode($server->rules),
                     'network_settings' => json_decode($server->networkSettings),
                     'tls_settings' => json_decode($server->tlsSettings),
+                    // F-D-01-22: dnsSettings / ruleSettings existed on
+                    // the source table but were previously not carried
+                    // over; the source table was then dropped, losing
+                    // both configuration sets.
+                    'dns_settings' => json_decode($server->dnsSettings ?? null),
+                    'rule_settings' => json_decode($server->ruleSettings ?? null),
+                    // F-D-01-27: carry excludes/ips over.
+                    'excludes' => $server->excludes ?? null,
+                    'ips' => $server->ips ?? null
                 ]),
                 'show' => $server->show,
                 'sort' => $server->sort,
@@ -94,7 +117,7 @@ return new class extends Migration {
         }
 
         // Migrate VLESS servers
-        $vlessServers = DB::table('v2_server_vless')->get();
+        $vlessServers = Schema::hasTable('v2_server_vless') ? DB::table('v2_server_vless')->get() : collect();
         foreach ($vlessServers as $server) {
             $tlsSettings = optional(json_decode($server->tls_settings));
             DB::table('v2_server')->insert([
@@ -121,7 +144,10 @@ return new class extends Migration {
                         'server_name' => $tlsSettings->server_name,
                         'server_port' => $tlsSettings->server_port,
                         'private_key' => $tlsSettings->private_key,
-                    ] : null
+                    ] : null,
+                    // F-D-01-27: carry excludes/ips over.
+                    'excludes' => $server->excludes ?? null,
+                    'ips' => $server->ips ?? null
                 ]),
                 'show' => $server->show,
                 'sort' => $server->sort,
@@ -131,7 +157,7 @@ return new class extends Migration {
         }
 
         // Migrate Shadowsocks servers
-        $ssServers = DB::table('v2_server_shadowsocks')->get();
+        $ssServers = Schema::hasTable('v2_server_shadowsocks') ? DB::table('v2_server_shadowsocks')->get() : collect();
         foreach ($ssServers as $server) {
             DB::table('v2_server')->insert([
                 'type' => 'shadowsocks',
@@ -148,7 +174,10 @@ return new class extends Migration {
                 'protocol_settings' => json_encode([
                     'cipher' => $server->cipher,
                     'obfs' => $server->obfs,
-                    'obfs_settings' => json_decode($server->obfs_settings)
+                    'obfs_settings' => json_decode($server->obfs_settings),
+                    // F-D-01-27: carry excludes/ips over.
+                    'excludes' => $server->excludes ?? null,
+                    'ips' => $server->ips ?? null
                 ]),
                 'show' => (bool) $server->show,
                 'sort' => $server->sort,
@@ -158,7 +187,7 @@ return new class extends Migration {
         }
 
         // Migrate Hysteria servers
-        $hysteriaServers = DB::table(table: 'v2_server_hysteria')->get();
+        $hysteriaServers = Schema::hasTable('v2_server_hysteria') ? DB::table(table: 'v2_server_hysteria')->get() : collect();
         foreach ($hysteriaServers as $server) {
             DB::table('v2_server')->insert([
                 'type' => 'hysteria',
@@ -195,7 +224,26 @@ return new class extends Migration {
                     'tls' => [
                         'server_name' => $server->server_name,
                         'allow_insecure' => $server->insecure
-                    ]
+                    ],
+                    // F-D-01-23: the source table's alpn column (added
+                    // 2023_09_14) was previously not carried over and
+                    // was lost when the source table was dropped. Legacy
+                    // integer enum values are mapped to their string
+                    // form (0 = no ALPN override -> null, 1 = http/1.1,
+                    // 2 = h2, 3 = h3); string values (post F-D-01-13
+                    // source) pass through unchanged.
+                    'alpn' => (function ($alpn) {
+                        if ($alpn === null || $alpn === '') {
+                            return null;
+                        }
+                        if (is_string($alpn) && !ctype_digit($alpn)) {
+                            return $alpn;
+                        }
+                        return [0 => null, 1 => 'http/1.1', 2 => 'h2', 3 => 'h3'][(int) $alpn] ?? null;
+                    })($server->alpn ?? null),
+                    // F-D-01-27: carry excludes/ips over.
+                    'excludes' => $server->excludes ?? null,
+                    'ips' => $server->ips ?? null
                 ]),
                 'show' => $server->show,
                 'sort' => $server->sort,
@@ -208,15 +256,15 @@ return new class extends Migration {
         $this->updateParentIds();
 
         // Drop old tables
-        // migration-guard: exempt - D-P1-23: up() drops legacy table 'v2_server_trojan' after the copy loop; excludes/ips were NOT carried over (historic loss, see review package) - stock registration, not endorsement | approval: PENDING-OWNER (stock registration, J2 2026-12-10)
+        // migration-guard: exempt - D-P1-23: up() drops legacy table 'v2_server_trojan' after the copy loop; excludes/ips and the per-type settings are carried into protocol_settings (F-D-01-22/23/27) before the drop - stock registration, not endorsement | approval: PENDING-OWNER (stock registration, J2 2026-12-10)
         Schema::dropIfExists('v2_server_trojan');
-        // migration-guard: exempt - D-P1-23: up() drops legacy table 'v2_server_vmess' after the copy loop; excludes/ips were NOT carried over (historic loss, see review package) - stock registration, not endorsement | approval: PENDING-OWNER (stock registration, J2 2026-12-10)
+        // migration-guard: exempt - D-P1-23: up() drops legacy table 'v2_server_vmess' after the copy loop; excludes/ips and the per-type settings are carried into protocol_settings (F-D-01-22/23/27) before the drop - stock registration, not endorsement | approval: PENDING-OWNER (stock registration, J2 2026-12-10)
         Schema::dropIfExists('v2_server_vmess');
-        // migration-guard: exempt - D-P1-23: up() drops legacy table 'v2_server_vless' after the copy loop; excludes/ips were NOT carried over (historic loss, see review package) - stock registration, not endorsement | approval: PENDING-OWNER (stock registration, J2 2026-12-10)
+        // migration-guard: exempt - D-P1-23: up() drops legacy table 'v2_server_vless' after the copy loop; excludes/ips and the per-type settings are carried into protocol_settings (F-D-01-22/23/27) before the drop - stock registration, not endorsement | approval: PENDING-OWNER (stock registration, J2 2026-12-10)
         Schema::dropIfExists('v2_server_vless');
-        // migration-guard: exempt - D-P1-23: up() drops legacy table 'v2_server_shadowsocks' after the copy loop; excludes/ips were NOT carried over (historic loss, see review package) - stock registration, not endorsement | approval: PENDING-OWNER (stock registration, J2 2026-12-10)
+        // migration-guard: exempt - D-P1-23: up() drops legacy table 'v2_server_shadowsocks' after the copy loop; excludes/ips and the per-type settings are carried into protocol_settings (F-D-01-22/23/27) before the drop - stock registration, not endorsement | approval: PENDING-OWNER (stock registration, J2 2026-12-10)
         Schema::dropIfExists('v2_server_shadowsocks');
-        // migration-guard: exempt - D-P1-23: up() drops legacy table 'v2_server_hysteria' after the copy loop; excludes/ips were NOT carried over (historic loss, see review package) - stock registration, not endorsement | approval: PENDING-OWNER (stock registration, J2 2026-12-10)
+        // migration-guard: exempt - D-P1-23: up() drops legacy table 'v2_server_hysteria' after the copy loop; excludes/ips and the per-type settings are carried into protocol_settings (F-D-01-22/23/27) before the drop - stock registration, not endorsement | approval: PENDING-OWNER (stock registration, J2 2026-12-10)
         Schema::dropIfExists('v2_server_hysteria');
     }
 
@@ -241,6 +289,20 @@ return new class extends Migration {
                 DB::table('v2_server')
                     ->where('id', $server->id)
                     ->update(['parent_id' => $parentId]);
+            } else {
+                // F-D-01-25: previously an unresolved parent was silently
+                // skipped, leaving the OLD legacy-table id in parent_id,
+                // which could then point at an unrelated server that
+                // happens to hold that id in the new table. Clear it to
+                // null (no parent) and log the loss explicitly instead.
+                DB::table('v2_server')
+                    ->where('id', $server->id)
+                    ->update(['parent_id' => null]);
+                Log::warning('create_v2_server_table: parent not found in unified table; parent_id cleared to null', [
+                    'server_id' => $server->id,
+                    'type' => $server->type,
+                    'legacy_parent_id' => $server->parent_id,
+                ]);
             }
         }
     }
@@ -320,6 +382,11 @@ return new class extends Migration {
             $table->text('rules')->nullable();
             $table->text('networkSettings')->nullable();
             $table->text('tlsSettings')->nullable();
+            // F-D-01-22: the original vmess table also had these two
+            // columns; down() must recreate them so the values carried
+            // into protocol_settings by up() can be written back.
+            $table->text('ruleSettings')->nullable();
+            $table->text('dnsSettings')->nullable();
             $table->boolean('show')->default(false);
             $table->integer('sort')->nullable();
             $table->integer('created_at');
@@ -458,6 +525,9 @@ return new class extends Migration {
                         'networkSettings' => is_string($settings['network_settings'] ?? null)
                             ? $settings['network_settings']
                             : json_encode($settings['network_settings'] ?? null, JSON_THROW_ON_ERROR),
+                        // F-D-01-27: restore excludes/ips carried by up().
+                        'excludes' => $settings['excludes'] ?? null,
+                        'ips' => $settings['ips'] ?? null,
                         'show' => $server->show,
                         'sort' => $server->sort,
                         'created_at' => $timestamp,
@@ -481,6 +551,12 @@ return new class extends Migration {
                         'rules' => json_encode($settings['rules'] ?? null),
                         'networkSettings' => json_encode($settings['network_settings'] ?? null, JSON_THROW_ON_ERROR),
                         'tlsSettings' => json_encode($settings['tls_settings'] ?? null, JSON_THROW_ON_ERROR),
+                        // F-D-01-22: write dns/rule settings back.
+                        'dnsSettings' => json_encode($settings['dns_settings'] ?? null, JSON_THROW_ON_ERROR),
+                        'ruleSettings' => json_encode($settings['rule_settings'] ?? null, JSON_THROW_ON_ERROR),
+                        // F-D-01-27: restore excludes/ips carried by up().
+                        'excludes' => $settings['excludes'] ?? null,
+                        'ips' => $settings['ips'] ?? null,
                         'show' => $server->show,
                         'sort' => $server->sort,
                         'created_at' => $timestamp,
@@ -519,6 +595,9 @@ return new class extends Migration {
                         'flow' => $settings['flow'] ?? null,
                         'network' => $settings['network'],
                         'network_settings' => json_encode($settings['network_settings'] ?? null, JSON_THROW_ON_ERROR),
+                        // F-D-01-27: restore excludes/ips carried by up().
+                        'excludes' => $settings['excludes'] ?? null,
+                        'ips' => $settings['ips'] ?? null,
                         'tags' => $server->tags,
                         'rate' => (string) $server->rate,
                         'show' => $server->show,
@@ -542,6 +621,9 @@ return new class extends Migration {
                         'cipher' => $settings['cipher'],
                         'obfs' => $settings['obfs'] ?? null,
                         'obfs_settings' => json_encode($settings['obfs_settings'] ?? null, JSON_THROW_ON_ERROR),
+                        // F-D-01-27: restore excludes/ips carried by up().
+                        'excludes' => $settings['excludes'] ?? null,
+                        'ips' => $settings['ips'] ?? null,
                         'show' => (int) $server->show,
                         'sort' => $server->sort,
                         'created_at' => $timestamp,
@@ -569,6 +651,12 @@ return new class extends Migration {
                         'sort' => $server->sort,
                         'version' => $settings['version'] ?? 1,
                         'is_obfs' => $obfs['open'] ?? false,
+                        // F-D-01-23: write alpn back (recreated legacy
+                        // column is string, see createLegacyTables()).
+                        'alpn' => $settings['alpn'] ?? null,
+                        // F-D-01-27: restore excludes/ips carried by up().
+                        'excludes' => $settings['excludes'] ?? null,
+                        'ips' => $settings['ips'] ?? null,
                         'up_mbps' => $settings['bandwidth']['up'],
                         'down_mbps' => $settings['bandwidth']['down'],
                         'server_name' => $settings['tls']['server_name'] ?? null,
