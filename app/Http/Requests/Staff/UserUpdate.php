@@ -17,7 +17,7 @@ class UserUpdate extends FormRequest
     {
         return [
             'email' => 'required|email:strict|max:64',
-            'password' => 'nullable',
+            'password' => 'nullable|string|min:8',
             'transfer_enable' => 'numeric',
             'expired_at' => 'nullable|integer',
             'banned' => 'required|in:0,1',
@@ -36,6 +36,7 @@ class UserUpdate extends FormRequest
         return [
             'email.required' => '邮箱不能为空',
             'email.email' => '邮箱格式不正确',
+            'password.min' => '密码长度最小8位',
             'transfer_enable.numeric' => '流量格式不正确',
             'expired_at.integer' => '到期时间格式不正确',
             'banned.required' => '是否封禁不能为空',

@@ -122,9 +122,9 @@ class ServerSave extends FormRequest
             'parent_id' => 'nullable|integer',
             'machine_id' => 'nullable|integer',
             'enabled' => 'nullable|boolean',
-            'host' => 'required',
-            'port' => 'required',
-            'server_port' => 'required',
+            'host' => 'required|string',
+            'port' => 'required|integer|min:1|max:65535',
+            'server_port' => 'required|integer|min:1|max:65535',
             // GPT review R07: direct_port is a strict override — either
             // absent/null or a real port. 0 is rejected, never stored.
             'direct_port' => 'nullable|integer|min:1|max:65535',

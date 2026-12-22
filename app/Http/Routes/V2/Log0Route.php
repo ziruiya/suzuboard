@@ -10,7 +10,10 @@ class Log0Route
 {
     public function map(Registrar $router): void
     {
-        $router->post('diagnostics/log0/ingest', Log0IngestController::class);
+        // F-P-11-49: ingest auth is declared at the route layer (probe bearer
+        // key, Log0ProbeAuth) instead of resting solely inside the controller;
+        // the controller keeps its identical check as defense in depth.
+        $router->post('diagnostics/log0/ingest', Log0IngestController::class)->middleware('log0.probe');
 
         $router->group([
             'prefix' => admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/log0',
