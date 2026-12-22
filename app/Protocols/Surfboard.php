@@ -27,6 +27,29 @@ class Surfboard extends AbstractProtocol
         'trojan' => [1 => ['tcp']],
     ];
 
+
+    /**
+     * Strip the characters that would break out of a comma-separated
+     * Surge/Surfboard proxy line: ',' would start a new field and CR/LF
+     * would start a new line, letting a crafted server name/host/password/
+     * sni/path value inject extra fields or whole lines into the
+     * subscription config. Array values collapse to their first element
+     * (same convention as Loon's sanitizeFields()). Normal values without
+     * those characters pass through byte-identical.
+     */
+    private static function sanitizeField($value): string
+    {
+        if (is_array($value)) {
+            $value = $value[0] ?? '';
+        }
+        return str_replace([',', "\r", "\n"], '', (string) $value);
+    }
+
+    private static function sanitizeFields(array $fields): array
+    {
+        return array_map(fn($field) => self::sanitizeField($field), $fields);
+    }
+
     public function handle()
     {
         $servers = $this->servers;
@@ -64,7 +87,7 @@ class Surfboard extends AbstractProtocol
             }
             if ($line !== '') {
                 $proxies .= $line;
-                $proxyGroup[] = $item['name'];
+                $proxyGroup[] = self::sanitizeField($item['name']);
             }
         }
 
@@ -92,7 +115,7 @@ class Surfboard extends AbstractProtocol
         $totalTraffic = round($user['transfer_enable'] / (1024 * 1024 * 1024), 2);
         $unusedTraffic = $totalTraffic - $useTraffic;
         $expireDate = $user['expired_at'] === NULL ? '长期有效' : date('Y-m-d H:i:s', $user['expired_at']);
-        $subscribeInfo = "title={$appName}订阅信息, content=上传流量：{$upload}GB\\n下载流量：{$download}GB\\n剩余流量：{$unusedTraffic}GB\\n套餐流量：{$totalTraffic}GB\\n到期时间：{$expireDate}";
+        $subscribeInfo = "title=" . self::sanitizeField($appName) . "订阅信息, content=上传流量：{$upload}GB\\n下载流量：{$download}GB\\n剩余流量：{$unusedTraffic}GB\\n套餐流量：{$totalTraffic}GB\\n到期时间：{$expireDate}";
         $config = str_replace('$subscribe_info', $subscribeInfo, $config);
 
         // AI domain split (2026-12-24): add the clean-exit url-test
@@ -136,7 +159,9 @@ class Surfboard extends AbstractProtocol
                 ->all();
             switch ($plugin) {
                 case 'obfs':
-                    $config[] = "obfs={$parsedOpts['obfs']}";
+                    if (isset($parsedOpts['obfs'])) {
+                        $config[] = "obfs={$parsedOpts['obfs']}";
+                    }
                     if (isset($parsedOpts['obfs-host'])) {
                         $config[] = "obfs-host={$parsedOpts['obfs-host']}";
                     }
@@ -147,7 +172,7 @@ class Surfboard extends AbstractProtocol
             }
         }
 
-        $config = array_filter($config);
+        $config = array_filter(self::sanitizeFields($config));
         $uri = implode(',', $config);
         $uri .= "\r\n";
         return $uri;
@@ -192,7 +217,7 @@ class Surfboard extends AbstractProtocol
             }
         }
 
-        $uri = implode(',', $config);
+        $uri = implode(',', self::sanitizeFields($config));
         $uri .= "\r\n";
         return $uri;
     }
@@ -215,7 +240,7 @@ class Surfboard extends AbstractProtocol
         if (data_get($protocol_settings, 'tls_settings.allow_insecure', false)) {
             $config[] = 'skip-cert-verify=true';
         }
-        $config = array_filter($config);
+        $config = array_filter(self::sanitizeFields($config));
         $uri = implode(',', $config);
         $uri .= "\r\n";
         return $uri;
@@ -244,7 +269,7 @@ class Surfboard extends AbstractProtocol
             $config[] = "skip-cert-verify=true";
         }
     
-        $config = array_filter($config);
+        $config = array_filter(self::sanitizeFields($config));
     
         return implode(',', $config) . "\r\n";
     }

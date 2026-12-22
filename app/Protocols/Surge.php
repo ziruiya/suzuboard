@@ -34,6 +34,29 @@ class Surge extends AbstractProtocol
         'trojan' => [1 => ['tcp']],
     ];
 
+
+    /**
+     * Strip the characters that would break out of a comma-separated
+     * Surge/Surfboard proxy line: ',' would start a new field and CR/LF
+     * would start a new line, letting a crafted server name/host/password/
+     * sni/path value inject extra fields or whole lines into the
+     * subscription config. Array values collapse to their first element
+     * (same convention as Loon's sanitizeFields()). Normal values without
+     * those characters pass through byte-identical.
+     */
+    private static function sanitizeField($value): string
+    {
+        if (is_array($value)) {
+            $value = $value[0] ?? '';
+        }
+        return str_replace([',', "\r", "\n"], '', (string) $value);
+    }
+
+    private static function sanitizeFields(array $fields): array
+    {
+        return array_map(fn($field) => self::sanitizeField($field), $fields);
+    }
+
     public function handle()
     {
         $servers = $this->servers;
@@ -79,7 +102,7 @@ class Surge extends AbstractProtocol
             }
             if ($line !== '') {
                 $proxies .= $line;
-                $proxyGroup[] = $item['name'];
+                $proxyGroup[] = self::sanitizeField($item['name']);
             }
         }
 
@@ -97,6 +120,11 @@ class Surge extends AbstractProtocol
         $subsDomain = request()->header('Host');
         if (!is_string($subsDomain) || !preg_match('/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?$/D', $subsDomain)) {
             $subsDomain = parse_url($subsURL, PHP_URL_HOST) ?: '';
+        } elseif (preg_match('/:(\d+)$/', $subsDomain, $portMatch) && ((int) $portMatch[1] < 1 || (int) $portMatch[1] > 65535)) {
+            // F-F-03-20: the FIX-P11 regex admits up to 5 port digits
+            // (99999); a syntactically valid but out-of-range port must
+            // also fall back to the trusted subscribe host.
+            $subsDomain = parse_url($subsURL, PHP_URL_HOST) ?: '';
         }
 
         $config = str_replace('$subs_link', $subsURL, $config);
@@ -110,7 +138,7 @@ class Surge extends AbstractProtocol
         $totalTraffic = round($user['transfer_enable'] / (1024 * 1024 * 1024), 2);
         $unusedTraffic = $totalTraffic - $useTraffic;
         $expireDate = $user['expired_at'] === NULL ? '长期有效' : date('Y-m-d H:i:s', $user['expired_at']);
-        $subscribeInfo = "title={$appName}订阅信息, content=上传流量：{$upload}GB\\n下载流量：{$download}GB\\n剩余流量：{$unusedTraffic}GB\\n套餐流量：{$totalTraffic}GB\\n到期时间：{$expireDate}";
+        $subscribeInfo = "title=" . self::sanitizeField($appName) . "订阅信息, content=上传流量：{$upload}GB\\n下载流量：{$download}GB\\n剩余流量：{$unusedTraffic}GB\\n套餐流量：{$totalTraffic}GB\\n到期时间：{$expireDate}";
         $config = str_replace('$subscribe_info', $subscribeInfo, $config);
 
         // AI domain split (2026-12-24): add the clean-exit url-test
@@ -153,7 +181,9 @@ class Surge extends AbstractProtocol
                 ->all();
             switch ($plugin) {
                 case 'obfs':
-                    $config[] = "obfs={$parsedOpts['obfs']}";
+                    if (isset($parsedOpts['obfs'])) {
+                        $config[] = "obfs={$parsedOpts['obfs']}";
+                    }
                     if (isset($parsedOpts['obfs-host'])) {
                         $config[] = "obfs-host={$parsedOpts['obfs-host']}";
                     }
@@ -163,7 +193,7 @@ class Surge extends AbstractProtocol
                     break;
             }
         }
-        $config = array_filter($config);
+        $config = array_filter(self::sanitizeFields($config));
         $uri = implode(',', $config);
         $uri .= "\r\n";
         return $uri;
@@ -206,7 +236,7 @@ class Surge extends AbstractProtocol
             }
         }
 
-        $uri = implode(',', $config);
+        $uri = implode(',', self::sanitizeFields($config));
         $uri .= "\r\n";
         return $uri;
     }
@@ -229,7 +259,7 @@ class Surge extends AbstractProtocol
         if (data_get($protocol_settings, 'tls_settings.allow_insecure', false)) {
             $config[] = 'skip-cert-verify=true';
         }
-        $config = array_filter($config);
+        $config = array_filter(self::sanitizeFields($config));
         $uri = implode(',', $config);
         $uri .= "\r\n";
         return $uri;
@@ -251,7 +281,7 @@ class Surge extends AbstractProtocol
         if (data_get($protocol_settings, 'tls.allow_insecure')) {
             $config[] = 'skip-cert-verify=true';
         }
-        $config = array_filter($config);
+        $config = array_filter(self::sanitizeFields($config));
         $uri = implode(',', $config);
         $uri .= "\r\n";
         return $uri;
@@ -260,8 +290,8 @@ class Surge extends AbstractProtocol
     //参考文档: https://manual.nssurge.com/policy/proxy.html
     public static function buildHysteria($password, $server)
     {
-        $protocol_settings = $server['protocol_settings'];
-        if ($protocol_settings['version'] != 2 || data_get($protocol_settings, 'obfs.open')) {
+        $protocol_settings = data_get($server, 'protocol_settings', []);
+        if (data_get($protocol_settings, 'version') != 2 || data_get($protocol_settings, 'obfs.open')) {
             return '';
         }
         $config = [
@@ -269,20 +299,20 @@ class Surge extends AbstractProtocol
             "{$server['host']}",
             "{$server['port']}",
             "password={$password}",
-            $protocol_settings['tls']['server_name'] ? "sni={$protocol_settings['tls']['server_name']}" : "",
+            data_get($protocol_settings, 'tls.server_name') ? "sni=" . data_get($protocol_settings, 'tls.server_name') : "",
             // 'tfo=true', 
             'udp-relay=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false')
         ];
         if (data_get($protocol_settings, 'bandwidth.up')) {
-            $config[] = "upload-bandwidth={$protocol_settings['bandwidth']['up']}";
+            $config[] = "upload-bandwidth=" . data_get($protocol_settings, 'bandwidth.up');
         }
         if (data_get($protocol_settings, 'bandwidth.down')) {
-            $config[] = "download-bandwidth={$protocol_settings['bandwidth']['down']}";
+            $config[] = "download-bandwidth=" . data_get($protocol_settings, 'bandwidth.down');
         }
         if (data_get($protocol_settings, 'tls.allow_insecure')) {
-            $config[] = !!data_get($protocol_settings, 'tls.allow_insecure') ? 'skip-cert-verify=true' : 'skip-cert-verify=false';
+            $config[] = 'skip-cert-verify=true';
         }
-        $config = array_filter($config);
+        $config = array_filter(self::sanitizeFields($config));
         $uri = implode(',', $config);
         $uri .= "\r\n";
         return $uri;
@@ -311,7 +341,10 @@ class Surge extends AbstractProtocol
         }
         $config[] = 'udp-relay=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false');
 
-        $config = array_filter($config);
+        // F-F-03-37: socks5 fields are positional - a bare array_filter()
+        // would drop a '0'/empty credential or host and shift every
+        // following field. Only the empty-string placeholder may go.
+        $config = array_filter(self::sanitizeFields($config), fn($field) => $field !== '' && $field !== null);
         $uri = implode(',', $config);
         $uri .= "\r\n";
         return $uri;
@@ -339,7 +372,8 @@ class Surge extends AbstractProtocol
             }
         }
 
-        $config = array_filter($config);
+        // F-F-03-40: same positional-field hazard as buildSocks.
+        $config = array_filter(self::sanitizeFields($config), fn($field) => $field !== '' && $field !== null);
         $uri = implode(',', $config);
         $uri .= "\r\n";
         return $uri;
