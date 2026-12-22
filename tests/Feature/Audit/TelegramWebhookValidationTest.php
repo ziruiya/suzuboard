@@ -49,7 +49,7 @@ class TelegramWebhookValidationTest extends TestCase
 
     private function configureWebhookSecret(?string $secret): void
     {
-        config(['v2board.telegram_bot_token' => null, 'v2board.telegram_webhook_secret' => null]);
+        config(['suzu.telegram_bot_token' => null, 'suzu.telegram_webhook_secret' => null]);
         $this->mock(Setting::class, function ($settings) use ($secret) {
             $settings->shouldReceive('get')->andReturnUsing(
                 fn ($key) => $key === 'telegram_webhook_secret' ? $secret : null

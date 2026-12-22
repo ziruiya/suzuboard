@@ -75,8 +75,8 @@ class NodeStateSnapshot
             ->pluck('value', 'name');
         return NodeConfigProjection::project($node) + [
             'base_config' => [
-                'push_interval' => (int) ($intervals['server_push_interval'] ?? config('v2board.server_push_interval') ?? 60),
-                'pull_interval' => (int) ($intervals['server_pull_interval'] ?? config('v2board.server_pull_interval') ?? 60),
+                'push_interval' => (int) ($intervals['server_push_interval'] ?? config('suzu.server_push_interval') ?? 60),
+                'pull_interval' => (int) ($intervals['server_pull_interval'] ?? config('suzu.server_pull_interval') ?? 60),
             ],
         ];
     }

@@ -86,11 +86,11 @@ class A018CommissionLogLevelNotNullMigrationTest extends TestCase
         }
 
         // Real 3-level commission payout via CheckCommission::payHandle still succeeds.
-        config()->set('v2board.commission_distribution_enable', 1);
-        config()->set('v2board.commission_distribution_l1', 50);
-        config()->set('v2board.commission_distribution_l2', 30);
-        config()->set('v2board.commission_distribution_l3', 20);
-        config()->set('v2board.withdraw_close_enable', 0);
+        config()->set('suzu.commission_distribution_enable', 1);
+        config()->set('suzu.commission_distribution_l1', 50);
+        config()->set('suzu.commission_distribution_l2', 30);
+        config()->set('suzu.commission_distribution_l3', 20);
+        config()->set('suzu.withdraw_close_enable', 0);
 
         $l3 = User::forceCreate([
             'email' => 'l3-' . Str::random(6) . '@example.test',

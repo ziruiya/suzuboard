@@ -31,7 +31,7 @@ class AuthIssuanceMysqlTest extends TestCase
         \Tests\DatabaseIsolation::requirePcntl('AuthIssuanceMysqlTest');
         config([
             'database.connections.' . self::SECOND_CONNECTION => config('database.connections.mysql'),
-            'v2board.password_limit_enable' => false,
+            'suzu.password_limit_enable' => false,
         ]);
         $this->mock(AppRateLimitService::class)->shouldReceive('attempt')->andReturn(true);
 

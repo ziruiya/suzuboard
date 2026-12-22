@@ -15,7 +15,7 @@ class ThemeService
     private const USER_THEME_DIR = '/storage/theme/';
     private const CONFIG_FILE = 'config.json';
     private const SETTING_PREFIX = 'theme_';
-    private const SYSTEM_THEMES = ['suzu', 'v2board'];
+    private const SYSTEM_THEMES = ['suzu'];
 
     public function __construct()
     {

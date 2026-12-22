@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\DB;
  * plan and its template group, OFF-SALE (show=0, sell=0). Run once at
  * deploy time; per D08 the plan only opens for sale once the in-panel
  * relay is ready. Kept out of the migration on purpose: seeding rows
- * into v2_plan / v2_server_group from a migration would shift the early
+ * into the plan / server-group tables from a migration would shift the early
  * auto-increment ids (plan 6 was created the same operational way).
  */
 class MachinePlanSeed extends Command

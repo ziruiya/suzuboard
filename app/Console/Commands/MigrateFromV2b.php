@@ -148,7 +148,7 @@ class MigrateFromV2b extends Command
                 $this->info('1️⃣、数据库差异矫正成功');
 
                 // 初始化数据库迁移
-                $this->call('db:seed', ['--class' => 'OriginV2bMigrationsTableSeeder']);
+                $this->call('db:seed', ['--class' => 'LegacyMigrationsTableSeeder']);
                 $this->info('2️⃣、数据库迁移记录初始化成功');
 
                 $this->call('xboard:update');

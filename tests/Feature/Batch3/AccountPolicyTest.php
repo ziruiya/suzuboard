@@ -74,7 +74,7 @@ class AccountPolicyTest extends TestCase
 
     public function test_payment_save_redacts_config_keys_in_both_encodings(): void
     {
-        config(['v2board.app_url' => 'https://panel.example.test']);
+        config(['suzu.app_url' => 'https://panel.example.test']);
         Sanctum::actingAs($this->user(['is_admin' => 1]));
         $route = collect(Route::getRoutes()->getRoutes())->first(
             fn ($route) => str_ends_with($route->uri(), '/payment/save')

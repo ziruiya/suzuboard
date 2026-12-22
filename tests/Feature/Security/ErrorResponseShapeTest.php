@@ -68,7 +68,7 @@ class ErrorResponseShapeTest extends TestCase
     {
         config(['app.debug' => false]);
         Route::get('/api/fp07-boom', function () {
-            throw new RuntimeException('fp07-secret-marker SELECT * FROM v2_user WHERE token = abc');
+            throw new RuntimeException('fp07-secret-marker SELECT * FROM secret_accounts WHERE token = abc');
         });
 
         $response = $this->get('/api/fp07-boom');
@@ -82,7 +82,7 @@ class ErrorResponseShapeTest extends TestCase
         ]);
         $response->assertDontSee('fp07-secret-marker');
         $response->assertDontSee('RuntimeException');
-        $response->assertDontSee('v2_user');
+        $response->assertDontSee('secret_accounts');
     }
 
     public function test_api_abort_message_contract_is_preserved(): void

@@ -4,11 +4,11 @@ namespace Database\Seeders;
 
 use Illuminate\Database\Seeder;
 
-class OriginV2bMigrationsTableSeeder extends Seeder
+class LegacyMigrationsTableSeeder extends Seeder
 {
 
     /**
-     * 原版V2b数据库迁移初始化
+     * 旧版数据库迁移记录初始化
      *
      * @return void
      */

@@ -71,8 +71,8 @@ class PanelAAdminSettingsTest extends TestCase
         Cache::extend('panel-a-array', fn () => Cache::repository(new ArrayStore()));
         config([
             'cache.stores.redis' => ['driver' => 'panel-a-array'],
-            'v2board.telegram_bot_token' => null,
-            'v2board.telegram_webhook_url' => 'https://panel.example',
+            'suzu.telegram_bot_token' => null,
+            'suzu.telegram_webhook_url' => 'https://panel.example',
         ]);
         admin_setting(['telegram_bot_token' => self::OLD_TOKEN]);
     }

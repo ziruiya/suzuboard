@@ -73,7 +73,7 @@ class Setting
         foreach ($keys as $index => $item) {
             $isNumericIndex = is_numeric($index);
             $key = strtolower($isNumericIndex ? $item : $index);
-            $default = $isNumericIndex ? config('v2board.' . $item) : (config('v2board.' . $key) ?? $item);
+            $default = $isNumericIndex ? config('suzu.' . $item) : (config('suzu.' . $key) ?? $item);
             
             $result[$item] = Arr::get($this->loadedSettings ?? [], $key, $default);
         }

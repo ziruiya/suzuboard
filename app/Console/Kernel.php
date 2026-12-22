@@ -28,7 +28,7 @@ class Kernel extends ConsoleKernel
     protected function schedule(Schedule $schedule): void
     {
         Cache::put(CacheKey::get('SCHEDULE_LAST_CHECK_AT', null), time());
-        // v2board
+        // statistics
         $schedule->command('xboard:statistics')->dailyAt('0:10')->onOneServer();
         // Shard B2 (design §4.3): daily shard inspection — illegal
         // attribution combinations, paid-unopened rediscovery
