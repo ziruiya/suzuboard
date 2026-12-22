@@ -6,7 +6,7 @@ const { hashRouteOf, isTicketAdminRoute, isTicketHref, isPendingLabel, PENDING_L
 // hashRouteOf
 assert.strictEqual(hashRouteOf('#/user/ticket'), '/user/ticket');
 assert.strictEqual(hashRouteOf('#/user/ticket/'), '/user/ticket');
-assert.strictEqual(hashRouteOf('/9a2d600a#/user/ticket'), '/user/ticket');
+assert.strictEqual(hashRouteOf('/admin-test#/user/ticket'), '/user/ticket');
 assert.strictEqual(hashRouteOf('#/user/manage'), '/user/manage');
 assert.strictEqual(hashRouteOf('/user/ticket'), '/user/ticket');
 assert.strictEqual(hashRouteOf(''), '');
@@ -22,7 +22,7 @@ assert.strictEqual(isTicketAdminRoute(null), false);
 
 // isTicketHref
 assert.strictEqual(isTicketHref('#/user/ticket'), true);
-assert.strictEqual(isTicketHref('/9a2d600a#/user/ticket'), true);
+assert.strictEqual(isTicketHref('/admin-test#/user/ticket'), true);
 assert.strictEqual(isTicketHref('#/user/manage'), false);
 assert.strictEqual(isTicketHref('#/server/manage'), false);
 assert.strictEqual(isTicketHref(''), false);

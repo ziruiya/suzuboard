@@ -246,7 +246,7 @@ async function caseT5() {
   const fakeFetch = function () { const d = deferred(); calls.push(d); return d.p; };
   let nativeHits = 0;
   const wrapped = wrapNodesFetch(fakeFetch, ownership, (u) => /\/server\/manage\/getNodes(\?|#|$)/.test(String(u || '')), () => { nativeHits++; });
-  const NODES = '/api/v2/9a2d600a/server/manage/getNodes';
+  const NODES = '/api/v2/admin-test/server/manage/getNodes';
 
   // Gate discipline: held only synchronously, restored even on throw.
   assert.strictEqual(ownership.capture(), false, 'gate idle at rest');
@@ -278,7 +278,7 @@ async function caseT5() {
 
   // Scenario C: non-getNodes native traffic is not observed, and a
   // rejected native getNodes is swallowed without firing.
-  wrapped('/api/v2/9a2d600a/server/machine/getList'); // calls[5]
+  wrapped('/api/v2/admin-test/server/machine/getList'); // calls[5]
   calls[5].res({}); await flush();
   assert.strictEqual(nativeHits, 3, 'C: non-nodes URL not observed');
   wrapped(NODES);                                     // calls[6] native, will reject

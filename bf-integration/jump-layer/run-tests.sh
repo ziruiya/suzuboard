@@ -18,6 +18,7 @@ Q "update v2_user set expired_at=1888384784 where id=440;"
 T429=$(Q "select token from v2_user where id=429")
 T440=$(Q "select token from v2_user where id=440")
 STOKEN=$(Q "select value from v2_settings where name='server_token'")
+SPATH=$(Q "select value from v2_settings where name='secure_path'")
 PKEY=$(cat /root/jump-layer-staging/panel-key.txt)
 PHOST=$(cat /root/jump-layer-staging/panel-host.txt)
 J=http://127.0.0.1:28090
@@ -82,7 +83,7 @@ say "panel wrong-key root: $(code -H "Host:$PHOST" -H 'X-Panel-Key: wrong' $J/)"
 say "panel with-key root: $(code -H "Host:$PHOST" -H "X-Panel-Key:$PKEY" $J/) size=$(stat -c%s "$TMPD/tb") has-theme=$(grep -c 'theme/suzu' "$TMPD/tb")"
 say "panel with-key guest-config: $(code -H "Host:$PHOST" -H "X-Panel-Key:$PKEY" $J/api/v1/guest/comm/config) body-head=$(head -c 80 "$TMPD/tb")"
 say "panel no-key guest-config: $(code -H "Host:$PHOST" $J/api/v1/guest/comm/config)"
-say "panel with-key admin path: $(code -H "Host:$PHOST" -H "X-Panel-Key:$PKEY" $J/9a2d600a) size=$(stat -c%s "$TMPD/tb")"
+say "panel with-key admin path: $(code -H \"Host:$PHOST\" -H \"X-Panel-Key:$PKEY\" $J/$SPATH) size=$(stat -c%s \"$TMPD/tb\")"
 say "== CB host =="
 say "cb root: $(code -H 'Host:cb.staging.test' $J/)"; scan
 say "cb guest-config: $(code -H 'Host:cb.staging.test' $J/api/v1/guest/comm/config)"
