@@ -54,10 +54,11 @@
 
   <div class="form">
     <h3 style="margin-top:0;">为其他管理员重置</h3>
-    <div class="sub">对方验证器丢失时使用：清除其密钥与恢复码，对方下次登录不再被挑战，之后可重新开启。需要你自己的账号密码确认；不能重置自己（请用上方「关闭两步验证」）。</div>
+    <div class="sub">对方验证器丢失时使用：清除其密钥与恢复码，对方下次登录不再被挑战，之后可重新开启。需要你自己的账号密码与第二因子确认（须填你自己的验证码或一条未使用的恢复码）；不能重置自己（请用上方「关闭两步验证」）。</div>
     <div class="bar">
       <label>对方管理员 ID <input type="number" id="reset-target" min="1" style="width:8rem;"></label>
       <label>我的账号密码 <input type="password" id="reset-password" autocomplete="current-password"></label>
+      <label>我的验证码 / 恢复码 <input type="text" id="reset-code" autocomplete="one-time-code"></label>
       <button id="btn-reset" class="danger">重置对方两步验证</button>
       <span id="reset-msg" class="muted"></span>
     </div>
@@ -192,10 +193,11 @@
   el('btn-reset').addEventListener('click', function () {
     var target = el('reset-target').value.trim();
     var password = el('reset-password').value;
-    if (!target || !password) { setMsg('reset-msg', '请填写对方管理员 ID 与我的账号密码。', true); return; }
+    var code = el('reset-code').value.trim();
+    if (!target || !password || !code) { setMsg('reset-msg', '请填写对方管理员 ID、我的账号密码与我的验证码 / 恢复码。', true); return; }
     if (!window.confirm('确认重置管理员 #' + target + ' 的两步验证？其密钥与恢复码将被清除。')) return;
     setMsg('reset-msg', '处理中…');
-    post('/reset/' + encodeURIComponent(target), { password: password }).then(function () {
+    post('/reset/' + encodeURIComponent(target), { password: password, code: code }).then(function () {
       setMsg('reset-msg', '已重置管理员 #' + target + ' 的两步验证。');
     }).catch(function (e) { setMsg('reset-msg', e.message, true); });
   });
