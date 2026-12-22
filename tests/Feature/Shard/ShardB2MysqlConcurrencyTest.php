@@ -28,6 +28,12 @@ use Tests\TestCase;
  * production, independent processes/sessions, reproducible barrier
  * synchronisation, per-transaction final-state assertions, and
  * lock-timeout failure + recovery.
+ *
+ * DB-09 gate: in the default suite this file is skipped with an
+ * explicit reason (DatabaseIsolation::requireMysqlVersion); in CI /
+ * dedicated runs (ci/run-dedicated-concurrency.sh, MySQL 5.7 suite)
+ * the gate is a hard failure when the environment is not provisioned,
+ * so a green dedicated run is proof these cases executed.
  */
 class ShardB2MysqlConcurrencyTest extends TestCase
 {

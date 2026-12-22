@@ -15,6 +15,9 @@ class Plan7LaunchCapMysqlRaceTest extends MachineTestCase
     protected function setUpTraits()
     {
         // MachineTestCase creates fixtures immediately after RefreshDatabase.
+        // DB-09 gate: explicit skip locally, hard failure in CI / dedicated
+        // runs (see DatabaseIsolation::requireMysqlVersion). Dedicated
+        // entry point: ci/run-dedicated-concurrency.sh (MySQL 5.7 suite).
         \Tests\DatabaseIsolation::requireMysql('P7_MYSQL_RACE');
 
         return parent::setUpTraits();

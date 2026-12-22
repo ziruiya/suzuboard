@@ -6,6 +6,7 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\Events\ConnectionEstablished;
 use Illuminate\Foundation\Application;
 use PDO;
+use PHPUnit\Framework\SkippedWithMessageException;
 use RuntimeException;
 
 final class DatabaseIsolation
@@ -37,7 +38,15 @@ final class DatabaseIsolation
     public static function verify(Connection $connection): void
     {
         // Inspect the live writer directly, without re-entering beforeExecuting.
+        // beforeExecuting callbacks fire before Laravel reconnects a missing
+        // connection, so after DB::disconnect() (e.g. the first write in a
+        // forked child process) the PDO is still null here; reconnect first
+        // instead of dereferencing null.
         $pdo = $connection->getPdo();
+        if ($pdo === null) {
+            $connection->reconnect();
+            $pdo = $connection->getPdo();
+        }
         $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
         if ($driver === 'sqlite') {
             $databases = $pdo->query('PRAGMA database_list')->fetchAll(PDO::FETCH_ASSOC);
@@ -62,15 +71,55 @@ final class DatabaseIsolation
 
     public static function requireMysql(string $authorization): void
     {
+        self::requireMysqlVersion($authorization, '5.7.');
+    }
+
+    /**
+     * DB-09 gate: a capability-gated suite must never silently vanish.
+     * When the authorising environment variable is absent the case is
+     * skipped with an explicit, greppable reason in local runs, and is a
+     * hard failure wherever the dedicated suites are required (CI, or
+     * PANEL_TEST_REQUIRE_CONCURRENCY=1) so a green run there is proof
+     * the cases actually executed.
+     */
+    public static function requireMysqlVersion(string $authorization, ?string $versionPrefix): void
+    {
         if (getenv($authorization) !== '1') {
-            throw new RuntimeException("Refusing MySQL race: requires $authorization=1.");
+            self::unavailable("Dedicated MySQL suite not authorised: set $authorization=1 against an isolated panel_test_* database.");
         }
         $connection = app('db')->connection();
         self::verify($connection);
         $pdo = $connection->getPdo();
+        $version = (string) $pdo->query('SELECT VERSION()')->fetchColumn();
         if ($pdo->getAttribute(PDO::ATTR_DRIVER_NAME) !== 'mysql'
-            || !str_starts_with((string) $pdo->query('SELECT VERSION()')->fetchColumn(), '5.7.')) {
-            throw new RuntimeException('Refusing race: isolated MySQL 5.7 required.');
+            || ($versionPrefix !== null && !str_starts_with($version, $versionPrefix))) {
+            throw new RuntimeException('Refusing race: isolated MySQL ' . ($versionPrefix ?? '') . " required, got {$version}.");
         }
+    }
+
+    public static function requirePcntl(string $suite): void
+    {
+        if (!function_exists('pcntl_fork')) {
+            self::unavailable("$suite requires the pcntl extension for its multi-process race cases.");
+        }
+    }
+
+    public static function concurrencyRequired(): bool
+    {
+        $ci = getenv('CI');
+        if (is_string($ci) && $ci !== '' && $ci !== '0' && strtolower($ci) !== 'false') {
+            return true;
+        }
+
+        return getenv('PANEL_TEST_REQUIRE_CONCURRENCY') === '1';
+    }
+
+    public static function unavailable(string $message): void
+    {
+        if (self::concurrencyRequired()) {
+            throw new RuntimeException($message . ' This environment requires the dedicated concurrency suites (CI / PANEL_TEST_REQUIRE_CONCURRENCY=1); refusing to skip.');
+        }
+
+        throw new SkippedWithMessageException($message . ' Run it via phpunit.dedicated.xml / ci/run-dedicated-concurrency.sh.');
     }
 }

@@ -42,9 +42,8 @@ class A015BalanceConcurrencyTest extends TestCase
 
     public function test_dual_process_concurrent_add_balance_is_atomic_and_chain_consistent(): void
     {
-        if (!function_exists('pcntl_fork')) {
-            $this->markTestSkipped('Requires pcntl');
-        }
+        // DB-09 gate: explicit skip locally, hard failure in CI / dedicated runs.
+        DatabaseIsolation::requirePcntl('A015BalanceConcurrencyTest');
 
         $user = User::forceCreate([
             'email' => 'race-bal-' . Str::random(8) . '@example.test',

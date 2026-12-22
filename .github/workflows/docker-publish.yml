@@ -56,6 +56,60 @@ jobs:
           # Payment teardown purges the in-memory connection between cases.
           vendor/bin/phpunit --fail-on-empty-test-suite --process-isolation tests/Feature/Payment
 
+  # DB-09: the real-concurrency / production-driver suites that the
+  # default SQLite suite cannot run. PANEL_TEST_REQUIRE_CONCURRENCY is
+  # set by phpunit.dedicated.xml, so an unprovisioned capability fails
+  # this job instead of skipping silently.
+  concurrency:
+    runs-on: ubuntu-24.04
+    services:
+      mysql57:
+        image: mysql:5.7.44
+        env:
+          MYSQL_ROOT_PASSWORD: root
+        options: >-
+          --health-cmd "mysqladmin ping -uroot -proot"
+          --health-interval 3s --health-timeout 3s --health-retries 30
+        ports:
+          - 3357:3306
+      mysql80:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: root
+        options: >-
+          --health-cmd "mysqladmin ping -uroot -proot"
+          --health-interval 3s --health-timeout 3s --health-retries 30
+        ports:
+          - 3380:3306
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          submodules: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '8.4'
+          extensions: redis, pdo_mysql, pdo_sqlite, pcntl, sockets, bcmath, curl, mbstring, xml
+          coverage: none
+          tools: composer:v2
+      - name: Install redis-server for the self-provisioned NodeWS Redis
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y redis-server
+      - run: composer install --no-interaction --prefer-dist --no-scripts
+      - name: Dedicated concurrency suites (DB-09)
+        env:
+          DB57_HOST: 127.0.0.1
+          DB57_PORT: '3357'
+          DB80_HOST: 127.0.0.1
+          DB80_PORT: '3380'
+          DB_USER: root
+          DB_PASS: root
+        run: bash ci/run-dedicated-concurrency.sh
+
   publish:
     needs: test
     if: >-

@@ -19,9 +19,12 @@ class AuditPanelBMigrationRollbackTest extends TestCase
     {
         parent::setUp();
 
-        if (getenv('PANELB_MYSQL_MIGRATIONS') !== '1' || DB::getDriverName() !== 'mysql') {
-            $this->markTestSkipped('Set PANELB_MYSQL_MIGRATIONS=1 on a dedicated MySQL test database.');
-        }
+        // DB-09 gate: explicit skip locally, hard failure in CI /
+        // dedicated runs (ci/run-dedicated-concurrency.sh, MySQL 5.7
+        // suite). The helper asserts the mysql driver on a dedicated
+        // panel_test_* database; any MySQL version is accepted, as
+        // before.
+        \Tests\DatabaseIsolation::requireMysqlVersion('PANELB_MYSQL_MIGRATIONS', null);
 
         $this->assertFalse(Schema::hasTable('v2_settings'));
         $this->assertFalse(Schema::hasTable('v2_subscribe_templates'));

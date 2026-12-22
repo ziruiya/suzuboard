@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  DB-09 dedicated concurrency configuration.
+
+  These suites contain the real-concurrency / production-driver cases
+  that the default suite (phpunit.xml, SQLite in-memory) cannot run:
+  MySQL 5.7 / 8.0 row-lock races, migration rollback on MySQL, the
+  GovUsage trigger contracts on the production driver, and the
+  pcntl/Redis multi-process cases. They are registered here as an
+  explicit, named suite instead of vanishing behind environment gates.
+
+  Entry point: ci/run-dedicated-concurrency.sh (also wired as the
+  "concurrency" job in .github/workflows/docker-publish.yml). The
+  script supplies DB_* and the per-suite authorisation variables; this
+  config additionally sets PANEL_TEST_REQUIRE_CONCURRENCY=1 so a
+  missing capability is a hard failure here, never a silent skip.
+-->
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="vendor/autoload.php"
+         colors="true"
+         failOnRisky="false">
+    <testsuites>
+        <testsuite name="DedicatedConcurrency">
+            <file>tests/Feature/Machine/Plan7LaunchCapMysqlRaceTest.php</file>
+            <file>tests/Feature/Machine/NodeWebSocketDeliveryTest.php</file>
+            <file>tests/Feature/Migrations/AuditPanelBMigrationRollbackTest.php</file>
+            <file>tests/Feature/Order/A015AdminOrderUpdateRaceTest.php</file>
+            <file>tests/Feature/Passport/AuthIssuanceMysqlTest.php</file>
+            <file>tests/Feature/Shard/ShardB2MysqlConcurrencyTest.php</file>
+            <file>tests/Feature/Shard/ShardB5MysqlConcurrencyTest.php</file>
+            <file>tests/Feature/Traffic/GovUsageProjectionTest.php</file>
+            <file>tests/Feature/User/A015BalanceConcurrencyTest.php</file>
+            <file>tests/Feature/User/InviteGenerationMysqlTest.php</file>
+        </testsuite>
+    </testsuites>
+    <source>
+        <include>
+            <directory>app</directory>
+        </include>
+    </source>
+    <php>
+        <env name="APP_ENV" value="testing"/>
+        <env name="APP_KEY" value="base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="/>
+        <env name="BCRYPT_ROUNDS" value="4"/>
+        <env name="CACHE_DRIVER" value="array"/>
+        <env name="MAIL_MAILER" value="array"/>
+        <env name="QUEUE_CONNECTION" value="sync"/>
+        <env name="SESSION_DRIVER" value="array"/>
+        <env name="TELESCOPE_ENABLED" value="false"/>
+        <env name="PANEL_TEST_REQUIRE_CONCURRENCY" value="1"/>
+    </php>
+</phpunit>

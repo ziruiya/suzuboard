@@ -25,6 +25,12 @@ use Tests\TestCase;
  *   tests/Feature/Shard/ShardB5MysqlConcurrencyTest.php
  *
  * (The password travels via the process environment only.)
+ *
+ * DB-09 gate: in the default suite this file is skipped with an
+ * explicit reason (DatabaseIsolation::requireMysqlVersion); in CI /
+ * dedicated runs (ci/run-dedicated-concurrency.sh, MySQL 5.7 suite)
+ * the gate is a hard failure when the environment is not provisioned,
+ * so a green dedicated run is proof these cases executed.
  */
 class ShardB5MysqlConcurrencyTest extends TestCase
 {

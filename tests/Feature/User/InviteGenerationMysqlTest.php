@@ -14,14 +14,20 @@ use Tests\TestCase;
 
 class InviteGenerationMysqlTest extends TestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        // DB-09 gate: explicit skip locally, hard failure in CI /
+        // dedicated runs. Requires an isolated, migrated MySQL 5.7
+        // database with PROCESS privilege and pcntl; the dedicated
+        // entry point is ci/run-dedicated-concurrency.sh.
+        \Tests\DatabaseIsolation::requireMysqlVersion('PANEL_D_MYSQL', '5.7.');
+        \Tests\DatabaseIsolation::requirePcntl('InviteGenerationMysqlTest');
+    }
+
     public function test_only_one_concurrent_request_can_claim_the_last_slot(): void
     {
-        if (getenv('PANEL_D_MYSQL') !== '1') {
-            $this->markTestSkipped('Requires an isolated, migrated MySQL 5.7 database with PROCESS privilege and pcntl.');
-        }
-
-        $this->assertSame('mysql', DB::getDriverName());
-        $this->assertStringStartsWith('5.7.', DB::selectOne('SELECT VERSION() AS version')->version);
         $this->mock(Setting::class)->shouldReceive('get')->with('invite_gen_limit')->andReturn(2);
         $user = User::forceCreate([
             'email' => 'panel-d-' . Str::uuid() . '@example.test',

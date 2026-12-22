@@ -19,8 +19,15 @@ use Workerman\Connection\TcpConnection;
 
 class NodeWebSocketDeliveryTest extends MachineTestCase
 {
+    /** @var resource|null */
+    private $dedicatedRedisProcess = null;
+
+    private ?string $dedicatedRedisDir = null;
+
     protected function tearDown(): void
     {
+        $this->stopDedicatedRedis();
+
         if (isset($this->vipServer, $this->vipMachine)) {
             NodeRegistry::remove($this->vipServer->id);
             NodeRegistry::removeMachine($this->vipMachine->id);
@@ -444,8 +451,17 @@ class NodeWebSocketDeliveryTest extends MachineTestCase
     private function useDedicatedRedis(): string
     {
         $socket = getenv('BATCH1B_REDIS_TEST_SOCKET');
-        if (!$socket || !is_readable($socket) || filetype($socket) !== 'socket') {
-            $this->markTestSkipped('Set BATCH1B_REDIS_TEST_SOCKET to a dedicated local Redis Unix socket.');
+        if (!$socket) {
+            // DB-09: do not gate the only DevicePushDelivery state-machine
+            // coverage off by default. When no dedicated socket is
+            // provided, self-provision a throwaway redis-server on a
+            // private Unix socket so the cases run in the default suite;
+            // when redis-server is unavailable the gate is explicit
+            // locally and a hard failure in CI / dedicated runs.
+            $socket = $this->spawnDedicatedRedis();
+        }
+        if (!is_readable($socket) || filetype($socket) !== 'socket') {
+            \Tests\DatabaseIsolation::unavailable("Dedicated Redis socket is not usable: {$socket}");
         }
 
         config([
@@ -461,6 +477,56 @@ class NodeWebSocketDeliveryTest extends MachineTestCase
         // The manager may already have captured config during application boot.
         Redis::swap(new \Illuminate\Redis\RedisManager($this->app, 'phpredis', config('database.redis')));
         return $socket;
+    }
+
+    private function spawnDedicatedRedis(): string
+    {
+        $binary = trim((string) shell_exec('command -v redis-server 2>/dev/null'));
+        if ($binary === '' || !function_exists('proc_open')) {
+            \Tests\DatabaseIsolation::unavailable('NodeWebSocketDeliveryTest requires redis-server for its dedicated-Redis delivery cases (or set BATCH1B_REDIS_TEST_SOCKET).');
+        }
+
+        $dir = sys_get_temp_dir() . '/panel_test_redis_' . bin2hex(random_bytes(6));
+        mkdir($dir, 0700, true);
+        $socket = $dir . '/redis.sock';
+        $process = proc_open(
+            [$binary, '--port', '0', '--unixsocket', $socket, '--save', '', '--appendonly', 'no', '--dir', $dir, '--daemonize', 'no'],
+            [0 => ['pipe', 'r'], 1 => ['file', $dir . '/redis.log', 'a'], 2 => ['file', $dir . '/redis.log', 'a']],
+            $pipes
+        );
+        if (!is_resource($process)) {
+            \Tests\DatabaseIsolation::unavailable('Failed to start a dedicated redis-server for NodeWebSocketDeliveryTest.');
+        }
+        $this->dedicatedRedisProcess = $process;
+        $this->dedicatedRedisDir = $dir;
+
+        $deadline = microtime(true) + 10;
+        while (microtime(true) < $deadline) {
+            if (file_exists($socket) && filetype($socket) === 'socket') {
+                return $socket;
+            }
+            if (!proc_get_status($process)['running']) {
+                break;
+            }
+            usleep(50000);
+        }
+
+        \Tests\DatabaseIsolation::unavailable("Dedicated redis-server did not create its Unix socket in time; see {$dir}/redis.log");
+    }
+
+    private function stopDedicatedRedis(): void
+    {
+        if (is_resource($this->dedicatedRedisProcess)) {
+            proc_terminate($this->dedicatedRedisProcess);
+            proc_close($this->dedicatedRedisProcess);
+            $this->dedicatedRedisProcess = null;
+        }
+        if ($this->dedicatedRedisDir !== null) {
+            @unlink($this->dedicatedRedisDir . '/redis.sock');
+            @unlink($this->dedicatedRedisDir . '/redis.log');
+            @rmdir($this->dedicatedRedisDir);
+            $this->dedicatedRedisDir = null;
+        }
     }
 
     private function assertDelivery(int $nodeId, string $status, int $attempts, bool $pending): void

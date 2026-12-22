@@ -56,7 +56,13 @@ class GovUsageProjectionTest extends TestCase
 
     public function test_only_projects_actual_increments_and_recovers_a_rolled_back_late_batch(): void
     {
-        $this->skipTriggerSavepointArtifactOnMysql();
+        $this->runAtProductionTransactionLevelOnMysql(
+            fn () => $this->assertOnlyProjectsActualIncrementsAndRecoversARolledBackLateBatch()
+        );
+    }
+
+    private function assertOnlyProjectsActualIncrementsAndRecoversARolledBackLateBatch(): void
+    {
         Queue::fake();
         $now = now()->timestamp;
         $alice = $this->user();
@@ -182,7 +188,13 @@ class GovUsageProjectionTest extends TestCase
 
     public function test_write_error_is_not_swallowed_and_source_stays_pending(): void
     {
-        $this->skipTriggerSavepointArtifactOnMysql();
+        $this->runAtProductionTransactionLevelOnMysql(
+            fn () => $this->assertWriteErrorIsNotSwallowedAndSourceStaysPending()
+        );
+    }
+
+    private function assertWriteErrorIsNotSwallowedAndSourceStaysPending(): void
+    {
         $now = now()->timestamp;
         $this->applied('write-error', $now, [42 => [3, 5]]);
         $identity = hash('sha256', 'write-error');
@@ -776,16 +788,51 @@ class GovUsageProjectionTest extends TestCase
         ]);
     }
 
-    private function skipTriggerSavepointArtifactOnMysql(): void
+    /**
+     * DB-09 (F-TP-22-16): on MySQL, a SIGNAL raised inside a trigger
+     * releases the RefreshDatabase savepoints (SAVEPOINT transN does
+     * not exist), which is a test-harness artifact, not product
+     * behavior: in production these transactions run at level 1 with
+     * no outer savepoint. These cases used to be skipped outright on
+     * the production driver, citing a standalone evidence run that was
+     * not part of the suite. Instead, on MySQL the case now leaves the
+     * harness transaction, runs at production transaction level 1
+     * in-suite, then wipes its fixture tables and re-enters the harness
+     * transaction so RefreshDatabase teardown still observes exactly
+     * one open transaction. On SQLite the case runs as before.
+     */
+    private function runAtProductionTransactionLevelOnMysql(callable $body): void
     {
-        // On MySQL, a SIGNAL raised inside a trigger releases the
-        // RefreshDatabase savepoints (SAVEPOINT transN does not exist),
-        // which is a test-harness artifact, not product behavior: in
-        // production these transactions run at level 1 with no outer
-        // savepoint. The affected paths are verified on MySQL by the
-        // standalone level-1 evidence run, and in full here on SQLite.
-        if (DB::connection()->getDriverName() === 'mysql') {
-            $this->markTestSkipped('MySQL RefreshDatabase savepoint artifact; covered by the level-1 MySQL evidence run.');
+        if (DB::connection()->getDriverName() !== 'mysql') {
+            $body();
+
+            return;
+        }
+
+        DB::commit();
+        try {
+            $body();
+        } finally {
+            $this->wipeAllTablesExceptMigrations();
+            DB::beginTransaction();
+        }
+    }
+
+    private function wipeAllTablesExceptMigrations(): void
+    {
+        $tables = DB::select(
+            "SELECT table_name AS name FROM information_schema.tables
+             WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'"
+        );
+        DB::statement('SET FOREIGN_KEY_CHECKS = 0');
+        try {
+            foreach ($tables as $table) {
+                if ($table->name !== 'migrations') {
+                    DB::unprepared("TRUNCATE TABLE `{$table->name}`");
+                }
+            }
+        } finally {
+            DB::statement('SET FOREIGN_KEY_CHECKS = 1');
         }
     }
 

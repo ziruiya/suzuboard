@@ -99,9 +99,8 @@ class A015AdminOrderUpdateRaceTest extends TestCase
 
     public function test_dual_process_concurrent_update_blocks_second_request_on_post_lock_state(): void
     {
-        if (!function_exists('pcntl_fork')) {
-            $this->markTestSkipped('Requires pcntl');
-        }
+        // DB-09 gate: explicit skip locally, hard failure in CI / dedicated runs.
+        DatabaseIsolation::requirePcntl('A015AdminOrderUpdateRaceTest');
 
         $order = $this->seedCompletedOrder(1);
         $lockedBarrier = $this->file . '.locked';
@@ -175,9 +174,8 @@ class A015AdminOrderUpdateRaceTest extends TestCase
 
     public function test_concurrent_order_cancellation_blocks_queueing_for_commission_after_lock(): void
     {
-        if (!function_exists('pcntl_fork')) {
-            $this->markTestSkipped('Requires pcntl');
-        }
+        // DB-09 gate: explicit skip locally, hard failure in CI / dedicated runs.
+        DatabaseIsolation::requirePcntl('A015AdminOrderUpdateRaceTest');
 
         $order = $this->seedCompletedOrder(0);
         $lockedBarrier = $this->file . '.cancel_locked';

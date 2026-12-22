@@ -24,12 +24,11 @@ class AuthIssuanceMysqlTest extends TestCase
     {
         parent::setUp();
 
-        if (getenv('PANEL_A_MYSQL') !== '1') {
-            $this->markTestSkipped('Requires the isolated PANEL-A MySQL 8.0 test database.');
-        }
-
-        $this->assertSame('mysql', DB::getDriverName());
-        $this->assertStringStartsWith('8.0.', DB::selectOne('SELECT VERSION() AS version')->version);
+        // DB-09 gate: explicit skip locally, hard failure in CI /
+        // dedicated runs (ci/run-dedicated-concurrency.sh, MySQL 8.0
+        // suite). Requires the isolated PANEL-A MySQL 8.0 test database.
+        \Tests\DatabaseIsolation::requireMysqlVersion('PANEL_A_MYSQL', '8.0.');
+        \Tests\DatabaseIsolation::requirePcntl('AuthIssuanceMysqlTest');
         config([
             'database.connections.' . self::SECOND_CONNECTION => config('database.connections.mysql'),
             'v2board.password_limit_enable' => false,
