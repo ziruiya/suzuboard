@@ -41,7 +41,7 @@
   </script>
   <div id="app"></div>
   {!! $theme_config['custom_html'] ?? '' !!}
-  <script src="/theme/{{$theme}}/assets/suzu-login.js?v=20261221a" defer></script>
+  <script src="/theme/{{$theme}}/assets/suzu-login.js?v=20261222a" defer></script>
   {{-- BRC phase 2 frontend: admin TOTP login challenge (U-4/D-PERM-2) --}}
   <script src="/theme/{{$theme}}/assets/suzu-totp.js?v=20261215a" defer></script>
   <script src="/theme/{{$theme}}/assets/suzu-subreset.js?v=20261215a" defer></script>

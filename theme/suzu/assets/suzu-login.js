@@ -14,7 +14,12 @@
    login visual system; login title + inserted texts follow the locale;
    zh wording 登入 -> 登录 unified; invitation placeholder punctuation
    cleaned; fa-IR menu label "Iran" -> "فارسی"; forget page gains a
-   description head and its submit icon is swapped via CSS. */
+   description head and its submit icon is swapped via CSS.
+   v1.2 (wrap-up, 2026-12-22): fixTitle covers register/forget too —
+   every auth page's document.title follows the active locale in the
+   same "<page> | <app>" shape; the page words live in the dicts as
+   title / titleRegister / titleForget (zh words match the bundle's
+   hardcoded route meta: 登录 / 注册 / 重置密码). */
 (function () {
   if (window.__suzuLoginRedesign) return;
   window.__suzuLoginRedesign = true;
@@ -33,7 +38,9 @@
       regDesc: "注册一个账号，开始使用订阅与连接服务。",
       forgetTitle: "重置密码",
       forgetDesc: "输入您的注册邮箱，我们将发送验证码以重置密码。",
-      title: "登录"
+      title: "登录",
+      titleRegister: "注册",
+      titleForget: "重置密码"
     },
     en: {
       brandSub: "Secure connection · Easy management",
@@ -48,7 +55,9 @@
       regDesc: "Create an account to start using subscriptions and connections.",
       forgetTitle: "Reset Password",
       forgetDesc: "Enter your registered email address and we'll send you a verification code to reset your password.",
-      title: "Login"
+      title: "Login",
+      titleRegister: "Register",
+      titleForget: "Reset Password"
     },
     ja: {
       brandSub: "安全な接続 · 簡単管理",
@@ -63,7 +72,9 @@
       regDesc: "アカウントを作成して、サブスクリプションと接続サービスを利用しましょう。",
       forgetTitle: "パスワード再設定",
       forgetDesc: "登録したメールアドレスを入力してください。パスワード再設定用の認証コードをお送りします。",
-      title: "ログイン"
+      title: "ログイン",
+      titleRegister: "新規登録",
+      titleForget: "パスワード再設定"
     }
   };
 
@@ -211,14 +222,21 @@
     }
 
     if (kind === "register") cleanInvite(content);
+
+    fixTitle();
   }
 
-  /* login page title follows the active locale instead of the bundle's
-     hardcoded zh route meta */
+  /* auth page titles follow the active locale instead of the bundle's
+     hardcoded zh route meta (the bundle composes "<zh word> | <app>"
+     in every locale). Login since v1.1; register/forget since v1.2. */
   function fixTitle() {
-    if (!isLogin()) return;
+    var r = route();
+    if (!r) return;
+    var d = t();
+    var page = r === "login" ? d.title
+      : r === "register" ? d.titleRegister : d.titleForget;
     var app = (window.settings && window.settings.title) || "";
-    var want = app ? t().title + " | " + app : t().title;
+    var want = app ? page + " | " + app : page;
     if (document.title !== want) document.title = want;
   }
 
