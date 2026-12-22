@@ -55,7 +55,7 @@ class PaymentController extends Controller
             // recursively before the config reaches the admin frontend.
             // Only the derived 'key' fingerprint metadata below is
             // exposed, exactly as before.
-            $config = $this->redactConfigSecrets($config);
+            $config = $this->redactConfigSecrets($config, $this->visibleConfigFields($v->payment, $v->id));
             $config['key_fingerprint'] = isset($secret['key']) ? substr(hash('sha256', $secret['key']), 0, 8) : null;
             $config['key_version'] = $referenced ? ($secret['version'] ?? null) : null;
             $config['key_source'] = $referenced ? 'secret_ref' : 'db';
@@ -77,11 +77,49 @@ class PaymentController extends Controller
      * the lowercased field name and recurses into nested config arrays.
      */
     private const SECRET_FIELD_FRAGMENTS = [
-        'key', 'secret', 'token', 'password', 'passwd', 'private',
-        'credential', 'auth', 'hmac', 'seed', 'mnemonic',
+        'key', 'secret', 'token', 'password', 'passwd', 'pwd', 'pass',
+        'private', 'credential', 'auth', 'hmac', 'seed', 'mnemonic',
+        'cert', 'sign', 'dsn', 'webhook',
     ];
 
-    private function redactConfigSecrets(array $config): array
+    /**
+     * FIX-P7 (F-P-07-14): non-secret config fields that may reach the
+     * admin frontend. The previous fragment blacklist alone left the
+     * completeness of redaction to each plugin's naming habits: a
+     * credential named pwd / pass / cert / sign / dsn / webhook (no
+     * _key/_secret suffix) survived it untouched. Redaction is now
+     * default-deny at the top level — a field is visible only when it
+     * is listed here or declared by the gateway plugin's own form()
+     * (see visibleConfigFields()) — and the fragment list (extended
+     * with the names above) still wins over the allowlist at every
+     * nesting level, so a declared-but-secret field stays stripped.
+     */
+    private const NON_SECRET_CONFIG_FIELDS = [
+        'url', 'pid', 'type', 'app_id', 'product_name',
+        'btcpay_url', 'btcpay_storeid',
+        'coinpayments_merchant_id', 'coinpayments_currency',
+        'coinbase_url',
+        'mgate_url', 'mgate_app_id', 'mgate_source_currency',
+        'merchant_id', 'store_id', 'currency', 'source_currency',
+        'verification_review_ref',
+    ];
+
+    private function visibleConfigFields(string $method, mixed $id): array
+    {
+        $fields = self::NON_SECRET_CONFIG_FIELDS;
+        try {
+            // form() keys are the plugin's declared config schema; its
+            // values are discarded here, only the field names are used.
+            foreach ((new PaymentService($method, $id))->form() as $field => $_) {
+                $fields[] = strtolower((string) $field);
+            }
+        } catch (\Throwable) {
+            // Unknown/unloadable gateway: fall back to the static list.
+        }
+        return array_values(array_unique($fields));
+    }
+
+    private function redactConfigSecrets(array $config, ?array $visibleFields = null): array
     {
         foreach ($config as $field => $value) {
             if (is_string($field)) {
@@ -91,6 +129,10 @@ class PaymentController extends Controller
                         unset($config[$field]);
                         continue 2;
                     }
+                }
+                if ($visibleFields !== null && !in_array($name, $visibleFields, true)) {
+                    unset($config[$field]);
+                    continue;
                 }
             }
             if (is_array($value)) {

@@ -45,7 +45,11 @@ class GroupController extends Controller
 
     public function drop(Request $request)
     {
-        $groupId = $request->input('id');
+        // FIX-P7 (F-P-07-31): normalize the id to int once, up front.
+        // group_ids is a JSON array of integer ids; whereJsonContains
+        // is type-sensitive, so the raw request string could miss
+        // in-use servers and let a referenced group be deleted.
+        $groupId = (int) $request->input('id');
 
         $serverGroup = ServerGroup::find($groupId);
         if (!$serverGroup) {

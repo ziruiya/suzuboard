@@ -178,42 +178,69 @@ class OrderController extends Controller
         if (!is_string($note) || trim($note) === '') {
             return $this->fail([400, '请填写人工补单备注']);
         }
-        $order = Order::where('trade_no', $request->input('trade_no'))
-            ->first();
-        if (!$order) {
-            return $this->fail([400202, '订单不存在']);
-        }
-        if ($order->status !== 0)
-            return $this->fail([400, '只能对待支付的订单进行操作']);
+        // FIX-P7 (F-P-07-10): the status check and the money-moving
+        // service call must be atomic. Previously the order was read
+        // without a lock and checked outside any transaction, so two
+        // concurrent requests (manual paid vs cancel, or two manual
+        // paids) could both pass the status check and race to write.
+        // Mirror update(): transaction + lockForUpdate + re-check of
+        // the status on the locked row before touching OrderService.
+        try {
+            return DB::transaction(function () use ($request, $note) {
+                $order = Order::where('trade_no', $request->input('trade_no'))
+                    ->lockForUpdate()
+                    ->first();
+                if (!$order) {
+                    return $this->fail([400202, '订单不存在']);
+                }
+                if ((int) $order->status !== 0)
+                    return $this->fail([400, '只能对待支付的订单进行操作']);
 
-        $orderService = new OrderService($order);
-        // SB-MONEY-004: callback_no carries a unique index (AUD-040), so
-        // the constant 'manual_operation' made every manual confirmation
-        // after the first one fail. Manual receipts get a per-order
-        // identifier instead.
-        if ($orderService->applyPayment('manual_operation_' . $order->trade_no, null, [
-            'note' => trim($note), 'admin_id' => $request->user()?->id,
-        ]) !== OrderService::PAYMENT_APPLIED) {
+                $orderService = new OrderService($order);
+                // SB-MONEY-004: callback_no carries a unique index (AUD-040), so
+                // the constant 'manual_operation' made every manual confirmation
+                // after the first one fail. Manual receipts get a per-order
+                // identifier instead.
+                if ($orderService->applyPayment('manual_operation_' . $order->trade_no, null, [
+                    'note' => trim($note), 'admin_id' => $request->user()?->id,
+                ]) !== OrderService::PAYMENT_APPLIED) {
+                    return $this->fail([500, '更新失败']);
+                }
+                return $this->success(true);
+            });
+        } catch (\Exception $e) {
+            Log::error($e);
             return $this->fail([500, '更新失败']);
         }
-        return $this->success(true);
     }
 
     public function cancel(Request $request)
     {
-        $order = Order::where('trade_no', $request->input('trade_no'))
-            ->first();
-        if (!$order) {
-            return $this->fail([400202, '订单不存在']);
-        }
-        if ($order->status !== 0)
-            return $this->fail([400, '只能对待支付的订单进行操作']);
+        // FIX-P7 (F-P-07-10): same atomicity contract as paid() above —
+        // transaction + lockForUpdate + status re-check on the locked
+        // row, so a concurrent paid() cannot interleave between the
+        // check and OrderService::cancel().
+        try {
+            return DB::transaction(function () use ($request) {
+                $order = Order::where('trade_no', $request->input('trade_no'))
+                    ->lockForUpdate()
+                    ->first();
+                if (!$order) {
+                    return $this->fail([400202, '订单不存在']);
+                }
+                if ((int) $order->status !== 0)
+                    return $this->fail([400, '只能对待支付的订单进行操作']);
 
-        $orderService = new OrderService($order);
-        if (!$orderService->cancel()) {
-            return $this->fail([400, '更新失败']);
+                $orderService = new OrderService($order);
+                if (!$orderService->cancel()) {
+                    return $this->fail([400, '更新失败']);
+                }
+                return $this->success(true);
+            });
+        } catch (\Exception $e) {
+            Log::error($e);
+            return $this->fail([500, '更新失败']);
         }
-        return $this->success(true);
     }
 
     public function update(OrderUpdate $request)
