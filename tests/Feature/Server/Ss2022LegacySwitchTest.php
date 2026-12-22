@@ -16,7 +16,9 @@ use Tests\TestCase;
  *    material ever generated (no new path derives from created_at);
  *  - the legacy derivation is consulted only on the acceptance
  *    side, behind the ss2022.accept_legacy_key switch;
- *  - the switch defaults ON (today's dual-accept behaviour);
+ *  - the switch defaults OFF (R2-P1-01); legacy acceptance needs
+ *    an explicit opt-in (env SS2022_ACCEPT_LEGACY_KEY=true or the
+ *    config value set to true) for a bounded migration window;
  *  - with the switch OFF the legacy key is rejected everywhere:
  *    never in acceptedKeys(), never issued by effectiveKey();
  *  - ss2022:backfill-keys supports --dry-run (writes nothing) and
@@ -67,14 +69,54 @@ class Ss2022LegacySwitchTest extends TestCase
         return base64_encode(substr((string) base64_decode($node->ss2022_key, true), 0, 32));
     }
 
-    public function test_switch_defaults_on_and_legacy_still_verifies(): void
+    public function test_switch_defaults_off_and_legacy_is_rejected(): void
     {
-        $this->assertTrue(config('ss2022.accept_legacy_key'));
+        // R2-P1-01 (F-C-02-13 / F-P-29-22): the config default and
+        // the resolver fallback are both OFF now.
+        $this->assertFalse(config('ss2022.accept_legacy_key'));
+        $this->assertFalse(ServerKeyResolver::legacyKeyAccepted());
+
+        $node = $this->makeLegacyNode();
+        $this->assertSame([], ServerKeyResolver::acceptedKeys($node));
+        $this->assertNull(ServerKeyResolver::effectiveKey($node));
+    }
+
+    public function test_switch_explicitly_on_and_legacy_still_verifies(): void
+    {
+        config(['ss2022.accept_legacy_key' => true]);
         $this->assertTrue(ServerKeyResolver::legacyKeyAccepted());
 
         $node = $this->makeLegacyNode();
         $this->assertSame($this->legacyKey($node), ServerKeyResolver::effectiveKey($node));
         $this->assertSame([$this->legacyKey($node)], ServerKeyResolver::acceptedKeys($node));
+    }
+
+    public function test_rollback_key_requires_confirm_flag(): void
+    {
+        $node = $this->makeSsNode();
+        $key = $node->ss2022_key;
+        $stage = ServerKeyResolver::stage($node);
+        $this->assertNotEmpty($key);
+
+        // Without the guard flag (F-P-03-09): refusal, no change,
+        // and the output names only a fingerprint, never the key.
+        $this->assertSame(1, Artisan::call('ss2022:rollback-key', ['server' => $node->id]));
+        $output = Artisan::output();
+        $this->assertStringContainsString('--confirm-clear-stored-key', $output);
+        $this->assertStringContainsString(substr(hash('sha256', (string) $key), 0, 12), $output);
+        $this->assertStringNotContainsString((string) $key, $output);
+        $node = $node->refresh();
+        $this->assertSame($key, $node->ss2022_key);
+        $this->assertSame($stage, ServerKeyResolver::stage($node));
+
+        // With the flag: the stored key is cleared and stage reset.
+        $this->assertSame(0, Artisan::call('ss2022:rollback-key', [
+            'server' => $node->id,
+            '--confirm-clear-stored-key' => true,
+        ]));
+        $node = $node->refresh();
+        $this->assertEmpty($node->ss2022_key);
+        $this->assertSame(ServerKeyResolver::STAGE_UNSTAGED, ServerKeyResolver::stage($node));
     }
 
     public function test_stored_key_is_preferred_over_legacy(): void
@@ -98,13 +140,15 @@ class Ss2022LegacySwitchTest extends TestCase
 
     public function test_switch_off_rejects_legacy_during_dual_stages(): void
     {
+        // The dual-stage window presupposes the explicit opt-in.
+        config(['ss2022.accept_legacy_key' => true]);
         $node = $this->makeLegacyNode();
         $this->assertSame(0, Artisan::call('ss2022:backfill-keys'));
         $node = $node->refresh();
         $this->assertSame(ServerKeyResolver::STAGE_DUAL_SUBSCRIPTION_LEGACY, ServerKeyResolver::stage($node));
 
-        // Switch on (default): stage 1 still issues legacy and
-        // dual-accepts both keys.
+        // Switch on (explicit opt-in): stage 1 still issues legacy
+        // and dual-accepts both keys.
         $this->assertSame($this->legacyKey($node), ServerKeyResolver::effectiveKey($node));
         $this->assertSame(
             [$this->legacyKey($node), $this->storedKey($node)],

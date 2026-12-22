@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Models\Server;
 use App\Services\ServerKeyResolver;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Log;
 
 /**
  * D-P1-02 / BF A-route per-node rollback lever: clear a node's
@@ -23,7 +24,7 @@ use Illuminate\Console\Command;
  */
 class Ss2022RollbackKey extends Command
 {
-    protected $signature = 'ss2022:rollback-key {server : server id}';
+    protected $signature = 'ss2022:rollback-key {server : server id} {--confirm-clear-stored-key : required (F-P-03-09): attest you intend to clear the stored random key and revert this node to the legacy derivation}';
 
     protected $description = 'D-P1-02: clear a node\'s stored SS2022 key and reset its transition stage, reverting it to the legacy derivation';
 
@@ -49,11 +50,29 @@ class Ss2022RollbackKey extends Command
             $this->warn("server {$source->id} carries no stored key; nothing to roll back");
             return self::SUCCESS;
         }
+        // F-P-03-09 guard: clearing the stored random key is
+        // destructive, so it needs an explicit confirmation flag -
+        // the same pattern Ss2022AdvanceKey uses for its 1->2 flip.
+        // Before anything is cleared, show and log a fingerprint of
+        // the key that would be cleared (never the key itself): the
+        // log line is the pre-clear backup/audit record.
+        $stage = ServerKeyResolver::stage($source);
+        $fingerprint = substr(hash('sha256', (string) $source->getAttribute('ss2022_key')), 0, 12);
+        if (!$this->option('confirm-clear-stored-key')) {
+            $this->error("server {$source->id}: refusing to clear the stored key without --confirm-clear-stored-key; would clear stored key fingerprint sha256:{$fingerprint} at stage {$stage} and reset the stage. Nothing was changed. Re-run with --confirm-clear-stored-key to proceed.");
+            return self::FAILURE;
+        }
+        Log::warning('ss2022:rollback-key clearing stored key (pre-clear fingerprint record)', [
+            'server_id' => $source->id,
+            'stage' => $stage,
+            'stored_key_fingerprint' => 'sha256:' . $fingerprint,
+        ]);
+        $this->warn("server {$source->id}: clearing stored key fingerprint sha256:{$fingerprint} (stage {$stage})");
         $source->forceFill([
             'ss2022_key' => null,
             'ss2022_key_stage' => ServerKeyResolver::STAGE_UNSTAGED,
         ])->saveQuietly();
-        $this->warn("server {$source->id}: stored key cleared and stage reset; node now resolves via the legacy derivation");
+        $this->warn("server {$source->id}: stored key cleared (was sha256:{$fingerprint}) and stage reset; node now resolves via the legacy derivation");
         return self::SUCCESS;
     }
 }

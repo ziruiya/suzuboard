@@ -25,6 +25,15 @@ class Ss2022ServerKeyTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // R2-P1-01: legacy acceptance now defaults OFF; parts of
+        // this suite exercise the legacy fallback / transition
+        // window, so it opts in explicitly.
+        config(['ss2022.accept_legacy_key' => true]);
+    }
+
     private const TS = '2026-01-02 03:04:05';
 
     private function makeSsNode(string $cipher, array $extra = []): Server
@@ -161,7 +170,7 @@ class Ss2022ServerKeyTest extends TestCase
         Artisan::call('ss2022:backfill-keys');
         $this->assertSame($firstA, $a->refresh()->ss2022_key, 'backfill must never rotate an existing key');
 
-        Artisan::call('ss2022:rollback-key', ['server' => $a->id]);
+        Artisan::call('ss2022:rollback-key', ['server' => $a->id, '--confirm-clear-stored-key' => true]);
         $a = $a->refresh();
         $this->assertEmpty($a->ss2022_key);
         $this->assertSame(

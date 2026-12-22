@@ -85,12 +85,15 @@ use Illuminate\Support\Facades\Log;
  *     node still runs on, and the stage 1–2 dual-accept window),
  *     and only while the explicit switch
  *     config('ss2022.accept_legacy_key') is on. The switch
- *     defaults to ON, so behaviour is unchanged until the
- *     deployment window finishes the fleet backfill; switching it
- *     off rejects the legacy key everywhere: acceptedKeys() never
- *     lists it, and effectiveKey() never issues it (a node without
- *     a stored key then resolves to no key at all instead of the
- *     enumerable derivation).
+ *     defaults to OFF (R2-P1-01 / F-C-02-13, F-P-29-22): it must
+ *     be enabled explicitly (SS2022_ACCEPT_LEGACY_KEY=true) for a
+ *     bounded migration window while the fleet backfill runs.
+ *     While it is off the legacy key is rejected everywhere:
+ *     acceptedKeys() never lists it, and effectiveKey() never
+ *     issues it (a node without a stored key then resolves to no
+ *     key at all instead of the enumerable derivation). Every
+ *     actual acceptance of the legacy key is logged as a warning
+ *     so the migration window stays observable.
  */
 final class ServerKeyResolver
 {
@@ -126,16 +129,33 @@ final class ServerKeyResolver
     }
 
     /**
-     * FIX-P1: whether the legacy timestamp-derived key may still be
-     * recognised/issued during the staged backfill. Driven by the
-     * explicit ss2022.accept_legacy_key config switch (env
-     * SS2022_ACCEPT_LEGACY_KEY), default ON = today's dual-accept
-     * behaviour. Turn it off only after every shadowsocks node
-     * carries a stored key and has been advanced to stage 3.
+     * FIX-P1 / R2-P1-01: whether the legacy timestamp-derived key
+     * may still be recognised/issued during the staged backfill.
+     * Driven by the explicit ss2022.accept_legacy_key config switch
+     * (env SS2022_ACCEPT_LEGACY_KEY), default OFF: the fallback here
+     * matches the config default (false) so a missing config value
+     * can never silently re-open legacy acceptance. Enable it only
+     * for a bounded migration window, and only until every
+     * shadowsocks node carries a stored key at stage 3.
      */
     public static function legacyKeyAccepted(): bool
     {
-        return (bool) config('ss2022.accept_legacy_key', true);
+        return (bool) config('ss2022.accept_legacy_key', false);
+    }
+
+    /**
+     * R2-P1-01 (F-P-29-22): accepting the legacy key must never be
+     * silent - mirror the warning the switch-off branch already
+     * emits so legacy use stays observable in logs. Key material
+     * itself is never logged.
+     */
+    private static function warnLegacyKeyAccepted(Server $source, string $context): void
+    {
+        Log::warning('ss2022: legacy timestamp-derived key accepted (enumerable derivation; backfill this node and close the migration window)', [
+            'server_id' => $source->id,
+            'stage' => self::stage($source),
+            'context' => $context,
+        ]);
     }
 
     private static function cipherKeySize(Server $node): ?int
@@ -206,6 +226,7 @@ final class ServerKeyResolver
                 ]);
                 return null;
             }
+            self::warnLegacyKeyAccepted($source, 'effectiveKey:no-stored-key');
             return self::legacyKey($source, $size);
         }
         if (self::stage($node) === self::STAGE_DUAL_SUBSCRIPTION_LEGACY && self::legacyKeyAccepted()) {
@@ -214,6 +235,7 @@ final class ServerKeyResolver
             // node is advanced — nothing changes for users yet.
             // (With the FIX-P1 switch off, stage 1 falls through to
             // the stored key: legacy is no longer issued at all.)
+            self::warnLegacyKeyAccepted($source, 'effectiveKey:stage-1-dual');
             return self::legacyKey($source, $size);
         }
         return $stored;
@@ -247,9 +269,15 @@ final class ServerKeyResolver
             return $stored === null ? [] : [$stored];
         }
         if ($stored === null) {
+            self::warnLegacyKeyAccepted($source, 'acceptedKeys:no-stored-key');
             return [self::legacyKey($source, $size)];
         }
-        return match (self::stage($node)) {
+        $stage = self::stage($node);
+        if ($stage === self::STAGE_DUAL_SUBSCRIPTION_LEGACY
+            || $stage === self::STAGE_DUAL_SUBSCRIPTION_STORED) {
+            self::warnLegacyKeyAccepted($source, 'acceptedKeys:dual-stage');
+        }
+        return match ($stage) {
             self::STAGE_DUAL_SUBSCRIPTION_LEGACY => array_values(array_unique([
                 self::legacyKey($source, $size),
                 $stored,

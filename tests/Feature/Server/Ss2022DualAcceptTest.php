@@ -31,6 +31,15 @@ class Ss2022DualAcceptTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // R2-P1-01: legacy acceptance now defaults OFF; this suite
+        // exercises the dual-accept migration window, so it opts in
+        // explicitly (the production default stays closed).
+        config(['ss2022.accept_legacy_key' => true]);
+    }
+
     private const TS = '2026-01-02 03:04:05';
     private const CIPHER = '2022-blake3-aes-256-gcm';
 
@@ -202,7 +211,7 @@ class Ss2022DualAcceptTest extends TestCase
         $node = $node->refresh();
         $this->assertSame($this->storedKey($node), ServerKeyResolver::effectiveKey($node));
 
-        $this->assertSame(0, Artisan::call('ss2022:rollback-key', ['server' => $node->id]));
+        $this->assertSame(0, Artisan::call('ss2022:rollback-key', ['server' => $node->id, '--confirm-clear-stored-key' => true]));
         $node = $node->refresh();
         $this->assertEmpty($node->ss2022_key);
         $this->assertSame(ServerKeyResolver::STAGE_UNSTAGED, ServerKeyResolver::stage($node));
@@ -334,7 +343,7 @@ class Ss2022DualAcceptTest extends TestCase
         // Runbook disposal path: roll back (clear key, stage 0),
         // then re-run backfill — the node lands at stage 1 with both
         // keys accepted.
-        $this->assertSame(0, Artisan::call('ss2022:rollback-key', ['server' => $node->id]));
+        $this->assertSame(0, Artisan::call('ss2022:rollback-key', ['server' => $node->id, '--confirm-clear-stored-key' => true]));
         $this->assertSame(0, Artisan::call('ss2022:backfill-keys'));
         $node = $node->refresh();
         $this->assertSame(ServerKeyResolver::STAGE_DUAL_SUBSCRIPTION_LEGACY, ServerKeyResolver::stage($node));
