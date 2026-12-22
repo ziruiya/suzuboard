@@ -45,22 +45,57 @@ class EnterpriseInventoryHealthService
     /** The dedicated probe identity (V07: never the patrol account 429). */
     public function probeUser(): User
     {
+        // F-P-19-02: the probe identity's uuid/token are REAL subscription
+        // credentials (verifyDelivery compares node passwords against the
+        // uuid), so a permanent 1 TiB / 5-year account is a standing
+        // high-value credential if it ever leaks. The probe only ever
+        // fetches generate_204 responses, so its quota is capped at a
+        // small operational allowance and its credentials live on a
+        // short rolling TTL: every probeUser() call converges an existing
+        // account back inside the cap, and when the credential window
+        // runs down (expired, missing, or < 24 h left) the uuid/token are
+        // ROTATED and the window renewed — no code path may widen the
+        // account back beyond the configured cap/TTL.
+        $cap = max(1, (int) config('suzu_enterprise.probe_transfer_enable_bytes', 10 * 1024 * 1024));
+        $ttlDays = max(1, (int) config('suzu_enterprise.probe_credential_ttl_days', 7));
         $user = User::where('email', self::PROBE_EMAIL)->first();
-        if ($user) {
-            return $user;
+        if (!$user) {
+            // D-P1-18: system-internal probe identity; privileged fields are
+            // written via forceCreate() (the create-form of forceFill()).
+            return User::forceCreate([
+                'email' => self::PROBE_EMAIL,
+                'password' => bcrypt(Str::random(48)),
+                'uuid' => Str::uuid()->toString(),
+                'token' => Str::random(32),
+                'transfer_enable' => $cap,
+                'expired_at' => now()->addDays($ttlDays)->timestamp,
+                'banned' => 0,
+                'is_admin' => 0,
+            ]);
         }
-        // D-P1-18: system-internal probe identity; privileged fields are
-        // written via forceCreate() (the create-form of forceFill()).
-        return User::forceCreate([
-            'email' => self::PROBE_EMAIL,
-            'password' => bcrypt(Str::random(48)),
-            'uuid' => Str::uuid()->toString(),
-            'token' => Str::random(32),
-            'transfer_enable' => 1024 * 1073741824,
-            'expired_at' => now()->addYears(5)->timestamp,
-            'banned' => 0,
-            'is_admin' => 0,
-        ]);
+        $dirty = false;
+        if ((int) $user->transfer_enable > $cap) {
+            $user->transfer_enable = $cap;
+            $dirty = true;
+        }
+        if ($user->expired_at === null
+            || (int) $user->expired_at < now()->addDay()->timestamp
+            || (int) $user->expired_at > now()->addDays($ttlDays)->timestamp) {
+            // Rotate when the window is missing, running down (< 24 h
+            // left), or LONGER than policy (a legacy multi-year expiry:
+            // its credentials were minted under the old standing-account
+            // regime and are retired on first sight).
+            $user->uuid = Str::uuid()->toString();
+            $user->token = Str::random(32);
+            $user->expired_at = now()->addDays($ttlDays)->timestamp;
+            $user->u = 0;
+            $user->d = 0;
+            $dirty = true;
+        }
+        if ($dirty) {
+            $user->save();
+        }
+        return $user;
     }
 
     /**

@@ -19,6 +19,12 @@ use Illuminate\Console\Command;
  * computes the outcomes with every write rolled back, which is the
  * only form of this command allowed against production data before
  * the real registration run.
+ *
+ * F-P-19-19: NEW registrations are closed by default — the service
+ * refuses unless suzu_enterprise.recovery_batch_registration_enabled
+ * is explicitly enabled (and the batch id allowlisted, when one is
+ * configured). Re-running an already-registered batch id stays a
+ * read-only replay of its stored results.
  */
 class EnterpriseRecoveryBatch extends Command
 {

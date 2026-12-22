@@ -25,6 +25,15 @@ use App\Services\OrderService;
  */
 class EnterpriseRecoveryR1Test extends EnterpriseTestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // F-P-19-19: batch registration is closed by default; this suite
+        // exercises the registration entry itself, so it opts in
+        // explicitly (no batch-id allowlist restriction).
+        config(['suzu_enterprise.recovery_batch_registration_enabled' => true]);
+    }
+
     private function purchaseAndPay(User $user, ?string $purposeCode = 'JP_TIKTOK'): Order
     {
         $order = OrderService::createFromRequest(

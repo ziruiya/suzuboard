@@ -37,7 +37,11 @@ class EnterpriseKitRecoveryService
     public const ROUND_INTERVAL_SECONDS = 300;
     public const COOLDOWN_SECONDS = 3600;
 
-    /** Frozen whitelist for the one-time batch registration (ENT-R1). */
+    /**
+     * Frozen whitelist for the one-time batch registration (ENT-R1).
+     * F-P-19-19: the registration entry itself is closed by default —
+     * see the gate at the top of registerBatch().
+     */
     public const FROZEN_KIT_IDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24];
 
     public function __construct(
@@ -77,6 +81,26 @@ class EnterpriseKitRecoveryService
      */
     public function registerBatch(string $batchId, array $kitIds, array $evidence, ?int $adminId = null, bool $dryRun = false): array
     {
+        // F-P-19-19: this entry was designed as a ONE-TIME registration,
+        // but it stayed live indefinitely — any caller with a self-made
+        // evidence string could stamp HEALTH_FAILURE (recovery-channel
+        // eligibility) onto any quarantined unassigned kit in the frozen
+        // list, with no expiry and no batch-id constraint. The entry is
+        // now closed by default: NEW registrations require the explicit
+        // config opt-in (suzu_enterprise.recovery_batch_registration_enabled)
+        // and, when an allowlist is configured, a whitelisted batch id.
+        // Re-reading an already-registered batch (idempotent replay /
+        // dry-run of a committed batch) stays allowed — it writes nothing.
+        $alreadyRegistered = EnterpriseRecoveryBatch::where('batch_id', $batchId)->exists();
+        if (!$alreadyRegistered) {
+            if (!config('suzu_enterprise.recovery_batch_registration_enabled', false)) {
+                throw new \RuntimeException('recovery batch registration is closed (one-time ENT-R1 entry retired; enable suzu_enterprise.recovery_batch_registration_enabled to re-open it for a named batch)');
+            }
+            $allowlist = (array) config('suzu_enterprise.recovery_batch_id_allowlist', []);
+            if ($allowlist !== [] && !in_array($batchId, $allowlist, true)) {
+                throw new \RuntimeException('batch id is not on the recovery registration allowlist: ' . $batchId);
+            }
+        }
         $kitIds = array_values(array_unique(array_map('intval', $kitIds)));
         $outside = array_diff($kitIds, self::FROZEN_KIT_IDS);
         if ($outside !== []) {

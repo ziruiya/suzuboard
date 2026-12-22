@@ -58,16 +58,36 @@ class EnterpriseLifecycleService
             if (!$user || $user->expired_at === null || $user->expired_at >= time()) {
                 continue;
             }
-            DB::transaction(function () use ($kit, $user) {
+            // F-P-19-23: the locked re-read must re-verify that the kit
+            // is still in an expirable state AND still owned by the user
+            // the outer scan saw. Between the scan and the lock the kit
+            // may have been re-assigned to a new owner (or moved on); the
+            // old code only excluded GRACE_HELD, so it would stamp the
+            // OLD owner's grace_until onto the new owner's kit and force
+            // it into GRACE_HELD. The counter only counts transitions
+            // that actually happened (the transaction reports back).
+            $transitioned = DB::transaction(function () use ($kit, $user) {
                 $kit = EnterpriseInventoryKit::lockForUpdate()->find($kit->id);
-                if (!$kit || $kit->status === EnterpriseInventoryKit::STATUS_GRACE_HELD) {
-                    return;
+                if (!$kit) {
+                    return false;
+                }
+                if (!in_array($kit->status, [
+                    EnterpriseInventoryKit::STATUS_ASSIGNED,
+                    EnterpriseInventoryKit::STATUS_ASSIGNED_LEGACY,
+                ], true)) {
+                    return false;
+                }
+                if ((int) $kit->current_user_id !== (int) $user->id) {
+                    return false;
                 }
                 $kit->grace_until = \Carbon\Carbon::createFromTimestamp($user->expired_at)->addDays(7);
                 $kit->save();
                 $this->inventory->transitionInLock($kit, EnterpriseInventoryKit::STATUS_GRACE_HELD, 'kit.grace', "user {$user->id} expired at {$user->expired_at}");
+                return true;
             });
-            $moved++;
+            if ($transitioned) {
+                $moved++;
+            }
         }
         return $moved;
     }

@@ -201,6 +201,27 @@ class EnterpriseRelayKitBuilderService
             return ['state' => 'failed', 'bindings' => []];
         }
         if ($bindings->every(fn (Binding $binding) => $binding->status === Binding::STATUS_COMPLETE)) {
+            if ($kit->status === Kit::STATUS_BUILDING) {
+                // F-P-19-27: a BUILDING kit whose bindings are all
+                // COMPLETE used to fall into 'noop' here — and the sweep
+                // (advanceInFlightKits) never selected it either, so the
+                // kit was a dead state outside every self-healing path
+                // (the BUILDING -> VERIFYING transition in advanceDns
+                // only fires inside the call that completes the LAST
+                // binding; any state skew after that was permanent).
+                // Heal it exactly the way advanceDns commits a final
+                // completion: under a row lock, re-checked, in one
+                // transaction with the transition.
+                DB::transaction(function () use ($kit) {
+                    $locked = Kit::lockForUpdate()->findOrFail($kit->id);
+                    if ($locked->status === Kit::STATUS_BUILDING
+                        && !Binding::where('kit_id', $kit->id)->where('status', '!=', Binding::STATUS_COMPLETE)->exists()) {
+                        $this->inventory->transitionInLock($locked, Kit::STATUS_VERIFYING, 'kit.verifying', 'relay bindings complete (advance self-heal)');
+                    }
+                });
+                $kit->refresh();
+                return ['state' => $kit->status === Kit::STATUS_VERIFYING ? 'verifying' : 'noop', 'bindings' => []];
+            }
             $state = match (true) {
                 $kit->status === Kit::STATUS_READY => 'ready',
                 $kit->status === Kit::STATUS_VERIFYING => 'verifying',
@@ -419,7 +440,12 @@ class EnterpriseRelayKitBuilderService
             ->where(function ($query) {
                 $query->whereIn('id', Binding::whereNotIn('status', self::TERMINAL)->select('kit_id'))
                     ->orWhere(function ($query) {
-                        $query->where('status', Kit::STATUS_VERIFYING)
+                        // F-P-19-27: the all-COMPLETE branch must also
+                        // select BUILDING kits, not only VERIFYING ones —
+                        // a BUILDING kit with every binding COMPLETE was
+                        // never picked up by the sweep and could never
+                        // reach VERIFYING.
+                        $query->whereIn('status', [Kit::STATUS_BUILDING, Kit::STATUS_VERIFYING])
                             ->whereIn('id', Binding::where('status', Binding::STATUS_COMPLETE)->select('kit_id'))
                             ->whereNotIn('id', Binding::where('status', '!=', Binding::STATUS_COMPLETE)->select('kit_id'));
                     });

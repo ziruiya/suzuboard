@@ -111,6 +111,27 @@ class EnterpriseKitBuilderService
             if ($rules->count() !== 2) {
                 throw new \RuntimeException('Exactly two READY rules are required');
             }
+            // F-P-19-11: whereIn() does not preserve the caller's order
+            // and the query carried no ORDER BY, so claimPair() assigned
+            // PRIMARY/BACKUP by undefined DB return order — the pair the
+            // admin confirmed could be swapped in the database. The
+            // caller's $ruleIds order is the confirmed order (primary
+            // first, backup second, the same convention consumeRulePair's
+            // orderBy('id') approximates): re-sort the locked rows by it
+            // so role assignment is deterministic.
+            $order = array_flip(array_values(array_unique(array_map('intval', $ruleIds))));
+            $rules = $rules->sortBy(fn($rule) => $order[(int) $rule->id] ?? PHP_INT_MAX)->values();
+            // A rule that already carries a node_role designation must
+            // not be silently re-roled by position: a preset role that
+            // contradicts the confirmed order refuses the confirm.
+            foreach ($rules as $i => $rule) {
+                $expectedRole = $i === 0
+                    ? EnterpriseInventoryNode::ROLE_PRIMARY
+                    : EnterpriseInventoryNode::ROLE_BACKUP;
+                if ($rule->node_role !== null && $rule->node_role !== $expectedRole) {
+                    throw new \RuntimeException('rule ' . $rule->id . ' is already designated ' . $rule->node_role . '; it cannot be confirmed as ' . $expectedRole);
+                }
+            }
             foreach ($rules as $rule) {
                 if ((int) $rule->purpose_id !== (int) $kit->purpose_id) {
                     throw new \RuntimeException('rule ' . $rule->id . ' belongs to a different purpose than the kit');

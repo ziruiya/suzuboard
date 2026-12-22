@@ -67,4 +67,25 @@ return [
      * probe time, comfortably covering the pull cycle.
      */
     'health_verify_backoff_seconds' => array_map('intval', explode(',', (string) env('SUZU_ENT_HEALTH_VERIFY_BACKOFF', '20,40,60,90'))),
+
+    /*
+     * F-P-19-02: probe identity (EnterpriseInventoryHealthService::probeUser)
+     * quota cap and credential TTL. The probe account's uuid/token are real
+     * subscription credentials, so the account is converged to at most this
+     * many bytes of transfer and its credentials rotate on a rolling TTL
+     * of this many days instead of living for 5 years at 1 TiB.
+     */
+    'probe_transfer_enable_bytes' => (int) env('SUZU_ENT_PROBE_TRANSFER_BYTES', 10485760),
+    'probe_credential_ttl_days' => (int) env('SUZU_ENT_PROBE_TTL_DAYS', 7),
+
+    /*
+     * F-P-19-19: the ENT-R1 one-time batch registration entry
+     * (EnterpriseKitRecoveryService::registerBatch) is CLOSED by default.
+     * It may only stamp quarantine sources while explicitly re-enabled,
+     * and — when an allowlist is configured — only for batch ids on the
+     * list. Already-registered batches stay readable (idempotent replay)
+     * regardless of this gate.
+     */
+    'recovery_batch_registration_enabled' => filter_var(env('SUZU_ENT_RECOVERY_BATCH_REGISTRATION', false), FILTER_VALIDATE_BOOLEAN),
+    'recovery_batch_id_allowlist' => array_values(array_filter(array_map('trim', explode(',', (string) env('SUZU_ENT_RECOVERY_BATCH_ALLOWLIST', ''))))),
 ];
