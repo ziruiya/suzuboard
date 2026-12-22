@@ -17,16 +17,24 @@
  * Provision a fresh 32-byte random hex REPLICA_PROOF on the replica only.
  * Serve its literal value at /.well-known/panel-test-replica (no redirects).
  * Usage: node spa-replica-drive.js
- * Env: REPLICA_BASE (default http://127.0.0.1:8000), REPLICA_EMAIL,
- *      REPLICA_PASSWORD, CHROME_PORT (default 9333), EVIDENCE_DIR.
+ * Env: REPLICA_BASE (default http://127.0.0.1:8000), REPLICA_EMAIL and
+ *      REPLICA_PASSWORD (both REQUIRED, no defaults), CHROME_PORT
+ *      (default 9333), EVIDENCE_DIR.
  */
 const { spawn } = require("node:child_process");
 const { writeFileSync, mkdirSync } = require("node:fs");
 const http = require("node:http");
 
 const BASE = process.env.REPLICA_BASE || "http://127.0.0.1:8000";
-const EMAIL = process.env.REPLICA_EMAIL || "buyer@replica.test";
-const PASSWORD = process.env.REPLICA_PASSWORD || "replica-pass-1";
+// F-TJ-02-09: no in-repo default credentials. A replica account is
+// provisioned per replica environment; its email/password MUST come
+// from the environment. Failing closed here (like REPLICA_PROOF
+// below) means a copy of this repo alone can never log in anywhere.
+const EMAIL = process.env.REPLICA_EMAIL;
+const PASSWORD = process.env.REPLICA_PASSWORD;
+if (!EMAIL || !PASSWORD) {
+  throw new Error("Refusing replica: REPLICA_EMAIL and REPLICA_PASSWORD must be set (no defaults)");
+}
 const PORT = Number(process.env.CHROME_PORT || 9333);
 const OUT = process.env.EVIDENCE_DIR || "/root/gpt-queue-20261203/storefront-r3";
 

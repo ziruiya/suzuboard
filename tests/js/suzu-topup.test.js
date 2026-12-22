@@ -238,16 +238,29 @@ const sNext = tr.nextSeq();
 assert.strictEqual(tr.shouldApply(tr.generation(), sNext), true); // fresh response still applies
 
 // ---- R4 M-08-R3-C: bounded foreground poll is wired and bounded ----
+// F-TJ-02-02: the previous wiring assertions were raw substring
+// includes() checks on the source — a token sitting in a comment or
+// in dead code passed them, so a commented-out poll/linkage wiring
+// stayed green. Those positive checks are REPLACED by the
+// behavioural page-drive at the bottom of this file, which loads
+// the real module into a fake page and observes the wiring working:
+// the interval registration and its period, a poll tick issuing a
+// status GET, the purchase POST hitting the purchase endpoint, the
+// guard.isBusy() write barrier blocking a poll while a purchase is
+// in flight, requestResync() issuing a genuinely new GET after a
+// failed purchase, and the native linkage calling getUserInfo()
+// then getUserSubscribe(). Commenting any of that wiring out makes
+// the behavioural section fail. The two NEGATIVE checks below stay
+// as source checks on purpose: absence checks fail (never pass)
+// when the token appears anywhere, comments included, so they
+// cannot produce the false green F-TJ-02-02 describes.
 assert.strictEqual(pollIntervalMs, 30000);
 const src = require('fs').readFileSync(require('path').join(__dirname, '../../theme/suzu/assets/suzu-topup.js'), 'utf8');
-assert.ok(src.includes('requestResync'), 'R4 resync helper present');
-assert.ok(src.includes('resyncEpoch'), 'R4 resync epoch present');
-assert.ok(src.includes('guard.isBusy()'), 'R4 purchase write barrier present');
-assert.ok(src.includes('/user/trafficTopup/purchase'), 'TOPUP-PAID purchase endpoint wired');
-assert.ok(src.includes('cycle_ending'), 'TOPUP-CYCLE-GUARD cycle_ending mode wired');
 assert.ok(!src.includes('trafficTopup/claim'), 'TOPUP-PAID: the retired claim endpoint is never called');
 assert.ok(!src.includes('免费'), 'TOPUP-PAID: no free-grant wording anywhere');
-assert.ok(src.includes('setInterval(pollTick, POLL_INTERVAL_MS)'), 'R4 poll wired');
+// cycle_ending wiring is covered behaviourally by the pure
+// topupViewModel cycle-ending cases above (mode/button/note), not
+// by a substring check.
 
 // ---- nativeLinkage (R6 M-08-R3-C-R5) ----
 // The R5 counterexample, as a state-machine walk: TE is observed
@@ -295,10 +308,10 @@ lk.reset();
 assert.strictEqual(lk.synced(), null);
 assert.strictEqual(lk.pending(), null);
 assert.strictEqual(lk.inFlight(), false);
-// R6 source wiring: completion-gated retry lives in the page logic
-assert.ok(src.includes('nativeLinkage'), 'R6 linkage tracker present');
-assert.ok(src.includes('linkage.observe'), 'R6 observe wired');
-assert.ok(src.includes('getUserSubscribe'), 'R6 chained subscribe step kept');
+// R6 page wiring (linkage.observe -> getUserInfo ->
+// getUserSubscribe chain) is asserted behaviourally in the
+// page-drive section at the bottom of this file (F-TJ-02-02);
+// the pure nativeLinkage state machine itself is walked above.
 
 
 // ---- nativeLinkage (R7 M-08-R3-C-R6) ----
@@ -329,4 +342,164 @@ assert.strictEqual(lk2.synced(), 300 * GB);
 assert.strictEqual(lk2.pending(), null);
 assert.strictEqual(lk2.observe(300 * GB), false);        // steady state again
 
-console.log('suzu-topup.test.js: all assertions passed');
+// ---- F-TJ-02-02: behavioural page-drive for the wiring ----
+// Loads the REAL suzu-topup.js page logic (the part after the
+// module.exports early-return) into a vm with a fake page: stubbed
+// fetch, localStorage, DOM anchor, Pinia-like native user store and
+// a captured setInterval. Every wiring claim the old substring
+// checks made is now observed as behaviour.
+const vm = require('node:vm');
+(async () => {
+  const GBb = GB;
+  const statusPayload = () => ({
+    status: 'success',
+    data: {
+      state: 'purchasable', eligible: true, reason: null,
+      amount_bytes: 100 * GBb, amount_gb: 100, price_cents: 1000,
+      claimed: false, portions_used: 0, portions_remaining: 10,
+      portions_max: 10, cycle_end_at: Math.floor(Date.now() / 1000) + 86400,
+      cycle_end_text: '2026-01-01 00:00',
+      transfer_enable: 200 * GBb, base_transfer_enable: 200 * GBb,
+      used_bytes: 50 * GBb
+    }
+  });
+  const calls = [];           // {url, method}
+  let postResponder = null;   // set per purchase attempt
+  const fetchStub = (url, opts = {}) => {
+    const method = opts.method || 'GET';
+    calls.push({ url, method });
+    if (url === '/api/v1/user/trafficTopup/purchase') {
+      assert.ok(postResponder, 'purchase POST responder armed');
+      return postResponder();
+    }
+    assert.strictEqual(url, '/api/v1/user/trafficTopup');
+    return Promise.resolve({ json: () => Promise.resolve(statusPayload()) });
+  };
+  const getCount = () => calls.filter(c => c.method === 'GET').length;
+  const postCalls = () => calls.filter(c => c.method === 'POST');
+
+  // native store fake (Pinia-like): records the linkage chain
+  const storeCalls = [];
+  const store = {
+    userInfo: { transfer_enable: 0, subscribe: null },
+    getUserInfo() {
+      storeCalls.push('getUserInfo');
+      store.userInfo.transfer_enable = 200 * GBb;
+      return Promise.resolve();
+    },
+    getUserSubscribe() {
+      storeCalls.push('getUserSubscribe');
+      store.userInfo.subscribe = { plan_id: 1 };
+      return Promise.resolve();
+    }
+  };
+  const pinia = { _s: new Map([['user', store]]) };
+  const appEl = { __vue_app__: { config: { globalProperties: { $pinia: pinia } } } };
+
+  // minimal DOM fakes
+  const byId = {};
+  const goBtn = { handlers: {}, addEventListener(ev, fn) { this.handlers[ev] = fn; }, click() { this.handlers.click(); } };
+  const dummyBtn = { addEventListener() {} };
+  function makeEl(tag) {
+    return {
+      tagName: (tag || 'div').toUpperCase(), id: '', className: '',
+      innerHTML: '', textContent: '', parentNode: null, parentElement: null,
+      previousSibling: null, nextSibling: null,
+      closest() { return null; },
+      remove() { if (this.id) delete byId[this.id]; },
+      addEventListener() {},
+      querySelector(sel) {
+        if (sel === '#suzu-topup-go') return this.innerHTML.includes('suzu-topup-go') ? goBtn : null;
+        if (sel === '#suzu-topup-minus') return dummyBtn;
+        if (sel === '#suzu-topup-plus') return dummyBtn;
+        return null;
+      }
+    };
+  }
+  const anchor = makeEl('div');
+  anchor.textContent = '流量 已用 50 GB / 200 GB';
+  anchor.parentNode = {
+    insertBefore(node) { node.parentNode = this; node.previousSibling = anchor; if (node.id) byId[node.id] = node; }
+  };
+  const documentFake = {
+    readyState: 'complete', hidden: false, body: {},
+    querySelector(sel) { return sel === '#app' ? appEl : null; },
+    querySelectorAll() { return [anchor]; },
+    getElementById(id) { return byId[id] || null; },
+    createElement(tag) { return makeEl(tag); },
+    addEventListener() {}
+  };
+  const intervals = [];
+  const sandbox = {
+    console, Promise, JSON, Math, Number, String, Boolean, Date, RegExp, Error, isFinite,
+    setTimeout, clearTimeout, AbortController,
+    fetch: fetchStub,
+    localStorage: {
+      getItem: () => JSON.stringify({ value: 'tok-behaviour', expire: Date.now() + 3600000 })
+    },
+    location: { hash: '#/dashboard', pathname: '/' },
+    document: documentFake,
+    MutationObserver: class { observe() {} },
+    setInterval(fn, ms) { intervals.push({ fn, ms }); return intervals.length; },
+    clearInterval() {},
+    addEventListener() {}
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(src, sandbox, { filename: 'suzu-topup.js' });
+  const flush = async () => { for (let i = 0; i < 12; i++) await new Promise(r => setImmediate(r)); };
+  await flush();
+
+  // poll wiring: exactly one interval, at the bounded 30s period
+  assert.strictEqual(intervals.length, 1, 'page registers one poll interval');
+  assert.strictEqual(intervals[0].ms, 30000, 'poll interval is POLL_INTERVAL_MS');
+  assert.strictEqual(typeof intervals[0].fn, 'function');
+  // initial status GET applied
+  assert.strictEqual(getCount(), 1, 'start() issues the initial status GET');
+  // native linkage: applying the status observed the TE and ran the
+  // full chain getUserInfo -> getUserSubscribe (linkage.observe wiring)
+  assert.deepStrictEqual(storeCalls, ['getUserInfo', 'getUserSubscribe'],
+    'native linkage chain ran in order after status applied');
+  // the purchasable block rendered with a live purchase button
+  assert.ok(byId['suzu-topup'], 'topup block rendered');
+  assert.strictEqual(typeof goBtn.handlers.click, 'function', 'purchase button bound');
+
+  // purchase #1: POST hangs -> the write barrier (guard.isBusy())
+  // must block the poll tick from issuing any GET; then the POST
+  // fails -> requestResync() must issue a genuinely new GET.
+  let resolvePost;
+  postResponder = () => new Promise(res => { resolvePost = res; });
+  const getsBefore = getCount();
+  goBtn.click();
+  await flush();
+  assert.strictEqual(postCalls().length, 1, 'click issues one purchase POST');
+  assert.strictEqual(postCalls()[0].url, '/api/v1/user/trafficTopup/purchase',
+    'purchase POST hits the purchase endpoint');
+  intervals[0].fn(); // poll tick while purchase in flight
+  await flush();
+  assert.strictEqual(getCount(), getsBefore, 'write barrier: poll GET blocked while purchase busy');
+  resolvePost({ json: () => Promise.resolve({ status: 'error' }) });
+  await flush();
+  assert.strictEqual(getCount(), getsBefore + 1,
+    'requestResync issues a new GET after the failed purchase');
+
+  // purchase #2 succeeds -> navigates to the order page
+  postResponder = () => Promise.resolve({
+    json: () => Promise.resolve({ status: 'success', data: { trade_no: 'T-BEHAV-1' } })
+  });
+  goBtn.click();
+  await flush();
+  assert.strictEqual(postCalls().length, 2);
+  assert.strictEqual(sandbox.location.hash, '/order/T-BEHAV-1',
+    'successful purchase navigates to the order page');
+
+  // poll tick on the dashboard issues a fresh status GET
+  sandbox.location.hash = '#/dashboard';
+  const getsBeforePoll = getCount();
+  intervals[0].fn();
+  await flush();
+  assert.strictEqual(getCount(), getsBeforePoll + 1, 'poll tick issues a status GET');
+  assert.ok(!calls.some(c => c.url.includes('trafficTopup/claim')), 'claim endpoint never called');
+
+  console.log('suzu-topup.test.js: all assertions passed');
+})().catch(e => { console.error(e); process.exit(1); });
