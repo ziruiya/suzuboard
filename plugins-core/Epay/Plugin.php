@@ -43,8 +43,13 @@ class Plugin extends AbstractPlugin implements PaymentInterface
         }
         try {
             // Never follow a redirect carrying merchant credentials or log request URLs.
+            // FIX-R2-P2-009 (F-G-01-32): the merchant key used to ride in
+            // the GET query string, where it lands in the gateway's and
+            // every intermediary's URL access logs. Send the query as a
+            // form POST instead: parameters (key included) travel in the
+            // request body, never in a logged URL.
             $response = \Illuminate\Support\Facades\Http::connectTimeout(2)->timeout(5)
-                ->withoutRedirecting()->get(rtrim($this->getConfig('url'), '/') . '/api.php', [
+                ->withoutRedirecting()->asForm()->post(rtrim($this->getConfig('url'), '/') . '/api.php', [
                     'act' => 'order',
                     'pid' => $this->getConfig('pid'),
                     'key' => $this->getConfig('key'),
@@ -100,6 +105,24 @@ class Plugin extends AbstractPlugin implements PaymentInterface
         ];
     }
 
+    /**
+     * FIX-R2-P2-009 (F-G-01-33/34): the Epay sign string is the sorted
+     * parameters joined as raw `k=v` pairs with `&`. The previous
+     * construction -- stripslashes(urldecode(http_build_query(...))) --
+     * round-tripped values through URL encoding, corrupting any value
+     * containing %, +, backslashes, & or = so the locally built string
+     * diverged from the gateway's canonical string.
+     */
+    private function buildSignString(array $params): string
+    {
+        ksort($params);
+        $pairs = [];
+        foreach ($params as $key => $value) {
+            $pairs[] = $key . '=' . $value;
+        }
+        return implode('&', $pairs);
+    }
+
     public function pay($order): array
     {
         $params = [
@@ -115,8 +138,7 @@ class Plugin extends AbstractPlugin implements PaymentInterface
             $params['type'] = $paymentType;
         }
 
-        ksort($params);
-        $str = stripslashes(urldecode(http_build_query($params))) . $this->getConfig('key');
+        $str = $this->buildSignString($params) . $this->getConfig('key');
         $params['sign'] = md5($str);
         $params['sign_type'] = 'MD5';
 
@@ -152,8 +174,7 @@ class Plugin extends AbstractPlugin implements PaymentInterface
 
         $sign = $params['sign'];
         unset($params['sign'], $params['sign_type']);
-        ksort($params);
-        $str = stripslashes(urldecode(http_build_query($params))) . $secret;
+        $str = $this->buildSignString($params) . $secret;
 
         if (!hash_equals(md5($str), $sign)) {
             return false;

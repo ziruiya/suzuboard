@@ -108,7 +108,11 @@ class Plugin extends AbstractPlugin implements PaymentInterface
             )
         ));
 
-        $invoiceDetailRaw = file_get_contents($this->getConfig('btcpay_url') . 'api/v1/stores/' . $this->getConfig('btcpay_storeId') . '/invoices/' . $json_param['invoiceId'], false, $context);
+        // FIX-R2-P2-009 (F-G-01-14): invoiceId comes from the webhook
+        // body; concatenated raw, characters like ../ ? # could rewrite
+        // the path/query of a request that carries the API token.
+        // URL-encode every path segment.
+        $invoiceDetailRaw = file_get_contents($this->getConfig('btcpay_url') . 'api/v1/stores/' . rawurlencode((string) $this->getConfig('btcpay_storeId')) . '/invoices/' . rawurlencode((string) ($json_param['invoiceId'] ?? '')), false, $context);
         $invoiceDetail = $invoiceDetailRaw === false ? null : json_decode($invoiceDetailRaw, true);
         if (!is_array($invoiceDetail) || empty($invoiceDetail['metadata']['orderId'])) {
             throw new ApiException('invoice query failed', 400);

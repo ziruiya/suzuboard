@@ -269,9 +269,11 @@ namespace Tests\Feature\Payment {
             if (!function_exists('Plugin\\CoinPayments\\getallheaders')) {
                 eval('namespace Plugin\\CoinPayments; function getallheaders() { return $GLOBALS["__p4_coinpayments_headers"] ?? []; }');
             }
-            $signParams = $params;
-            ksort($signParams);
-            $request = stripslashes(http_build_query($signParams));
+            // FIX-R2-P2-009 (F-G-01-20): the plugin now verifies the
+            // HMAC over the raw request body; sign the body exactly as
+            // sent and bind it as the request content.
+            $request = http_build_query($params);
+            $this->app->instance('request', \Illuminate\Http\Request::create('/notify', 'POST', [], [], [], [], $request));
             // Whichever getallheaders() double is active (this file's
             // lazy one or PaymentClosureTest's) reads one of these two
             // globals; populate both so either sees the HMAC header.

@@ -98,7 +98,10 @@ class Plugin extends AbstractPlugin implements PaymentInterface
 
     public function notify($params): array
     {
-        $payload = trim(request()->getContent());
+        // FIX-R2-P2-009 (F-G-01-26): Coinbase signs the raw body byte
+        // for byte; trim() here made legitimate webhooks whose payload
+        // carries leading/trailing whitespace fail verification.
+        $payload = request()->getContent();
         $json_param = json_decode($payload, true);
 
         $headerName = 'X-Cc-Webhook-Signature';
@@ -128,7 +131,14 @@ class Plugin extends AbstractPlugin implements PaymentInterface
         }
 
         $out_trade_no = $json_param['event']['data']['metadata']['outTradeNo'] ?? null;
-        $pay_trade_no = $json_param['event']['id'] ?? null;
+        // FIX-R2-P2-009 (F-G-01-27): callback_no must be a stable key
+        // for the CHARGE, not the event id: charge:confirmed and
+        // charge:resolved are different events (different ids) for the
+        // same charge, so event-id keying defeated the caller's
+        // callback_no idempotency/replay dedup. The charge id
+        // (event.data.id, falling back to its code) is identical for
+        // every event of that charge.
+        $pay_trade_no = $json_param['event']['data']['id'] ?? $json_param['event']['data']['code'] ?? null;
         if (!is_string($out_trade_no) || $out_trade_no === '' || !is_string($pay_trade_no) || $pay_trade_no === '') {
             throw new ApiException('charge payload is incomplete', 400);
         }
@@ -165,13 +175,13 @@ class Plugin extends AbstractPlugin implements PaymentInterface
             if ($paidAmountCents <= 0) {
                 throw new ApiException('charge amount is not reconcilable', 400);
             }
-        } elseif ($eventType === 'charge:resolved') {
-            throw new ApiException('charge amount is not reconcilable', 400);
         } else {
-            $paidAmountCents = MoneyAmount::majorToCents($local['amount'] ?? null);
-            if ($paidAmountCents === null) {
-                throw new ApiException('charge amount is not reconcilable', 400);
-            }
+            // FIX-R2-P2-009 (F-G-01-28): previously a charge:confirmed
+            // event without payment entries fell back to pricing.local
+            // (the amount ASKED) as if it were the amount RECEIVED.
+            // Without confirmed payment evidence neither final event
+            // type can prove receipt; fail closed for both.
+            throw new ApiException('charge amount is not reconcilable', 400);
         }
 
         return [

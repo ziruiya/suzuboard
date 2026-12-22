@@ -23,6 +23,7 @@ namespace Plugin\Btcpay {
 
     function file_get_contents($filename, $use_include_path = false, $context = null, $offset = 0, $maxlen = null)
     {
+        $GLOBALS['__btcpay_last_url'] = $filename;
         return $GLOBALS['__btcpay_invoice_body'] ?? false;
     }
 }
@@ -218,6 +219,8 @@ namespace Tests\Unit\Plugins {
                     'id' => 'evt-1',
                     'type' => $eventType,
                     'data' => [
+                        'id' => 'charge-1',
+                        'code' => 'charge-code-1',
                         'metadata' => ['outTradeNo' => 'ORDER20261125003'],
                         'pricing' => ['local' => ['amount' => $amount, 'currency' => $currency]],
                     ],
@@ -239,10 +242,19 @@ namespace Tests\Unit\Plugins {
 
         public function test_coinbase_confirmed_event_reports_amount(): void
         {
-            $verify = $this->coinbaseNotify($this->coinbasePayload('charge:confirmed'));
-            $this->assertSame('ORDER20261125003', $verify['trade_no']);
-            $this->assertSame(2900, $verify['paid_amount_cents']);
-            $this->assertSame('CNY', $verify['paid_currency']);
+            // FIX-R2-P2-009 (F-G-01-28): this test previously asserted
+            // that a charge:confirmed event WITHOUT payment entries
+            // reports pricing.local (the amount asked) as paid. That
+            // fallback is the audited defect; without confirmed payment
+            // evidence the event now fails closed, exactly like
+            // charge:resolved. Amount reporting with evidence is covered
+            // by test_coinbase_confirmed_sums_confirmed_payments_only.
+            try {
+                $this->coinbaseNotify($this->coinbasePayload('charge:confirmed'));
+                $this->fail('a confirmed event without payments must not complete');
+            } catch (ApiException $e) {
+                $this->assertStringContainsString('not reconcilable', $e->getMessage());
+            }
         }
 
         private function coinbasePayloadWithPayments(string $eventType, array $payments, string $amount = '29.00'): string
@@ -252,6 +264,8 @@ namespace Tests\Unit\Plugins {
                     'id' => 'evt-1',
                     'type' => $eventType,
                     'data' => [
+                        'id' => 'charge-1',
+                        'code' => 'charge-code-1',
                         'metadata' => ['outTradeNo' => 'ORDER20261125003'],
                         'pricing' => ['local' => ['amount' => $amount, 'currency' => 'CNY']],
                         'payments' => $payments,
@@ -367,6 +381,13 @@ namespace Tests\Unit\Plugins {
                 default => throw new \LogicException('no golden CoinPayments vector for this param set'),
             };
             $GLOBALS['__coinpayments_headers'] = ['Hmac' => $hmac];
+            // FIX-R2-P2-009 (F-G-01-20): production verifies the signature
+            // over the raw POST body; bind the body exactly as sent
+            // (fields in the caller's original order) as the request
+            // content, mirroring production. The HMAC above stays a
+            // DB-06 golden literal, not a recomputation.
+            $request = http_build_query($params);
+            $this->app->instance('request', Request::create('/notify', 'POST', [], [], [], [], $request));
             $plugin = new \Plugin\CoinPayments\Plugin('CoinPayments');
             $plugin->setConfig([
                 'coinpayments_merchant_id' => 'merchant-1',

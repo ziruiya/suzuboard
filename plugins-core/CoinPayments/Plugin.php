@@ -78,15 +78,26 @@ class Plugin extends AbstractPlugin implements PaymentInterface
 
     public function notify($params): array|string
     {
-        if (!isset($params['merchant']) || $params['merchant'] != trim($this->getConfig('coinpayments_merchant_id'))) {
+        // FIX-R2-P2-009 (F-G-01-21): strict comparison; the loose != let
+        // PHP type juggling equate numeric-string merchant ids such as
+        // '0e123' with '0'.
+        if (!isset($params['merchant']) || (string) $params['merchant'] !== trim((string) $this->getConfig('coinpayments_merchant_id'))) {
             throw new ApiException('No or incorrect Merchant ID passed');
         }
 
         $headers = getallheaders();
 
-        ksort($params);
-        reset($params);
-        $request = stripslashes(http_build_query($params));
+        // FIX-R2-P2-009 (F-G-01-20): CoinPayments signs the RAW POST body
+        // byte for byte. The previous code re-serialized the parsed
+        // params (ksort + http_build_query + stripslashes), so any IPN
+        // whose original field order/encoding differed failed
+        // verification, and re-serialization created normalization
+        // collisions. Verify against the raw body exactly as received;
+        // without a raw body there is nothing byte-faithful to verify.
+        $request = request()->getContent();
+        if (!is_string($request) || $request === '') {
+            throw new ApiException('HMAC signature does not match', 400);
+        }
 
         $headerName = 'Hmac';
         $signHeader = isset($headers[$headerName]) ? $headers[$headerName] : '';

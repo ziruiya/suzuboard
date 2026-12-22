@@ -49,7 +49,11 @@ class VerifiedPaymentTest extends VerificationCase
         $this->notifyGateway(['url' => 'https://evil.invalid', 'query_url' => 'https://evil.invalid'])->assertOk()->assertContent('success');
         $this->assertSame([$level], $this->levels);
         Http::assertSentCount(1);
-        Http::assertSent(fn ($r) => str_starts_with($r->url(), 'https://pay.example.com/api.php?')
+        // FIX-R2-P2-009 (F-G-01-32): the verification query is now a
+        // form POST -- the merchant key travels in the request body,
+        // never in a (logged) URL query string.
+        Http::assertSent(fn ($r) => $r->method() === 'POST'
+            && $r->url() === 'https://pay.example.com/api.php'
             && $r['act'] === 'order' && $r['pid'] === '1001' && $r['key'] === 'epay-secret');
         $this->assertSame('TX-' . $this->order->trade_no, $this->order->fresh()->callback_no);
         $this->assertFalse(json_decode(DB::table(PaymentEvents::TABLE)->latest('id')->value('detail'), true)['legacy_would']);

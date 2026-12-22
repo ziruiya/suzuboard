@@ -115,7 +115,8 @@ class TelegramBindingConsistencyTest extends TestCase
 
         $this->assertNull($other->fresh()->telegram_id, 'conflicting bind must not write');
         $this->assertSame(self::CHAT_ID, (int) $owner->fresh()->telegram_id);
-        $this->assertContains('该Telegram账号已经绑定了其他账号', $captured);
+        // FIX-R2-P2-009 (F-G-01-44): generic failure message (see below).
+        $this->assertContains('绑定失败：订阅地址无效或无法完成绑定，请核对后重试', $captured);
         $this->assertNotContains('绑定成功', $captured);
     }
 
@@ -127,7 +128,41 @@ class TelegramBindingConsistencyTest extends TestCase
         $plugin->handleBindCommand($this->bindMsg(self::CHAT_ID, 'tok-bound-user'));
 
         $this->assertSame(999888, (int) $user->fresh()->telegram_id, 'existing binding must be preserved');
-        $this->assertContains('该账号已经绑定了Telegram账号', $captured);
+        // FIX-R2-P2-009 (F-G-01-44): the already-bound reply is now the
+        // same generic failure message as an unknown token, so the bot
+        // is no longer a token/binding enumeration oracle.
+        $this->assertContains('绑定失败：订阅地址无效或无法完成绑定，请核对后重试', $captured);
+        $this->assertNotContains('绑定成功', $captured);
+    }
+
+    // FIX-R2-P2-009 (F-G-01-44): unknown token and already-bound account
+    // must be indistinguishable to the caller (no enumeration oracle).
+    public function test_bind_failures_are_indistinguishable(): void
+    {
+        $bound = $this->makeUser(999888, 'tok-bound-user-2');
+        $plugin = $this->makePlugin($captured);
+
+        $plugin->handleBindCommand($this->bindMsg(self::CHAT_ID, 'tok-does-not-exist'));
+        $plugin->handleBindCommand($this->bindMsg(self::CHAT_ID, 'tok-bound-user-2'));
+
+        $this->assertCount(2, $captured);
+        $this->assertSame($captured[0], $captured[1]);
+        $this->assertSame(999888, (int) $bound->fresh()->telegram_id);
+    }
+
+    // FIX-R2-P2-009 (F-G-01-44): bind attempts are rate limited per chat;
+    // after the cap, even a valid token cannot bind from that chat.
+    public function test_bind_attempts_are_rate_limited_per_chat(): void
+    {
+        $user = $this->makeUser(null, 'tok-rate-limited');
+        $plugin = $this->makePlugin($captured);
+
+        for ($i = 0; $i < 10; $i++) {
+            $plugin->handleBindCommand($this->bindMsg(self::CHAT_ID, 'tok-guess-' . $i));
+        }
+        $plugin->handleBindCommand($this->bindMsg(self::CHAT_ID, 'tok-rate-limited'));
+
+        $this->assertNull($user->fresh()->telegram_id, 'rate-limited chat must not bind even with a valid token');
         $this->assertNotContains('绑定成功', $captured);
     }
 

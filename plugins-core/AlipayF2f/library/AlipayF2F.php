@@ -31,12 +31,19 @@ class AlipayF2F
         $res = "-----BEGIN PUBLIC KEY-----\n" .
             wordwrap($this->alipayPublicKey, 64, "\n", true) .
             "\n-----END PUBLIC KEY-----";
-        if ("RSA2" == $this->signType) {
-            $result = (openssl_verify($data, base64_decode($sign), $res, OPENSSL_ALGO_SHA256) === 1);
-        } else {
-            $result = (openssl_verify($data, base64_decode($sign), $res) === 1);
+        // FIX-R2-P2-009 (F-G-01-07): an empty/malformed configured public
+        // key makes openssl_get_publickey() return false; feeding that to
+        // openssl_free_key() throws a TypeError under PHP 8 that escaped
+        // notify()'s \Exception catch as a 500. Fail closed instead.
+        $publicKey = openssl_get_publickey($res);
+        if ($publicKey === false) {
+            return false;
         }
-        openssl_free_key(openssl_get_publickey($res));
+        if ("RSA2" == $this->signType) {
+            $result = (openssl_verify($data, base64_decode($sign), $publicKey, OPENSSL_ALGO_SHA256) === 1);
+        } else {
+            $result = (openssl_verify($data, base64_decode($sign), $publicKey) === 1);
+        }
         return $result;
     }
 
@@ -226,6 +233,14 @@ class AlipayF2F
         //私钥
         $privateId = openssl_pkey_get_private($privateKey, '');
 
+        // FIX-R2-P2-009 (F-G-01-10): an empty/malformed private key makes
+        // openssl_pkey_get_private() return false and openssl_sign(false)
+        // throws a TypeError under PHP 8. Throw a plain \Exception so
+        // pay() can fail cleanly instead of surfacing an unhandled 500.
+        if ($privateId === false) {
+            throw new \Exception('支付宝私钥无效');
+        }
+
         // 签名
         $signature = '';
 
@@ -236,8 +251,6 @@ class AlipayF2F
 
             openssl_sign($signData, $signature, $privateId, OPENSSL_ALGO_SHA1);
         }
-
-        openssl_free_key($privateId);
 
         //加密后的内容通常含有特殊字符，需要编码转换下
         $signature = base64_encode($signature);

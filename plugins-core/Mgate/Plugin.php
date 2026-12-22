@@ -134,6 +134,21 @@ class Plugin extends AbstractPlugin implements PaymentInterface
             return false;
         }
 
+        // FIX-R2-P2-009 (F-G-01-38): a valid signature only proves the
+        // shared secret; when several MGate applications share a gateway
+        // (or a secret is reused), another application's successful
+        // callback could complete this application's orders. The
+        // callback's app_id must equal the configured mgate_app_id --
+        // the same merchant-identity gate AlipayF2f/Epay/CoinPayments
+        // already apply. app_id is part of the signed parameter set
+        // (see pay()), so this check is over authenticated data.
+        $configuredAppId = $this->getConfig('mgate_app_id');
+        if ((!is_string($configuredAppId) && !is_int($configuredAppId))
+            || (string) $configuredAppId === ''
+            || (string) ($params['app_id'] ?? '') !== (string) $configuredAppId) {
+            return false;
+        }
+
         // SB-AUD-029: a valid signature proves origin, not payment. The
         // callback must explicitly report a successful final status;
         // anything else (missing, pending, failed) fails closed.
@@ -151,7 +166,14 @@ class Plugin extends AbstractPlugin implements PaymentInterface
             return false;
         }
 
-        $currency = $this->getConfig('mgate_source_currency') ?: 'CNY';
+        // FIX-R2-P2-009 (F-G-01-39): report the currency the gateway
+        // actually settled in when the callback carries one, instead of
+        // always asserting the locally configured source currency (which
+        // made cross-currency settlements reconcile falsely as CNY).
+        $callbackCurrency = $params['currency'] ?? $params['source_currency'] ?? $params['paid_currency'] ?? null;
+        $currency = (is_string($callbackCurrency) && trim($callbackCurrency) !== '')
+            ? strtoupper(trim($callbackCurrency))
+            : ($this->getConfig('mgate_source_currency') ?: 'CNY');
 
         return [
             'trade_no' => $params['out_trade_no'],

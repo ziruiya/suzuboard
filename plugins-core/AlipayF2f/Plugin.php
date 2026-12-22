@@ -47,6 +47,11 @@ class Plugin extends AbstractPlugin implements PaymentInterface
                 'required' => true,
                 'description' => '支付宝公钥，用于验签'
             ],
+            'seller_id' => [
+                'label' => '支付宝商家UID(seller_id)',
+                'type' => 'string',
+                'description' => '可选；配置后回调将校验 seller_id 与此值一致（商户身份校验）'
+            ],
             'product_name' => [
                 'label' => '自定义商品名称',
                 'type' => 'string',
@@ -67,14 +72,17 @@ class Plugin extends AbstractPlugin implements PaymentInterface
             $gateway->setBizContent([
                 'subject' => $this->getConfig('product_name') ?? (admin_setting('app_name', 'Suzu') . ' - 订阅'),
                 'out_trade_no' => $order['trade_no'],
-                'total_amount' => $order['total_amount'] / 100
+                // FIX-R2-P2-009 (F-G-01-01): format from integer cents
+                // directly; float division could emit >2 decimals or a
+                // last-digit drift against the order amount.
+                'total_amount' => sprintf('%d.%02d', intdiv((int) $order['total_amount'], 100), ((int) $order['total_amount']) % 100)
             ]);
             $gateway->send();
             return [
                 'type' => 0,
                 'data' => $gateway->getQrCodeUrl()
             ];
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             Log::error($e);
             throw new ApiException($e->getMessage());
         }
@@ -82,7 +90,10 @@ class Plugin extends AbstractPlugin implements PaymentInterface
 
     public function notify($params): array|bool
     {
-        if ($params['trade_status'] !== 'TRADE_SUCCESS')
+        // FIX-R2-P2-009 (F-G-01-02): TRADE_FINISHED is Alipay's other
+        // successful final state for face-to-face payments; rejecting it
+        // left genuinely paid orders uncompleted forever.
+        if (!in_array($params['trade_status'] ?? null, ['TRADE_SUCCESS', 'TRADE_FINISHED'], true))
             return false;
 
         $gateway = new AlipayF2F();
@@ -131,7 +142,7 @@ class Plugin extends AbstractPlugin implements PaymentInterface
             } else {
                 return false;
             }
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             return false;
         }
     }

@@ -8,6 +8,7 @@ use App\Services\Plugin\AbstractPlugin;
 use App\Services\Plugin\HookManager;
 use App\Services\TelegramService;
 use App\Utils\Helper;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
 class Plugin extends AbstractPlugin
@@ -227,11 +228,30 @@ class Plugin extends AbstractPlugin
     ]);
   }
 
+  // FIX-R2-P2-009 (F-G-01-44): every bind failure -- unknown token,
+  // account already bound, telegram already bound elsewhere, rate
+  // limit -- returns this one indistinguishable message. The previous
+  // distinct replies ('用户不存在' vs '该账号已经绑定了Telegram账号')
+  // were a token-validity / binding-state enumeration oracle, and
+  // attempts were unlimited.
+  private const BIND_FAILURE_MESSAGE = '绑定失败：订阅地址无效或无法完成绑定，请核对后重试';
+
   public function handleBindCommand(object $msg): void
   {
     if (!$this->checkPrivateChat($msg)) {
       return;
     }
+
+    // FIX-R2-P2-009 (F-G-01-44): cap bind attempts per telegram chat
+    // (10 per 10 minutes) so tokens cannot be brute-forced through the
+    // bot; hitting the cap yields the same generic failure message.
+    $attemptKey = 'telegram_bind_attempts_' . ($msg->chat_id ?? 'unknown');
+    $attempts = (int) Cache::get($attemptKey, 0);
+    if ($attempts >= 10) {
+      $this->sendMessage($msg, self::BIND_FAILURE_MESSAGE);
+      return;
+    }
+    Cache::put($attemptKey, $attempts + 1, now()->addMinutes(10));
 
     $subscribeUrl = $msg->args[0] ?? null;
     if (!$subscribeUrl) {
@@ -247,12 +267,12 @@ class Plugin extends AbstractPlugin
 
     $user = User::where('token', $token)->first();
     if (!$user) {
-      $this->sendMessage($msg, '用户不存在');
+      $this->sendMessage($msg, self::BIND_FAILURE_MESSAGE);
       return;
     }
 
     if ($user->telegram_id) {
-      $this->sendMessage($msg, '该账号已经绑定了Telegram账号');
+      $this->sendMessage($msg, self::BIND_FAILURE_MESSAGE);
       return;
     }
 
@@ -264,7 +284,7 @@ class Plugin extends AbstractPlugin
       ->where('id', '!=', $user->id)
       ->first();
     if ($conflict) {
-      $this->sendMessage($msg, '该Telegram账号已经绑定了其他账号');
+      $this->sendMessage($msg, self::BIND_FAILURE_MESSAGE);
       return;
     }
 
@@ -277,16 +297,11 @@ class Plugin extends AbstractPlugin
         ->whereNull('telegram_id')
         ->update(['telegram_id' => $msg->chat_id]);
     } catch (\Illuminate\Database\QueryException $e) {
-      $this->sendMessage($msg, '该Telegram账号已经绑定了其他账号');
+      $this->sendMessage($msg, self::BIND_FAILURE_MESSAGE);
       return;
     }
     if ($affected !== 1) {
-      $fresh = User::find($user->id);
-      if ($fresh && $fresh->telegram_id) {
-        $this->sendMessage($msg, '该账号已经绑定了Telegram账号');
-      } else {
-        $this->sendMessage($msg, '该Telegram账号已经绑定了其他账号');
-      }
+      $this->sendMessage($msg, self::BIND_FAILURE_MESSAGE);
       return;
     }
     $user->telegram_id = $msg->chat_id;
