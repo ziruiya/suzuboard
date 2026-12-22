@@ -18,7 +18,7 @@ class GiftCardCodeGenerationTest extends TestCase
         $this->assertCount(256, $codes);
         $this->assertCount(256, $codes->unique());
         foreach ($codes as $code) {
-            $this->assertMatchesRegularExpression('/\APROMO-[0-9A-F]{12}\z/', $code);
+            $this->assertMatchesRegularExpression('/\APROMO-[0-9A-F]{32}\z/', $code);
         }
     }
 
