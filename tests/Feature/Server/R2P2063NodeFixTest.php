@@ -133,6 +133,25 @@ class R2P2063NodeFixTest extends TestCase
         $this->assertNull($out['tls_settings']);
     }
 
+    public function test_projection_socks_survives_scalar_tls_settings(): void
+    {
+        // F-P-25-08 rework: socks branch must guard tls_settings with arr()
+        // like naive/http -- scalar shapes degrade to null, never TypeError.
+        $out = NodeConfigProjection::project($this->node('socks', [
+            'tls' => 1,
+            'tls_settings' => 'bad',
+        ]));
+        $this->assertSame('socks', $out['protocol']);
+        $this->assertSame(1, $out['tls']);
+        $this->assertNull($out['tls_settings']);
+
+        $out = NodeConfigProjection::project($this->node('socks', [
+            'tls' => 1,
+            'tls_settings' => 42,
+        ]));
+        $this->assertNull($out['tls_settings']);
+    }
+
     public function test_projection_valid_settings_unchanged(): void
     {
         $out = NodeConfigProjection::project($this->node('hysteria', [

@@ -113,7 +113,7 @@ final class NodeConfigProjection
                 ...$baseConfig,
                 'server_port' => (int) $serverPort,
                 'tls' => (int) data_get($protocolSettings, 'tls', 0),
-                'tls_settings' => self::tls(data_get($protocolSettings, 'tls_settings')),
+                'tls_settings' => self::tls(self::arr(data_get($protocolSettings, 'tls_settings'))),
             ],
             'naive' => [
                 ...$baseConfig,
