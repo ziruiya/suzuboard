@@ -13,7 +13,7 @@ class Log0Route
         $router->post('diagnostics/log0/ingest', Log0IngestController::class);
 
         $router->group([
-            'prefix' => admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/log0',
+            'prefix' => admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/log0',
             // The general audit middleware captures request bodies and client IPs.
             'middleware' => ['admin', 'log'],
         ], function ($router) {

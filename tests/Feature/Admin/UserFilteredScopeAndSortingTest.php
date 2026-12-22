@@ -34,7 +34,7 @@ class UserFilteredScopeAndSortingTest extends TestCase
         parent::setUp();
         $this->adminPath = '/api/v2/' . admin_setting(
             'secure_path',
-            admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))
+            admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())
         );
         $this->admin = $this->createUser('admin', ['is_admin' => true]);
         Sanctum::actingAs($this->admin);

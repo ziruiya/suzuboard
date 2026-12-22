@@ -38,7 +38,7 @@ class TotpSettingsPageTest extends TotpTestCase
     {
         Sanctum::actingAs($this->makeUser(['is_admin' => 1]));
 
-        $securePath = admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key'))));
+        $securePath = admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback()));
         $expectedBase = dirname(route('totp.setup', absolute: false));
 
         $this->get('/' . $securePath . '/suzu-totp')->assertOk()

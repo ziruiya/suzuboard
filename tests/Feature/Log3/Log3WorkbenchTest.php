@@ -35,7 +35,7 @@ class Log3WorkbenchTest extends TestCase
             ['name' => 'log3_investigation_admin_ids'],
             ['value' => (string) $this->admin->id],
         );
-        $this->base = '/api/v2/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu/log3';
+        $this->base = '/api/v2/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu/log3';
 
         $this->mapping = app(EntryMappingResolver::class)->register([
             'mapping_version' => 'c3-entry-v1',

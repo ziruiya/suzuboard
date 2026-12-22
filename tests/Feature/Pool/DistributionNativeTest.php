@@ -69,12 +69,12 @@ class DistributionNativeTest extends TestCase
 
     private function adminUrl(): string
     {
-        return '/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-distribution';
+        return '/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu-distribution';
     }
 
     private function apiUrl(): string
     {
-        return '/api/v2/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu/distribution/status';
+        return '/api/v2/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu/distribution/status';
     }
 
     private function makeUser(array $overrides = []): User

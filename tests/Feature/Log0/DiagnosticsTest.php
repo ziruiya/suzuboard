@@ -30,7 +30,7 @@ class DiagnosticsTest extends TestCase
         parent::setUp();
         $this->travelTo(CarbonImmutable::parse('2026-11-28T04:00:00Z'));
         $this->admin = '/api/v2/' . admin_setting('secure_path',
-            admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/log0';
+            admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/log0';
         $this->counterPath = sys_get_temp_dir() . '/log0-test-' . bin2hex(random_bytes(8));
         config(['log0.probe_keys.cn-shanghai' => self::KEY, 'log0.counter_path' => $this->counterPath]);
         $this->entry = LogEntry::query()->create($this->entryData());

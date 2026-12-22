@@ -175,7 +175,7 @@ class SubscribeUpdateIntervalTest extends TestCase
             'created_at' => time(), 'updated_at' => time(),
         ]);
         $this->actingAs($admin, 'sanctum');
-        $base = '/api/v2/' . hash('crc32b', config('app.key')) . '/config';
+        $base = '/api/v2/' . \App\Support\AdminSecurePath::fallback() . '/config';
 
         // Out-of-range value: rejected, stored (seeded) value untouched.
         $this->postJson($base . '/save', [

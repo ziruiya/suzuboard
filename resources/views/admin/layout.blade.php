@@ -11,7 +11,7 @@
      The sidebar menu entries injected into the live SPA itself live in
      public/suzu-assets/admin-ext.js (loaded by admin.blade.php). --}}
 @php
-  $sp = admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key'))));
+  $sp = admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback()));
   $appTitle = $title ?? admin_setting('app_name', 'Suzu');
   $appVersion = app(\App\Services\UpdateService::class)->getCurrentVersion();
   $manifestPath = public_path('assets/admin/manifest.json');

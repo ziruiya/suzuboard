@@ -1,5 +1,24 @@
 <?php
 
+/*
+ * F-C-02-20: the capacity thresholds guard csmzzmb rule registration.
+ * Raw env values are normalized here, at the single point every reader
+ * shares: each percent is clamped to 0-100 and warn must stay strictly
+ * below stop. Any out-of-range or inverted pair falls back to the
+ * documented defaults (80/90) instead of silently disabling or
+ * inverting the guard.
+ */
+$ruleCapacityWarnPercent = (int) env('SUZU_ENT_RULE_CAPACITY_WARN_PERCENT', 80);
+$ruleCapacityStopPercent = (int) env('SUZU_ENT_RULE_CAPACITY_STOP_PERCENT', 90);
+if (
+    $ruleCapacityWarnPercent < 0 || $ruleCapacityWarnPercent > 100
+    || $ruleCapacityStopPercent < 0 || $ruleCapacityStopPercent > 100
+    || $ruleCapacityWarnPercent >= $ruleCapacityStopPercent
+) {
+    $ruleCapacityWarnPercent = 80;
+    $ruleCapacityStopPercent = 90;
+}
+
 return [
     /*
      * csmzzmb entry-rule capacity guardrails (SB-ENT-INV-01 batch 2, D06 §6.3).
@@ -14,8 +33,8 @@ return [
      * rule registrations are refused until occupancy drops.
      */
     'rule_capacity_total' => (int) env('SUZU_ENT_RULE_CAPACITY_TOTAL', 100),
-    'rule_capacity_warn_percent' => (int) env('SUZU_ENT_RULE_CAPACITY_WARN_PERCENT', 80),
-    'rule_capacity_stop_percent' => (int) env('SUZU_ENT_RULE_CAPACITY_STOP_PERCENT', 90),
+    'rule_capacity_warn_percent' => $ruleCapacityWarnPercent,
+    'rule_capacity_stop_percent' => $ruleCapacityStopPercent,
 
     /*
      * Bounded-retry backoff for post-assignment delivery verification

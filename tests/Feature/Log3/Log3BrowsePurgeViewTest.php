@@ -202,7 +202,7 @@ class Log3BrowsePurgeViewTest extends TestCase
 
     private function pageUrl(): string
     {
-        return '/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-browse-log';
+        return '/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu-browse-log';
     }
 
     private function makeAdmin(bool $whitelisted = true): User

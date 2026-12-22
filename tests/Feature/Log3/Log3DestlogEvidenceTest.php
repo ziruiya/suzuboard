@@ -365,7 +365,7 @@ class Log3DestlogEvidenceTest extends TestCase
             ['name' => 'log3_investigation_admin_ids'],
             ['value' => (string) $admin->id],
         );
-        $base = '/api/v2/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu/log3';
+        $base = '/api/v2/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu/log3';
 
         $this->postJson($base . '/freeze', [
             'entry_mapping_id' => $this->mapping->id, 'user_ids' => [123],

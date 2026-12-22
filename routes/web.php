@@ -30,16 +30,30 @@ Route::get('/', function (Request $request) {
     }
 
     $theme = admin_setting('frontend_theme', 'suzu');
+    // F-C-02-34: the stored theme value is a single directory name.
+    // Anything else (separators, dot segments, non-strings) must never
+    // reach public_path('theme/' . $theme) or copyDirectory below:
+    // reject it and fall back to the default theme for this request.
+    // Same rule as ThemeService::assertValidThemeName().
+    if (!is_string($theme) || !preg_match('/^[A-Za-z0-9][A-Za-z0-9_-]*$/D', $theme)) {
+        Log::warning('Invalid frontend_theme setting, falling back to default theme', ['theme' => $theme]);
+        $theme = 'suzu';
+    }
     $themeService = new ThemeService();
 
     try {
         if (!$themeService->exists($theme)) {
+            // F-C-02-33: this is an unauthenticated request. Fall back
+            // to the default theme for THIS request only: persisting
+            // the fallback via admin_setting() or ThemeService::switch()
+            // (which also writes current_theme) would let anonymous
+            // traffic mutate global configuration and copy directories.
+            // The public/ copy block below still initializes the
+            // fallback theme's assets for rendering.
             if ($theme !== 'suzu') {
-                Log::warning('Theme not found, switching to default theme', ['theme' => $theme]);
+                Log::warning('Theme not found, falling back to default theme for this request', ['theme' => $theme]);
                 $theme = 'suzu';
-                admin_setting(['frontend_theme' => $theme]);
             }
-            $themeService->switch($theme);
         }
 
         if (!$themeService->getThemeViewPath($theme)) {
@@ -88,7 +102,7 @@ Route::get('/', function (Request $request) {
 });
 
 //TODO:: 兼容
-Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))), function () {
+Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())), function () {
     return view('admin', [
         'title' => admin_setting('app_name', 'Suzu'),
         'theme_sidebar' => admin_setting('frontend_theme_sidebar', 'light'),
@@ -97,12 +111,12 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
         'background_url' => admin_setting('frontend_background_url'),
         'version' => app(UpdateService::class)->getCurrentVersion(),
         'logo' => admin_setting('logo'),
-        'secure_path' => admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key'))))
+        'secure_path' => admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback()))
     ]);
 });
 
 // SB-ENT-INV-01: enterprise inventory admin page (data via the V2 admin API)
-Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-enterprise', function () {
+Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu-enterprise', function () {
     return view('admin.enterprise-inventory', [
         'title' => admin_setting('app_name', 'Suzu'),
         'apiBase' => dirname(route('suzu.enterprise.purposes', absolute: false)),
@@ -110,7 +124,7 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
 });
 
 // SB-RELAY-01: relay management admin page (中转管理, data via the V2 admin API)
-Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-relay', function () {
+Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu-relay', function () {
     return view('admin.relay-management', [
         'title' => admin_setting('app_name', 'Suzu'),
         'apiBase' => dirname(route('suzu.relay.machines', absolute: false)),
@@ -119,7 +133,7 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
 });
 
 // Business plans batch 3: dedicated-VPS 待处理订单 admin page (data via the V2 admin API)
-Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-machine-orders', function () {
+Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu-machine-orders', function () {
     return view('admin.machine-fulfillment', [
         'title' => admin_setting('app_name', 'Suzu'),
         'apiBase' => dirname(route('suzu.machine-fulfillment.queue', absolute: false)),
@@ -128,14 +142,14 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
 
 // Shard B4: 组别管理 admin pages (list / detail / exception queue;
 // data via the V2 admin API group suzu/shard)
-Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-shards', function () {
+Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu-shards', function () {
     return view('admin.shard-list', [
         'title' => admin_setting('app_name', 'Suzu'),
         'apiBase' => dirname(route('suzu.shard.list', absolute: false)),
     ]);
 });
 
-Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-shards/{id}', function ($id) {
+Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu-shards/{id}', function ($id) {
     return view('admin.shard-detail', [
         'title' => admin_setting('app_name', 'Suzu'),
         'apiBase' => dirname(route('suzu.shard.list', absolute: false)),
@@ -143,7 +157,7 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
     ]);
 })->where('id', '[0-9]+');
 
-Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-shard-exceptions', function () {
+Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu-shard-exceptions', function () {
     return view('admin.shard-exceptions', [
         'title' => admin_setting('app_name', 'Suzu'),
         'apiBase' => dirname(route('suzu.shard.list', absolute: false)),
@@ -152,7 +166,7 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
 
 // 线路健康 admin page (SB-AUTOHEAL shadow overview + SB-LOG LOG-0 probes;
 // data via the V2 admin API: suzu/autoheal/overview + suzu/health/activity)
-Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-health', function () {
+Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu-health', function () {
     return view('admin.line-health', [
         'title' => admin_setting('app_name', 'Suzu'),
         'apiBase' => dirname(route('suzu.health.activity', absolute: false)),
@@ -163,8 +177,8 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
 // Support bridge settings (v1.4.57): floating-widget <-> Telegram bot
 // (@suzucs_bot) bridge credentials, stored via the V2 admin config API
 // (group "support_bridge"); the bridge process reads them from v2_settings.
-Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-support', function () {
-    $sp = admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key'))));
+Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu-support', function () {
+    $sp = admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback()));
     return view('admin.support-bridge', [
         'title' => admin_setting('app_name', 'Suzu'),
         'apiBase' => '/api/v2/' . $sp . '/config',
@@ -175,7 +189,7 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
 // the V2 admin TOTP API of the phase-2 TOTP sub-batch (totp.* routes);
 // apiBase derives from the named setup route so a secure_path rename is
 // followed automatically (same pattern as the LOG-3 workbench below).
-Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-totp', function () {
+Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu-totp', function () {
     return view('admin.totp-settings', [
         'title' => admin_setting('app_name', 'Suzu'),
         'apiBase' => dirname(route('totp.setup', absolute: false)),
@@ -183,7 +197,7 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
 });
 
 // LOG-3C: restricted destination investigation workbench (L1/L2/L3, freeze, adjudication, rules).
-Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-log3-investigation', function () {
+Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu-log3-investigation', function () {
     return view('admin.log3-investigation', [
         'title' => admin_setting('app_name', 'Suzu'),
         'apiBase' => dirname(route('log3.entry-mappings', absolute: false)),
@@ -192,7 +206,7 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
 
 // BrowseLog (LOG-3 lite): daily per-user browsing records, server-rendered.
 // The controller runs the shared LOG-3 investigation gate per query.
-Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-browse-log', [\App\Http\Controllers\V2\Admin\Log3BrowseController::class, 'index']);
+Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu-browse-log', [\App\Http\Controllers\V2\Admin\Log3BrowseController::class, 'index']);
 
 // FIX3 (was FIX-D1): native distribution (landing) page. The landing
 // page shows nothing but one neutral button; the issuance endpoint
@@ -215,7 +229,7 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
 Route::get('/go', [\App\Http\Controllers\DistributionController::class, 'landing'])->middleware('throttle:60,1');
 Route::get('/api/current-name', [\App\Http\Controllers\DistributionController::class, 'currentName'])->middleware('throttle:60,1');
 
-Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/suzu-distribution', [\App\Http\Controllers\V2\Admin\DistributionStatusController::class, 'index']);
+Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu-distribution', [\App\Http\Controllers\V2\Admin\DistributionStatusController::class, 'index']);
 
 Route::get('/' . (admin_setting('subscribe_path', 's')) . '/{token}', [\App\Http\Controllers\V1\Client\ClientController::class, 'subscribe'])
     ->middleware('client')
