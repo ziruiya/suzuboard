@@ -95,11 +95,42 @@ class NodeRedisFake
             return array_unique($affected);
         }
 
+        if ($keys === 0 && str_contains($script, "redis.call('HGETALL'")) {
+            [$prefix, $node] = $args;
+            $result = [];
+            foreach ($this->hashes as $key => $fields) {
+                if (!str_starts_with($key, $prefix)) {
+                    continue;
+                }
+                foreach ($fields as $field => $timestamp) {
+                    if (str_starts_with($field, $node)) {
+                        $result[] = substr($key, strlen($prefix));
+                        $result[] = substr($field, strlen($node));
+                    }
+                }
+            }
+            return $result;
+        }
+
         if ($keys === 2 && $args[0] === 'device:push_pending_nodes') {
             return null;
         }
 
         throw new \LogicException('Unexpected Redis script in node test');
+    }
+
+    public function setnx(string $key, mixed $value): int
+    {
+        if (array_key_exists($key, $this->values)) {
+            return 0;
+        }
+        $this->values[$key] = (string) $value;
+        return 1;
+    }
+
+    public function expire(string $key, int $ttl): bool
+    {
+        return true;
     }
 
     public function publish(string $channel, string $message): int

@@ -27,6 +27,11 @@ class EmailVerifyGuardService
     public const DEFAULT_ANOMALY_WINDOW = 600;
 
     public const AUDIT_ACTION_AUTO_FLIP = 'security.app_captcha_auto_flip';
+    public const AUDIT_ACTION_AUTO_RECOVER = 'security.app_captcha_auto_recover';
+
+    /** Settings remembering an automatic flip so it can be undone. */
+    public const SETTING_AUTO_FLIP_PREVIOUS_MODE = 'app_email_verify_auto_flip_previous_mode';
+    public const SETTING_AUTO_FLIP_AT = 'app_email_verify_auto_flip_at';
 
     public function __construct(private AppRateLimitService $rateLimit)
     {
@@ -72,20 +77,31 @@ class EmailVerifyGuardService
     {
         $window = $this->anomalyWindow();
         $threshold = $this->anomalyThreshold();
+
+        // F-P-18-06: an automatic flip is no longer one-way. Once the
+        // anomaly window has elapsed since the flip, the mode recorded
+        // before the flip is restored (lazily, on the next attempt).
+        $this->recoverAutoFlipIfExpired($window);
+
         $count = $this->rateLimit->hit('APP_EMAIL_VERIFY_ANOMALY_RATE_LIMIT', 'ALL', $window);
-        if ($count < $threshold) {
+        // F-P-18-06: the triggering IP now participates in the decision.
+        // A flip requires this IP alone to have reached the threshold as
+        // well as the global counter; diffuse volume whose final hit comes
+        // from a low-count IP no longer flips the whole site.
+        $ipCount = $this->rateLimit->hit('APP_EMAIL_VERIFY_ANOMALY_RATE_LIMIT', $ip, $window);
+        if ($count < $threshold || $ipCount < $threshold) {
             return;
         }
 
         try {
             Cache::lock(self::AUDIT_ACTION_AUTO_FLIP, 10)
-                ->block(1, fn () => $this->flipToTurnstile($ip, $window, $count, $threshold));
+                ->block(1, fn () => $this->flipToTurnstile($ip, $window, $count, $threshold, $ipCount));
         } catch (LockTimeoutException) {
             Log::warning('AUD-001 auto-flip lock timed out');
         }
     }
 
-    private function flipToTurnstile(string $ip, int $window, int $count, int $threshold): void
+    private function flipToTurnstile(string $ip, int $window, int $count, int $threshold, int $ipCount): void
     {
         // Reload settings after acquiring the lock to see any preceding flip.
         app()->forgetInstance(Setting::class);
@@ -95,7 +111,13 @@ class EmailVerifyGuardService
         }
 
         // Application write path: flushes the settings cache (raw SQL would not).
-        admin_setting(['app_captcha_mode' => 'turnstile']);
+        // F-P-18-06: remember the pre-flip mode and flip time so the flip
+        // can be automatically reverted after the anomaly window.
+        admin_setting([
+            'app_captcha_mode' => 'turnstile',
+            self::SETTING_AUTO_FLIP_PREVIOUS_MODE => $mode,
+            self::SETTING_AUTO_FLIP_AT => now()->getTimestamp(),
+        ]);
 
         try {
             AdminAuditLog::insert([
@@ -125,8 +147,61 @@ class EmailVerifyGuardService
             'old_mode' => $mode,
             'window_seconds' => $window,
             'window_count' => $count,
+            'ip_count' => $ipCount,
             'threshold' => $threshold,
             'trigger_ip' => $ip,
+        ]);
+    }
+
+    private function recoverAutoFlipIfExpired(int $window): void
+    {
+        $previous = admin_setting(self::SETTING_AUTO_FLIP_PREVIOUS_MODE);
+        $flippedAt = (int) admin_setting(self::SETTING_AUTO_FLIP_AT, 0);
+        if (!is_string($previous) || $previous === '' || $flippedAt <= 0) {
+            return;
+        }
+        if (now()->getTimestamp() - $flippedAt < $window) {
+            return;
+        }
+
+        app()->forgetInstance(Setting::class);
+        $mode = CaptchaService::appCaptchaMode();
+        // Clear the marker either way: if an admin already changed the
+        // mode, their choice stands and nothing is restored.
+        admin_setting([
+            self::SETTING_AUTO_FLIP_PREVIOUS_MODE => '',
+            self::SETTING_AUTO_FLIP_AT => 0,
+        ]);
+        if ($mode !== 'turnstile') {
+            return;
+        }
+
+        admin_setting(['app_captcha_mode' => $previous]);
+
+        try {
+            AdminAuditLog::insert([
+                'admin_id' => 0,
+                'action' => self::AUDIT_ACTION_AUTO_RECOVER,
+                'method' => 'SYSTEM',
+                'uri' => '/api/v1/passport/comm/sendEmailVerify',
+                'request_data' => json_encode([
+                    'key' => 'app_captcha_mode',
+                    'old_value' => 'turnstile',
+                    'new_value' => $previous,
+                    'window_seconds' => $window,
+                    'result' => 'restored',
+                ], JSON_UNESCAPED_UNICODE),
+                'ip' => '',
+                'created_at' => time(),
+                'updated_at' => time(),
+            ]);
+        } catch (\Throwable $e) {
+            Log::warning('AUD-001 auto-recover audit write failed: ' . $e->getMessage());
+        }
+
+        Log::warning('AUD-001 anomaly tripwire: app_captcha_mode auto-restored', [
+            'restored_mode' => $previous,
+            'window_seconds' => $window,
         ]);
     }
 

@@ -13,15 +13,6 @@ class DeviceStateService
     private const DB_THROTTLE = 10;             // update db throttle
 
     /**
-     * 移除 Redis key 的前缀
-     */
-    private function removeRedisPrefix(string $key): string
-    {
-        $prefix = config('database.redis.options.prefix', '');
-        return $prefix ? substr($key, strlen($prefix)) : $key;
-    }
-
-    /**
      * Only alive_complete: true authorizes replacement of the entire node's
      * snapshot. Legacy reports refresh the reported IPs until their normal TTL.
      */
@@ -51,14 +42,22 @@ class DeviceStateService
             local devices = cjson.decode(ARGV[3])
             local affected = {}
             if ARGV[4] == '1' then
-                for _, key in ipairs(redis.call('KEYS', prefix .. '*')) do
-                    for _, field in ipairs(redis.call('HKEYS', key)) do
-                        if string.sub(field, 1, #node) == node then
-                            redis.call('HDEL', key, field)
-                            affected[string.sub(key, #prefix + 1)] = true
+                -- F-P-18-01: SCAN (cursor, batched) instead of the blocking
+                -- KEYS over the whole keyspace. HDEL is idempotent, so a key
+                -- revisited by SCAN is harmless.
+                local cursor = '0'
+                repeat
+                    local scan = redis.call('SCAN', cursor, 'MATCH', prefix .. '*', 'COUNT', 100)
+                    cursor = scan[1]
+                    for _, key in ipairs(scan[2]) do
+                        for _, field in ipairs(redis.call('HKEYS', key)) do
+                            if string.sub(field, 1, #node) == node then
+                                redis.call('HDEL', key, field)
+                                affected[string.sub(key, #prefix + 1)] = true
+                            end
                         end
                     end
-                end
+                until cursor == '0'
             end
             for uid, ips in pairs(devices) do
                 local key = prefix .. uid
@@ -89,18 +88,36 @@ class DeviceStateService
      */
     public function getNodeDevices(int $nodeId): array
     {
-        $keys = Redis::keys(self::PREFIX . '*');
-        $prefix = "{$nodeId}:";
+        // F-P-18-01: cursor SCAN inside Lua instead of the blocking
+        // keys() over the whole keyspace. Returns a flat
+        // [uid, ip, uid, ip, ...] list in the original field order.
+        $prefix = config('database.redis.options.prefix', '') . self::PREFIX;
+        $flat = Redis::eval(<<<'LUA'
+            local prefix = ARGV[1]
+            local node = ARGV[2]
+            local cursor = '0'
+            local result = {}
+            repeat
+                local scan = redis.call('SCAN', cursor, 'MATCH', prefix .. '*', 'COUNT', 100)
+                cursor = scan[1]
+                for _, key in ipairs(scan[2]) do
+                    local fields = redis.call('HGETALL', key)
+                    for i = 1, #fields, 2 do
+                        local field = fields[i]
+                        if string.sub(field, 1, #node) == node then
+                            table.insert(result, string.sub(key, #prefix + 1))
+                            table.insert(result, string.sub(field, #node + 1))
+                        end
+                    end
+                end
+            until cursor == '0'
+            return result
+            LUA, 0, $prefix, "{$nodeId}:");
+
         $result = [];
-        foreach ($keys as $key) {
-            $actualKey = $this->removeRedisPrefix($key);
-            $uid = (int) substr($actualKey, strlen(self::PREFIX));
-            $data = Redis::hgetall($actualKey);
-            foreach ($data as $field => $timestamp) {
-                if (str_starts_with($field, $prefix)) {
-                    $ip = substr($field, strlen($prefix));
-                    $result[$uid][] = $ip;
-                }
+        foreach (array_chunk((array) $flat, 2) as $pair) {
+            if (count($pair) === 2) {
+                $result[(int) $pair[0]][] = $pair[1];
             }
         }
 
@@ -227,17 +244,28 @@ class DeviceStateService
      */
     public function notifyUpdate(int $userId): void
     {
+        // F-P-18-02: the DB_THROTTLE setnx gate was commented out, so every
+        // device report wrote the users row unconditionally. The gate is
+        // restored: within the throttle window only the last_online_at
+        // refresh is skipped. A changed device count is still persisted
+        // immediately, so online_count never goes stale behind the gate.
         $dbThrottleKey = "device:db_throttle:{$userId}";
+        $count = $this->getDeviceCount($userId);
 
-        // if (Redis::setnx($dbThrottleKey, 1)) {
-        //     Redis::expire($dbThrottleKey, self::DB_THROTTLE);
+        if (Redis::setnx($dbThrottleKey, 1)) {
+            Redis::expire($dbThrottleKey, self::DB_THROTTLE);
+        } else {
+            $current = User::query()->whereKey($userId)->value('online_count');
+            if ($current !== null && (int) $current === $count) {
+                return;
+            }
+        }
 
-            User::query()
-                ->whereKey($userId)
-                ->update([
-                    'online_count' => $this->getDeviceCount($userId),
-                    'last_online_at' => now(),
-                ]);
-        // }
+        User::query()
+            ->whereKey($userId)
+            ->update([
+                'online_count' => $count,
+                'last_online_at' => now(),
+            ]);
     }
 }
