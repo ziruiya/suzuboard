@@ -246,6 +246,51 @@ class MachineRoleTest extends RelayTestCase
         });
     }
 
+    public function test_public_address_change_is_atomic_with_its_change_record(): void
+    {
+        // F-P-28-32 (R2-P2-066): if creating the durable
+        // RelayAddressChange record fails, the machine's address must
+        // NOT have moved — previously the address was saved first and
+        // a death/failure before the record existed left followers on
+        // the old address with no change for resume to recover.
+        $machine = $this->bareMachine('ATOMIC', ServerMachine::ROLE_LANDING);
+        $before = $machine->fresh()->public_address;
+        \App\Models\RelayAddressChange::creating(function () {
+            throw new \RuntimeException('fictional change-record failure');
+        });
+        try {
+            app(MachineRoleService::class)->setPublicAddressWithReport($machine->fresh(), '198.51.100.77');
+            $this->fail('the change-record failure must propagate');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('fictional change-record failure', $e->getMessage());
+        }
+        $this->assertSame($before, $machine->fresh()->public_address);
+        $this->assertSame(0, \App\Models\RelayAddressChange::count());
+    }
+
+    public function test_resume_records_outcome_for_missing_follower_under_lock(): void
+    {
+        // F-P-28-34/35 (behavioural half): resume re-reads the change
+        // under lockForUpdate and merges follower outcomes without
+        // losing them; a follower whose machine is gone is recorded
+        // failed and the change converges to partial.
+        $machine = $this->bareMachine('RESUME', ServerMachine::ROLE_LANDING);
+        $change = \App\Models\RelayAddressChange::create([
+            'machine_id' => $machine->id,
+            'address' => $machine->public_address,
+            'actor_type' => 'admin',
+            'actor_id' => null,
+            'status' => \App\Models\RelayAddressChange::STATUS_IN_PROGRESS,
+            'followers' => [999999 => ['status' => 'pending', 'attempts' => 0]],
+            'precheck' => null,
+        ]);
+        $result = app(MachineRoleService::class)->resumeAddressChange($change);
+        $followers = $result->fresh()->followers;
+        $this->assertSame('failed', $followers[999999]['status'] ?? null);
+        $this->assertSame(1, (int) ($followers[999999]['attempts'] ?? 0));
+        $this->assertSame(\App\Models\RelayAddressChange::STATUS_PARTIAL, $result->fresh()->status);
+    }
+
     public function test_public_address_validation(): void
     {
         $machine = $this->bareMachine('ADDR', ServerMachine::ROLE_LANDING);

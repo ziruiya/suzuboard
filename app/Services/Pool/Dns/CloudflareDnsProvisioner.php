@@ -35,7 +35,8 @@ final class CloudflareDnsProvisioner implements DnsProvisioner
     /** @var callable(string, string, ?array, string): array */
     private $transport;
 
-    private ?string $zoneIdCache = null;
+    /** @var array<string, string> zone id cache, keyed by parent domain (F-P-28-01) */
+    private array $zoneIdCache = [];
 
     public function __construct(
         ?callable $transport = null,
@@ -135,19 +136,23 @@ final class CloudflareDnsProvisioner implements DnsProvisioner
         if ($this->zoneId !== null) {
             return $this->zoneId;
         }
-        if ($this->zoneIdCache !== null) {
-            return $this->zoneIdCache;
+        // F-P-28-01: the cache is keyed by the requested domain — a
+        // single-value cache returned the first domain's zone id for
+        // every later domain when one provisioner instance was reused
+        // across domains (ReplenishmentService::evaluateAll does this).
+        if (isset($this->zoneIdCache[$domain])) {
+            return $this->zoneIdCache[$domain];
         }
         {
             $mapped = self::configValue("pool.dns.cloudflare.zones.{$domain}");
             if (is_string($mapped) && $mapped !== '') {
-                return $this->zoneIdCache = $mapped;
+                return $this->zoneIdCache[$domain] = $mapped;
             }
         }
         $zones = $this->request('GET', '/zones?name=' . urlencode($domain));
         foreach ($zones as $zone) {
             if (($zone['name'] ?? null) === $domain && isset($zone['id'])) {
-                return $this->zoneIdCache = (string) $zone['id'];
+                return $this->zoneIdCache[$domain] = (string) $zone['id'];
             }
         }
         throw new RuntimeException("CloudflareDnsProvisioner: zone not found for {$domain}");

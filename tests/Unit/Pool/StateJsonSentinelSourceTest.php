@@ -138,7 +138,61 @@ class StateJsonSentinelSourceTest extends TestCase
         $signals = iterator_to_array((new StateJsonSentinelSource($path))->fetchSignals(), false);
         $this->assertCount(1, $signals);
         $this->assertSame('sentinel:file:2099-01-01T01:00:00+00:00', $signals[0]->roundKey);
-        $this->assertSame('2099-01-01T00:00:00+00:00', $signals[0]->observedAt->format('c'));
+        // F-P-28-21: observedAt is the round time itself (the file's
+        // updated_at), not the name's own last_change — one round, one
+        // key, one observation time for every name in it. (Expectation
+        // changed from the pre-fix last_change value; see build report.)
+        $this->assertSame('2099-01-01T01:00:00+00:00', $signals[0]->observedAt->format('c'));
+    }
+
+    public function test_fallback_round_shares_one_observed_at_across_names(): void
+    {
+        // F-P-28-21: names with different last_change values in the
+        // same file round share the roundKey AND the observedAt.
+        $a = $this->entry('HEALTHY', null);
+        $b = $this->entry('DNS_ANOMALY', null);
+        $b['last_change'] = '2098-12-31T23:00:00+00:00';
+        $path = $this->fixture([
+            'version' => 2,
+            'updated_at' => '2099-01-01T01:00:00+00:00',
+            'domains' => [
+                'fine.alpha-example.com' => $a,
+                'odd.alpha-example.com' => $b,
+            ],
+        ]);
+
+        $signals = iterator_to_array((new StateJsonSentinelSource($path))->fetchSignals(), false);
+        $this->assertCount(2, $signals);
+        $this->assertSame($signals[0]->roundKey, $signals[1]->roundKey);
+        $this->assertSame($signals[0]->observedAt->getTimestamp(), $signals[1]->observedAt->getTimestamp());
+        $this->assertSame('2099-01-01T01:00:00+00:00', $signals[0]->observedAt->format('c'));
+    }
+
+    public function test_fallback_without_updated_at_does_not_collapse_rounds(): void
+    {
+        // F-P-28-21: with no top-level updated_at, the round key must
+        // not be the old constant 'sentinel:file:unknown' — two names
+        // whose observations changed at different times are different
+        // rounds, and re-reading the same file reproduces the keys.
+        $a = $this->entry('HEALTHY', null);
+        $b = $this->entry('HEALTHY', null);
+        $b['last_change'] = '2099-01-02T00:00:00+00:00';
+        $path = $this->fixture([
+            'version' => 2,
+            'domains' => [
+                'fine.alpha-example.com' => $a,
+                'late.alpha-example.com' => $b,
+            ],
+        ]);
+
+        $first = iterator_to_array((new StateJsonSentinelSource($path))->fetchSignals(), false);
+        $second = iterator_to_array((new StateJsonSentinelSource($path))->fetchSignals(), false);
+        $this->assertCount(2, $first);
+        $this->assertNotSame($first[0]->roundKey, $first[1]->roundKey);
+        $this->assertStringNotContainsString('unknown', $first[0]->roundKey . $first[1]->roundKey);
+        foreach ($first as $i => $signal) {
+            $this->assertSame($signal->roundKey, $second[$i]->roundKey);
+        }
     }
 
     public function test_missing_or_malformed_state_file_fails_loudly(): void

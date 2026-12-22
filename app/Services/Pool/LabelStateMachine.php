@@ -5,6 +5,7 @@ namespace App\Services\Pool;
 use App\Models\PoolLabel;
 use App\Models\PoolLabelEvent;
 use Carbon\CarbonImmutable;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Label state machine (verdict section 2.2).
@@ -48,6 +49,38 @@ final class LabelStateMachine
         ?CarbonImmutable $at = null,
     ): PoolLabel {
         $at ??= CarbonImmutable::now();
+        // F-P-28-05: the flip and its audit event are one atomic unit.
+        // The label row is re-read under lockForUpdate inside a
+        // transaction, so the gate is checked against the committed
+        // state (not a possibly stale in-memory model), two concurrent
+        // flips cannot both pass and overwrite each other, and a
+        // failed event write rolls the flip back instead of leaving a
+        // flipped state with no audit event. This class is the only
+        // write path for pool label state, so the guarantee holds for
+        // direct callers too, not only for callers that open their own
+        // outer transaction (nested calls join via savepoint).
+        return DB::transaction(fn () => $this->transitionInTransaction($label, $to, $actorType, $actorId, $payload, $at));
+    }
+
+    /**
+     * @param array<string, mixed> $payload audit payload stored on the event row
+     */
+    private function transitionInTransaction(
+        PoolLabel $label,
+        string $to,
+        string $actorType,
+        ?int $actorId,
+        array $payload,
+        CarbonImmutable $at,
+    ): PoolLabel {
+        if ($label->id !== null) {
+            $locked = PoolLabel::query()->whereKey($label->id)->lockForUpdate()->first();
+            if ($locked !== null) {
+                // Judge the gate on the locked row's state; the caller's
+                // model is then mutated and saved against that truth.
+                $label->state = $locked->state;
+            }
+        }
         $from = $label->state;
         if (!$this->canTransition($from, $to)) {
             throw new InvalidPoolTransitionException(

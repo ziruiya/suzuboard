@@ -7,6 +7,8 @@ use App\Models\PoolSentinelSignal;
 use App\Services\Pool\Sentinel\SentinelSignal;
 use App\Services\Pool\Sentinel\SentinelSignalSource;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Ingests sentinel signals into the registry and drives the
@@ -39,36 +41,65 @@ final class SentinelSignalIngestor
             return self::RESULT_UNKNOWN_LABEL;
         }
 
-        $exists = PoolSentinelSignal::query()
-            ->where('label_id', $label->id)
-            ->where('round_key', $signal->roundKey)
-            ->exists();
-        if ($exists) {
-            return self::RESULT_DUPLICATE;
+        // F-P-28-25 + F-P-28-26: the dedup check, the signal write and
+        // the retirement confirmation it may trigger are ONE
+        // transaction. The label row is locked first, so concurrent
+        // deliveries of the same round serialize: the loser re-checks
+        // dedup against the committed row and returns DUPLICATE
+        // instead of dying on the (label_id, round_key) unique index
+        // mid-ingest. And because the signal row and confirmRetirement
+        // commit or roll back together, a failed or interrupted
+        // retirement can no longer leave a recorded CONFIRMED round
+        // whose replay is swallowed as a duplicate while the label
+        // stays ACTIVE — the round is simply not recorded and a
+        // re-delivery drives the chain again.
+        try {
+            return DB::transaction(function () use ($label, $signal) {
+                PoolLabel::query()->whereKey($label->id)->lockForUpdate()->first();
+
+                $exists = PoolSentinelSignal::query()
+                    ->where('label_id', $label->id)
+                    ->where('round_key', $signal->roundKey)
+                    ->exists();
+                if ($exists) {
+                    return self::RESULT_DUPLICATE;
+                }
+
+                PoolSentinelSignal::create([
+                    'label_id' => $label->id,
+                    'fqdn' => $signal->fqdn,
+                    'verdict' => $signal->verdict,
+                    'round_key' => $signal->roundKey,
+                    'observed_at' => $signal->observedAt,
+                    'created_at' => $signal->observedAt,
+                ]);
+
+                if ($signal->verdict !== SentinelSignal::VERDICT_CONFIRMED) {
+                    return self::RESULT_RECORDED;
+                }
+
+                if ($this->consecutiveConfirmedRounds($label) < PoolParams::SENTINEL_CONFIRM_ROUNDS) {
+                    return self::RESULT_RECORDED;
+                }
+
+                $result = $this->retirement->confirmRetirement($label, $signal->observedAt, PoolLabel::REASON_SENTINEL_CONFIRMED, CarbonImmutable::now());
+
+                return $result === RetirementService::RESULT_QUARANTINED
+                    ? self::RESULT_CONFIRMED_RETIREMENT
+                    : self::RESULT_CONFIRMED_DEFERRED;
+            });
+        } catch (QueryException $e) {
+            // Belt and braces for engines where a racing duplicate
+            // still reaches the unique index: a duplicate round is a
+            // DUPLICATE result, never a failed ingest.
+            if (PoolSentinelSignal::query()
+                ->where('label_id', $label->id)
+                ->where('round_key', $signal->roundKey)
+                ->exists()) {
+                return self::RESULT_DUPLICATE;
+            }
+            throw $e;
         }
-
-        PoolSentinelSignal::create([
-            'label_id' => $label->id,
-            'fqdn' => $signal->fqdn,
-            'verdict' => $signal->verdict,
-            'round_key' => $signal->roundKey,
-            'observed_at' => $signal->observedAt,
-            'created_at' => $signal->observedAt,
-        ]);
-
-        if ($signal->verdict !== SentinelSignal::VERDICT_CONFIRMED) {
-            return self::RESULT_RECORDED;
-        }
-
-        if ($this->consecutiveConfirmedRounds($label) < PoolParams::SENTINEL_CONFIRM_ROUNDS) {
-            return self::RESULT_RECORDED;
-        }
-
-        $result = $this->retirement->confirmRetirement($label, $signal->observedAt, PoolLabel::REASON_SENTINEL_CONFIRMED, CarbonImmutable::now());
-
-        return $result === RetirementService::RESULT_QUARANTINED
-            ? self::RESULT_CONFIRMED_RETIREMENT
-            : self::RESULT_CONFIRMED_DEFERRED;
     }
 
     /** @return list<string> per-signal ingest results, in source order */

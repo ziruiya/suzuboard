@@ -198,20 +198,32 @@ class MachineRoleService
             $precheck = $this->precheckReachable($machine, $address, $followerIds, $actorType, $actorId);
         }
 
-        $machine->forceFill(['public_address' => $address])->save();
-        RelayAuditLog::record($machine->id, null, $actorType, $actorId, 'machine.public_address', $address ?? '(cleared)');
+        // F-P-28-32: the address write, its audit row and the durable
+        // RelayAddressChange record commit atomically. Previously the
+        // address was saved first and the change record created after,
+        // so a process death in between changed the address with NO
+        // change record for resumeAddressChange() to recover from —
+        // followers stayed on the old address forever with no trace
+        // on the reconciliation surface. (The follower publish loop
+        // below stays outside this transaction: publishing is an
+        // external write and its per-follower outcomes are recorded
+        // on the change row as they land.)
+        $change = DB::transaction(function () use ($machine, $address, $actorType, $actorId, $followerIds, $precheck) {
+            $machine->forceFill(['public_address' => $address])->save();
+            RelayAuditLog::record($machine->id, null, $actorType, $actorId, 'machine.public_address', $address ?? '(cleared)');
 
-        $change = RelayAddressChange::create([
-            'machine_id' => $machine->id,
-            'address' => $address,
-            'actor_type' => $actorType,
-            'actor_id' => $actorId,
-            'status' => RelayAddressChange::STATUS_IN_PROGRESS,
-            'followers' => collect($followerIds)
-                ->mapWithKeys(fn (int $id) => [$id => ['status' => 'pending', 'attempts' => 0]])
-                ->all(),
-            'precheck' => $precheck,
-        ]);
+            return RelayAddressChange::create([
+                'machine_id' => $machine->id,
+                'address' => $address,
+                'actor_type' => $actorType,
+                'actor_id' => $actorId,
+                'status' => RelayAddressChange::STATUS_IN_PROGRESS,
+                'followers' => collect($followerIds)
+                    ->mapWithKeys(fn (int $id) => [$id => ['status' => 'pending', 'attempts' => 0]])
+                    ->all(),
+                'precheck' => $precheck,
+            ]);
+        });
 
         $followers = [];
         foreach ($followerIds as $relayMachineId) {
@@ -274,6 +286,22 @@ class MachineRoleService
      */
     public function resumeAddressChange(RelayAddressChange $change, string $actorType = 'system', ?int $actorId = null): RelayAddressChange
     {
+        // F-P-28-34: the whole resume runs in one transaction with the
+        // change row locked (lockForUpdate). Two concurrent resumes
+        // (reconcile loop + admin API) previously iterated the same
+        // pending/failed followers off stale snapshots and could both
+        // publish, inflating follower config versions; they now
+        // serialize on the change row and the second resume re-reads
+        // the first one's recorded outcomes.
+        return DB::transaction(fn () => $this->resumeAddressChangeInTransaction($change, $actorType, $actorId));
+    }
+
+    private function resumeAddressChangeInTransaction(RelayAddressChange $change, string $actorType, ?int $actorId): RelayAddressChange
+    {
+        $locked = RelayAddressChange::where('id', $change->id)->lockForUpdate()->first();
+        if ($locked !== null) {
+            $change = $locked;
+        }
         $landingMachine = ServerMachine::find($change->machine_id);
         foreach (($change->followers ?? []) as $relayMachineId => $state) {
             $followerStatus = $state['status'] ?? '';
@@ -346,11 +374,21 @@ class MachineRoleService
     /** Merge one follower's outcome into the change record. */
     private function noteFollowerOutcome(RelayAddressChange $change, int $relayMachineId, array $outcome): void
     {
-        $followers = $change->followers ?? [];
-        $followers[$relayMachineId] = array_merge($followers[$relayMachineId] ?? [], $outcome, [
-            'updated_at' => now()->toIso8601String(),
-        ]);
-        $change->forceFill(['followers' => $followers])->save();
+        // F-P-28-35: locked read-modify-write. The followers JSON is
+        // re-read under lockForUpdate inside a transaction before the
+        // merge, so a concurrent resume / first-run / follow-up write
+        // to the same change record cannot be silently overwritten by
+        // a stale snapshot (losing published/confirmed follower
+        // states). The caller's in-memory model is synced afterwards.
+        DB::transaction(function () use ($change, $relayMachineId, $outcome) {
+            $locked = RelayAddressChange::where('id', $change->id)->lockForUpdate()->first() ?? $change;
+            $followers = $locked->followers ?? [];
+            $followers[$relayMachineId] = array_merge($followers[$relayMachineId] ?? [], $outcome, [
+                'updated_at' => now()->toIso8601String(),
+            ]);
+            $locked->forceFill(['followers' => $followers])->save();
+            $change->forceFill(['followers' => $followers]);
+        });
     }
 
     /**
@@ -380,6 +418,27 @@ class MachineRoleService
      * the block is audit-logged for investigation.
      */
     private function refreshChangeStatus(RelayAddressChange $change): void
+    {
+        // F-P-28-35: same locked read-modify-write discipline as
+        // noteFollowerOutcome() — the status recompute re-reads the
+        // followers JSON under lockForUpdate inside a transaction so
+        // it cannot clobber a concurrent follower-outcome write with
+        // a stale snapshot (which could regress the change status or
+        // leave it never converging).
+        DB::transaction(function () use ($change) {
+            $locked = RelayAddressChange::where('id', $change->id)->lockForUpdate()->first();
+            $this->refreshChangeStatusLocked($locked ?? $change);
+            if ($locked !== null) {
+                $change->forceFill([
+                    'followers' => $locked->followers,
+                    'status' => $locked->status,
+                    'completed_at' => $locked->completed_at,
+                ]);
+            }
+        });
+    }
+
+    private function refreshChangeStatusLocked(RelayAddressChange $change): void
     {
         $followers = $change->followers ?? [];
         foreach ($followers as $relayMachineId => $state) {

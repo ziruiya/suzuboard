@@ -66,38 +66,26 @@ final class ReplenishmentService
             return self::RESULT_NOT_TRIGGERED;
         }
 
-        $running = PoolMintBatch::query()
-            ->where('parent_domain_id', $domain->id)
-            ->where('status', PoolMintBatch::STATUS_RUNNING)
-            ->exists();
-        if ($running) {
-            return self::RESULT_SKIPPED_CONCURRENT;
-        }
-
         $target = PoolParams::reserveTarget($inService);
         $toMint = max(0, $target - $reserve);
         if ($toMint === 0) {
             return self::RESULT_NOT_TRIGGERED;
         }
 
-        $batch = PoolMintBatch::create([
-            'parent_domain_id' => $domain->id,
-            'requested_count' => $toMint,
-            'minted_count' => 0,
-            'status' => PoolMintBatch::STATUS_RUNNING,
-            'started_at' => $at,
-        ]);
+        // F-P-28-10: the RUNNING check and the batch create are claimed
+        // atomically (see claimBatch()); two concurrent evaluations of
+        // the same domain can no longer both pass the throttle.
+        $batch = $this->claimBatch($domain, $toMint, $at);
+        if ($batch === null) {
+            return self::RESULT_SKIPPED_CONCURRENT;
+        }
 
         try {
-            $minted = DB::transaction(function () use ($domain, $batch, $toMint, $at) {
-                $count = 0;
-                for ($i = 0; $i < $toMint; $i++) {
-                    $label = $this->mintLabel($domain, $at);
-                    $batch->minted_count++;
-                    $count++;
-                }
-                return $count;
-            });
+            // F-P-28-11: DNS records are created OUTSIDE the registry
+            // transaction (see mintLabels()); only the registry rows
+            // and events are written transactionally.
+            $minted = $this->mintLabels($domain, $toMint, $at);
+            $batch->minted_count = count($minted);
             $batch->status = PoolMintBatch::STATUS_COMPLETED;
             $batch->finished_at = CarbonImmutable::now();
             $batch->save();
@@ -108,6 +96,35 @@ final class ReplenishmentService
             $batch->save();
             throw $e;
         }
+    }
+
+    /**
+     * Atomically claim the single RUNNING batch slot for a domain:
+     * the parent-domain row is locked (lockForUpdate) inside a
+     * transaction while the RUNNING check and the batch create run,
+     * so concurrent claimants serialize on the domain row and exactly
+     * one of them creates the batch. Returns null when a batch is
+     * already RUNNING. (F-P-28-10 / F-P-28-16)
+     */
+    private function claimBatch(PoolParentDomain $domain, int $count, CarbonImmutable $at): ?PoolMintBatch
+    {
+        return DB::transaction(function () use ($domain, $count, $at) {
+            PoolParentDomain::query()->whereKey($domain->id)->lockForUpdate()->first();
+            $running = PoolMintBatch::query()
+                ->where('parent_domain_id', $domain->id)
+                ->where('status', PoolMintBatch::STATUS_RUNNING)
+                ->exists();
+            if ($running) {
+                return null;
+            }
+            return PoolMintBatch::create([
+                'parent_domain_id' => $domain->id,
+                'requested_count' => $count,
+                'minted_count' => 0,
+                'status' => PoolMintBatch::STATUS_RUNNING,
+                'started_at' => $at,
+            ]);
+        });
     }
 
     /** @return array<int, string> domain id => evaluateDomain() result */
@@ -200,29 +217,14 @@ final class ReplenishmentService
         if (!$domain->enabled) {
             throw new InvalidPoolTransitionException("forceMint refused: parent domain {$domain->domain} is disabled");
         }
-        $running = PoolMintBatch::query()
-            ->where('parent_domain_id', $domain->id)
-            ->where('status', PoolMintBatch::STATUS_RUNNING)
-            ->exists();
-        if ($running) {
+        // F-P-28-16: same atomic claim as evaluateDomain (claimBatch).
+        $batch = $this->claimBatch($domain, $count, $at);
+        if ($batch === null) {
             throw new InvalidPoolTransitionException("forceMint refused: a mint batch is already RUNNING for {$domain->domain}");
         }
-        $batch = PoolMintBatch::create([
-            'parent_domain_id' => $domain->id,
-            'requested_count' => $count,
-            'minted_count' => 0,
-            'status' => PoolMintBatch::STATUS_RUNNING,
-            'started_at' => $at,
-        ]);
         try {
-            $labels = DB::transaction(function () use ($domain, $batch, $count, $at) {
-                $out = [];
-                for ($i = 0; $i < $count; $i++) {
-                    $out[] = $this->mintLabel($domain, $at);
-                    $batch->minted_count++;
-                }
-                return $out;
-            });
+            $labels = $this->mintLabels($domain, $count, $at);
+            $batch->minted_count = count($labels);
             $batch->status = PoolMintBatch::STATUS_COMPLETED;
             $batch->finished_at = CarbonImmutable::now();
             $batch->save();
@@ -235,12 +237,84 @@ final class ReplenishmentService
         }
     }
 
-    private function mintLabel(PoolParentDomain $domain, CarbonImmutable $at): PoolLabel
+    /**
+     * Mint $count labels in two phases (F-P-28-11):
+     *
+     * Phase 1 (no DB transaction open): generate candidate values and
+     * create each label's external DNS record through the
+     * DnsProvisioner boundary. External writes are never held inside
+     * a database transaction, so a later registry failure cannot
+     * strand a DNS record whose registry row was rolled back, and no
+     * long transaction is held open across external HTTP round trips.
+     *
+     * Phase 2 (one DB transaction): create the registry rows and
+     * their MINTED events from the prepared (value, dns_record_ref)
+     * pairs.
+     *
+     * If either phase fails, every DNS record created in phase 1 is
+     * deleted again on a best-effort basis, so a failed batch leaves
+     * neither registry rows nor orphan DNS records behind.
+     *
+     * @return list<PoolLabel>
+     */
+    private function mintLabels(PoolParentDomain $domain, int $count, CarbonImmutable $at): array
     {
-        // Collision retry: the (domain, label) unique index is the
-        // authority; 2^60 space makes retries vanishingly rare.
+        /** @var list<array{value: string, ref: string}> $prepared */
+        $prepared = [];
+        try {
+            for ($i = 0; $i < $count; $i++) {
+                $prepared[] = $this->prepareLabel($domain, array_column($prepared, 'value'));
+            }
+        } catch (\Throwable $e) {
+            $this->deletePreparedRecords($domain, $prepared);
+            throw $e;
+        }
+
+        try {
+            return DB::transaction(function () use ($domain, $prepared, $at) {
+                $out = [];
+                foreach ($prepared as $item) {
+                    $label = PoolLabel::create([
+                        'label' => $item['value'],
+                        'parent_domain_id' => $domain->id,
+                        'fqdn' => $item['value'] . '.' . $domain->domain,
+                        'state' => PoolLabel::STATE_RESERVE,
+                        'dns_record_ref' => $item['ref'],
+                        'minted_at' => $at,
+                    ]);
+                    PoolLabelEvent::create([
+                        'label_id' => $label->id,
+                        'event' => PoolLabelEvent::EVENT_MINTED,
+                        'from_state' => null,
+                        'to_state' => PoolLabel::STATE_RESERVE,
+                        'actor_type' => PoolLabelEvent::ACTOR_SYSTEM,
+                        'created_at' => $at,
+                    ]);
+                    $out[] = $label;
+                }
+                return $out;
+            });
+        } catch (\Throwable $e) {
+            $this->deletePreparedRecords($domain, $prepared);
+            throw $e;
+        }
+    }
+
+    /**
+     * Generate one unused label value and create its DNS record.
+     * Collision retry: the (domain, label) unique index is the
+     * authority; 2^60 space makes retries vanishingly rare.
+     *
+     * @param list<string> $reservedValues values already prepared in this batch
+     * @return array{value: string, ref: string}
+     */
+    private function prepareLabel(PoolParentDomain $domain, array $reservedValues): array
+    {
         for ($attempt = 0; $attempt < 5; $attempt++) {
             $value = $this->generator->generate();
+            if (in_array($value, $reservedValues, true)) {
+                continue;
+            }
             $exists = PoolLabel::query()
                 ->where('parent_domain_id', $domain->id)
                 ->where('label', $value)
@@ -248,24 +322,28 @@ final class ReplenishmentService
             if ($exists) {
                 continue;
             }
-            $label = PoolLabel::create([
-                'label' => $value,
-                'parent_domain_id' => $domain->id,
-                'fqdn' => $value . '.' . $domain->domain,
-                'state' => PoolLabel::STATE_RESERVE,
-                'dns_record_ref' => $this->dns->createRecord($domain, $value),
-                'minted_at' => $at,
-            ]);
-            PoolLabelEvent::create([
-                'label_id' => $label->id,
-                'event' => PoolLabelEvent::EVENT_MINTED,
-                'from_state' => null,
-                'to_state' => PoolLabel::STATE_RESERVE,
-                'actor_type' => PoolLabelEvent::ACTOR_SYSTEM,
-                'created_at' => $at,
-            ]);
-            return $label;
+            return ['value' => $value, 'ref' => $this->dns->createRecord($domain, $value)];
         }
         throw new InvalidPoolTransitionException("could not mint a unique label for domain {$domain->domain} after 5 attempts");
+    }
+
+    /**
+     * Best-effort compensation for F-P-28-11: delete DNS records that
+     * were created for a batch whose registry rows will not exist.
+     *
+     * @param list<array{value: string, ref: string}> $prepared
+     */
+    private function deletePreparedRecords(PoolParentDomain $domain, array $prepared): void
+    {
+        foreach ($prepared as $item) {
+            try {
+                $probe = new PoolLabel();
+                $probe->setRawAttributes(['label' => $item['value'], 'dns_record_ref' => $item['ref']], true);
+                $probe->setRelation('parentDomain', $domain);
+                $this->dns->deleteRecord($probe);
+            } catch (\Throwable) {
+                // Best effort: the batch failure is already propagating.
+            }
+        }
     }
 }

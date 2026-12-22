@@ -27,9 +27,14 @@ use RuntimeException;
  * Names absent from `domains` are never emitted: no invented verdicts.
  *
  * Fallbacks, only when a name has no parseable evidence_ref:
- * roundKey derives from the top-level `updated_at` and observedAt from
- * the name's `last_change` (its last state-change time), then
- * `updated_at`. Both stay stable across re-reads of the same file.
+ * the round is the file round, so roundKey derives from the top-level
+ * `updated_at` and observedAt is that same `updated_at` for every name
+ * in the round (one round, one key, one observation time — F-P-28-21).
+ * When `updated_at` is missing, the name's own `last_change` takes
+ * both roles; when neither exists, the roundKey is a hash of the
+ * name's own entry, so distinct observations never collapse onto one
+ * shared constant key. All stay stable across re-reads of the same
+ * file.
  *
  * The `class` field is deliberately ignored: pool-reserve names are
  * emitted like any other name; what a signal means for a RESERVE label
@@ -124,7 +129,7 @@ final class StateJsonSentinelSource implements SentinelSignalSource
                 continue;
             }
 
-            [$roundKey, $observedAt] = $this->roundIdentity($entry, $updatedAt);
+            [$roundKey, $observedAt] = $this->roundIdentity($entry, $updatedAt, (string) $fqdn);
             $signals[] = new SentinelSignal((string) $fqdn, $verdict, $roundKey, $observedAt);
         }
 
@@ -145,7 +150,7 @@ final class StateJsonSentinelSource implements SentinelSignalSource
      * @param  array<string, mixed>  $entry
      * @return array{0: string, 1: CarbonImmutable}
      */
-    private function roundIdentity(array $entry, ?string $updatedAt): array
+    private function roundIdentity(array $entry, ?string $updatedAt, string $fqdn): array
     {
         $evidenceRef = $entry['evidence_ref'] ?? null;
         if (is_string($evidenceRef) && preg_match('/#(\d+)$/', $evidenceRef, $m) === 1) {
@@ -153,14 +158,29 @@ final class StateJsonSentinelSource implements SentinelSignalSource
             return ['sentinel:' . $ts, CarbonImmutable::createFromTimestamp($ts, "UTC")];
         }
 
-        // No evidence round stamp: fall back to the file's own round
-        // timestamp for the key and the name's last change for the time.
-        $roundKey = 'sentinel:file:' . ($updatedAt ?? 'unknown');
-        $observedRaw = $entry['last_change'] ?? $updatedAt;
-        $observedAt = is_string($observedRaw)
-            ? CarbonImmutable::parse($observedRaw)
-            : CarbonImmutable::now('UTC');
-
-        return [$roundKey, $observedAt];
+        // No evidence round stamp (F-P-28-21): the fallback round is
+        // the file round. roundKey and observedAt must describe the
+        // SAME round: key and time both come from the top-level
+        // updated_at, so every name in the round shares one key AND
+        // one observation time (previously each name reported its own
+        // last_change under the shared file key, so one "round" had
+        // as many observation times as names).
+        if (is_string($updatedAt) && $updatedAt !== '') {
+            return ['sentinel:file:' . $updatedAt, CarbonImmutable::parse($updatedAt)];
+        }
+        // No file timestamp either: fall back to the name's own last
+        // change for both key and time. The previous constant
+        // 'sentinel:file:unknown' key collapsed every later
+        // observation of every such name onto the first round's
+        // (label, round) dedup key, discarding them all as duplicates.
+        $lastChange = $entry['last_change'] ?? null;
+        if (is_string($lastChange) && $lastChange !== '') {
+            return ['sentinel:file:' . $lastChange, CarbonImmutable::parse($lastChange)];
+        }
+        // No timestamp anywhere on the entry: key the round by a hash
+        // of the name's own entry content — stable across re-reads of
+        // the same file, distinct when the observation itself changes.
+        $fingerprint = hash('sha256', $fqdn . '|' . (string) json_encode($entry));
+        return ['sentinel:file:hash:' . $fingerprint, CarbonImmutable::now('UTC')];
     }
 }

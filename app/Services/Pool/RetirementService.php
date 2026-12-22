@@ -69,6 +69,25 @@ final class RetirementService
         // "now"; direct callers who pass no flip time are performing
         // the flip at $confirmedAt in their own time frame).
         $flippedAt ??= $confirmedAt;
+        // F-P-28-17: the state gate must judge the committed row, not
+        // the caller's possibly stale in-memory model. Re-read the
+        // label under lockForUpdate inside this transaction: two
+        // concurrent confirmations of the same label (duplicate
+        // sentinel delivery, manual + automatic in parallel) serialize
+        // on the row lock, and the loser re-reads the flipped state
+        // and returns NOT_APPLICABLE instead of double-running the
+        // quarantine flip and the slot backfill.
+        if ($label->id !== null) {
+            $locked = PoolLabel::query()->whereKey($label->id)->lockForUpdate()->first();
+            if ($locked !== null) {
+                // Sync the caller's model to the locked row's committed
+                // attributes: callers keep using their instance after
+                // this call (e.g. reviewQuarantine() reads its state),
+                // so the fresh truth must land on THAT model, not only
+                // on the locked copy.
+                $label->setRawAttributes($locked->getAttributes(), true);
+            }
+        }
         if (!in_array($label->state, [PoolLabel::STATE_ACTIVE, PoolLabel::STATE_RESERVE], true)) {
             return self::RESULT_NOT_APPLICABLE;
         }

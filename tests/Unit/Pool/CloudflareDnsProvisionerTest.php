@@ -35,13 +35,41 @@ class CloudflareDnsProvisionerTest extends TestCase
         };
     }
 
-    private function domain(): PoolParentDomain
+    private function domain(string $name = 'example-pool.test'): PoolParentDomain
     {
         // setRawAttributes: no DB connection exists in unit tests, and
         // mass assignment would consult the schema to check guardability.
         $m = new PoolParentDomain();
-        $m->setRawAttributes(['domain' => 'example-pool.test'], true);
+        $m->setRawAttributes(['domain' => $name], true);
         return $m;
+    }
+
+    public function test_zone_id_is_cached_per_domain_not_globally(): void
+    {
+        // F-P-28-01 regression: one provisioner instance reused across
+        // two parent domains must resolve (and POST into) each
+        // domain's OWN zone. The fake zone lookup answers per queried
+        // zone name, like the real API.
+        $transport = function (string $method, string $url, ?array $body, string $token): array {
+            $this->calls[] = [$method, $url, $body];
+            if (str_contains($url, '/zones?')) {
+                parse_str((string) parse_url($url, PHP_URL_QUERY), $q);
+                $name = (string) ($q['name'] ?? '');
+                return [200, ['success' => true, 'result' => [['id' => 'zone-for-' . $name, 'name' => $name]]]];
+            }
+            if ($method === 'GET') {
+                return [200, ['success' => true, 'result' => []]];
+            }
+            return [200, ['success' => true, 'result' => ['id' => 'rec-' . ($body['name'] ?? 'x')]]];
+        };
+        $p = new CloudflareDnsProvisioner($transport, 'fictitious-token', 'pool-edge-fictitious.b-cdn.net');
+        $p->createRecord($this->domain('alpha-pool.test'), 'aaaa2345aaaa');
+        $p->createRecord($this->domain('beta-pool.test'), 'bbbb2345bbbb');
+
+        $posts = collect($this->calls)->filter(fn ($c) => $c[0] === 'POST')->values();
+        $this->assertCount(2, $posts);
+        $this->assertStringContainsString('/zones/zone-for-alpha-pool.test/dns_records', $posts[0][1]);
+        $this->assertStringContainsString('/zones/zone-for-beta-pool.test/dns_records', $posts[1][1]);
     }
 
     public function test_create_returns_record_id_and_posts_per_label_cname(): void
