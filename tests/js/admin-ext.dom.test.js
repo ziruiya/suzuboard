@@ -50,8 +50,11 @@ function setup(t, markup = dialog(1)) {
     window.close();
   });
   window.settings = { secure_path: 'admin-test' };
+  // DB-02: admin-ext authenticates via the httpOnly cookie; the test
+  // seeds only the JS-readable presence fingerprint.
+  window.document.cookie = 'suzu_auth_session=test-session';
   Object.defineProperty(window, 'localStorage', {
-    value: { getItem: key => key === 'auth_data' ? 'test-token' : null },
+    value: { getItem: () => null, removeItem: () => {} },
   });
 
   const requests = [];

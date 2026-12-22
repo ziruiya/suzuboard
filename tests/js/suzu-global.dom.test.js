@@ -101,7 +101,11 @@ function setup(t, markup, options = {}) {
   });
   t.after(() => window.close());
   if (options.token !== undefined) {
-    window.localStorage.setItem('VUE_NAIVE_ACCESS_TOKEN', options.token);
+    // DB-02: session identity comes from the suzu_auth_session
+    // presence cookie; derive the fingerprint from the old envelope.
+    let v = options.token;
+    try { v = JSON.parse(options.token).value || options.token; } catch (e) { /* raw */ }
+    window.document.cookie = 'suzu_auth_session=' + encodeURIComponent(v);
   }
   window.fetch = options.fetch || (() => Promise.reject(new Error('no fetch stub')));
   window.$message = {
@@ -231,7 +235,9 @@ test('click success: relay called with the session header, page navigates to red
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, '/api/v1/user/sso/globalTicket');
   assert.equal(calls[0].opts.method, 'POST');
-  assert.equal(calls[0].opts.headers.Authorization, 'Bearer test-token-1');
+  assert.equal(calls[0].opts.headers.Authorization, undefined,
+    'no credential is sent as a header (DB-02: httpOnly cookie carries it)');
+  assert.equal(calls[0].opts.headers['X-Requested-With'], 'XMLHttpRequest');
   assert.equal(navErrors.length, 1, 'exactly one navigation (to the redirect_url) was attempted');
   assert.deepEqual(window.$message.warnings, []);
 });
@@ -264,8 +270,7 @@ test('click with a stale session: late success is dropped (M-08)', async (t) => 
   const content = window.document.querySelector('[data-suzu-global-entry] .n-menu-item-content');
   content.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
   // Session rotates while the request is in flight.
-  window.localStorage.setItem('VUE_NAIVE_ACCESS_TOKEN',
-    JSON.stringify({ value: 'Bearer test-token-2', expire: Date.now() + 60000 }));
+  window.document.cookie = 'suzu_auth_session=' + encodeURIComponent('rotated-session');
   resolveFetch({
     status: 200,
     json: () => Promise.resolve({

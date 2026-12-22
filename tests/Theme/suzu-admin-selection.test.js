@@ -39,7 +39,7 @@ function element(attributes = {}) {
   };
 }
 
-function page(name, storage = new Map([['XBOARD_ACCESS_TOKEN', JSON.stringify({ value: 'admin-token', time: Date.now(), expire: Date.now() + 259200000 })]])) {
+function page(name, storage = new Map(), cookie = 'suzu_auth_session=admin-session') {
   const source = readFileSync(path.join(views, name + '.blade.php'), 'utf8')
     .split('<script>')[1].split('</script>')[0]
     .replace(/@json\(\$apiBase, [^)]+\)/, '"/api"')
@@ -63,7 +63,7 @@ function page(name, storage = new Map([['XBOARD_ACCESS_TOKEN', JSON.stringify({ 
 
   vm.runInNewContext(source, {
     confirm: () => true,
-    document: { getElementById: get },
+    document: { getElementById: get, cookie },
     localStorage: {
       getItem: key => storage.get(key) ?? null,
       removeItem: key => storage.delete(key),
@@ -177,38 +177,19 @@ test('fulfillment captures writes and discards old detail after selection change
   assert.equal(panel.pending.length, 0);
 });
 
-test('standalone requests use the shared token envelope and reject expired credentials', () => {
-  const key = 'SUZU_ACCESS_TOKEN';
-  for (const [entry, fallback, expected] of [
-    [{ value: 'fresh', expire: Date.now() + 60000 }, 'fallback', 'fresh'],
-    [null, 'fallback', 'fallback'],
-    [{ value: 'expired', expire: 0 }, 'fallback', ''],
-  ]) {
-    const storage = new Map([['auth_data', fallback]]);
-    if (entry) storage.set(key, JSON.stringify(entry));
-    const panel = page('relay-management', storage);
-    assert.equal(panel.take('/machines').options.headers.Authorization, expected);
-    if (expected === '') assert.equal(storage.size, 0);
-  }
-});
+test('standalone requests send no credential header; the session rides the httpOnly cookie (DB-02)', () => {
+  // With a live presence cookie the request is marked as an XHR so the
+  // server-side bridge can authenticate it from the httpOnly cookie.
+  const live = page('relay-management', new Map(), 'suzu_auth_session=fp-1');
+  const liveReq = live.take('/machines');
+  assert.equal(liveReq.options.headers.Authorization, undefined);
+  assert.equal(liveReq.options.headers['X-Requested-With'], 'XMLHttpRequest');
 
-test('standalone requests read the SPA token envelope and leave an expired one in place', () => {
-  const now = Date.now();
-  // The SPA storage helper writes the login token under XBOARD_ACCESS_TOKEN
-  // (prefix 'Xboard_' + item name 'access_token', upper-cased by getKey()).
-  const fresh = new Map([['XBOARD_ACCESS_TOKEN', JSON.stringify({ value: 'spa-token', time: now, expire: now + 60000 })]]);
-  assert.equal(page('relay-management', fresh).take('/machines').options.headers.Authorization, 'spa-token');
-
-  const expired = new Map([['XBOARD_ACCESS_TOKEN', JSON.stringify({ value: 'spa-token', time: now - 120000, expire: now - 60000 })]]);
-  assert.equal(page('relay-management', expired).take('/machines').options.headers.Authorization, '');
-  // The XBOARD_ACCESS_TOKEN key belongs to the SPA: an expired entry is not removed.
-  assert.ok(expired.has('XBOARD_ACCESS_TOKEN'));
-
-  // An expired SPA entry falls through to the legacy envelope.
-  const fallthrough = new Map([
-    ['XBOARD_ACCESS_TOKEN', JSON.stringify({ value: 'spa-token', time: now - 120000, expire: now - 60000 })],
-    ['SUZU_ACCESS_TOKEN', JSON.stringify({ value: 'legacy-token', expire: now + 60000 })],
-  ]);
-  assert.equal(page('relay-management', fallthrough).take('/machines').options.headers.Authorization, 'legacy-token');
-  assert.ok(fallthrough.has('XBOARD_ACCESS_TOKEN'));
+  // Legacy localStorage envelopes no longer authenticate anything:
+  // even with a fresh SPA envelope present, no Authorization header is
+  // produced from JS-readable storage.
+  const legacy = new Map([['XBOARD_ACCESS_TOKEN', JSON.stringify({ value: 'spa-token', time: Date.now(), expire: Date.now() + 60000 })]]);
+  const legacyReq = page('relay-management', legacy, '').take('/machines');
+  assert.equal(legacyReq.options.headers.Authorization, undefined);
+  assert.equal(legacyReq.options.headers['X-Requested-With'], 'XMLHttpRequest');
 });

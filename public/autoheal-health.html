@@ -17,29 +17,11 @@ h2{margin-top:28px}
 <div id="app">加载中…</div>
 <script>
 function readToken(){
-  // (a) SPA-owned 'access_token' JSON envelope; read-only here, never removed.
-  const spaStored = localStorage.getItem('access_token');
-  if (spaStored !== null) {
-    try {
-      const spaEntry = JSON.parse(spaStored);
-      if (spaEntry && spaEntry.value && (spaEntry.expire == null || spaEntry.expire > Date.now())) {
-        return spaEntry.value;
-      }
-    } catch (e) { /* not a JSON envelope; fall through */ }
-  }
-  // (b) legacy SUZU_ACCESS_TOKEN envelope, (c) plaintext auth_data fallback.
-  const key = 'SUZU_ACCESS_TOKEN';
-  const stored = localStorage.getItem(key);
-  if (stored === null) return localStorage.getItem('auth_data') || '';
-  try {
-    const entry = JSON.parse(stored);
-    if (entry.expire == null || entry.expire > Date.now()) {
-      return entry.value || localStorage.getItem('auth_data') || '';
-    }
-  } catch (e) { /* invalid storage */ }
-  localStorage.removeItem(key);
-  localStorage.removeItem('auth_data');
-  return '';
+  // DB-02: credential is in the httpOnly cookie (bridged server-side);
+  // JS only checks the suzu_auth_session presence fingerprint.
+  const m = document.cookie.match(/(?:^|;\s*)suzu_auth_session=([^;]*)/);
+  const v = m ? decodeURIComponent(m[1]) : '';
+  return v ? 'cookie:' + v : '';
 }
 const token = readToken();
 async function main(){
@@ -49,7 +31,7 @@ async function main(){
   const apiBase = window.AUTOHEAL_API_BASE || (location.origin + '/api/v2/' + (window.ADMIN_SECURE_PATH || ''));
   let data;
   try {
-    const r = await fetch(apiBase + 'suzu/autoheal/overview', {headers:{'Authorization': token}});
+    const r = await fetch(apiBase + 'suzu/autoheal/overview', {headers:{'X-Requested-With': 'XMLHttpRequest'}});
     data = await r.json();
   } catch(e) {
     document.getElementById('app').textContent = 'API 读取失败：' + e.message + '（请在管理后台登录态下打开，或设置 window.AUTOHEAL_API_BASE）';

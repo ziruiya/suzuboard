@@ -28,14 +28,15 @@ setInterval(async () => {
 }, 60000)
 
 async function api(path, options = {}) {
-  const token = localStorage.getItem('auth_data')
+  const session = (document.cookie.match(/(?:^|;\s*)suzu_auth_session=([^;]*)/) || [])[1] || ''
   const headers = new Headers(options.headers)
-  if (token) headers.set('Authorization', token)
+  // DB-02: the credential travels in the httpOnly suzu_auth_token
+  // cookie; the bridge server-side requires this header (CSRF guard).
+  headers.set('X-Requested-With', 'XMLHttpRequest')
   const res = await fetch(path, {...options, headers, cache:'no-store', redirect:'error'})
   if (!res.ok) {
     if (path.startsWith('/api/v1/user/') && [401,403].includes(res.status)
-        && localStorage.getItem('auth_data') === token) {
-      localStorage.removeItem('auth_data')
+        && ((document.cookie.match(/(?:^|;\s*)suzu_auth_session=([^;]*)/) || [])[1] || '') === session) {
       location.hash = '#/login'
     }
     throw new Error('请求失败（HTTP ' + res.status + '）')
@@ -85,7 +86,8 @@ function authForm(page, action) {
         method:'POST', body:new FormData(form)
       })
       if (!data?.auth_data) throw new Error('未收到登录凭据')
-      localStorage.setItem('auth_data', data.auth_data)
+      // DB-02: the login response set the httpOnly session cookie;
+      // the token is not persisted in JS-readable storage.
       location.hash = '#/dashboard'
     } catch (error) { failure(page, error) }
     finally { button.disabled = false }

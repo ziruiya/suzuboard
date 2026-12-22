@@ -111,23 +111,28 @@
   var loadedFor = null;    // auth value token_migration was last fetched for
 
   function sessionToken() {
+    // DB-02: the credential lives in the httpOnly suzu_auth_token
+    // cookie (bridged server-side by CookieAuthBridge). JS only reads
+    // the suzu_auth_session presence fingerprint, used purely as the
+    // session identity for change detection - never as a credential.
     try {
-      var session = JSON.parse(localStorage.getItem(tokenKey));
-      return session && (!session.expire || session.expire > Date.now()) ? session.value : null;
+      var m = document.cookie.match(/(?:^|;\s*)suzu_auth_session=([^;]*)/);
+      var v = m ? decodeURIComponent(m[1]) : '';
+      return v ? 'cookie:' + v : null;
     } catch (e) {
       return null;
     }
   }
 
   function api(path) {
-    return origFetch('/api/v1' + path, { headers: { Authorization: authHeader } })
+    return origFetch('/api/v1' + path, { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
       .then(function (r) { return r.json(); });
   }
 
   function apiPost(path, bodyObj) {
     return origFetch('/api/v1' + path, {
       method: 'POST',
-      headers: { Authorization: authHeader, 'Content-Type': 'application/json' },
+      headers: { 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/json' },
       body: JSON.stringify(bodyObj)
     }).then(function (r) {
       return r.json().then(function (body) { return { status: r.status, body: body }; })
@@ -459,7 +464,7 @@
         var token = sessionToken();
         origFetch('/api/v1/user/resetSecurity', {
           method: 'POST',
-          headers: { Authorization: token, 'Content-Type': 'application/json' },
+          headers: { 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/json' },
           body: JSON.stringify({ password: password })
         }).then(function (r) {
           return r.json().then(function (body) { return { status: r.status, body: body }; })

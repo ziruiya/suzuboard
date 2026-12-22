@@ -281,8 +281,12 @@
   }
 
   function completeLogin(authData, redirect) {
-    var entry = tokenEntry(authData, Date.now());
-    try { localStorage.setItem(entry.key, entry.value); } catch (e) { /* storage full/blocked: fall through to reload anyway */ }
+    // DB-02: the loginTotp response already set the httpOnly session
+    // cookie server-side, so nothing credential-shaped is written to
+    // JS storage here; after the reload the SPA reads the presence
+    // cookie. (tokenEntry above is retained only as a tested pure
+    // helper for the legacy envelope shape; it is no longer used to
+    // persist credentials.)
     closeDialog();
     // Assigning the target hash first drops any consumed ?verify= ticket
     // from the URL, so the reload cannot replay the mail-link login.

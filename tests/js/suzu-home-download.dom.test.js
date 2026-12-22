@@ -59,8 +59,8 @@ function setup(t, userAgent) {
       ? { data: { token_migration: { needed: false } } }
       : { data: {} }),
   });
-  window.localStorage.setItem('VUE_NAIVE_ACCESS_TOKEN',
-    JSON.stringify({ value: 'tok-step12', expire: Date.now() + 3600000 }));
+  // DB-02: session identity comes from the presence cookie.
+  window.document.cookie = 'suzu_auth_session=tok-step12';
   window.eval(script);
   return window;
 }

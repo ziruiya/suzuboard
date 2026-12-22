@@ -517,29 +517,19 @@
       }
 
       function readAdminToken() {
+        // DB-02: the credential lives in the httpOnly suzu_auth_token cookie
+        // and is bridged server-side (CookieAuthBridge); JS only reads the
+        // suzu_auth_session presence fingerprint. A truthy return means
+        // "session present" - it is never sent as an Authorization value.
         try {
-          // (a) SPA-owned 'access_token' envelope; read-only here, never removed.
-          var spaStored = localStorage.getItem('access_token');
-          if (spaStored !== null) {
-            try {
-              var spaEntry = JSON.parse(spaStored);
-              if (spaEntry && spaEntry.value && (spaEntry.expire == null || spaEntry.expire > Date.now())) {
-                return spaEntry.value;
-              }
-            } catch (e) { /* not a JSON envelope; fall through */ }
-          }
-          var key = 'SUZU_ACCESS_TOKEN';
-          var stored = localStorage.getItem(key);
-          if (stored === null) return localStorage.getItem('auth_data') || '';
-          try {
-            var entry = JSON.parse(stored);
-            if (entry.expire == null || entry.expire > Date.now()) {
-              return entry.value || localStorage.getItem('auth_data') || '';
-            }
-          } catch (e) { /* mirror the SPA's handling of invalid storage */ }
-          localStorage.removeItem(key);
-          localStorage.removeItem('auth_data');
-        } catch (e) { /* storage unavailable */ }
+          var m = document.cookie.match(/(?:^|;\s*)suzu_auth_session=([^;]*)/);
+          var v = m ? decodeURIComponent(m[1]) : '';
+          if (!v) return '';
+          ['access_token', 'SUZU_ACCESS_TOKEN', 'auth_data'].forEach(function (k) {
+            try { localStorage.removeItem(k); } catch (e) {}
+          });
+          return 'cookie:' + v;
+        } catch (e) { /* cookie unavailable */ }
         return '';
       }
 
@@ -551,7 +541,7 @@
         nm.idsFetchGen = gen;
         nm.ownership.runOwn(function () {
           return fetch('/api/v2/' + sp + '/suzu/enterprise/lines/ids', {
-            headers: { 'Authorization': token, 'Content-Type': 'application/json' }
+            headers: { 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/json' }
           });
         }).then(function (r) { return r.json(); }).then(function (j) {
           if (nm.idsFetchGen === gen) nm.idsFetchGen = 0;
@@ -574,7 +564,7 @@
         nm.nodesFetchGen = gen;
         nm.ownership.runOwn(function () {
           return fetch('/api/v2/' + sp + '/server/manage/getNodes', {
-            headers: { 'Authorization': token, 'Content-Type': 'application/json' }
+            headers: { 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/json' }
           });
         }).then(function (r) { return r.json(); }).then(function (j) {
           if (nm.nodesFetchGen === gen) nm.nodesFetchGen = 0;
@@ -908,29 +898,19 @@
     var govRowMarker = '[data-suzu-gov-row]';
 
     function readGovToken() {
+      // DB-02: the credential lives in the httpOnly suzu_auth_token cookie
+      // and is bridged server-side (CookieAuthBridge); JS only reads the
+      // suzu_auth_session presence fingerprint. A truthy return means
+      // "session present" - it is never sent as an Authorization value.
       try {
-        // (a) SPA-owned 'access_token' envelope; read-only here, never removed.
-        var spaStored = localStorage.getItem('access_token');
-        if (spaStored !== null) {
-          try {
-            var spaEntry = JSON.parse(spaStored);
-            if (spaEntry && spaEntry.value && (spaEntry.expire == null || spaEntry.expire > Date.now())) {
-              return spaEntry.value;
-            }
-          } catch (e) { /* not a JSON envelope; fall through */ }
-        }
-        var key = 'SUZU_ACCESS_TOKEN';
-        var stored = localStorage.getItem(key);
-        if (stored === null) return localStorage.getItem('auth_data') || '';
-        try {
-          var entry = JSON.parse(stored);
-          if (entry.expire == null || entry.expire > Date.now()) {
-            return entry.value || localStorage.getItem('auth_data') || '';
-          }
-        } catch (e) { /* mirror the SPA's handling of invalid storage */ }
-        localStorage.removeItem(key);
-        localStorage.removeItem('auth_data');
-      } catch (e) { /* storage unavailable */ }
+        var m = document.cookie.match(/(?:^|;\s*)suzu_auth_session=([^;]*)/);
+        var v = m ? decodeURIComponent(m[1]) : '';
+        if (!v) return '';
+        ['access_token', 'SUZU_ACCESS_TOKEN', 'auth_data'].forEach(function (k) {
+          try { localStorage.removeItem(k); } catch (e) {}
+        });
+        return 'cookie:' + v;
+      } catch (e) { /* cookie unavailable */ }
       return '';
     }
 
@@ -986,7 +966,7 @@
       if (!token) throw new Error('Missing admin token');
       var response = await fetch('/api/v2/' + govPath + '/user/' + path, {
         method: method,
-        headers: { 'Authorization': token, 'Content-Type': 'application/json' },
+        headers: { 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/json' },
         body: body
       });
       if (!response.ok) {
@@ -1156,29 +1136,19 @@
     var KIND_LABELS = { 0: '未归属', 1: '正式', 2: '临时(试用)', 3: '历史' };
 
     function readShardToken() {
+      // DB-02: the credential lives in the httpOnly suzu_auth_token cookie
+      // and is bridged server-side (CookieAuthBridge); JS only reads the
+      // suzu_auth_session presence fingerprint. A truthy return means
+      // "session present" - it is never sent as an Authorization value.
       try {
-        // (a) SPA-owned 'access_token' envelope; read-only here, never removed.
-        var spaStored = localStorage.getItem('access_token');
-        if (spaStored !== null) {
-          try {
-            var spaEntry = JSON.parse(spaStored);
-            if (spaEntry && spaEntry.value && (spaEntry.expire == null || spaEntry.expire > Date.now())) {
-              return spaEntry.value;
-            }
-          } catch (e) { /* not a JSON envelope; fall through */ }
-        }
-        var key = 'SUZU_ACCESS_TOKEN';
-        var stored = localStorage.getItem(key);
-        if (stored === null) return localStorage.getItem('auth_data') || '';
-        try {
-          var entry = JSON.parse(stored);
-          if (entry.expire == null || entry.expire > Date.now()) {
-            return entry.value || localStorage.getItem('auth_data') || '';
-          }
-        } catch (e) { /* mirror the SPA's handling of invalid storage */ }
-        localStorage.removeItem(key);
-        localStorage.removeItem('auth_data');
-      } catch (e) { /* storage unavailable */ }
+        var m = document.cookie.match(/(?:^|;\s*)suzu_auth_session=([^;]*)/);
+        var v = m ? decodeURIComponent(m[1]) : '';
+        if (!v) return '';
+        ['access_token', 'SUZU_ACCESS_TOKEN', 'auth_data'].forEach(function (k) {
+          try { localStorage.removeItem(k); } catch (e) {}
+        });
+        return 'cookie:' + v;
+      } catch (e) { /* cookie unavailable */ }
       return '';
     }
 
@@ -1224,7 +1194,7 @@
       if (!token) throw new Error('Missing admin token');
       var response = await fetch('/api/v2/' + shardPath + '/suzu/shard/' + path, {
         method: method,
-        headers: { 'Authorization': token, 'Content-Type': 'application/json' },
+        headers: { 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/json' },
         body: body
       });
       var payload = await response.json().catch(function () { return null; });

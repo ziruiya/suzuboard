@@ -336,9 +336,14 @@
   var linkage = nativeLinkage();
 
   function sessionToken() {
+    // DB-02: the credential lives in the httpOnly suzu_auth_token
+    // cookie (bridged server-side by CookieAuthBridge). JS only reads
+    // the suzu_auth_session presence fingerprint, used purely as the
+    // session identity for change detection - never as a credential.
     try {
-      var session = JSON.parse(localStorage.getItem(tokenKey));
-      return session && (!session.expire || session.expire > Date.now()) ? session.value : null;
+      var m = document.cookie.match(/(?:^|;\s*)suzu_auth_session=([^;]*)/);
+      var v = m ? decodeURIComponent(m[1]) : '';
+      return v ? 'cookie:' + v : null;
     } catch (e) {
       return null;
     }
@@ -352,7 +357,7 @@
     var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     var opts = {
       method: method || 'GET',
-      headers: { Authorization: authHeader }
+      headers: { 'X-Requested-With': 'XMLHttpRequest' }
     };
     if (body != null) {
       opts.headers['Content-Type'] = 'application/json';

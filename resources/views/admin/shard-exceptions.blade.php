@@ -74,7 +74,7 @@
 
   function api(path, opts) {
     opts = opts || {};
-    opts.headers = Object.assign({ 'Authorization': readAdminToken(), 'Content-Type': 'application/json' }, opts.headers || {});
+    opts.headers = Object.assign({ 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/json' }, opts.headers || {});
     return fetch(base + path, opts).then(function (r) { return r.json(); }).then(function (j) {
       if (j && j.status === 'success') return j.data;
       var err = new Error((j && j.message) || 'request failed');

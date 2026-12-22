@@ -164,7 +164,7 @@
     }
   }
 
-  fetch(apiBase + '/status', {headers: {'Authorization': readAdminToken(), 'Content-Type': 'application/json'}})
+  fetch(apiBase + '/status', {headers: {'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/json'}})
     .then(function (r) {
       if (r.status === 403) {
         showError('无权限：当前登录状态无权查看分发状态（需要管理员权限），请重新登录管理员账号后再试。');

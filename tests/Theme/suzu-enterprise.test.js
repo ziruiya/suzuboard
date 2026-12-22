@@ -51,14 +51,15 @@ function theme() {
   vm.runInNewContext(script, {
     window, location, URL, AbortController,
     localStorage: {
-      getItem(key) {
-        assert.equal(key, 'VUE_NAIVE_ACCESS_TOKEN');
-        return JSON.stringify({ value: token });
-      },
+      getItem: () => null,
+      removeItem: () => {},
     },
     document: {
       readyState: 'complete',
       body: {},
+      // DB-02: the session identity is the suzu_auth_session presence
+      // cookie; it tracks the harness token like the old envelope did.
+      get cookie() { return 'suzu_auth_session=' + encodeURIComponent(token); },
       createElement: element,
       getElementById: id => id === 'app' ? app : cards.get(id),
     },

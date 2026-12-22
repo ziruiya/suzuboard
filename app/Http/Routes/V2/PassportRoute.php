@@ -16,6 +16,7 @@ class PassportRoute
             $router->post('/auth/register', [AuthController::class, 'register']);
             $router->post('/auth/login', [AuthController::class, 'login']);
             $router->post('/auth/loginTotp', [AuthController::class, 'loginTotp']);
+            $router->post('/auth/logout', [AuthController::class, 'logout']);
             $router->get ('/auth/token2Login', [AuthController::class, 'token2Login']);
             $router->post('/auth/forget', [AuthController::class, 'forget']);
             $router->post('/auth/getQuickLoginUrl', [AuthController::class, 'getQuickLoginUrl']);

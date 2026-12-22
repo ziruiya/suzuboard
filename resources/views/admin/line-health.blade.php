@@ -146,7 +146,7 @@
   function unavailable(cols) { return empty(cols, '数据不可用（接口异常或字段缺失）'); }
 
   function fetchJson(url, signal) {
-    return fetch(url, { headers: { 'Authorization': readAdminToken(), 'Content-Type': 'application/json' }, signal: signal })
+    return fetch(url, { headers: { 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/json' }, signal: signal })
       .then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();

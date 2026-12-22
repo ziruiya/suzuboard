@@ -18,6 +18,7 @@ use App\Services\Auth\LoginService;
 use App\Services\Auth\MailLinkService;
 use App\Services\Auth\RegisterService;
 use App\Services\AuthService;
+use App\Support\AuthCookie;
 use App\Services\CaptchaService;
 use App\Utils\CacheKey;
 use Illuminate\Http\Request;
@@ -80,7 +81,7 @@ class AuthController extends Controller
 
         [, , $authVersion] = $result;
         $authService = new AuthService($userOrError);
-        return $this->success($authService->generateAuthData($authVersion));
+        return $this->successWithAuthCookie($request, $authService->generateAuthData($authVersion));
     }
 
     /**
@@ -108,7 +109,7 @@ class AuthController extends Controller
             return $challenge;
         }
         $authService = new AuthService($userOrError);
-        return $this->success($authService->generateAuthData($authVersion));
+        return $this->successWithAuthCookie($request, $authService->generateAuthData($authVersion));
     }
 
     private function challenge(User $user, int $version, ?int $sessionId = null)
@@ -166,7 +167,7 @@ class AuthController extends Controller
                 Cache::forget($key);
                 $data = (new AuthService($user))->generateAuthData($ticket['auth_version'], $ticket['session_id']);
                 Log::info('totp.login_challenge_passed', ['user_id' => $user->id]);
-                return $this->success($data);
+                return $this->successWithAuthCookie(request(), $data);
             });
         }) ?: $invalid;
     }
@@ -203,14 +204,35 @@ class AuthController extends Controller
 
             $authService = new AuthService($ticket['user']);
 
-            return response()->json([
-                'data' => $authService->generateAuthData($ticket['auth_version'], $ticket['session_id'])
-            ]);
+            $data = $authService->generateAuthData($ticket['auth_version'], $ticket['session_id']);
+            return AuthCookie::attach(response()->json(['data' => $data]), $request, $data);
         }
 
         return response()->json([
             'message' => __('Invalid request')
         ], 400);
+    }
+
+    /**
+     * DB-02 (round2): every response that issues auth data also sets
+     * the httpOnly session cookie (plus the JS-readable presence
+     * fingerprint), so first-party clients never need to persist the
+     * token in localStorage.
+     */
+    private function successWithAuthCookie(Request $request, array $data)
+    {
+        return AuthCookie::attach($this->success($data), $request, $data);
+    }
+
+    /**
+     * DB-02 (round2): cookie logout. The token itself is NOT revoked
+     * here - the pre-existing client-side logout never revoked it
+     * either (it only dropped the local copy); this endpoint drops the
+     * server-issued copies by expiring both cookies.
+     */
+    public function logout(Request $request)
+    {
+        return AuthCookie::forget($this->success(null), $request);
     }
 
     /**

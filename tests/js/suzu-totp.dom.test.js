@@ -3,7 +3,8 @@
  * frontend batch): drives the overlay the way the stock SPA does —
  * an axios-style XHR login whose 200 response carries a TOTP challenge
  * instead of auth data — and walks the dialog through a wrong code and
- * then the right code, asserting the session lands in localStorage
+ * then the right code, asserting the session completes via the
+ * server-set httpOnly cookie and nothing lands in localStorage
  * under the SPA's own entry shape and the dialog closes.
  * Run: NODE_PATH=<jsdom_modules> node tests/js/suzu-totp.dom.test.js
  */
@@ -109,8 +110,9 @@ test('challenge response opens the dialog; wrong code retries; right code comple
   assert.match(doc.getElementById('suzu-totp-error').textContent, /不正确/);
   assert.ok(doc.getElementById('suzu-totp-code'), 'dialog still open after a bad code');
 
-  // Right code: session persisted exactly like the SPA's PN() writes
-  // it, dialog removed, route moved to the dashboard.
+  // Right code (DB-02): the loginTotp response sets the httpOnly
+  // session cookie server-side; the overlay persists nothing in
+  // localStorage, the dialog is removed and the route moves on.
   window.__fetchQueue.push({
     status: 200,
     body: { status: 'success', message: 'success', data: { token: 'tok', auth_data: 'Bearer xyz', is_admin: true }, error: null },
@@ -118,9 +120,8 @@ test('challenge response opens the dialog; wrong code retries; right code comple
   input.value = '123456';
   doc.getElementById('suzu-totp-submit').click();
   await flush(); await flush();
-  const entry = JSON.parse(window.localStorage.getItem('VUE_NAIVE_ACCESS_TOKEN'));
-  assert.equal(entry.value, 'Bearer xyz');
-  assert.ok(entry.expire > Date.now(), 'entry carries a future expiry');
+  assert.equal(window.localStorage.getItem('VUE_NAIVE_ACCESS_TOKEN'), null,
+    'no credential is written to localStorage');
   assert.equal(doc.getElementById('suzu-totp-dialog'), null, 'dialog closed');
   assert.equal(window.location.hash, '#/dashboard');
 });
@@ -168,7 +169,8 @@ test('ticket login challenge completes toward the ticket redirect', async (t) =>
   doc.getElementById('suzu-totp-code').value = '654321';
   doc.getElementById('suzu-totp-submit').click();
   await flush(); await flush();
-  assert.equal(JSON.parse(window.localStorage.getItem('VUE_NAIVE_ACCESS_TOKEN')).value, 'Bearer tk');
+  assert.equal(window.localStorage.getItem('VUE_NAIVE_ACCESS_TOKEN'), null,
+    'no credential is written to localStorage');
   // The consumed verify ticket is gone from the URL after completion.
   assert.equal(window.location.hash, '#/dashboard');
 });

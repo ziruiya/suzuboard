@@ -205,8 +205,14 @@
   var inFlight = false;
 
   function sessionToken() {
+    // DB-02: the credential lives in the httpOnly suzu_auth_token
+    // cookie (bridged server-side by CookieAuthBridge). JS only reads
+    // the suzu_auth_session presence fingerprint as the session
+    // identity - never as a credential.
     try {
-      return parseSessionToken(localStorage.getItem(tokenKey), Date.now());
+      var m = document.cookie.match(/(?:^|;\s*)suzu_auth_session=([^;]*)/);
+      var v = m ? decodeURIComponent(m[1]) : '';
+      return v ? 'cookie:' + v : null;
     } catch (e) {
       return null;
     }
@@ -414,7 +420,7 @@
     var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     var opts = {
       method: 'POST',
-      headers: { Authorization: ticket, Accept: 'application/json' }
+      headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' }
     };
     if (ctrl) opts.signal = ctrl.signal;
     var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, REQUEST_TIMEOUT_MS) : null;
