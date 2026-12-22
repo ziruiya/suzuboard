@@ -93,6 +93,12 @@ return [
         ],
     ],
 
+    'cutover' => [
+        // F-P-08-28: maximum age (seconds) of a passed preflight that
+        // may still authorise a DNS cutover.
+        'preflight_max_age_seconds' => (int) env('SUZU_ENDPOINT_PREFLIGHT_MAX_AGE', 3600),
+    ],
+
     'probe' => [
         // Panel user whose uuid is borrowed at runtime as the probe
         // credential (patrol account). The uuid itself is never written

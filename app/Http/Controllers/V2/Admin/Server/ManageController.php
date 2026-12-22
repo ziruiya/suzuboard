@@ -143,7 +143,17 @@ class ManageController extends Controller
         }
 
         try {
-            DB::transaction(function () use ($server, $params) {
+            DB::transaction(function () use (&$server, $params) {
+                // F-P-08-05: re-read under lockForUpdate inside the
+                // transaction (same discipline as save()) - the guard
+                // decisions and field writes below must run on the
+                // locked, current row, not the unlocked snapshot read
+                // before the transaction.
+                $locked = Server::query()->lockForUpdate()->find($server->id);
+                if (!$locked) {
+                    throw new \RuntimeException("server vanished before update");
+                }
+                $server = $locked;
                 // Shard B4 (design §8.2): disabling or re-homing an
                 // enterprise-carrying node is refused with the
                 // dependency list, before any field is written.

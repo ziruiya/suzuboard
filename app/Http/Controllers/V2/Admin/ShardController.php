@@ -261,6 +261,8 @@ class ShardController extends Controller
             $machine = $this->admin->assignMachineShard((int) $machineId, $data['shard_id']);
         } catch (EnterpriseDependencyException $e) {
             return $this->fail([422, $e->getMessage()], ['dependencies' => $e->dependencies]);
+        } catch (\DomainException $e) {
+            return $this->fail([422, $e->getMessage()]);
         }
         return $this->success(['machine' => $this->machinePayload($machine)]);
     }
@@ -272,6 +274,8 @@ class ShardController extends Controller
             $machine = $this->admin->setMachineCarriesEnterprise((int) $machineId, (bool) $data['value']);
         } catch (EnterpriseDependencyException $e) {
             return $this->fail([422, $e->getMessage()], ['dependencies' => $e->dependencies]);
+        } catch (\DomainException $e) {
+            return $this->fail([422, $e->getMessage()]);
         }
         return $this->success(['machine' => $this->machinePayload($machine)]);
     }
@@ -396,6 +400,8 @@ class ShardController extends Controller
                 ->where('reason', $reason)->count();
         }
 
+        $refusals = $this->subscriptionRefusals();
+
         return $this->success([
             'items' => $rows->map(fn (ShardFulfillmentException $e) => $this->exceptionPayload(
                 $e,
@@ -403,7 +409,8 @@ class ShardController extends Controller
                 $orders->get($e->order_id)
             ))->all(),
             'open_by_reason' => $byReason,
-            'refusals' => $this->subscriptionRefusals(),
+            'refusals' => $refusals['items'],
+            'refusals_meta' => $refusals['meta'],
             'serving_shards' => ServerShard::whereIn('status', [
                 ServerShard::STATUS_SERVING, ServerShard::STATUS_EXIT_ONLY,
             ])->orderBy('id')->get(['id', 'name', 'status'])
@@ -417,7 +424,7 @@ class ShardController extends Controller
      * Live F/G refusal classes, identical queries to ShardInspect
      * (B3), merged per user with class tags.
      *
-     * @return list<array{user_id: int, email: ?string, classes: list<string>, shard_id: ?int, shard_kind: int, plan_id: ?int, expired_at: ?int}>
+     * @return array{items: list<array{user_id: int, email: ?string, classes: list<string>, shard_id: ?int, shard_kind: int, plan_id: ?int, expired_at: ?int}>, meta: array{limit: int, total_f: int, returned_f: int, truncated_f: bool, total_g: int, returned_g: int, truncated_g: bool}}
      */
     private function subscriptionRefusals(): array
     {
@@ -438,13 +445,22 @@ class ShardController extends Controller
             $merged[$id]['classes'][] = $class;
         };
 
+        // F-P-08-17: the per-class cap stays, but it must no longer be
+        // silent - totals and truncation flags travel with the list so
+        // the admin page can tell a complete list from a truncated one.
+        $limit = 200;
+        $totalF = 0;
+        $returnedF = 0;
         $preparingIds = ServerShard::where('status', ServerShard::STATUS_PREPARING)->pluck('id')->all();
         if ($preparingIds !== []) {
-            foreach (User::whereIn('shard_id', $preparingIds)->orderBy('id')->limit(200)->get() as $user) {
+            $totalF = User::whereIn('shard_id', $preparingIds)->count();
+            $classF = User::whereIn('shard_id', $preparingIds)->orderBy('id')->limit($limit)->get();
+            $returnedF = $classF->count();
+            foreach ($classF as $user) {
                 $add($user, 'F');
             }
         }
-        $classG = User::query()
+        $classGQuery = fn () => User::query()
             ->where(function ($q) {
                 $q->where(fn ($w) => $w->whereIn('plan_id', ShardAttributionService::PAID_PLAN_IDS)
                         ->whereIn('shard_kind', [ShardAttributionService::KIND_TEMPORARY, ShardAttributionService::KIND_LEGACY]))
@@ -454,12 +470,25 @@ class ShardController extends Controller
                         ->where('shard_kind', '!=', ShardAttributionService::KIND_TEMPORARY))
                     ->orWhere(fn ($w) => $w->where('plan_id', 2)
                         ->where('shard_kind', '!=', ShardAttributionService::KIND_LEGACY));
-            })
-            ->orderBy('id')->limit(200)->get();
+            });
+        $totalG = $classGQuery()->count();
+        $classG = $classGQuery()->orderBy('id')->limit($limit)->get();
+        $returnedG = $classG->count();
         foreach ($classG as $user) {
             $add($user, 'G');
         }
-        return array_values($merged);
+        return [
+            'items' => array_values($merged),
+            'meta' => [
+                'limit' => $limit,
+                'total_f' => $totalF,
+                'returned_f' => $returnedF,
+                'truncated_f' => $totalF > $returnedF,
+                'total_g' => $totalG,
+                'returned_g' => $returnedG,
+                'truncated_g' => $totalG > $returnedG,
+            ],
+        ];
     }
 
     public function exceptionDetail(Request $request, $id)

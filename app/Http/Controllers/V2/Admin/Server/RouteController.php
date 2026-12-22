@@ -21,6 +21,7 @@ class RouteController extends Controller
     public function save(Request $request)
     {
         $params = $request->validate([
+            'id' => 'nullable|integer',
             'remarks' => 'required',
             'match' => 'required|array',
             'action' => 'required|in:block,direct,dns,proxy',
@@ -36,9 +37,12 @@ class RouteController extends Controller
         if ($request->input('id')) {
             try {
                 $route = ServerRoute::find($request->input('id'));
+                if (!$route) {
+                    return $this->fail([404, 'route not found']);
+                }
                 $route->update($params);
                 return $this->success(true);
-            } catch (\Exception $e) {
+            } catch (\Throwable $e) {
                 Log::error($e);
                 return $this->fail([500,'保存失败']);
             }

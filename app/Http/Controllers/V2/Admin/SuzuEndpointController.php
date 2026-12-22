@@ -135,6 +135,23 @@ class SuzuEndpointController extends Controller
             || ($precheck['target_ip'] ?? null) !== $params['new_ip']) {
             return $this->fail([422, 'a passed preflight for this exact target ip is required before cutover']);
         }
+        // F-P-08-28: a passed preflight is only valid for a bounded
+        // window - origin config, certificates and IP ownership can all
+        // change after the run, so a stale pass must not authorise a
+        // cutover indefinitely.
+        $maxAge = (int) config('suzu_endpoint.cutover.preflight_max_age_seconds', 3600);
+        $finishedAt = $precheck['finished_at'] ?? $precheck['started_at'] ?? null;
+        $preflightAge = null;
+        if (is_string($finishedAt) && $finishedAt !== '') {
+            try {
+                $preflightAge = \Carbon\Carbon::parse($finishedAt)->diffInSeconds(now(), false);
+            } catch (\Throwable) {
+                $preflightAge = null;
+            }
+        }
+        if ($preflightAge === null || $preflightAge < 0 || $preflightAge > $maxAge) {
+            return $this->fail([422, 'preflight is stale or undated; re-run preflight before cutover']);
+        }
         try {
             $result = $this->dnsService->cutover(
                 $binding,
@@ -197,7 +214,40 @@ class SuzuEndpointController extends Controller
         $data = $contract->toArray();
         // Defence in depth: contracts never carry key material, but make
         // sure nothing secret-shaped ever reaches the frontend.
-        unset($data['private_key'], $data['password']);
+        // F-P-08-29: redact recursively - the eager-loaded binding is a
+        // nested array, so a top-level unset() left any secret-shaped
+        // key on the binding row untouched.
+        return $this->redactSecrets($data);
+    }
+
+    /**
+     * Remove secret-shaped keys at any depth. Key names are matched
+     * case-insensitively against a fixed list; values are never
+     * inspected, and non-secret fields pass through unchanged.
+     */
+    private function redactSecrets(array $data): array
+    {
+        $secretKeys = [
+            'private_key', 'password', 'secret', 'client_secret',
+            'api_key', 'apikey', 'access_token', 'refresh_token',
+            'token', 'credential', 'credentials',
+        ];
+        foreach ($data as $key => $value) {
+            if (is_string($key)) {
+                $lower = strtolower($key);
+                if (in_array($lower, $secretKeys, true)
+                    || str_ends_with($lower, '_token')
+                    || str_contains($lower, 'password')
+                    || str_contains($lower, 'secret')
+                    || str_contains($lower, 'private_key')) {
+                    unset($data[$key]);
+                    continue;
+                }
+            }
+            if (is_array($value)) {
+                $data[$key] = $this->redactSecrets($value);
+            }
+        }
         return $data;
     }
 

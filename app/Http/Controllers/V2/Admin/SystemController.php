@@ -126,12 +126,33 @@ class SystemController extends Controller
         $pageSize = max(10, (int) $request->input('page_size', 20));
         $offset = ($current - 1) * $pageSize;
 
-        $failedJobs = collect($jobRepository->getFailed())
-            ->sortByDesc('failed_at')
-            ->slice($offset, $pageSize)
-            ->values();
-
+        // F-P-08-38: page through Horizon's chunked getFailed()
+        // (50 rows per call, newest first) and keep only the requested
+        // window - the old code materialised the first chunk only and
+        // sliced it in memory, so pages beyond the first chunk were
+        // unreachable and total/page data could disagree.
         $total = $jobRepository->countFailed();
+        $failedJobs = collect();
+        $seen = 0;
+        $afterIndex = null;
+        while ($failedJobs->count() < $pageSize) {
+            $chunk = collect($jobRepository->getFailed($afterIndex));
+            if ($chunk->isEmpty()) {
+                break;
+            }
+            $afterIndex = $seen + $chunk->count() - 1;
+            $seen += $chunk->count();
+            $takeFrom = max(0, $offset - ($seen - $chunk->count()));
+            if ($takeFrom < $chunk->count()) {
+                $failedJobs = $failedJobs->concat(
+                    $chunk->slice($takeFrom, $pageSize - $failedJobs->count())
+                );
+            }
+            if ($seen >= $total) {
+                break;
+            }
+        }
+        $failedJobs = $failedJobs->sortByDesc('failed_at')->values();
 
         return response()->json([
             'data' => $failedJobs,

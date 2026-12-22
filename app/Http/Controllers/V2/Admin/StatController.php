@@ -62,9 +62,14 @@ class StatController extends Controller
                     ->count(),
                 'ticket_pending_total' => Ticket::where('status', 0)
                     ->count(),
+                // F-P-08-22: unified with getStats() - pending
+                // commission counts COMPLETED orders only. The old
+                // whereNotIn([0, 2]) also counted PROCESSING and
+                // DISCOUNTED orders, so the two dashboard endpoints
+                // disagreed on the same metric.
                 'commission_pending_total' => Order::where('commission_status', 0)
                     ->where('invite_user_id', '!=', NULL)
-                    ->whereNotIn('status', [0, 2])
+                    ->whereIn('status', [Order::STATUS_COMPLETED])
                     ->where('commission_balance', '>', 0)
                     ->count(),
                 'day_income' => Order::where('created_at', '>=', strtotime(date('Y-m-d')))

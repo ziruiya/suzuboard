@@ -108,10 +108,19 @@ class SuzuHealthController extends Controller
             ->orderByDesc('opened_at')->orderByDesc('incident_id')->limit(30)->get();
 
         $coverageResult = $this->guardedLog3Rows(['log_forensic_windows'], function () {
+            // F-P-08-33: only shortfall rows are ever used below, so
+            // push that filter into SQL and cap the row set - the old
+            // unbounded get() loaded every window row of 72h into
+            // memory just to discard the healthy majority.
             return DB::table('log_forensic_windows')
                 ->select('node_id', 'coverage_ratio', 'coverage_state', 'window_start_utc')
                 ->where('window_start_utc', '>=', now()->subHours(72)->toDateTimeString())
-                ->orderByDesc('window_start_utc')->get();
+                ->where(function ($q) {
+                    $q->where('coverage_state', '!=', 'measured')
+                        ->orWhereNull('coverage_ratio')
+                        ->orWhere('coverage_ratio', '<', 1.0);
+                })
+                ->orderByDesc('window_start_utc')->limit(500)->get();
         });
         $log3CoverageShortfalls = $coverageResult['rows']->filter(function (object $row): bool {
             return $row->coverage_state !== 'measured'
