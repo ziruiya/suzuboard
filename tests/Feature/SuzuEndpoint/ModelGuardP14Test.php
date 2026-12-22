@@ -148,6 +148,38 @@ class ModelGuardP14Test extends TestCase
         $this->assertTrue($fresh->postcheck_result['verified']);
     }
 
+    public function test_change_new_binding_cannot_be_rewritten_after_fill(): void
+    {
+        $change = $this->makeChange();
+        $change->new_binding = ['current_entry_ip' => '192.0.2.2'];
+        $change->save();
+
+        $this->expectException(LogicException::class);
+        $change->new_binding = ['current_entry_ip' => '192.0.2.3'];
+        $change->save();
+    }
+
+    public function test_change_postcheck_result_cannot_be_rewritten_after_fill(): void
+    {
+        $change = $this->makeChange();
+        $change->postcheck_result = ['read_back' => '192.0.2.9', 'verified' => false];
+        $change->rollback_status = SuzuEndpointChange::ROLLBACK_FAILED;
+        $change->save();
+
+        $this->expectException(LogicException::class);
+        $change->postcheck_result = ['read_back' => '192.0.2.9', 'verified' => true];
+        $change->save();
+    }
+
+    public function test_change_rollback_status_rejects_bogus_target_value(): void
+    {
+        $change = $this->makeChange();
+
+        $this->expectException(LogicException::class);
+        $change->rollback_status = 'bogus_value';
+        $change->save();
+    }
+
     public function test_change_rollback_status_cannot_transition_twice(): void
     {
         $change = $this->makeChange();

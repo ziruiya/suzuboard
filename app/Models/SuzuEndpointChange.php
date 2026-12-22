@@ -38,9 +38,20 @@ class SuzuEndpointChange extends Model
                     . '. Record a new change row instead.'
                 );
             }
-            if (in_array('rollback_status', $dirty, true)
-                && $change->getOriginal('rollback_status') !== self::ROLLBACK_NONE) {
-                throw new LogicException('Endpoint change rollback_status can only transition out of none.');
+            foreach (['new_binding', 'postcheck_result'] as $writeOnce) {
+                if (in_array($writeOnce, $dirty, true) && !empty($change->getOriginal($writeOnce))) {
+                    throw new LogicException(
+                        'Endpoint changes are append-only; ' . $writeOnce . ' is already filled in and cannot be rewritten.'
+                    );
+                }
+            }
+            if (in_array('rollback_status', $dirty, true)) {
+                if ($change->getOriginal('rollback_status') !== self::ROLLBACK_NONE) {
+                    throw new LogicException('Endpoint change rollback_status can only transition out of none.');
+                }
+                if (!in_array($change->rollback_status, [self::ROLLBACK_FAILED, self::ROLLBACK_DONE], true)) {
+                    throw new LogicException('Endpoint change rollback_status can only transition to failed or rolled_back.');
+                }
             }
         });
 
