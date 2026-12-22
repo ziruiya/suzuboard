@@ -16,12 +16,13 @@ use Tests\Support\PaysOrderWithReconciledEvidence;
 use Tests\TestCase;
 
 /**
- * Plan 3 period entitlement (user ruling 2026-12-03, final wording):
- * monthly/quarterly opens keep the plan's own group 1 (22 servers,
- * B+C only, no VIP-only lines); half-year and longer periods open
- * into group 2 (all 44 servers incl. the 11 VIP-only lines).
- * Renewals and cross-period changes re-evaluate from the new
- * order's period. Existing users are untouched until they order.
+ * Plan period entitlement (owner ruling): monthly/quarterly opens
+ * keep the plan's own group; half-year and longer periods open
+ * into the wider group. Renewals and cross-period changes
+ * re-evaluate from the new order's period. Existing users are
+ * untouched until they order. (Production group composition and
+ * server counts are deliberately not reproduced in this file;
+ * the fixtures below seed their own synthetic topology.)
  */
 class PlanPeriodEntitlementTest extends TestCase
 {

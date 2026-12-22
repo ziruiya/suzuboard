@@ -69,7 +69,14 @@ class AdminTotpLoginTest extends TotpTestCase
         $this->travel(290)->seconds();
         $this->submit($token, 'bad')->assertStatus(400);
         $this->travel(11)->seconds();
-        $this->assertNull(Cache::get('totp_challenge:' . $token));
+        // Expiry is proven at the endpoint, not via a literal cache
+        // key: if the implementation renamed its key prefix, an
+        // assertNull on a Cache::get of the literal key would be
+        // vacuously true even for a live challenge. Even the correct
+        // code must now be refused and no session may be issued.
+        $code = (new TotpService())->generateSet($user)[0];
+        $this->submit($token, $code)->assertStatus(400)->assertJsonMissingPath('data.auth_data');
+        $this->assertSame(0, $user->tokens()->count());
     }
 
     public function test_recovery_cannot_be_reused_across_challenges(): void
@@ -89,7 +96,12 @@ class AdminTotpLoginTest extends TotpTestCase
         $code = (new TotpService())->generateSet($user)[0];
         $user->increment('auth_version');
         $this->submit($token, $code)->assertStatus(400);
-        $this->assertNull(Cache::get('totp_challenge:' . $token));
+        $this->assertSame(0, $user->tokens()->count());
+        // The challenge is dead, not merely failing once: resubmitting
+        // it is refused at the endpoint as well. (Asserted via the
+        // endpoint rather than a literal cache key, whose assertNull
+        // would stay vacuously true if the key prefix ever changed.)
+        $this->submit($token, $code)->assertStatus(400);
         $this->assertSame(0, $user->tokens()->count());
     }
 

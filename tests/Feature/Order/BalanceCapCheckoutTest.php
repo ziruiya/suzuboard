@@ -21,10 +21,13 @@ use Tests\TestCase;
  * 2026-12-21 owner ruling, plus SURPLUS-RETIRED-20261221 and
  * COVER-20261221 regression coverage.
  *
- * Incident being closed: order 2026122114120189210986795 recorded
- * balance_amount 25908 against a standing balance of 25000 with
- * total_amount 0, so the panel offered a ¥0 checkout the user's
- * balance never covered. Root causes fixed in this batch:
+ * Incident being closed: an order recorded a balance_amount
+ * larger than the user's standing balance with total_amount 0,
+ * so the panel offered a ¥0 checkout the user's balance never
+ * covered. (The production order number and its exact amounts
+ * are deliberately not reproduced here; the fixtures below use
+ * synthetic values with the same shape.) Root causes fixed in
+ * this batch:
  *  - creation deducted immediately, so a cancel-refund of a previous
  *    order could transiently inflate the balance the creation check
  *    read, and the recorded split drifted from the user's real funds;
@@ -68,8 +71,8 @@ class BalanceCapCheckoutTest extends TestCase
 
         $order = OrderService::createFromRequest($user, $plan, Plan::PERIOD_YEARLY)->refresh();
 
-        // The incident's numbers, minus the retired surplus: payable
-        // 28800 against a standing balance of 25000.
+        // Fixture numbers: payable 28800 (the fixture plan's yearly
+        // price) against a standing balance of 25000.
         $this->assertSame(25000, (int) $order->balance_amount);
         $this->assertSame(3800, (int) $order->total_amount);
         $this->assertNull($order->balance_deducted_at);
@@ -219,14 +222,16 @@ class BalanceCapCheckoutTest extends TestCase
 
     public function test_free_path_rejects_unsettled_balance_order(): void
     {
-        // The incident fingerprint, isolated: a pending order whose
-        // fields claim full balance coverage (total 0) but for which
-        // no deduction ever happened must not complete for free.
+        // Synthetic unsettled claim, isolated: a pending order whose
+        // fields claim full balance coverage (total 0, balance_amount
+        // above the standing balance) but for which no deduction ever
+        // happened must not complete for free. The claimed amount is
+        // a synthetic fixture value, not a production order's amount.
         $plan = $this->makePlan();
         $user = $this->makeUser(['balance' => 25000]);
         $order = $this->craftPendingOrder($user, $plan, [
             'total_amount' => 0,
-            'balance_amount' => 25908,
+            'balance_amount' => 31234,
         ]);
 
         $this->assertFalse((new OrderService($order))->paid($order->trade_no));
