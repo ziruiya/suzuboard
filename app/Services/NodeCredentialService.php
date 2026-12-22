@@ -72,7 +72,17 @@ class NodeCredentialService
 
     public static function verifyGlobal(mixed $plain): bool
     {
-        return TokenMatcher::matches(admin_setting("server_token"), $plain);
+        // F-P-25-11: fail closed at this layer. An unconfigured/empty
+        // global token, or an empty submission, must never authenticate,
+        // regardless of how TokenMatcher treats null/empty inputs.
+        if (!is_string($plain) || $plain === "") {
+            return false;
+        }
+        $configured = admin_setting("server_token");
+        if (!is_string($configured) || $configured === "") {
+            return false;
+        }
+        return TokenMatcher::matches($configured, $plain);
     }
 
     public static function legacyDeadlinePassed(?int $now = null): bool

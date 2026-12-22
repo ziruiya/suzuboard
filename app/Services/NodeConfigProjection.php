@@ -25,9 +25,9 @@ final class NodeConfigProjection
         $response = match ($nodeType) {
             'shadowsocks' => [
                 ...$baseConfig,
-                'cipher' => $protocolSettings['cipher'],
-                'plugin' => $protocolSettings['plugin'],
-                'plugin_opts' => $protocolSettings['plugin_opts'],
+                'cipher' => data_get($protocolSettings, 'cipher'),
+                'plugin' => data_get($protocolSettings, 'plugin'),
+                'plugin_opts' => data_get($protocolSettings, 'plugin_opts'),
                 // D-P1-02: resolved centrally (stored random key,
                 // parent-aware for child nodes, all three 2022
                 // ciphers — chacha20-poly1305 used to get null here
@@ -44,8 +44,8 @@ final class NodeConfigProjection
             ],
             'vmess' => [
                 ...$baseConfig,
-                'tls' => (int) $protocolSettings['tls'],
-                'tls_settings' => self::tls($protocolSettings['tls_settings']),
+                'tls' => (int) data_get($protocolSettings, 'tls', 0),
+                'tls_settings' => self::tls(self::arr(data_get($protocolSettings, 'tls_settings'))),
                 'multiplex' => data_get($protocolSettings, 'multiplex'),
             ],
             'trojan' => [
@@ -53,51 +53,51 @@ final class NodeConfigProjection
                 'host' => $host,
                 'server_name' => data_get($protocolSettings, 'tls_settings.server_name'),
                 'multiplex' => data_get($protocolSettings, 'multiplex'),
-                'tls' => (int) $protocolSettings['tls'],
-                'tls_settings' => match ((int) $protocolSettings['tls']) {
-                        2 => self::reality($protocolSettings['reality_settings']),
-                        default => self::tls($protocolSettings['tls_settings']),
+                'tls' => (int) data_get($protocolSettings, 'tls', 0),
+                'tls_settings' => match ((int) data_get($protocolSettings, 'tls', 0)) {
+                        2 => self::reality(self::arr(data_get($protocolSettings, 'reality_settings'))),
+                        default => self::tls(self::arr(data_get($protocolSettings, 'tls_settings'))),
                     },
             ],
             'vless' => [
                 ...$baseConfig,
-                'tls' => (int) $protocolSettings['tls'],
-                'flow' => $protocolSettings['flow'],
+                'tls' => (int) data_get($protocolSettings, 'tls', 0),
+                'flow' => data_get($protocolSettings, 'flow'),
                 'decryption' => match (data_get($protocolSettings, 'encryption.enabled')) {
                     true => data_get($protocolSettings, 'encryption.decryption'),
                     default => null,
                 },
-                'tls_settings' => match ((int) $protocolSettings['tls']) {
-                        2 => self::reality($protocolSettings['reality_settings']),
-                        default => self::tls($protocolSettings['tls_settings']),
+                'tls_settings' => match ((int) data_get($protocolSettings, 'tls', 0)) {
+                        2 => self::reality(self::arr(data_get($protocolSettings, 'reality_settings'))),
+                        default => self::tls(self::arr(data_get($protocolSettings, 'tls_settings'))),
                     },
                 'multiplex' => data_get($protocolSettings, 'multiplex'),
             ],
             'hysteria' => [
                 ...$baseConfig,
                 'server_port' => (int) $serverPort,
-                'version' => (int) $protocolSettings['version'],
+                'version' => (int) data_get($protocolSettings, 'version', 0),
                 'host' => $host,
-                'server_name' => $protocolSettings['tls']['server_name'],
-                'tls_settings' => self::tls($protocolSettings['tls']),
-                'up_mbps' => (int) $protocolSettings['bandwidth']['up'],
-                'down_mbps' => (int) $protocolSettings['bandwidth']['down'],
-                ...match ((int) $protocolSettings['version']) {
-                        1 => ['obfs' => $protocolSettings['obfs']['password'] ?? null],
+                'server_name' => data_get($protocolSettings, 'tls.server_name'),
+                'tls_settings' => self::tls(self::arr(data_get($protocolSettings, 'tls'))),
+                'up_mbps' => (int) data_get($protocolSettings, 'bandwidth.up', 0),
+                'down_mbps' => (int) data_get($protocolSettings, 'bandwidth.down', 0),
+                ...match ((int) data_get($protocolSettings, 'version', 0)) {
+                        1 => ['obfs' => data_get($protocolSettings, 'obfs.password')],
                         2 => [
-                            'obfs' => $protocolSettings['obfs']['open'] ? $protocolSettings['obfs']['type'] : null,
-                            'obfs-password' => $protocolSettings['obfs']['password'] ?? null,
+                            'obfs' => data_get($protocolSettings, 'obfs.open') ? data_get($protocolSettings, 'obfs.type') : null,
+                            'obfs-password' => data_get($protocolSettings, 'obfs.password'),
                         ],
                         default => [],
                     },
             ],
             'tuic' => [
                 ...$baseConfig,
-                'version' => (int) $protocolSettings['version'],
+                'version' => (int) data_get($protocolSettings, 'version', 0),
                 'server_port' => (int) $serverPort,
-                'server_name' => $protocolSettings['tls']['server_name'],
-                'congestion_control' => $protocolSettings['congestion_control'],
-                'tls_settings' => self::tls($protocolSettings['tls']),
+                'server_name' => data_get($protocolSettings, 'tls.server_name'),
+                'congestion_control' => data_get($protocolSettings, 'congestion_control'),
+                'tls_settings' => self::tls(self::arr(data_get($protocolSettings, 'tls'))),
                 'auth_timeout' => '3s',
                 'zero_rtt_handshake' => false,
                 'heartbeat' => '3s',
@@ -105,9 +105,9 @@ final class NodeConfigProjection
             'anytls' => [
                 ...$baseConfig,
                 'server_port' => (int) $serverPort,
-                'server_name' => $protocolSettings['tls']['server_name'],
-                'tls_settings' => self::tls($protocolSettings['tls']),
-                'padding_scheme' => $protocolSettings['padding_scheme'],
+                'server_name' => data_get($protocolSettings, 'tls.server_name'),
+                'tls_settings' => self::tls(self::arr(data_get($protocolSettings, 'tls'))),
+                'padding_scheme' => data_get($protocolSettings, 'padding_scheme'),
             ],
             'socks' => [
                 ...$baseConfig,
@@ -118,20 +118,20 @@ final class NodeConfigProjection
             'naive' => [
                 ...$baseConfig,
                 'server_port' => (int) $serverPort,
-                'tls' => (int) $protocolSettings['tls'],
-                'tls_settings' => self::tls($protocolSettings['tls_settings']),
+                'tls' => (int) data_get($protocolSettings, 'tls', 0),
+                'tls_settings' => self::tls(self::arr(data_get($protocolSettings, 'tls_settings'))),
             ],
             'http' => [
                 ...$baseConfig,
                 'server_port' => (int) $serverPort,
-                'tls' => (int) $protocolSettings['tls'],
-                'tls_settings' => self::tls($protocolSettings['tls_settings']),
+                'tls' => (int) data_get($protocolSettings, 'tls', 0),
+                'tls_settings' => self::tls(self::arr(data_get($protocolSettings, 'tls_settings'))),
             ],
             'mieru' => [
                 ...$baseConfig,
                 'server_port' => (int) $serverPort,
                 'transport' => data_get($protocolSettings, 'transport', 'TCP'),
-                'traffic_pattern' => $protocolSettings['traffic_pattern'],
+                'traffic_pattern' => data_get($protocolSettings, 'traffic_pattern'),
             ],
             default => [],
         };
@@ -161,6 +161,18 @@ final class NodeConfigProjection
         }
 
         return $response;
+    }
+
+    /**
+     * F-P-25-08: protocol_settings sub-structures (tls / tls_settings /
+     * reality_settings) may be missing, null, or non-array when a node's
+     * stored settings are incomplete. Only arrays may reach the ?array
+     * helpers below; anything else degrades to null instead of a TypeError
+     * that would abort the whole config projection batch.
+     */
+    private static function arr(mixed $value): ?array
+    {
+        return is_array($value) ? $value : null;
     }
 
     private static function tls(?array $settings): ?array

@@ -125,6 +125,19 @@ class OpsRegistryService
                 Log::error('[ops-registry] fail-loud: ' . $msg);
                 throw new OpsRegistryException($msg);
             }
+            // F-P-25-23: brand / download_urls / machine_channel must be
+            // JSON objects. A scalar shape used to slip through this layer
+            // (the sub-key whitelist only ran for arrays) and then crash
+            // mergeLayers with a TypeError, which resolveEffectiveConfig
+            // does not catch (it only catches OpsRegistryException), so a
+            // malformed deployment file took the whole chain down instead
+            // of falling back to the last VERIFIED snapshot. Reject here,
+            // fail-loud, like the non-whitelist-key case above.
+            if (in_array($key, ['brand', 'download_urls', 'machine_channel'], true) && !is_array($value)) {
+                $msg = "ops-registry.local.json {$key} must be a JSON object";
+                Log::error('[ops-registry] fail-loud: ' . $msg);
+                throw new OpsRegistryException($msg);
+            }
             if ($key === 'brand' && is_array($value)) {
                 foreach ($value as $sub => $_) {
                     if (!in_array($sub, self::BRAND_KEYS, true)) {
@@ -162,14 +175,16 @@ class OpsRegistryService
             }
         }
         foreach (self::BRAND_KEYS as $sub) {
-            $sources['brand.' . $sub] = isset($overrides['brand']) && array_key_exists($sub, $overrides['brand']) ? 'local' : 'repo';
-            if (isset($overrides['brand']) && array_key_exists($sub, $overrides['brand'])) {
+            // F-P-25-23 (defense in depth): never call array_key_exists on
+            // a non-array override, whatever the caller handed us.
+            $sources['brand.' . $sub] = isset($overrides['brand']) && is_array($overrides['brand']) && array_key_exists($sub, $overrides['brand']) ? 'local' : 'repo';
+            if (isset($overrides['brand']) && is_array($overrides['brand']) && array_key_exists($sub, $overrides['brand'])) {
                 $effective['brand'][$sub] = $overrides['brand'][$sub];
             }
         }
         foreach (self::DOWNLOAD_KEYS as $sub) {
-            $sources['download_urls.' . $sub] = isset($overrides['download_urls']) && array_key_exists($sub, $overrides['download_urls']) ? 'local' : 'repo';
-            if (isset($overrides['download_urls']) && array_key_exists($sub, $overrides['download_urls'])) {
+            $sources['download_urls.' . $sub] = isset($overrides['download_urls']) && is_array($overrides['download_urls']) && array_key_exists($sub, $overrides['download_urls']) ? 'local' : 'repo';
+            if (isset($overrides['download_urls']) && is_array($overrides['download_urls']) && array_key_exists($sub, $overrides['download_urls'])) {
                 $effective['download_urls'][$sub] = $overrides['download_urls'][$sub];
             }
         }
@@ -486,6 +501,36 @@ class OpsRegistryService
      * @return array{ok: bool, errors: string[], version: ?int}
      */
     public function publish(array $candidate, bool $force = false, ?string $expectedFingerprint = null, string $operator = 'ops:publish'): array
+    {
+        // F-P-25-24: the fingerprint check, the snapshot-exists check and
+        // the snapshot/state writes below are check-then-act sequences.
+        // Without a lock, two concurrent publishes of the same version
+        // with different content could both pass the immutability check
+        // and rename over each other, both returning ok. Serialize the
+        // whole publish under an exclusive advisory lock held until the
+        // state write has landed.
+        $lockDir = dirname($this->snapshotDir);
+        if (!is_dir($lockDir) && !@mkdir($lockDir, 0700, true)) {
+            Log::error('[ops-registry] publish rejected: cannot create lock directory', ['operator' => $operator]);
+            return ['ok' => false, 'errors' => ['cannot create publish lock directory'], 'version' => null];
+        }
+        $lockHandle = @fopen($lockDir . '/registry-publish.lock', 'c');
+        if ($lockHandle === false || !flock($lockHandle, LOCK_EX)) {
+            if ($lockHandle !== false) {
+                fclose($lockHandle);
+            }
+            Log::error('[ops-registry] publish rejected: cannot acquire publish lock', ['operator' => $operator]);
+            return ['ok' => false, 'errors' => ['cannot acquire publish lock'], 'version' => null];
+        }
+        try {
+            return $this->publishUnderLock($candidate, $force, $expectedFingerprint, $operator);
+        } finally {
+            flock($lockHandle, LOCK_UN);
+            fclose($lockHandle);
+        }
+    }
+
+    private function publishUnderLock(array $candidate, bool $force = false, ?string $expectedFingerprint = null, string $operator = 'ops:publish'): array
     {
         $reject = function (array $errors) use ($candidate, $operator) {
             Log::error('[ops-registry] publish rejected', [
