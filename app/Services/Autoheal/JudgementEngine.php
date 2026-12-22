@@ -352,14 +352,39 @@ class JudgementEngine
         return false;
     }
 
-    /** Three-state data-plane verdict from USABLE probe evidence: ok|fail|unknown. */
+    /**
+     * Three-state data-plane verdict from USABLE probe evidence: ok|fail|unknown.
+     *
+     * F-P-16-19 debounce: a 'fail' verdict requires the same debounce
+     * the entry path applies (evaluateEntryPath $pointFails): at least
+     * debounce.probe_rounds consecutive failing rounds from ONE probe
+     * point, counting that point's newest rounds. A single failing
+     * sample - or scattered fails no single point sustains for
+     * probe_rounds - is 'unknown' (evidence insufficient), never
+     * 'fail', so it cannot combine with seenDead into a DOWN verdict.
+     * 'ok' stays single-sample: the newest usable handshake succeeded.
+     */
     private function dataPlaneStatus(int $objectId, CarbonImmutable $now): string
     {
         $probes = $this->usableHandshakes($objectId, $now);
         if (!$probes) {
             return 'unknown';
         }
-        return ($probes[0]['value']['ok'] ?? false) === true ? 'ok' : 'fail';
+        if (($probes[0]['value']['ok'] ?? false) === true) {
+            return 'ok';
+        }
+        $rounds = (int) $this->cfg['debounce']['probe_rounds'];
+        $byPoint = [];
+        foreach ($probes as $o) {
+            $byPoint[$o['value']['probe_point'] ?? 'unknown'][] = $o;
+        }
+        foreach ($byPoint as $rows) {
+            if (count($rows) >= $rounds
+                && collect(array_slice($rows, 0, $rounds))->every(fn ($o) => ($o['value']['ok'] ?? true) === false)) {
+                return 'fail';
+            }
+        }
+        return 'unknown';
     }
 
     /**

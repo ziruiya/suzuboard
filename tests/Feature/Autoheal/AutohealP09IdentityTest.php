@@ -197,6 +197,37 @@ class AutohealP09IdentityTest extends TestCase
         $this->assertSame([], RuntimeIdentityCheck::grantViolations($grants));
     }
 
+    public function test_grant_violations_reject_write_outside_autoheal_when_grantee_name_contains_autoheal(): void
+    {
+        // F-P-16-12: the grantee username itself contains 'autoheal_';
+        // a whole-line substring check would mistake the TO clause for
+        // an autoheal_* table target and pass these out-of-scope writes.
+        $grants = [
+            'GRANT USAGE ON *.* TO \'autoheal_runtime\'@\'172.18.0.1\'',
+            'GRANT INSERT, UPDATE ON `panel`.`v2_order` TO \'autoheal_runtime\'@\'172.18.0.1\'',
+            'GRANT SELECT, INSERT ON `panel`.`autoheal_observations` TO \'autoheal_runtime\'@\'172.18.0.1\'',
+        ];
+        $violations = RuntimeIdentityCheck::grantViolations($grants);
+        $this->assertTrue(collect($violations)->contains(fn ($v) => str_contains($v, 'outside autoheal_')));
+    }
+
+    public function test_grant_violations_reject_db_wide_write_when_grantee_name_contains_autoheal(): void
+    {
+        $grants = [
+            'GRANT UPDATE ON `panel`.* TO \'autoheal_runtime\'@\'172.18.0.1\'',
+        ];
+        $violations = RuntimeIdentityCheck::grantViolations($grants);
+        $this->assertTrue(collect($violations)->contains(fn ($v) => str_contains($v, 'outside autoheal_')));
+    }
+
+    public function test_grant_violations_accept_autoheal_table_write_for_autoheal_named_grantee(): void
+    {
+        $grants = [
+            'GRANT SELECT, INSERT, UPDATE ON `panel`.`autoheal_health_states` TO \'autoheal_runtime\'@\'172.18.0.1\'',
+        ];
+        $this->assertSame([], RuntimeIdentityCheck::grantViolations($grants));
+    }
+
     public function test_grant_violations_reject_panel_identity_shape(): void
     {
         $grants = [

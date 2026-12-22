@@ -132,8 +132,26 @@ class RuntimeIdentityCheck
                 $violations[] = 'DELETE present (runtime identity must never delete)';
             }
             // Any INSERT/UPDATE grant whose target is not an autoheal_* table.
-            if (preg_match('/\b(INSERT|UPDATE)\b/', $g) && !str_contains($g, 'autoheal_')) {
-                $violations[] = 'write privilege outside autoheal_* tables';
+            // F-P-16-12: judge ONLY the privilege + ON-target segment of
+            // the grant line (everything before the TO '<grantee>' clause).
+            // The grantee username/host must never participate in the
+            // match: a dedicated username such as 'autoheal_runtime'
+            // itself contains 'autoheal_', so a whole-line substring
+            // check made every INSERT/UPDATE row look like an
+            // autoheal_* table grant and let out-of-scope writes pass.
+            if (preg_match('/\b(INSERT|UPDATE)\b/', $g)) {
+                $head = $g;
+                if (preg_match('/^(.+?)\s+TO\s+[\'"]/', $g, $m)) {
+                    $head = $m[1];
+                }
+                $table = null;
+                if (preg_match('/\bON\s+(.+)$/i', $head, $m2)) {
+                    $parts = explode('.', trim($m2[1]));
+                    $table = trim((string) end($parts), " \t`\"'");
+                }
+                if ($table === null || !str_starts_with($table, 'autoheal_')) {
+                    $violations[] = 'write privilege outside autoheal_* tables';
+                }
             }
             if (preg_match('/ON \*\.\*/', $g) && !preg_match('/\bUSAGE\b/', $g)) {
                 $violations[] = 'global-scope grant present';
