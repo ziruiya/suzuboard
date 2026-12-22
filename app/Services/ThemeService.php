@@ -174,6 +174,7 @@ class ThemeService
         if ($theme === null) {
             return true;
         }
+        $this->assertValidThemeName($theme);
 
         $currentTheme = admin_setting('current_theme');
 
@@ -209,7 +210,10 @@ class ThemeService
      * FIX-P11 (F-P-31-3): a theme identifier is a single directory name.
      * Anything containing separators or dot segments would let delete()
      * and cleanupThemeFiles() escape the theme directories and delete
-     * arbitrary paths.
+     * arbitrary paths. F-P-32-13: the same guard now also gates switch()
+     * and getThemePath() - previously switch() copied whatever directory
+     * getThemePath() resolved (including paths outside the theme roots)
+     * into the public web root and enabled it as the current theme.
      */
     private function assertValidThemeName(string $theme): void
     {
@@ -262,6 +266,7 @@ class ThemeService
      */
     public function getThemePath(string $theme): ?string
     {
+        $this->assertValidThemeName($theme);
         $systemPath = base_path(self::SYSTEM_THEME_DIR . $theme);
         if (File::exists($systemPath)) {
             return $systemPath;

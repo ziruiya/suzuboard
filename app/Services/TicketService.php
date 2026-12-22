@@ -12,6 +12,20 @@ class TicketService
 {
     public function reply($ticket, $message, $userId)
     {
+        // F-P-32-21: reply() is the public primitive - the caller-rights
+        // check must live here, not only in the replyByAdmin() wrapper.
+        // Only the ticket owner, or an account holding admin/staff
+        // privileges, may append a message. Previously any non-owner
+        // user id was recorded as a staff reply and flipped the ticket
+        // to REPLY_STATUS_REPLIED, so any caller that reached reply()
+        // directly could impersonate support on arbitrary tickets.
+        $isOwner = (int) $userId === (int) $ticket->user_id;
+        if (!$isOwner) {
+            $replier = User::find($userId);
+            if (!$replier || !($replier->is_admin || $replier->is_staff)) {
+                return false;
+            }
+        }
         try {
             DB::beginTransaction();
             $ticketMessage = TicketMessage::create([
@@ -19,7 +33,7 @@ class TicketService
                 'ticket_id' => $ticket->id,
                 'message' => $message
             ]);
-            $isAdmin = $userId !== $ticket->user_id;
+            $isAdmin = !$isOwner;
             $ticket->reply_status = $isAdmin
                 ? Ticket::REPLY_STATUS_REPLIED
                 : Ticket::REPLY_STATUS_WAITING;
