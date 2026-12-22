@@ -74,6 +74,11 @@ class AdminFilterWhitelistTest extends TestCase
             {
                 return $this->isWhitelistedFilterColumn($field, $allowed);
             }
+
+            public function relation(mixed $field, array $allowed): ?array
+            {
+                return $this->whitelistedRelationFilter($field, $allowed);
+            }
         };
         // The constant is private; read the real controller's list
         // reflectively rather than copying it into the test (a copy
@@ -88,6 +93,29 @@ class AdminFilterWhitelistTest extends TestCase
             $this->assertNotContains($forbidden, $allowed);
             $this->assertFalse($controller->column($forbidden, $allowed), "{$forbidden} must not be filterable on the real admin user list");
         }
+
+        // DB-08 rework (F-TP-26-31): the delivery note claimed the
+        // FILTERABLE_RELATIONS constant was also pinned reflectively;
+        // it was not. Pin the real constant here too: read the
+        // controller's own relation map reflectively (no copied list)
+        // and assert no credential material is reachable through any
+        // relation filter, while the legitimate relation fields pass
+        // through the trait against that real map.
+        $relations = (new \ReflectionClass(\App\Http\Controllers\V2\Admin\UserController::class))
+            ->getConstant('FILTERABLE_RELATIONS');
+        $this->assertIsArray($relations);
+        $this->assertNotEmpty($relations);
+        foreach ($relations as $relation => $fields) {
+            $this->assertIsArray($fields);
+            foreach (['password', 'token', 'password_salt'] as $forbidden) {
+                $this->assertNotContains($forbidden, $fields, "{$relation} must not expose {$forbidden} to filtering");
+                $this->assertNull(
+                    $controller->relation("{$relation}.{$forbidden}", $relations),
+                    "{$relation}.{$forbidden} must not be filterable on the real admin user list"
+                );
+            }
+        }
+        $this->assertSame(['invite_user', 'email'], $controller->relation('invite_user.email', $relations));
     }
 
     public function test_relation_filter_requires_whitelisted_relation_and_field(): void

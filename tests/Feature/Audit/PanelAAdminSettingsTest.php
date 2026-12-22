@@ -2,8 +2,6 @@
 
 namespace Tests\Feature\Audit;
 
-use App\Http\Controllers\V2\Admin\ConfigController;
-use App\Http\Controllers\V2\Admin\UserController;
 use App\Models\Setting;
 use Illuminate\Cache\ArrayStore;
 use Illuminate\Database\Schema\Blueprint;
@@ -30,14 +28,11 @@ class PanelAAdminSettingsTest extends TestCase
         config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => ':memory:']);
         DB::purge('sqlite');
 
-        // DB-08: the stand-in routes now run through the real 'admin'
-        // middleware (same class as the production admin route group),
-        // and every test below authenticates as an administrator via
-        // Sanctum instead of reaching the controllers unauthenticated.
-        Route::post('/test-panel-a/user', [UserController::class, 'update'])->middleware('admin');
-        Route::post('/test-panel-a/webhook', [ConfigController::class, 'setTelegramWebhook'])->middleware('admin');
-        Route::post('/test-panel-a/save', [ConfigController::class, 'save'])->middleware('admin');
-        Route::post('/test-panel-a/fetch', [ConfigController::class, 'fetch'])->middleware('admin');
+        // DB-08 rework (F-TP-01-13): the former stand-in routes are
+        // gone. Every call below goes through the real admin
+        // route group (secure_path prefix + 'admin' + 'log' middleware,
+        // see adminPath()) with a Sanctum administrator, matching the
+        // conversion already applied to ModelGuardedAllowListTest.
 
         $admin = new User();
         $admin->forceFill(['id' => 900001, 'email' => 'panel-a-admin@example.test', 'is_admin' => 1, 'banned' => 0]);
@@ -82,24 +77,40 @@ class PanelAAdminSettingsTest extends TestCase
         admin_setting(['telegram_bot_token' => self::OLD_TOKEN]);
     }
 
+    private function adminPath(string $path): string
+    {
+        // The secure_path segment is read back from the registered
+        // routes (same approach as PanelETest::adminBase), so a rotated
+        // app.key or renamed secure_path cannot silently stale it.
+        foreach (Route::getRoutes() as $route) {
+            if (preg_match('#^api/v2/([^/]+)/config/fetch$#', $route->uri(), $m)) {
+                return '/api/v2/' . $m[1] . $path;
+            }
+        }
+        return '/api/v2/' . admin_setting(
+            'secure_path',
+            admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))
+        ) . $path;
+    }
+
     public function test_panel_a_routes_reject_anonymous_and_non_admin_callers(): void
     {
         // Drop the administrator identity installed in setUp.
         $this->app->make('auth')->forgetGuards();
-        $this->postJson('/test-panel-a/fetch', ['key' => 'email'])->assertForbidden();
-        $this->postJson('/test-panel-a/save', ['app_name' => 'x'])->assertForbidden();
+        $this->getJson($this->adminPath('/config/fetch') . '?key=email')->assertForbidden();
+        $this->postJson($this->adminPath('/config/save'), ['app_name' => 'x'])->assertForbidden();
 
         $nonAdmin = new User();
         $nonAdmin->forceFill(['id' => 900002, 'email' => 'panel-a-user@example.test', 'is_admin' => 0, 'banned' => 0]);
         Sanctum::actingAs($nonAdmin);
-        $this->postJson('/test-panel-a/fetch', ['key' => 'email'])->assertForbidden();
-        $this->postJson('/test-panel-a/user', ['id' => 1, 'remarks' => 'nope'])->assertForbidden();
+        $this->getJson($this->adminPath('/config/fetch') . '?key=email')->assertForbidden();
+        $this->postJson($this->adminPath('/user/update'), ['id' => 1, 'remarks' => 'nope'])->assertForbidden();
     }
 
     #[DataProvider('inviteInputs')]
     public function test_admin_update_invite_states(array $input, int $status, ?int $inviter): void
     {
-        $this->postJson('/test-panel-a/user', ['id' => 1, 'remarks' => 'updated'] + $input)->assertStatus($status);
+        $this->postJson($this->adminPath('/user/update'), ['id' => 1, 'remarks' => 'updated'] + $input)->assertStatus($status);
 
         $this->assertDatabaseHas('v2_user', [
             'id' => 1,
@@ -123,7 +134,7 @@ class PanelAAdminSettingsTest extends TestCase
     public function test_new_token_is_used_for_registration_then_save_and_receiver(): void
     {
         $this->fakeTelegram(self::NEW_TOKEN);
-        $response = $this->postJson('/test-panel-a/webhook', ['telegram_bot_token' => self::NEW_TOKEN])
+        $response = $this->postJson($this->adminPath('/config/setTelegramWebhook'), ['telegram_bot_token' => self::NEW_TOKEN])
             ->assertOk()->assertJsonPath('data.success', true);
         // FIX2-P1: response must not contain the full webhook URL,
         // the stored secret, or any md5(bot_token) derivation.
@@ -139,7 +150,7 @@ class PanelAAdminSettingsTest extends TestCase
         $this->assertWebhookSent(self::NEW_TOKEN, $url);
 
         $this->assertSame(self::OLD_TOKEN, Setting::where('name', 'telegram_bot_token')->value('value'));
-        $this->postJson('/test-panel-a/save', ['telegram_bot_token' => self::NEW_TOKEN])->assertOk();
+        $this->postJson($this->adminPath('/config/save'), ['telegram_bot_token' => self::NEW_TOKEN])->assertOk();
         $this->assertSame(self::NEW_TOKEN, Setting::where('name', 'telegram_bot_token')->value('value'));
         // Bot token change must not rotate the webhook secret.
         $this->assertSame($secret, Setting::where('name', 'telegram_webhook_secret')->value('value'));
@@ -151,7 +162,7 @@ class PanelAAdminSettingsTest extends TestCase
     public function test_omitted_webhook_token_uses_stored_token(): void
     {
         $this->fakeTelegram(self::OLD_TOKEN);
-        $response = $this->postJson('/test-panel-a/webhook')->assertOk();
+        $response = $this->postJson($this->adminPath('/config/setTelegramWebhook'))->assertOk();
         $response->assertJsonMissingPath('data.webhook_url');
         $secret = Setting::where('name', 'telegram_webhook_secret')->value('value');
         $this->assertIsString($secret);
@@ -159,7 +170,7 @@ class PanelAAdminSettingsTest extends TestCase
         $url = 'https://panel.example' . self::WEBHOOK . '?access_token=' . $secret;
         $this->assertWebhookSent(self::OLD_TOKEN, $url);
         // A second registration reuses the same secret (no rotation).
-        $this->postJson('/test-panel-a/webhook')->assertOk();
+        $this->postJson($this->adminPath('/config/setTelegramWebhook'))->assertOk();
         $this->assertSame($secret, Setting::where('name', 'telegram_webhook_secret')->value('value'));
     }
 
@@ -171,13 +182,13 @@ class PanelAAdminSettingsTest extends TestCase
             'turnstile_secret_key' => 'turnstile-secret-value',
         ]);
 
-        $email = $this->postJson('/test-panel-a/fetch', ['key' => 'email'])->assertOk();
+        $email = $this->getJson($this->adminPath('/config/fetch') . '?key=email')->assertOk();
         $email->assertJsonMissingPath('data.email.email_password');
         $email->assertJsonPath('data.email.email_password_set', true);
         $email->assertJsonPath('data.email.email_password_fingerprint', substr(hash('sha256', 'mail-secret-value'), 0, 8));
         $this->assertStringNotContainsString('mail-secret-value', $email->getContent());
 
-        $safe = $this->postJson('/test-panel-a/fetch', ['key' => 'safe'])->assertOk();
+        $safe = $this->getJson($this->adminPath('/config/fetch') . '?key=safe')->assertOk();
         $safe->assertJsonMissingPath('data.safe.recaptcha_v3_secret_key');
         $safe->assertJsonMissingPath('data.safe.turnstile_secret_key');
         $safe->assertJsonPath('data.safe.recaptcha_v3_secret_key_set', true);
@@ -187,7 +198,7 @@ class PanelAAdminSettingsTest extends TestCase
         $this->assertStringNotContainsString('recaptcha-secret-value', $safe->getContent());
         $this->assertStringNotContainsString('turnstile-secret-value', $safe->getContent());
 
-        $all = $this->postJson('/test-panel-a/fetch')->assertOk();
+        $all = $this->getJson($this->adminPath('/config/fetch'))->assertOk();
         $this->assertStringNotContainsString('mail-secret-value', $all->getContent());
         $this->assertStringNotContainsString('recaptcha-secret-value', $all->getContent());
         $this->assertStringNotContainsString('turnstile-secret-value', $all->getContent());
@@ -195,7 +206,7 @@ class PanelAAdminSettingsTest extends TestCase
 
     public function test_fetch_reports_unset_secrets_as_not_set(): void
     {
-        $email = $this->postJson('/test-panel-a/fetch', ['key' => 'email'])->assertOk();
+        $email = $this->getJson($this->adminPath('/config/fetch') . '?key=email')->assertOk();
         $email->assertJsonMissingPath('data.email.email_password');
         $email->assertJsonPath('data.email.email_password_set', false);
         $email->assertJsonPath('data.email.email_password_fingerprint', null);
@@ -209,7 +220,7 @@ class PanelAAdminSettingsTest extends TestCase
             'turnstile_secret_key' => 'turnstile-secret-value',
         ]);
 
-        $this->postJson('/test-panel-a/save', [
+        $this->postJson($this->adminPath('/config/save'), [
             'email_password' => '',
             'recaptcha_v3_secret_key' => '',
             'turnstile_secret_key' => '',
@@ -218,7 +229,7 @@ class PanelAAdminSettingsTest extends TestCase
         $this->assertSame('recaptcha-secret-value', Setting::where('name', 'recaptcha_v3_secret_key')->value('value'));
         $this->assertSame('turnstile-secret-value', Setting::where('name', 'turnstile_secret_key')->value('value'));
 
-        $this->postJson('/test-panel-a/save', [
+        $this->postJson($this->adminPath('/config/save'), [
             'email_password' => substr(hash('sha256', 'mail-secret-value'), 0, 8),
             'recaptcha_v3_secret_key' => substr(hash('sha256', 'recaptcha-secret-value'), 0, 8),
             'turnstile_secret_key' => substr(hash('sha256', 'turnstile-secret-value'), 0, 8),
@@ -228,17 +239,17 @@ class PanelAAdminSettingsTest extends TestCase
         $this->assertSame('turnstile-secret-value', Setting::where('name', 'turnstile_secret_key')->value('value'));
 
         // A genuine new value still saves.
-        $this->postJson('/test-panel-a/save', ['email_password' => 'new-mail-secret'])->assertOk();
+        $this->postJson($this->adminPath('/config/save'), ['email_password' => 'new-mail-secret'])->assertOk();
         $this->assertSame('new-mail-secret', Setting::where('name', 'email_password')->value('value'));
     }
 
     public function test_empty_effective_webhook_token_is_rejected(): void
     {
         Http::fake();
-        $this->postJson('/test-panel-a/webhook', ['telegram_bot_token' => ''])->assertUnprocessable();
+        $this->postJson($this->adminPath('/config/setTelegramWebhook'), ['telegram_bot_token' => ''])->assertUnprocessable();
 
         admin_setting(['telegram_bot_token' => '']);
-        $this->postJson('/test-panel-a/webhook')->assertUnprocessable();
+        $this->postJson($this->adminPath('/config/setTelegramWebhook'))->assertUnprocessable();
         Http::assertNothingSent();
     }
 
@@ -246,7 +257,7 @@ class PanelAAdminSettingsTest extends TestCase
     {
         $this->fakeTelegram(self::NEW_TOKEN, false);
 
-        $this->postJson('/test-panel-a/webhook', ['telegram_bot_token' => self::NEW_TOKEN])
+        $this->postJson($this->adminPath('/config/setTelegramWebhook'), ['telegram_bot_token' => self::NEW_TOKEN])
             ->assertStatus(400);
         $this->assertSame(self::OLD_TOKEN, Setting::where('name', 'telegram_bot_token')->value('value'));
     }
