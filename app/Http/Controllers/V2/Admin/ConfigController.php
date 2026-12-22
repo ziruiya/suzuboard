@@ -99,6 +99,13 @@ class ConfigController extends Controller
         'email_password',
         'recaptcha_v3_secret_key',
         'turnstile_secret_key',
+        // R2-P2-044 (F-P-05-16): node communication credential, Telegram
+        // bot credential and support-bridge bot credential are equally
+        // secret-bearing; fetch() must never return them in plaintext
+        // and save() must treat their fingerprint as "unchanged".
+        'server_token',
+        'telegram_bot_token',
+        'support_bridge_bot_token',
     ];
 
     public function fetch(Request $request)

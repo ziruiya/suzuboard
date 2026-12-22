@@ -119,8 +119,7 @@ class CouponController extends Controller
     public function generate(CouponGenerate $request)
     {
         if ($request->input('generate_count')) {
-            $this->multiGenerate($request);
-            return;
+            return $this->multiGenerate($request);
         }
 
         $params = $request->validated();
@@ -176,7 +175,14 @@ class CouponController extends Controller
             return $this->fail([500, '生成失败']);
         }
 
-        $data = "名称,类型,金额或比例,开始时间,结束时间,可用次数,可用于订阅,券码,生成时间\r\n";
+        // R2-P2-044 (F-P-05-21): build the export with fputcsv so every
+        // field is quoted/escaped per RFC 4180 (commas, quotes and
+        // newlines in admin-controlled fields such as the coupon name
+        // can no longer break the column structure), neutralize CSV
+        // formula injection for spreadsheet readers, and return a real
+        // download response instead of a bare echo without headers.
+        $stream = fopen('php://temp', 'r+');
+        fputcsv($stream, ['名称', '类型', '金额或比例', '开始时间', '结束时间', '可用次数', '可用于订阅', '券码', '生成时间']);
         foreach ($coupons as $coupon) {
             $type = ['', '金额', '比例'][$coupon['type']];
             $value = ['', ($coupon['value'] / 100), $coupon['value']][$coupon['type']];
@@ -185,9 +191,33 @@ class CouponController extends Controller
             $limitUse = $coupon['limit_use'] ?? '不限制';
             $createTime = date('Y-m-d H:i:s', $coupon['created_at']);
             $limitPlanIds = isset($coupon['limit_plan_ids']) ? implode("/", $coupon['limit_plan_ids']) : '不限制';
-            $data .= "{$coupon['name']},{$type},{$value},{$startTime},{$endTime},{$limitUse},{$limitPlanIds},{$coupon['code']},{$createTime}\r\n";
+            fputcsv($stream, array_map(
+                fn ($cell) => $this->csvSafeCell($cell),
+                [$coupon['name'], $type, $value, $startTime, $endTime, $limitUse, $limitPlanIds, $coupon['code'], $createTime]
+            ));
         }
-        echo $data;
+        rewind($stream);
+        $csv = stream_get_contents($stream);
+        fclose($stream);
+
+        return response($csv, 200, [
+            'Content-Type' => 'text/csv; charset=UTF-8',
+            'Content-Disposition' => 'attachment; filename="coupons.csv"',
+        ]);
+    }
+
+    /**
+     * R2-P2-044 (F-P-05-21): a cell whose first non-whitespace character
+     * is one of = + - @ (or a leading tab/CR) is interpreted as a formula
+     * by spreadsheet applications; prefix it with a single quote so it is
+     * rendered as inert text.
+     */
+    private function csvSafeCell(mixed $cell): mixed
+    {
+        if (is_string($cell) && preg_match('/^\s*[=+\-@\t\r]/', $cell)) {
+            return "'" . $cell;
+        }
+        return $cell;
     }
 
     public function drop(Request $request)
