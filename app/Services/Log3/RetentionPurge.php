@@ -107,11 +107,21 @@ class RetentionPurge
         // with a cutoff a further 24h back (a late re-push or repair
         // re-export must still find its fingerprint row, or it would
         // double-apply), then orphan destinations, then stale staging.
+        $reconcileError = null;
         if (DatabaseSchema::hasTable('browse_facts')) {
             $browse = $this->purgeBrowse($now, $cutoff, $batch, $output);
             $result['deleted'] += $browse['deleted'];
-            $result['reconcile'] = app(BrowseReconcile::class)
-                ->reconcile($now, $browse['stage_orphans']);
+            try {
+                $result['reconcile'] = app(BrowseReconcile::class)
+                    ->reconcile($now, $browse['stage_orphans']);
+            } catch (\Throwable $e) {
+                // The deletions above have already happened. A reconcile
+                // failure must not skip the audit row: record the failure,
+                // audit and log first, then rethrow so the caller still
+                // sees the run as failed.
+                $reconcileError = $e;
+                $result['reconcile_error'] = $e->getMessage();
+            }
         }
 
         $this->audit($now, $result);
@@ -124,7 +134,12 @@ class RetentionPurge
             'evidence_force_expired_slices' => $result['evidence_force_expired_slices'],
             'evidence_rows_under_expired' => $result['evidence_rows_under_expired'],
             'reconcile_gap_count' => $result['reconcile']['gap_count'] ?? null,
+            'reconcile_error' => $result['reconcile_error'] ?? null,
         ]);
+
+        if ($reconcileError) {
+            throw $reconcileError;
+        }
 
         return $result;
     }
@@ -141,7 +156,15 @@ class RetentionPurge
             if ($ids->isEmpty()) {
                 break;
             }
-            $deleted += DB::table($table)->whereIn('id', $ids)->delete();
+            // Re-apply the selection scope to the delete itself: a guard
+            // evaluated only at selection time (e.g. "no live evidence
+            // slice") can be invalidated by a concurrent insert between
+            // selection and deletion, so the delete must re-check it.
+            $delete = DB::table($table)->whereIn('id', $ids);
+            if ($scope) {
+                $scope($delete);
+            }
+            $deleted += $delete->delete();
             if ($ids->count() < $batch) {
                 break;
             }
@@ -301,6 +324,7 @@ class RetentionPurge
                 'evidence_force_expired_slices' => $result['evidence_force_expired_slices'],
                 'evidence_rows_under_expired' => $result['evidence_rows_under_expired'],
                 'reconcile' => $result['reconcile'] ?? null,
+                'reconcile_error' => $result['reconcile_error'] ?? null,
             ], JSON_THROW_ON_ERROR),
             'reason' => "Automatic retention purge (max {$result['retention_days']} days)",
             'created_at' => $now->toDateTimeString(),

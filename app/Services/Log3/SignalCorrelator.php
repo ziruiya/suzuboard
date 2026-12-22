@@ -17,8 +17,15 @@ final class SignalCorrelator
         if (!$to->gt($from)) {
             throw new \InvalidArgumentException('The investigation window must have a positive duration.');
         }
+        // Fail closed on missing/invalid signal configuration: with no
+        // thresholds the casts below would degrade to 0 and every signal
+        // would trigger, and a non-positive baseline window would silently
+        // mark every event baseline_absent. Validate before any row is
+        // deleted or written.
+        $baselineHours = $this->validatedBaselineHours();
+        $this->validatedThresholds();
 
-        return DB::transaction(function () use ($mappingId, $from, $to): array {
+        return DB::transaction(function () use ($mappingId, $from, $to, $baselineHours): array {
             $mapping = DB::table('log3_entry_mappings')->where('id', $mappingId)->lockForUpdate()->first();
             if (!$mapping) {
                 throw new \InvalidArgumentException('Unknown LOG-3 entry mapping.');
@@ -29,7 +36,7 @@ final class SignalCorrelator
                 ->where('window_start_utc', '<', $to->utc()->toDateTimeString())
                 ->delete();
 
-            $historyFrom = $from->subHours((int) config('log3.baseline_hours', 24));
+            $historyFrom = $from->subHours($baselineHours);
             $cells = $this->forensicCells($mapping, $historyFrom, $to);
             $currentCells = array_filter($cells, fn (array $cell): bool => $cell['window_start'] >= $from->toDateTimeString()
                 && $cell['window_start'] < $to->toDateTimeString());
@@ -78,6 +85,41 @@ final class SignalCorrelator
 
             return array_values(array_filter($events));
         }, 3);
+    }
+
+    private function validatedBaselineHours(): int
+    {
+        $hours = config('log3.baseline_hours');
+        if (!is_numeric($hours) || (int) $hours < 1) {
+            throw new \InvalidArgumentException('LOG-3 baseline_hours configuration is missing or invalid.');
+        }
+
+        return (int) $hours;
+    }
+
+    private function validatedThresholds(): array
+    {
+        $required = [
+            'S2' => ['top1_share', 'minimum_distinct_destinations', 'baseline_distinct_multiplier'],
+            'S3' => ['minimum_distinct_ips', 'minimum_distinct_ports', 'minimum_dial_fail_share'],
+            'S5' => ['minimum_dial_fail_share', 'baseline_fail_rate_multiplier', 'minimum_attempts'],
+        ];
+        $thresholds = config('log3.signal_thresholds');
+        if (!is_array($thresholds)) {
+            throw new \InvalidArgumentException('LOG-3 signal_thresholds configuration is missing or invalid.');
+        }
+        foreach ($required as $kind => $keys) {
+            if (!isset($thresholds[$kind]) || !is_array($thresholds[$kind])) {
+                throw new \InvalidArgumentException("LOG-3 signal_thresholds.{$kind} configuration is missing or invalid.");
+            }
+            foreach ($keys as $key) {
+                if (!array_key_exists($key, $thresholds[$kind]) || !is_numeric($thresholds[$kind][$key])) {
+                    throw new \InvalidArgumentException("LOG-3 signal_thresholds.{$kind}.{$key} configuration is missing or invalid.");
+                }
+            }
+        }
+
+        return $thresholds;
     }
 
     private function forensicCells(object $mapping, CarbonImmutable $from, CarbonImmutable $to): array

@@ -70,7 +70,7 @@ final class InvestigationQuery
         foreach ($source['rows'] as $fact) {
             $window = $fact->window_start_utc;
             $userId = (int) $fact->user_id;
-            $totals = $govUsage[$window] ?? ['users' => [], 'total' => 0.0];
+            $totals = $govUsage[$window . '|' . (int) $fact->node_id] ?? ['users' => [], 'total' => 0.0];
             $bytes = $totals['users'][$userId] ?? 0.0;
             $dev = $deviations[$window][$userId] ?? [];
             $deviation = $dev ? max($dev) : null;
@@ -181,7 +181,8 @@ final class InvestigationQuery
                 $window->window_start_utc,
                 (int) $window->agent_generation,
                 null,
-                [],
+                ['forensic_entry_mapping_id' => $window->entry_mapping_id,
+                    'forensic_entry_mapping_version' => $window->entry_mapping_version],
                 false,
             );
             if (!$resolution['mapping'] || (int) $resolution['mapping']->id !== (int) $mapping->id) {
@@ -201,11 +202,15 @@ final class InvestigationQuery
                     continue;
                 }
                 $bytes = ((int) $batch->bytes_up + (int) $batch->bytes_down) * ($overlap / $duration);
-                $windowStart = $window->window_start_utc;
+                // Bytes are keyed by node as well as window: GOV batches are
+                // collected per node, and l2() reports per fact (node
+                // granularity), so a window-only total would be counted once
+                // per node the user appears on in that window.
+                $usageKey = $window->window_start_utc . '|' . (int) $window->node_id;
                 $userId = (int) $batch->user_id;
-                $usage[$windowStart] ??= ['users' => [], 'total' => 0.0];
-                $usage[$windowStart]['users'][$userId] = ($usage[$windowStart]['users'][$userId] ?? 0.0) + $bytes;
-                $usage[$windowStart]['total'] += $bytes;
+                $usage[$usageKey] ??= ['users' => [], 'total' => 0.0];
+                $usage[$usageKey]['users'][$userId] = ($usage[$usageKey]['users'][$userId] ?? 0.0) + $bytes;
+                $usage[$usageKey]['total'] += $bytes;
             }
         }
 
