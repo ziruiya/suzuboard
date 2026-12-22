@@ -32,7 +32,11 @@ class EnterpriseRelayDnsService
 
     private function client()
     {
-        $token = $this->token ?? (string) env('SUZU_CF_API_TOKEN', '');
+        // DA-19: read through config (suzu_endpoint.cloudflare.*),
+        // never env() at runtime: after config:cache, env() outside
+        // config files returns null and every DNS phase would throw
+        // a false "not configured" error.
+        $token = $this->token ?? (string) config('suzu_endpoint.cloudflare.enterprise_api_token', '');
         if ($token === '') {
             throw new RuntimeException('SUZU_CF_API_TOKEN is not configured; DNS phase cannot run');
         }

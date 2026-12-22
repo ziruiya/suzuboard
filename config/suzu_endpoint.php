@@ -18,6 +18,17 @@ return [
         // Set SUZU_CF_API_TOKEN in the panel .env. Falls back to the
         // generic CLOUDFLARE_API_TOKEN if present.
         'api_token' => env('SUZU_CF_API_TOKEN', env('CLOUDFLARE_API_TOKEN')),
+        // DA-19: the two enterprise DNS services
+        // (CloudflareEnterpriseDnsService, EnterpriseRelayDnsService)
+        // read the token / zone id through these config keys, never
+        // via env() at runtime (env() returns null outside config
+        // files once config:cache has run). Deliberately NO fallback
+        // to the generic CLOUDFLARE_API_TOKEN here: those services
+        // have only ever accepted SUZU_CF_API_TOKEN / SUZU_CF_ZONE_ID,
+        // and widening that scope is a separate finding (F-C-02-17),
+        // not part of this fix.
+        'enterprise_api_token' => env('SUZU_CF_API_TOKEN'),
+        'enterprise_zone_id' => env('SUZU_CF_ZONE_ID'),
         'base_url' => env('SUZU_CF_API_BASE', 'https://api.cloudflare.com/client/v4'),
         'timeout' => (int) env('SUZU_CF_API_TIMEOUT', 15),
 

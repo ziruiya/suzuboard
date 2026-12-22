@@ -16,8 +16,12 @@ class CloudflareEnterpriseDnsService implements EnterpriseDnsService
 {
     public function ensureAlias(string $alias, string $targetHost): bool
     {
-        $token = (string) (env('SUZU_CF_API_TOKEN') ?: '');
-        $zoneId = (string) (env('SUZU_CF_ZONE_ID') ?: '');
+        // DA-19: read through config (suzu_endpoint.cloudflare.*),
+        // never env() at runtime: after config:cache, env() outside
+        // config files returns null and this service would silently
+        // stay on the "pending" branch forever.
+        $token = (string) (config('suzu_endpoint.cloudflare.enterprise_api_token') ?: '');
+        $zoneId = (string) (config('suzu_endpoint.cloudflare.enterprise_zone_id') ?: '');
         if ($token === '' || $zoneId === '') {
             Log::info('enterprise dns alias pending (no CF token configured)', [
                 'alias' => $alias,
