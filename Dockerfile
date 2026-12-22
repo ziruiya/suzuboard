@@ -71,10 +71,12 @@ LABEL org.opencontainers.image.title="SuzuBoard" \
 # this image intentionally has no USER directive. The build-time assertion
 # below is the image-layer backstop: every supervisor program except caddy
 # (which terminates TLS and owns its data dir) must declare a non-root
-# user= in supervisord.conf, or the build fails.
+# user= in supervisord.conf, or the build fails. The assertion only
+# inspects user= lines inside [program:*] sections; the [supervisord]
+# section's own user=root (line 3) is the daemon itself, not a program.
 RUN test -f /www/composer.json && \
     test -f /www/composer.lock && \
-    awk '/^\[program:/{prog=$0} /^user=/{if ($0 !~ /^user=(www|redis)$/ && prog !~ /caddy/) {print "supervisor program without non-root user: " prog; bad=1}} END{exit bad}' .docker/supervisor/supervisord.conf && \
+    awk '/^\[/{prog=$0; inprog=($0 ~ /^\[program:/)} inprog && /^user=/{if ($0 !~ /^user=(www|redis)$/ && prog !~ /caddy/) {print "supervisor program without non-root user: " prog; bad=1}} END{exit bad}' .docker/supervisor/supervisord.conf && \
     test -s /www/public/assets/admin/index.html && \
     composer install --no-dev --no-interaction --no-progress --prefer-dist --optimize-autoloader && \
     php artisan storage:link && \

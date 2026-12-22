@@ -85,6 +85,47 @@ class OpsSurfacesR2P2040Test extends TestCase
         $this->assertStringContainsString('supervisor program without non-root user', $contents);
     }
 
+    // ---------- F-O-01-13 (rework): assertion must actually run ----------
+
+    public function test_supervisor_assertion_runs_on_real_conf_and_rejects_root_program(): void
+    {
+        $dockerfile = file_get_contents(base_path('Dockerfile'));
+        $this->assertMatchesRegularExpression(
+            "/awk '([^']+)' \\.docker\\/supervisor\\/supervisord\\.conf/",
+            $dockerfile
+        );
+        preg_match("/awk '([^']+)' \\.docker\\/supervisor\\/supervisord\\.conf/", $dockerfile, $m);
+        $awk = $m[1];
+
+        // Positive: the assertion extracted from the Dockerfile, run for
+        // real against the repo's actual supervisord.conf (whose
+        // [supervisord] section itself declares user=root on line 3, and
+        // whose [program:caddy] is exempt), must pass.
+        [$code, $out] = $this->runShell(
+            'awk ' . escapeshellarg($awk) . ' ' . escapeshellarg(base_path('.docker/supervisor/supervisord.conf'))
+        );
+        $this->assertSame(0, $code, 'assertion must pass on the real supervisord.conf: ' . $out);
+
+        $tmp = tempnam(sys_get_temp_dir(), 'supconf') . '.conf';
+        try {
+            // Negative: a [program:x] (non-caddy) section with user=root
+            // must fail, even when preceded by [supervisord] user=root.
+            file_put_contents($tmp, "[supervisord]\nuser=root\n\n[program:x]\nuser=root\n");
+            [$code, $out] = $this->runShell('awk ' . escapeshellarg($awk) . ' ' . escapeshellarg($tmp));
+            $this->assertNotSame(0, $code, 'root program must be rejected');
+            $this->assertStringContainsString('supervisor program without non-root user: [program:x]', $out);
+
+            // Scope: a user=root line in a non-program section appearing
+            // after a program section must not be attributed to that
+            // program, and the caddy exemption must still hold.
+            file_put_contents($tmp, "[program:octane]\nuser=www\n\n[program:caddy]\nuser=root\n\n[unix_http_server]\nuser=root\n");
+            [$code, $out] = $this->runShell('awk ' . escapeshellarg($awk) . ' ' . escapeshellarg($tmp));
+            $this->assertSame(0, $code, 'non-program sections and caddy must be exempt: ' . $out);
+        } finally {
+            @unlink($tmp);
+        }
+    }
+
     // ---------- F-O-01-05 / 07 ----------
 
     public function test_workflow_uses_production_php_and_hardens_release_gate(): void
