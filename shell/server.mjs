@@ -30,9 +30,10 @@ export function createServer({dist = process.env.SHELL_DIST || './dist',
     })
     req.pipe(out)
   }
+  const PROXY_PATH = /^\/(s|api|browser-api)\//
   const server = http.createServer(async (req, res) => {
     const path = req.url.split('?')[0]
-    if (/^\/(s|api|browser-api)\//.test(path)) return proxy(req, res)
+    if (PROXY_PATH.test(path)) return proxy(req, res)
     if (!['GET','HEAD'].includes(req.method)) return res.writeHead(405).end()
     const asset = path.startsWith('/assets/')
     if (asset && !/^\/assets\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*$/.test(path))
@@ -49,6 +50,10 @@ export function createServer({dist = process.env.SHELL_DIST || './dist',
     } catch { res.writeHead(404).end() }
   })
   server.on('upgrade', (req, client, head) => {
+    // Upgrade requests must obey the same routing policy as plain HTTP:
+    // only the /s/, /api/ and /browser-api/ prefixes may reach the panel.
+    // Anything else is refused locally without contacting the upstream.
+    if (!PROXY_PATH.test(req.url.split('?')[0])) return client.destroy()
     const out = forward(req)
     const timer = setTimeout(() => out.destroy(new Error('Upgrade timeout')), timeout)
     client.on('error', () => client.destroy())

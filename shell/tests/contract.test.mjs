@@ -183,6 +183,17 @@ try {
     for (let i=0;i<2;i++) assert.match(await upgrade(),/^HTTP\/1.1 101[\s\S]*ping$/)
   })
   await test('WS refusal closes socket', async () => assert.equal(await upgrade('/api/refuse'),''))
+  await test('WS upgrade outside proxy prefixes is refused locally', async () => {
+    for (const path of ['/internal/socket','/ws','/api','/assets/socket.js']) {
+      handshake = undefined
+      assert.equal(await upgrade(path),'')
+      assert.equal(handshake,undefined)
+    }
+  })
+  await test('WS upgrade still tunnels after refusal', async () => {
+    assert.match(await upgrade(),/^HTTP\/1.1 101[\s\S]*ping$/)
+    assert.equal(handshake.url,'/api/socket')
+  })
   await test('health probe and no POST retry', () => {
     const src = readFileSync('src/app.js','utf8')
     assert.doesNotMatch(src,/method:\s*['"]POST['"][\s\S]{0,200}retry/)
