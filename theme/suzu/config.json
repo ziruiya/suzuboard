@@ -22,11 +22,12 @@
       "label": "背景",
       "placeholder": "请输入背景图片URL",
       "field_name": "background_url",
-      "field_type": "input"
+      "field_type": "input",
+      "default_value": ""
     },
     {
       "label": "自定义页脚HTML",
-      "placeholder": "支持标题、段落、链接、图片和基本排版",
+      "placeholder": "仅支持标题、段落、链接、图片和基本排版；脚本、事件属性与 javascript: 链接会被自动过滤",
       "field_name": "custom_html",
       "field_type": "textarea"
     }

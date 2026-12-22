@@ -25,7 +25,7 @@
         color: '{{ $theme_config['theme_color'] ?? "default" }}',
       },
       version: '{{$version}}',
-      background_url: '{{$theme_config['background_url']}}',
+      background_url: '{{$theme_config['background_url'] ?? ''}}',
       description: '{{$description}}',
       i18n: [
         'zh-CN',
@@ -40,7 +40,10 @@
     }
   </script>
   <div id="app"></div>
-  {!! $theme_config['custom_html'] ?? '' !!}
+  {{-- F-T-04-08: custom_html is admin-configured markup; never trust the
+       caller - sanitize at the output point (allowlist) as defense in depth
+       on top of ThemeService save/read sanitization. --}}
+  {!! app(\App\Services\CustomHtmlSanitizer::class)->sanitize($theme_config['custom_html'] ?? '') !!}
   <script src="/theme/{{$theme}}/assets/suzu-login.js?v=20261222a" defer></script>
   {{-- BRC phase 2 frontend: admin TOTP login challenge (U-4/D-PERM-2) --}}
   <script src="/theme/{{$theme}}/assets/suzu-totp.js?v=20261215a" defer></script>

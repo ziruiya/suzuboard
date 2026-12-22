@@ -21,19 +21,28 @@
     assets/umi.js compiles messages with `new Function(...)`; without
     'unsafe-eval' localized rendering throws. Tightening candidate once
     the bundle drops that compiler.
-  - script-src/frame-src https:: Cloudflare Turnstile
+  - script-src/frame-src (F-T-04-16 tightened): no wildcard https:
+    source any more; only the enumerated Cloudflare Turnstile
     (challenges.cloudflare.com) and reCAPTCHA (www.recaptcha.net /
-    www.google.com) are loaded dynamically as script + iframe.
-  - connect-src https:: Iconify runtime APIs (api.iconify.design,
-    api.simplesvg.com, api.unisvg.com) plus same-origin panel API.
+    www.google.com) hosts, loaded dynamically as script + iframe.
+  - connect-src (F-T-04-16 tightened): no wildcard https: source
+    any more; only the enumerated Iconify runtime APIs
+    (api.iconify.design, api.simplesvg.com, api.unisvg.com) plus
+    the same-origin panel API. wss: stays scheme-wide because
+    panel/node WebSocket endpoints live on operator-chosen custom
+    domains that cannot be enumerated in a shipped theme file.
   - img-src data:/blob:: inline SVG/data-URI assets and
     URL.createObjectURL downloads in the bundle; admin-configured
     logo/background URLs may be cross-origin https.
   - style-src 'unsafe-inline': the UI runtime injects inline styles.
-  Policy is deliberately wide-first (friend-theme parity); tighten
-  directive by directive with live verification before narrowing.
+  Policy history: previously wide-first (script/connect/frame/form
+  wildcards); F-T-04-16 removed the wildcard script-src, frame-src
+  and form-action sources and enumerated connect-src. Remaining
+  https: wildcards (style/img/font/media) cover admin-configured
+  cross-origin theme assets; tighten further only directive by
+  directive with live verification.
 -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https:; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https: wss:; frame-src 'self' https:; worker-src 'self' blob:; media-src 'self' data: blob: https:; object-src 'none'; base-uri 'self'; form-action 'self' https:; frame-ancestors 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://challenges.cloudflare.com https://www.recaptcha.net https://www.google.com; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https://api.iconify.design https://api.simplesvg.com https://api.unisvg.com wss:; frame-src 'self' https://challenges.cloudflare.com https://www.recaptcha.net https://www.google.com; worker-src 'self' blob:; media-src 'self' data: blob: https:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <title>Loading...</title>
 <script type="module" crossorigin src="/assets/umi.js"></script>
