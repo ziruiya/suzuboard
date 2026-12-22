@@ -251,7 +251,12 @@ class EnterpriseMissingInjectionTest extends TestCase
     {
         // Service-level kit-set injection (tests only; the production
         // CLI cannot widen or narrow the frozen 1-24 set, M-01).
-        return app(EnterpriseRelayMigrationService::class)->useKitSet([1, 19]);
+        // F-P-20-02: the service refuses external writes without an
+        // installed guard, so tests install an explicit permissive
+        // one (guard-specific tests override it afterwards).
+        return app(EnterpriseRelayMigrationService::class)->useKitSet([1, 19])
+            ->setExternalWriteGuard(function (string $what): void {
+            });
     }
 
     private function testBaseline(): array

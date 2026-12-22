@@ -250,7 +250,12 @@ class EnterpriseRelayMigrationR2Test extends TestCase
     {
         // Service-level kit-set injection (tests only; the production
         // CLI cannot widen or narrow the frozen 1-24 set, M-01).
-        return app(EnterpriseRelayMigrationService::class)->useKitSet([1, 19]);
+        // F-P-20-02: the service refuses external writes without an
+        // installed guard, so tests install an explicit permissive
+        // one (guard-specific tests override it afterwards).
+        return app(EnterpriseRelayMigrationService::class)->useKitSet([1, 19])
+            ->setExternalWriteGuard(function (string $what): void {
+            });
     }
 
     private function testBaseline(): array
@@ -1261,6 +1266,34 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         $this->assertCount(1, $aRecords);
         $cnames = array_filter($this->cfRecords, fn($r) => $r['type'] === 'CNAME');
         $this->assertCount(2, $cnames);
+    }
+
+    public function test_external_writes_refused_without_an_installed_guard(): void
+    {
+        // F-P-20-02: a bare service instance (no guard installed) must
+        // refuse the first external write instead of silently
+        // proceeding unguarded. Capacity/bindings run under an
+        // explicitly installed permissive guard; the rules phase is
+        // then attempted on a fresh, guard-less instance.
+        $m = $this->migration();
+        $m->phaseCapacity(self::BATCH);
+        $m->phaseBindings(self::BATCH);
+
+        $bare = app(EnterpriseRelayMigrationService::class)->useKitSet([1, 19]);
+        try {
+            $bare->phaseRules(self::BATCH);
+            $this->fail('phaseRules without an installed guard must be refused');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('external write guard is not installed', $e->getMessage());
+        }
+        $this->assertSame(0, RelayRule::count());
+    }
+
+    public function test_external_write_guard_cannot_be_uninstalled_with_null(): void
+    {
+        $m = $this->migration();
+        $this->expectException(\TypeError::class);
+        $m->setExternalWriteGuard(null);
     }
 
     public function test_lock_guard_blocks_rule_creation(): void

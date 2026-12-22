@@ -184,17 +184,28 @@ class EnterpriseRelayMigrationService
      * each write makes a lock-losing executor stop BEFORE its next
      * external side effect.
      */
-    public function setExternalWriteGuard(?callable $guard): self
+    public function setExternalWriteGuard(callable $guard): self
     {
-        $this->externalWriteGuard = $guard === null ? null : \Closure::fromCallable($guard);
+        $this->externalWriteGuard = \Closure::fromCallable($guard);
         return $this;
     }
 
+    /**
+     * F-P-20-02: fail-closed. The M-05-R3 lock-ownership re-verification
+     * is part of the write itself, not an opt-in extra: when no guard
+     * has been installed the external write is REFUSED instead of
+     * silently proceeding unguarded. The guard can no longer be
+     * uninstalled either — setExternalWriteGuard() takes a non-nullable
+     * callable, so passing null is a TypeError, not a silent downgrade.
+     * Any entry point that performs external writes must install the
+     * guard first (the production CLI does, from its named lock).
+     */
     private function guardExternalWrite(string $what): void
     {
-        if ($this->externalWriteGuard !== null) {
-            ($this->externalWriteGuard)($what);
+        if ($this->externalWriteGuard === null) {
+            throw new RuntimeException('external write guard is not installed; refusing external write without lock-ownership re-verification: ' . $what);
         }
+        ($this->externalWriteGuard)($what);
     }
 
     // ------------------------------------------------------------------

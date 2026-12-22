@@ -16,14 +16,131 @@ use App\Models\User;
  */
 class SingBoxKitProbe implements KitProbe
 {
+    /**
+     * F-P-20-17: this probe runs on the panel host, so an unrestricted
+     * host/port pair is a server-side request forgery / internal port
+     * scan primitive. The target is therefore converged before any
+     * socket is opened:
+     *  - the port must be a valid TCP port (1..65535);
+     *  - the host must be an IP literal or a resolvable hostname whose
+     *    EVERY resolved address is a public address — loopback,
+     *    private, link-local, CGNAT, documentation, multicast and
+     *    reserved ranges are refused, and a name that resolves to any
+     *    non-public address is refused outright (no partial trust);
+     *  - the connection is made to a validated resolved address, not
+     *    re-resolved by fsockopen, so the checked address is the
+     *    connected address.
+     * Hosts an operator deliberately needs to probe despite a
+     * non-public address must be listed exactly in the
+     * suzu_endpoint.probe.tcp_allowed_hosts config allowlist.
+     */
     public function tcpReachable(string $host, int $port): bool
     {
-        $conn = @fsockopen($host, $port, $errno, $errstr, 5);
+        $targetIp = $this->validatedTcpTarget($host, $port);
+        if ($targetIp === null) {
+            return false;
+        }
+        $conn = @fsockopen($targetIp, $port, $errno, $errstr, 5);
         if ($conn) {
             fclose($conn);
             return true;
         }
         return false;
+    }
+
+    /** Exact-host allowlist escape hatch (config), default empty. */
+    private function tcpTargetAllowlisted(string $host): bool
+    {
+        $allowed = (array) config('suzu_endpoint.probe.tcp_allowed_hosts', []);
+        return in_array(strtolower(trim($host)), array_map(fn($h) => strtolower(trim((string) $h)), $allowed), true);
+    }
+
+    /**
+     * Resolve and validate a tcpReachable target.
+     *
+     * @return ?string a public (or explicitly allowlisted) IP literal to connect to, null when refused
+     */
+    private function validatedTcpTarget(string $host, int $port): ?string
+    {
+        if ($port < 1 || $port > 65535) {
+            return null;
+        }
+        $host = trim($host);
+        if ($host === '' || preg_match('/^[A-Za-z0-9.\-:]+$/', $host) !== 1) {
+            return null;
+        }
+        $allowlisted = $this->tcpTargetAllowlisted($host);
+        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            return ($allowlisted || self::isPublicIpAddress($host)) ? $host : null;
+        }
+        // Hostname: resolve every A/AAAA record and refuse the name if
+        // any answer is non-public (a name that points inside even
+        // partially is never probed).
+        $ips = [];
+        $records = @dns_get_record($host, DNS_A + DNS_AAAA) ?: [];
+        foreach ($records as $record) {
+            if (!empty($record['ip'])) {
+                $ips[] = $record['ip'];
+            }
+            if (!empty($record['ipv6'])) {
+                $ips[] = $record['ipv6'];
+            }
+        }
+        if ($ips === []) {
+            $v4 = @gethostbynamel($host);
+            $ips = $v4 === false ? [] : $v4;
+        }
+        if ($ips === []) {
+            return null;
+        }
+        foreach ($ips as $ip) {
+            if (!$allowlisted && !self::isPublicIpAddress($ip)) {
+                return null;
+            }
+        }
+        return $ips[0];
+    }
+
+    /** True only for globally routable unicast addresses. */
+    public static function isPublicIpAddress(string $ip): bool
+    {
+        $packed = @inet_pton($ip);
+        if ($packed === false) {
+            return false;
+        }
+        if (strlen($packed) === 4) {
+            $deny = [
+                ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
+                ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24],
+                ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24],
+                ['224.0.0.0', 4], ['240.0.0.0', 4],
+            ];
+        } else {
+            $deny = [
+                ['::', 128], ['::1', 128], ['100::', 64], ['2001:db8::', 32],
+                ['fc00::', 7], ['fe80::', 10], ['ff00::', 8],
+            ];
+        }
+        foreach ($deny as [$network, $bits]) {
+            if (self::cidrContains($packed, (string) inet_pton($network), $bits)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static function cidrContains(string $packedIp, string $packedNetwork, int $bits): bool
+    {
+        $fullBytes = intdiv($bits, 8);
+        $restBits = $bits % 8;
+        if ($fullBytes > 0 && substr($packedIp, 0, $fullBytes) !== substr($packedNetwork, 0, $fullBytes)) {
+            return false;
+        }
+        if ($restBits === 0) {
+            return true;
+        }
+        $mask = (0xFF << (8 - $restBits)) & 0xFF;
+        return (ord($packedIp[$fullBytes]) & $mask) === (ord($packedNetwork[$fullBytes]) & $mask);
     }
 
     public function probeThroughNode(EnterpriseInventoryKit $kit, int $serverId, User $probeUser): array
@@ -57,11 +174,65 @@ class SingBoxKitProbe implements KitProbe
         ];
         $dir = storage_path('app/enterprise-probes');
         if (!is_dir($dir)) {
-            mkdir($dir, 0700, true);
+            if (!@mkdir($dir, 0700, true) && !is_dir($dir)) {
+                return ['ok' => false, 'exit_ip' => null, 'status' => null, 'error' => 'failed to create probe config directory'];
+            }
+        } elseif ((fileperms($dir) & 0777) !== 0700) {
+            // F-P-20-18: a pre-existing directory's permissions are
+            // re-verified (and tightened) too, not only freshly
+            // created ones — the config below carries the probe uuid.
+            @chmod($dir, 0700);
+            clearstatcache(true, $dir);
+            if ((fileperms($dir) & 0777) !== 0700) {
+                return ['ok' => false, 'exit_ip' => null, 'status' => null, 'error' => 'probe config directory permissions are not 0700'];
+            }
         }
         $file = $dir . '/probe-' . bin2hex(random_bytes(6)) . '.json';
-        file_put_contents($file, json_encode($config));
+        // F-P-20-18: create the file with its final 0600 permissions
+        // BEFORE any secret bytes are written (exclusive create +
+        // chmod on the still-empty file), and verify the write landed
+        // in full. The old file_put_contents()+chmod() sequence left a
+        // default-permissions window in which the uuid-bearing config
+        // was readable, and silently continued with a missing/truncated
+        // config when the write failed.
+        $json = json_encode($config);
+        if ($json === false) {
+            return ['ok' => false, 'exit_ip' => null, 'status' => null, 'error' => 'failed to encode probe config'];
+        }
+        $handle = @fopen($file, 'xb');
+        if ($handle === false) {
+            return ['ok' => false, 'exit_ip' => null, 'status' => null, 'error' => 'failed to write probe config'];
+        }
+        // Permissions are tightened while the file is still EMPTY:
+        // the uuid-bearing bytes are only written afterwards, so the
+        // secret never exists in a default-permissions file.
         chmod($file, 0600);
+        clearstatcache(true, $file);
+        if ((fileperms($file) & 0777) !== 0600) {
+            fclose($handle);
+            @unlink($file);
+            return ['ok' => false, 'exit_ip' => null, 'status' => null, 'error' => 'probe config permissions are not 0600'];
+        }
+        $written = 0;
+        $length = strlen($json);
+        while ($written < $length) {
+            $chunk = fwrite($handle, substr($json, $written));
+            if ($chunk === false || $chunk === 0) {
+                fclose($handle);
+                @unlink($file);
+                return ['ok' => false, 'exit_ip' => null, 'status' => null, 'error' => 'failed to write probe config'];
+            }
+            $written += $chunk;
+        }
+        if (!fclose($handle)) {
+            @unlink($file);
+            return ['ok' => false, 'exit_ip' => null, 'status' => null, 'error' => 'failed to write probe config'];
+        }
+        clearstatcache(true, $file);
+        if ((fileperms($file) & 0777) !== 0600) {
+            @unlink($file);
+            return ['ok' => false, 'exit_ip' => null, 'status' => null, 'error' => 'probe config permissions are not 0600'];
+        }
 
         $process = null;
         try {

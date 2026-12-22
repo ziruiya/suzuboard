@@ -113,6 +113,10 @@ return [
         // is missing, PHP-native probes run instead and Reality contracts
         // can only reach "degraded" (auth cannot be verified natively).
         'singbox_binary' => env('SUZU_ENDPOINT_SINGBOX_BINARY', '/usr/local/bin/sing-box'),
+        // F-P-20-17: SingBoxKitProbe::tcpReachable only probes public
+        // targets. Exact hostnames/IPs listed here (comma-separated
+        // env) are the deliberate operator exception, default none.
+        'tcp_allowed_hosts' => array_values(array_filter(array_map('trim', explode(',', (string) env('SUZU_ENDPOINT_PROBE_TCP_ALLOWED_HOSTS', ''))))),
         'connect_timeout' => (int) env('SUZU_ENDPOINT_CONNECT_TIMEOUT', 5),
         'io_timeout' => (int) env('SUZU_ENDPOINT_IO_TIMEOUT', 8),
         'singbox_timeout' => (int) env('SUZU_ENDPOINT_SINGBOX_TIMEOUT', 30),
