@@ -23,7 +23,14 @@ $barrier = $argv[1];
 $orderId = (int) $argv[2];
 $resultFile = $argv[3];
 
+// F-TP-10-14: bounded wait — if the parent dies before releasing the
+// barrier, exit with a diagnosable error instead of spinning forever.
+$barrierDeadline = microtime(true) + 60.0;
 while (!file_exists($barrier)) {
+    if (microtime(true) > $barrierDeadline) {
+        fwrite(STDERR, "launch_cap_race: barrier {$barrier} not released within 60s\n");
+        exit(3);
+    }
     usleep(10000);
 }
 
@@ -41,4 +48,8 @@ try {
     ];
 }
 
-file_put_contents($resultFile, json_encode($outcome));
+// F-TP-10-14: atomic publish (temp file in the same directory + rename)
+// so the parent can never read a half-written JSON result.
+$tmpResult = $resultFile . '.tmp.' . getmypid();
+file_put_contents($tmpResult, json_encode($outcome));
+rename($tmpResult, $resultFile);

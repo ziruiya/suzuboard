@@ -56,23 +56,31 @@ class BatchFourRollbackTest extends TestCase
             'server_name' => 'reality.example.test', 'server_port' => 443,
             'public_key' => 'test-public', 'private_key' => 'test-private', 'short_id' => 'test-short',
         ];
-        $parent = $this->server('vless', '450', ['tls' => 2, 'network' => 'tcp', 'reality_settings' => $reality]);
+        $parentCode = '450';
+        $trojanCode = '510';
+        $parent = $this->server('vless', $parentCode, ['tls' => 2, 'network' => 'tcp', 'reality_settings' => $reality]);
         $child = $this->server('vless', null, ['tls' => 2, 'network' => 'tcp', 'reality_settings' => $reality], $parent);
-        $this->server('trojan', '510', [
+        $trojan = $this->server('trojan', $trojanCode, [
             'network' => 'grpc', 'network_settings' => ['serviceName' => 'trojan-fixture'],
             'tls_settings' => ['server_name' => 'tls.example.test', 'allow_insecure' => true],
         ]);
 
         $migration->down();
         $this->assertFalse(Schema::hasTable('v2_server'));
-        $this->assertSame(450, DB::table('v2_server_vless')->where('id', $child)->value('parent_id'));
-        $this->assertEquals($reality, json_decode(DB::table('v2_server_vless')->where('id', 450)->value('tls_settings'), true));
-        $legacyTrojan = DB::table('v2_server_trojan')->where('id', 510)->sole();
+        // F-TP-10-30: down() materialises legacy rows under the numeric
+        // value of each server's `code` (that is the migration's actual
+        // contract, verified against the produced rows), so derive the
+        // expected legacy ids from the fixture's code variables instead
+        // of repeating unexplained literals — the pre-migration unified
+        // ids ($parent/$child/$trojan) are NOT the legacy ids.
+        $this->assertSame((int) $parentCode, (int) DB::table('v2_server_vless')->where('id', $child)->value('parent_id'));
+        $this->assertEquals($reality, json_decode(DB::table('v2_server_vless')->where('id', (int) $parentCode)->value('tls_settings'), true));
+        $legacyTrojan = DB::table('v2_server_trojan')->where('id', (int) $trojanCode)->sole();
         $this->assertSame('tls.example.test', $legacyTrojan->server_name);
         $this->assertSame(['serviceName' => 'trojan-fixture'], json_decode($legacyTrojan->networkSettings, true));
 
         $migration->up();
-        $roundTrip = DB::table('v2_server')->where('type', 'trojan')->where('code', '510')->sole();
+        $roundTrip = DB::table('v2_server')->where('type', 'trojan')->where('code', $trojanCode)->sole();
         $this->assertSame('trojan-fixture', json_decode($roundTrip->protocol_settings, true)['network_settings']['serviceName']);
         $this->assertSame(2, DB::table('v2_server')->where('type', 'vless')->count());
     }

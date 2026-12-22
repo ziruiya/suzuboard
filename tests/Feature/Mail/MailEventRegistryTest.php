@@ -159,11 +159,15 @@ class MailEventRegistryTest extends TestCase
 
     public function test_no_upstream_brand_on_mail_surfaces(): void
     {
-        foreach (glob(resource_path('views/mail/default/*.blade.php')) as $file) {
-            $this->assertStringNotContainsString('xboard', strtolower(file_get_contents($file)), $file);
+        // F-TP-10-17: both upstream product names are banned, not only
+        // 'xboard' — a 'v2board' remnant must fail this test too.
+        foreach (['xboard', 'v2board'] as $brand) {
+            foreach (glob(resource_path('views/mail/default/*.blade.php')) as $file) {
+                $this->assertStringNotContainsString($brand, strtolower(file_get_contents($file)), $file);
+            }
+            $registry = file_get_contents(app_path('Services/MailEventRegistry.php'));
+            $this->assertStringNotContainsString($brand, strtolower($registry));
         }
-        $registry = file_get_contents(app_path('Services/MailEventRegistry.php'));
-        $this->assertStringNotContainsString('xboard', strtolower($registry));
     }
 
     public function test_send_email_resolves_event_key_subject_and_template(): void

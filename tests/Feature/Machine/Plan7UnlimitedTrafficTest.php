@@ -20,6 +20,9 @@ class Plan7UnlimitedTrafficTest extends MachineTestCase
         ]);
         $f = $this->deliverFor($user);
         $nodeIds = $f->nodeIds();
+        // F-TP-10-10: the three visibility loops below iterate $nodeIds;
+        // without this guard an empty node set would pass them vacuously.
+        $this->assertNotEmpty($nodeIds, 'delivered fulfilment must expose at least one node');
 
         $this->assertTrue($user->fresh()->hasUnlimitedTraffic());
         $this->assertTrue(app(UserService::class)->isAvailable($user->fresh()));

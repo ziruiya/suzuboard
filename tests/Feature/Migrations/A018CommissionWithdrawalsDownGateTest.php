@@ -2,6 +2,7 @@
 
 namespace Tests\Feature\Migrations;
 
+use App\Models\CommissionWithdrawal;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
@@ -92,5 +93,56 @@ class A018CommissionWithdrawalsDownGateTest extends TestCase
         $this->assertTrue(Schema::hasTable(self::ARCHIVE_BASE . '_2'));
         $this->assertSame(1, DB::table(self::ARCHIVE_BASE . '_2')->count());
         $this->assertSame(2, DB::table(self::ARCHIVE_BASE)->count());
+    }
+
+    public function test_status_universe_is_closed_so_the_gate_cannot_silently_miss_a_status(): void
+    {
+        // F-TP-10-25: the gate's promise ("refuse rollback while any
+        // unsettled withdrawal exists") is only meaningful against the
+        // complete status lifecycle. Pin that lifecycle here: if a fourth
+        // status is ever added to the model, this test fails and the new
+        // status must get explicit gate coverage below instead of
+        // slipping through down() unexamined.
+        // Enumerate the model's STATUS_* constants by reflection rather
+        // than naming the three known ones: naming them would mirror the
+        // expectation from the same source and a fourth constant would
+        // pass unnoticed.
+        $statuses = [];
+        foreach ((new \ReflectionClass(CommissionWithdrawal::class))->getConstants() as $name => $value) {
+            if (str_starts_with($name, 'STATUS_')) {
+                $statuses[] = $value;
+            }
+        }
+        sort($statuses);
+        $this->assertSame(['paid', 'pending', 'rejected'], $statuses);
+    }
+
+    public function test_gate_decision_for_each_status_in_isolation(): void
+    {
+        // F-TP-10-25: each status alone in the table — pending must block
+        // down() with the row untouched; each terminal status (paid,
+        // rejected) must let down() archive the row intact.
+        $migration = $this->migration();
+
+        $pendingId = $this->insertWithdrawal('WD-ISO-PENDING', 'pending');
+        try {
+            $migration->down();
+            $this->fail('down() must abort when the only row is pending');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString('1 pending', $e->getMessage());
+        }
+        $this->assertTrue(Schema::hasTable(self::TABLE));
+        $this->assertSame('pending', DB::table(self::TABLE)->where('id', $pendingId)->value('status'));
+        DB::table(self::TABLE)->where('id', $pendingId)->update(['status' => 'paid']);
+
+        $migration->down();
+        $this->assertFalse(Schema::hasTable(self::TABLE));
+        $this->assertSame('WD-ISO-PENDING', DB::table(self::ARCHIVE_BASE)->where('id', $pendingId)->value('reference'));
+
+        $migration->up();
+        $rejectedId = $this->insertWithdrawal('WD-ISO-REJECTED', 'rejected');
+        $migration->down();
+        $this->assertFalse(Schema::hasTable(self::TABLE));
+        $this->assertSame('WD-ISO-REJECTED', DB::table(self::ARCHIVE_BASE . '_2')->where('id', $rejectedId)->value('reference'));
     }
 }

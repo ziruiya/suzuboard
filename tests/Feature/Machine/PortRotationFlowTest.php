@@ -196,7 +196,9 @@ class PortRotationFlowTest extends MachineTestCase
             $this->rotation()->rotateForUser($user);
             $this->fail('expected refusal');
         } catch (PortRotationException $e) {
-            $this->assertTrue(true);
+            // F-TP-10-12: pin the refusal reason, not just the exception
+            // type — any other PortRotationException defect must fail here.
+            $this->assertSame('No active business assignment to rotate', $e->getMessage());
         }
     }
 

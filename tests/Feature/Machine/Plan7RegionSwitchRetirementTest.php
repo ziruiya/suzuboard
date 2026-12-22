@@ -228,6 +228,49 @@ class Plan7RegionSwitchRetirementTest extends MachineTestCase
         $this->assertNotNull(MachineExclusivityGuard::errorFor($machineId));
     }
 
+    public function test_record_user_choice_refuses_another_users_fulfilment(): void
+    {
+        // F-TP-10-08: every other recordUserChoice case passes the
+        // fulfilment's own user. A different user attempting a region
+        // switch on someone else's fulfilment must be refused on
+        // ownership grounds and must leave the fulfilment untouched.
+        $user = $this->makeUser();
+        $order = $this->buyMachinePlan($user, 'JP');
+        $this->payOrder($order);
+        $f = MachineFulfillment::where('order_id', $order->id)->firstOrFail();
+        $this->service()->startPurchase($f);
+        $this->service()->backfillIp($f->fresh(), [
+            'public_ip' => '203.0.113.10',
+            'vendor_name' => 'TestVendor',
+            'vendor_instance_id' => 'ins-001',
+        ]);
+        $f = $f->fresh();
+        $f->sla_overdue = true;
+        $f->save();
+        $before = $f->fresh();
+
+        $intruder = $this->makeUser();
+        $this->assertNotSame($user->id, $intruder->id);
+        try {
+            $this->service()->recordUserChoice(
+                $before,
+                $intruder,
+                MachineFulfillment::CHOICE_SWITCH_REGION,
+                'SG'
+            );
+            $this->fail('switch choice by a non-owner must be refused');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertSame('fulfilment does not belong to this user', $e->getMessage());
+        }
+
+        $after = $before->fresh();
+        $this->assertFalse($after->region_switch_pending);
+        $this->assertSame($before->region_code, $after->region_code);
+        $this->assertSame($before->status, $after->status);
+        $this->assertSame($before->retired_machine_ids, $after->retired_machine_ids);
+        $this->assertSame($before->user_choice, $after->user_choice);
+    }
+
     public function test_switch_without_external_resource_is_immediate(): void
     {
         $user = $this->makeUser();

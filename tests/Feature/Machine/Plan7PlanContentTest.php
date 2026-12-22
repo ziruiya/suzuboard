@@ -41,4 +41,24 @@ class Plan7PlanContentTest extends MachineTestCase
         $this->assertTrue((bool) $plan->show);
         $this->assertTrue((bool) $plan->sell);
     }
+
+    public function test_seed_does_not_relist_a_delisted_plan(): void
+    {
+        // F-TP-10-01: the true->true case above cannot detect a seed that
+        // unconditionally forces show/sell to true. Pre-set both flags to
+        // false (a delisted plan) and assert the seed leaves them false.
+        $this->machinePlan->content = 'old copy';
+        $this->machinePlan->transfer_enable = 1024;
+        $this->machinePlan->show = false;
+        $this->machinePlan->sell = false;
+        $this->machinePlan->save();
+
+        $this->artisan('suzu:machine-plan-seed')->assertExitCode(0);
+
+        $plan = Plan::findOrFail($this->machinePlan->id);
+        $this->assertSame(MachinePlanSeed::planContent(), $plan->content);
+        $this->assertSame(0, (int) $plan->transfer_enable);
+        $this->assertFalse((bool) $plan->show, 'seed must not flip show back on for a delisted plan');
+        $this->assertFalse((bool) $plan->sell, 'seed must not flip sell back on for a delisted plan');
+    }
 }
