@@ -35,7 +35,9 @@ use PHPUnit\Framework\Attributes\DataProvider;
 class EnterpriseRelayKitBuilderTest extends EnterpriseTestCase
 {
     private const LANDING_IP = '203.0.113.10';
-    private const RELAY_IPS = ['primary' => '191.223.208.34', 'backup' => '45.142.125.71'];
+    // RFC 5737 documentation addresses only (TEST-NET-3, 203.0.113.0/24):
+    // relay fixture IPs must never be real/public addresses (F-TP-04-16).
+    private const RELAY_IPS = ['primary' => '203.0.113.20', 'backup' => '203.0.113.21'];
 
     private Kit $template;
     private array $relays;
@@ -159,6 +161,22 @@ class EnterpriseRelayKitBuilderTest extends EnterpriseTestCase
             Kit::class, ServerGroup::class, Server::class, Node::class, InventoryRule::class,
             Binding::class, RelayRule::class, RelayConfigOutbox::class, Snapshot::class,
         ]);
+    }
+
+    public function test_relay_fixture_ips_are_documentation_addresses_only(): void
+    {
+        // F-TP-04-16: fixture relay IPs double as machine public_address and
+        // DNS A-record targets, so a real address here would publish a live
+        // relay endpoint. Only RFC 5737 documentation ranges are allowed.
+        $documentation = ['192.0.2.', '198.51.100.', '203.0.113.'];
+        foreach (self::RELAY_IPS as $role => $ip) {
+            $this->assertTrue(
+                collect($documentation)->contains(fn (string $prefix) => str_starts_with($ip, $prefix)),
+                "RELAY_IPS[{$role}]={$ip} is not an RFC 5737 documentation address"
+            );
+        }
+        $this->assertSame(count(self::RELAY_IPS), count(array_unique(self::RELAY_IPS)), 'RELAY_IPS roles must not share an address');
+        $this->assertNotContains(self::LANDING_IP, self::RELAY_IPS);
     }
 
     public function test_reality_kit_builds_and_advances_to_assignable_ready_stock(): void
