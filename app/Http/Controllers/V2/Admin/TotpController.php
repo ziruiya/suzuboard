@@ -10,6 +10,8 @@ use App\Services\Auth\TotpService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\RateLimiter;
 
 class TotpController extends Controller
 {
@@ -86,13 +88,38 @@ class TotpController extends Controller
 
     public function reset(Request $request, int $userId)
     {
-        $params = $request->validate(['password' => 'required|string']);
+        // F-P-09-04: stripping another admin's second factor is itself a
+        // two-factor action. The actor's password alone must never be
+        // enough: the actor must also present a valid code from their
+        // OWN enabled TOTP credential (or one of their own recovery
+        // codes), attempts are rate limited, and every outcome is
+        // written to the log in addition to the RequestLog audit row.
+        $params = $request->validate(['password' => 'required|string', 'code' => 'required|string|max:64']);
         $actor = $request->user('sanctum');
+        $rateKey = 'totp-reset:' . $actor->id;
+        if (RateLimiter::tooManyAttempts($rateKey, 5)) {
+            Log::warning('totp.reset_by_admin_rate_limited', ['actor_id' => $actor->id, 'target_id' => $userId]);
+            return $this->fail([429, __('Too many attempts')]);
+        }
         if ((int) $actor->id === $userId || !Hash::check($params['password'], $actor->password)) {
+            RateLimiter::hit($rateKey, 600);
+            Log::warning('totp.reset_by_admin_denied', ['actor_id' => $actor->id, 'target_id' => $userId]);
             return $this->fail([403, __('Forbidden')]);
         }
-        return DB::transaction(function () use ($userId) {
-            return $this->clear(User::where('is_admin', true)->lockForUpdate()->findOrFail($userId));
+        return DB::transaction(function () use ($actor, $userId, $params, $rateKey) {
+            $lockedActor = User::where('is_admin', true)->lockForUpdate()->findOrFail($actor->id);
+            $target = User::where('is_admin', true)->lockForUpdate()->findOrFail($userId);
+            $credential = AdminTotpCredential::whereUserId($lockedActor->id)->lockForUpdate()->first();
+            if (!$credential?->enabled
+                || (!$this->totp->verify($credential, $params['code']) && !$this->totp->consume($lockedActor, $params['code']))) {
+                RateLimiter::hit($rateKey, 600);
+                Log::warning('totp.reset_by_admin_denied', ['actor_id' => $actor->id, 'target_id' => $userId]);
+                return $this->fail([403, __('Forbidden')]);
+            }
+            RateLimiter::clear($rateKey);
+            $result = $this->clear($target);
+            Log::info('totp.reset_by_admin', ['actor_id' => $actor->id, 'target_id' => $userId]);
+            return $result;
         });
     }
 

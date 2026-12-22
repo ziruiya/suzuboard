@@ -335,7 +335,11 @@ class UserController extends Controller
         ], [
             'id.required' => '用户ID不能为空'
         ]);
-        $user = User::find($request->input('id'))->load('invite_user');
+        $user = User::find($request->input('id'));
+        if (!$user) {
+            return $this->fail([400202, '用户不存在']);
+        }
+        $user = $user->load('invite_user');
         $user = HookManager::filter('admin.user.detail', $user, $request);
         return $this->success($user);
     }
@@ -928,6 +932,15 @@ class UserController extends Controller
         } elseif ($scope === 'selected') {
             $builder->whereIn('id', $userIds);
         } // all: ignore filter/sort
+
+        // F-P-09-16: a bulk ban must never be able to lock out the admin
+        // surface itself. Administrators and the acting admin are always
+        // excluded from the affected set, whatever the scope resolved to
+        // (all / filtered / selected): one mistaken bulk operation can
+        // no longer ban every admin (including the operator) and delete
+        // all of their Sanctum tokens in a single request.
+        $builder->where('is_admin', false)
+            ->where('id', '!=', (int) ($request->user()?->id ?? 0));
 
         try {
             DB::transaction(function () use ($builder): void {

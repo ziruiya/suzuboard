@@ -66,14 +66,17 @@ class TotpManagementTest extends TotpTestCase
         $actor = $this->makeUser();
         $target = $this->makeUser(['password' => bcrypt('other-password')]);
         $regular = $this->makeUser(['is_admin' => 0]);
+        // F-P-09-04 (R2-P2-048): reset now also requires the actor's own
+        // second factor; the actor must be enrolled for a reset to pass.
+        $this->enroll($actor);
         $this->enroll($target);
         (new TotpService())->generateSet($target);
         $base = $this->start($actor);
-        $password = ['password' => 'password123'];
+        $password = ['password' => 'password123', 'code' => 'invalid-code'];
         $this->postJson("$base/reset/$actor->id", $password)->assertForbidden();
         $this->postJson("$base/reset/$regular->id", $password)->assertNotFound();
-        $this->postJson("$base/reset/$target->id", ['password' => 'other-password'])->assertForbidden();
-        $this->postJson("$base/reset/$target->id", $password)->assertOk();
+        $this->postJson("$base/reset/$target->id", ['password' => 'other-password', 'code' => 'invalid-code'])->assertForbidden();
+        $this->postJson("$base/reset/$target->id", ['password' => 'password123', 'code' => $this->authenticator('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ')])->assertOk();
         $this->assertDatabaseMissing('admin_totp_credentials', ['user_id' => $target->id]);
         $this->assertDatabaseMissing('admin_totp_recovery_codes', ['user_id' => $target->id]);
         $row = AdminAuditLog::whereAction('totp.reset_by_admin')->whereResponseStatus(200)->firstOrFail();
