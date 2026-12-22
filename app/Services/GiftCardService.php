@@ -148,7 +148,13 @@ class GiftCardService
                 $inviteRewards = $this->giveInviteRewards($actualRewards);
             }
 
-            $this->code->markAsUsed($this->user);
+            // R2-P1-03 (F-P-12-36): fail closed — if the atomic claim
+            // in markAsUsed() loses the race, abort the whole
+            // redemption (this runs inside DB::transaction, so the
+            // throw rolls back any rewards already granted above).
+            if (!$this->code->markAsUsed($this->user)) {
+                throw new ApiException('兑换码不可用：' . $this->code->status_name);
+            }
 
             GiftCardUsage::createRecord(
                 $this->code,

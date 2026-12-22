@@ -80,7 +80,10 @@ class PlanService
         $periodKey = self::getPeriodKey($period);
         $price = $this->plan->prices[$periodKey] ?? null;
 
-        if ($price === null) {
+        // R2-P1-03 (F-P-27-01): align with getAvailablePeriods(),
+        // which only treats prices > 0 as sellable — a period priced
+        // 0 or negative must not pass purchase validation.
+        if ($price === null || $price <= 0) {
             throw new ApiException(__('This payment period cannot be purchased, please choose another period'));
         }
 

@@ -24,6 +24,29 @@ class CouponService
 
     public function use(Order $order): bool
     {
+        // R2-P1-03 (F-P-17-29): redemption is check-then-act and was
+        // previously run with no transaction — the constructor's
+        // lockForUpdate() outside a transaction context locks
+        // nothing. The whole check-and-decrement now runs inside
+        // DB::transaction and the coupon row is re-fetched with
+        // lockForUpdate(), so the global limit_use decrement and the
+        // per-user limit check inside check() are serialized against
+        // concurrent redemptions of the same coupon.
+        return DB::transaction(function () use ($order) {
+            if ($this->coupon) {
+                $this->coupon = Coupon::whereKey($this->coupon->id)
+                    ->lockForUpdate()
+                    ->first();
+                if (!$this->coupon) {
+                    return false;
+                }
+            }
+            return $this->useWithinTransaction($order);
+        });
+    }
+
+    private function useWithinTransaction(Order $order): bool
+    {
         $this->setPlanId($order->plan_id);
         $this->setUserId($order->user_id);
         $this->setPeriod($order->period);

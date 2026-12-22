@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\DB;
 
 /**
  * App\Models\GiftCardCode
@@ -140,12 +141,45 @@ class GiftCardCode extends Model
      */
     public function markAsUsed(User $user): bool
     {
+        // R2-P1-03 (F-P-12-36): previously a blind read-modify-write
+        // with no availability check, so concurrent redemptions could
+        // break through max_usage and pay out repeatedly. Now the
+        // availability check runs first, then a single atomic
+        // conditional UPDATE (usage_count < max_usage, not expired,
+        // not disabled) claims exactly one use; zero affected rows
+        // means the race was lost and the redemption is refused.
+        if (!$this->isAvailable()) {
+            return false;
+        }
+
+        $now = time();
+
+        $affected = static::whereKey($this->id)
+            ->whereNotIn('status', [self::STATUS_EXPIRED, self::STATUS_DISABLED])
+            ->where(function ($query) use ($now) {
+                $query->whereNull('expires_at')
+                    ->orWhere('expires_at', '>=', $now);
+            })
+            ->whereColumn('usage_count', '<', 'max_usage')
+            ->update([
+                'status' => self::STATUS_USED,
+                'user_id' => $user->id,
+                'used_at' => $now,
+                'usage_count' => DB::raw('usage_count + 1'),
+                'updated_at' => $now,
+            ]);
+
+        if ($affected !== 1) {
+            return false;
+        }
+
         $this->status = self::STATUS_USED;
         $this->user_id = $user->id;
-        $this->used_at = time();
+        $this->used_at = $now;
         $this->usage_count += 1;
+        $this->syncOriginal();
 
-        return $this->save();
+        return true;
     }
 
     /**
