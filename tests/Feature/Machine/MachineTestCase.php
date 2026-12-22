@@ -53,19 +53,23 @@ abstract class MachineTestCase extends TestCase
         \Illuminate\Support\Facades\Cache::forgetDriver('redis');
         app()->forgetInstance(\App\Support\Setting::class);
 
-        // D-P1-03: DNS-01 credentials are no longer cloned from the
-        // reference node below — provisioning mints a per-node
-        // Cloudflare token instead. Enable minting against a faked
-        // Cloudflare API; the reference node's credential set now only
-        // feeds the ACME email fallback. Machine nodes are provisioned
-        // with the machine IP as a placeholder domain, so the fleet
-        // fallback zone (example.test) is configured as well.
+        // D-P1-03 + F-P-17-25: DNS-01 credentials are no longer cloned
+        // from the reference node below, and there is NO fleet-zone
+        // fallback — provisioning mints a per-node Cloudflare token
+        // only when the node's domain resolves to its own single zone.
+        // Enable minting against a faked Cloudflare API (example.test
+        // is a real zone there, so named domains under it can mint);
+        // the reference node's credential set now only feeds the ACME
+        // email fallback. Machine nodes are provisioned with the
+        // machine IP as a placeholder domain, which resolves to no
+        // zone, so they are issued WITHOUT dns_env and park at the
+        // delivery gate until ops seeds a per-node credential —
+        // deliverFor() simulates that ops seeding (see below).
         config()->set('suzu_endpoint.cloudflare.node_token', [
             'minting_enabled' => true,
             'minter_token' => 'test-minter-not-a-secret',
             'account_id' => 'acc-test',
             'name_prefix' => 'suzu-node-',
-            'zones' => ['example.test'],
         ]);
         \Illuminate\Support\Facades\Http::fake([
             'https://api.cloudflare.com/client/v4/zones*' =>
@@ -212,10 +216,13 @@ abstract class MachineTestCase extends TestCase
     }
 
     /**
-     * Full happy path: buy → pay → backfill IP → agent heartbeat → tick.
-     * Returns the DELIVERED fulfilment.
+     * Provisioning half of the happy path: buy → pay → backfill IP →
+     * agent heartbeat, WITHOUT the delivery tick. The fulfilment's
+     * TLS nodes exist at this point; an IP-placeholder node carries a
+     * dns-shaped cert_config WITHOUT dns_env (F-P-17-25 fail-closed),
+     * so a tick here parks it at VERIFY_FAILED until ops seeds it.
      */
-    protected function deliverFor(User $user, string $ip = '203.0.113.10'): MachineFulfillment
+    protected function provisionFor(User $user, string $ip = '203.0.113.10'): MachineFulfillment
     {
         $order = $this->buyMachinePlan($user);
         $this->payOrder($order);
@@ -230,6 +237,45 @@ abstract class MachineTestCase extends TestCase
         $machine = ServerMachine::findOrFail($f->fresh()->machine_id);
         $machine->last_seen_at = time();
         $machine->save();
+        return $f->fresh();
+    }
+
+    /**
+     * Simulate the production "ops seeds it" action (D-P1-03 file-head
+     * contract): for every already-provisioned TLS node of this
+     * fulfilment whose cert_config is dns-shaped but lacks dns_env,
+     * write a complete per-node credential set. Nodes that already
+     * carry credentials, and centrally managed (http/content) nodes,
+     * are left untouched.
+     */
+    protected function seedOpsCredentialsFor(MachineFulfillment $f): void
+    {
+        foreach ([$f->ss1_server_id, $f->sw1_server_id] as $serverId) {
+            if ($serverId === null) {
+                continue;
+            }
+            $server = Server::find($serverId);
+            $cert = $server?->cert_config;
+            if (!is_array($cert) || ($cert['cert_mode'] ?? null) !== 'dns' || !empty($cert['dns_env'])) {
+                continue;
+            }
+            $cert['dns_provider'] = $cert['dns_provider'] ?? 'cloudflare';
+            $cert['dns_env'] = ['CLOUDFLARE_DNS_API_TOKEN' => 'seeded-for-' . $server->id];
+            $cert['email'] = $cert['email'] ?? 'ops@example.com';
+            $server->cert_config = $cert;
+            $server->save();
+        }
+    }
+
+    /**
+     * Full happy path: buy → pay → backfill IP → agent heartbeat →
+     * ops seeds per-node credentials → tick.
+     * Returns the DELIVERED fulfilment.
+     */
+    protected function deliverFor(User $user, string $ip = '203.0.113.10'): MachineFulfillment
+    {
+        $f = $this->provisionFor($user, $ip);
+        $this->seedOpsCredentialsFor($f);
         $this->service()->tick();
         return $f->fresh();
     }

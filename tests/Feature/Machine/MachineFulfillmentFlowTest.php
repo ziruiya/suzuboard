@@ -143,6 +143,12 @@ class MachineFulfillmentFlowTest extends MachineTestCase
         $machine->last_seen_at = time();
         $machine->save();
 
+        // R-1 contract sync: ops seeds the per-node credentials (an
+        // IP-placeholder node is issued without dns_env, F-P-17-25),
+        // so the ONLY failing verification source below is the probe,
+        // which is what this case isolates. No assertion changes.
+        $this->seedOpsCredentialsFor($f->fresh());
+
         $this->probe->reachable = false;
         $this->service()->tick();
         $f = $f->fresh();

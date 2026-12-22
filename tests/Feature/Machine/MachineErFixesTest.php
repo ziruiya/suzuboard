@@ -271,9 +271,18 @@ class MachineErFixesTest extends MachineTestCase
     {
         // D-P1-03 contract migration: ER-010's clone-the-fleet-set
         // behaviour is retired — each provisioned node must carry its
-        // OWN minted token (faked Cloudflare in MachineTestCase), the
-        // fleet reference token must never be copied, and the ACME
-        // email still comes from the fleet reference metadata.
+        // OWN per-node credential, the fleet reference token must
+        // never be copied, and the ACME email still comes from the
+        // fleet reference metadata.
+        //
+        // F-P-17-25 contract sync (R2-P2-055 R-1): an IP-placeholder
+        // node resolves to no zone, so provisioning can no longer
+        // mint a token for it — it is issued without dns_env and the
+        // credential it is delivered with is the one ops seeds for
+        // that node alone (simulated by deliverFor()). The minting
+        // assertion itself now runs on the resolvable-domain path:
+        // dnsCertConfig() for a named domain under a real zone must
+        // return a freshly minted per-node token for that zone only.
         $user = $this->makeUser();
         $f = $this->deliverFor($user);
         $nodes = collect($this->dedicatedNodes($f))->keyBy('id');
@@ -283,14 +292,27 @@ class MachineErFixesTest extends MachineTestCase
             $this->assertIsArray($cert);
             $this->assertSame('cloudflare', $cert['dns_provider']);
             $token = $cert['dns_env']['CLOUDFLARE_DNS_API_TOKEN'] ?? null;
-            $this->assertIsString($token, 'D-P1-03: a minted per-node credential must be present');
-            $this->assertStringStartsWith('minted-for-', $token);
+            $this->assertIsString($token, 'D-P1-03: a per-node credential must be present');
+            $this->assertSame('seeded-for-' . $serverId, $token, 'the delivered credential is the per-node one ops seeded for this node');
             $this->assertNotSame('test-token-not-a-secret', $token, 'the fleet credential must not be cloned');
             $tokens[] = $token;
             $this->assertSame('ops@example.com', $cert['email']);
         }
         $this->assertNotSame($tokens[0], $tokens[1], 'each node gets its own token, not a shared one');
         $this->assertNull($nodes[$f->reality_server_id]->cert_config, 'Reality node carries no cert config');
+
+        // Minting path (named domain under the faked example.test
+        // zone): a fresh per-node token is minted for that domain,
+        // never the fleet reference token.
+        $minted = \App\Services\CertCredentialReference::dnsCertConfig('node.example.test');
+        $this->assertSame('dns', $minted['cert_mode']);
+        $this->assertSame('cloudflare', $minted['dns_provider']);
+        $mintedToken = $minted['dns_env']['CLOUDFLARE_DNS_API_TOKEN'] ?? null;
+        $this->assertIsString($mintedToken, 'D-P1-03: a minted per-node credential must be present');
+        $this->assertStringStartsWith('minted-for-', $mintedToken);
+        $this->assertStringContainsString('node.example.test', $mintedToken, 'the token is minted for this node domain (single zone)');
+        $this->assertNotSame('test-token-not-a-secret', $mintedToken, 'the fleet credential must not be cloned');
+        $this->assertSame('ops@example.com', $minted['email']);
     }
 
     public function test_delivery_verification_fails_when_a_tls_cert_source_is_incomplete(): void
@@ -307,6 +329,12 @@ class MachineErFixesTest extends MachineTestCase
             'resource_expires_at' => now()->addMonth()->toDateTimeString(),
         ]);
         $f = $f->fresh();
+
+        // R-1 contract sync: an IP-placeholder node is issued without
+        // dns_env (F-P-17-25), so ops seeds both nodes first — only
+        // then does stripping SW1 below isolate the single incomplete
+        // source this case is about. No assertion changes.
+        $this->seedOpsCredentialsFor($f);
 
         // Ops strips the credential set from the SW1 node (the pre-fix
         // shape): TCP still answers, but no certificate can ever issue.
