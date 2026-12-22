@@ -1,0 +1,292 @@
+<?php
+
+namespace Tests\Feature\Pool;
+
+use App\Console\Commands\PoolCohortsBootstrap;
+use App\Models\PoolCohort;
+use App\Models\PoolCohortMember;
+use App\Models\PoolLabel;
+use App\Models\PoolLabelEvent;
+use App\Models\PoolParentDomain;
+use App\Models\User;
+use App\Services\Pool\CohortAssignmentService;
+use App\Services\Pool\LabelGenerator;
+use App\Services\Pool\LabelStateMachine;
+use App\Services\Pool\NullDnsProvisioner;
+use App\Services\Pool\ReplenishmentService;
+use App\Services\Pool\SubscribeUrlRenderer;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Str;
+use RuntimeException;
+use Tests\TestCase;
+
+/**
+ * Batch-2 tools: pool:cohorts-bootstrap (predicate, bin packing,
+ * existence validation, cap/spread, dry-run fidelity) and
+ * pool:cohorts-dissolve (full rollback cycle + re-bootstrap).
+ */
+class CohortBootstrapDissolveTest extends TestCase
+{
+    use RefreshDatabase;
+
+    /** @var list<PoolParentDomain> */
+    private array $domains = [];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $mint = new ReplenishmentService(new LabelGenerator(), new NullDnsProvisioner());
+        foreach (['boot-a.example', 'boot-b.example', 'boot-c.example', 'boot-d.example'] as $name) {
+            $domain = PoolParentDomain::create([
+                'domain' => $name, 'tld' => 'example',
+                'registrar' => 'batch2-test', 'dns_provider' => 'cloudflare',
+                'role' => PoolParentDomain::ROLE_IN_USE, 'enabled' => true,
+            ]);
+            $mint->forceMint($domain, 40);
+            $this->domains[] = $domain;
+        }
+    }
+
+    private function makeUser(array $overrides = []): User
+    {
+        return User::forceCreate(array_merge([
+            'email' => 'boot-test-' . uniqid() . '@example.com',
+            'password' => password_hash('password123', PASSWORD_DEFAULT),
+            'uuid' => (string) Str::uuid(),
+            'token' => bin2hex(random_bytes(16)),
+            'balance' => 0,
+            'commission_balance' => 0,
+            'transfer_enable' => 0,
+            'u' => 0,
+            'd' => 0,
+            'banned' => 0,
+            'is_admin' => 0,
+            'is_staff' => 0,
+            'plan_id' => 5,
+            'expired_at' => time() + 86400 * 30,
+            'remind_expire' => 1,
+            'remind_traffic' => 1,
+            'created_at' => time(),
+            'updated_at' => time(),
+        ], $overrides));
+    }
+
+    /** @return list<int> */
+    private function makeEligibleUsers(int $count): array
+    {
+        // The very first user created in a fresh DB takes id=1, which
+        // the predicate excludes; keep creating until $count truly
+        // eligible (non-excluded) users exist.
+        $ids = [];
+        while (count($ids) < $count) {
+            $id = (int) $this->makeUser()->id;
+            if (!in_array($id, PoolCohortsBootstrap::EXCLUDED_IDS, true)) {
+                $ids[] = $id;
+            }
+        }
+        sort($ids);
+        return $ids;
+    }
+
+    public function test_bin_packing_balanced_13_14_and_group_count(): void
+    {
+        $ids = range(1, 136);
+        $groups = PoolCohortsBootstrap::planGroups($ids);
+        $this->assertCount(10, $groups);
+        $this->assertSame([14, 14, 14, 14, 14, 14, 13, 13, 13, 13], array_map('count', $groups));
+        $this->assertSame($ids, array_merge(...$groups));
+        $this->assertSame([], PoolCohortsBootstrap::leftoverIds($ids));
+
+        $this->assertSame([range(1, 12)], PoolCohortsBootstrap::planGroups(range(1, 12)));
+        $this->assertSame([range(1, 15)], PoolCohortsBootstrap::planGroups(range(1, 15)));
+        $this->assertSame([[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]],
+            PoolCohortsBootstrap::planGroups(range(1, 30)));
+        $sizes28 = array_map('count', PoolCohortsBootstrap::planGroups(range(1, 28)));
+        $this->assertSame([14, 14], $sizes28);
+
+        // 16..23 cannot be partitioned into legal [12,15] groups:
+        // one group of 15, the rest is leftover.
+        $this->assertSame([range(1, 15)], PoolCohortsBootstrap::planGroups(range(1, 16)));
+        $this->assertSame([16], PoolCohortsBootstrap::leftoverIds(range(1, 16)));
+
+        $this->assertSame([], PoolCohortsBootstrap::planGroups(range(1, 11)));
+        $this->assertSame(range(1, 11), PoolCohortsBootstrap::leftoverIds(range(1, 11)));
+        $this->assertSame([], PoolCohortsBootstrap::planGroups([]));
+    }
+
+    public function test_predicate_exclusions(): void
+    {
+        $eligible = $this->makeEligibleUsers(12);
+
+        // Excluded ids, each with otherwise-eligible attributes.
+        // (id=1 already exists: it was the first user the helper made,
+        // with eligible attributes, and is excluded by id alone.)
+        $this->assertNotNull(User::find(1));
+        foreach ([429, 451, 488] as $excludedId) {
+            $this->makeUser(['id' => $excludedId]);
+        }
+        // One violation each.
+        $this->makeUser(['banned' => 1]);
+        $this->makeUser(['plan_id' => null]);
+        $this->makeUser(['expired_at' => time() - 100]);
+        $this->makeUser(['expired_at' => 0]);
+
+        $exit = Artisan::call('pool:cohorts-bootstrap');
+        $this->assertSame(0, $exit, Artisan::output());
+
+        $this->assertSame(1, PoolCohort::count());
+        $memberIds = PoolCohortMember::query()->whereNull('left_at')->pluck('user_id')
+            ->map(fn ($i) => (int) $i)->sort()->values()->all();
+        $this->assertSame($eligible, $memberIds);
+        foreach ([1, 429, 451, 488] as $excludedId) {
+            $this->assertNotContains($excludedId, $memberIds);
+        }
+    }
+
+    public function test_existence_validation_aborts_with_zero_writes(): void
+    {
+        $ids = $this->makeEligibleUsers(12);
+        $ids[] = 999999;
+        try {
+            PoolCohortsBootstrap::assertUsersExist($ids);
+            $this->fail('assertUsersExist must throw for a missing user id');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString('999999', $e->getMessage());
+        }
+        $this->assertSame(0, PoolCohort::count());
+        $this->assertSame(0, PoolCohortMember::count());
+    }
+
+    public function test_bootstrap_cap_spread_and_dry_run_fidelity(): void
+    {
+        $this->makeEligibleUsers(30);
+        $reserveBefore = PoolLabel::where('state', PoolLabel::STATE_RESERVE)->count();
+
+        // Dry-run first: zero writes, parseable predictions.
+        $exit = Artisan::call('pool:cohorts-bootstrap', ['--dry-run' => true]);
+        $dryOutput = Artisan::output();
+        $this->assertSame(0, $exit, $dryOutput);
+        $this->assertSame(0, PoolCohort::count());
+        $this->assertSame(0, PoolCohortMember::count());
+        $this->assertSame($reserveBefore, PoolLabel::where('state', PoolLabel::STATE_RESERVE)->count());
+        $this->assertStringContainsString('summary eligible=30 groups=2 users_grouped=30 labels_to_activate=6 leftover=0', $dryOutput);
+
+        $predicted = [];
+        foreach (explode("\n", $dryOutput) as $line) {
+            if (preg_match('/^group (\d+) primary (\S+) backup1 (\S+) backup2 (\S+)$/', trim($line), $m)) {
+                $predicted[(int) $m[1]] = [$m[2], $m[3], $m[4]];
+            }
+        }
+        $this->assertCount(2, $predicted);
+
+        // Domain counts: PRIMARY sums to groups, BACKUP to 2*groups.
+        $primarySum = 0;
+        $backupSum = 0;
+        foreach (explode("\n", $dryOutput) as $line) {
+            if (preg_match('/^domain_count PRIMARY \S+ (\d+)$/', trim($line), $m)) {
+                $primarySum += (int) $m[1];
+            }
+            if (preg_match('/^domain_count BACKUP \S+ (\d+)$/', trim($line), $m)) {
+                $backupSum += (int) $m[1];
+            }
+        }
+        $this->assertSame(2, $primarySum);
+        $this->assertSame(4, $backupSum);
+
+        // Real run: predictions must match what createCohort activated.
+        $exit = Artisan::call('pool:cohorts-bootstrap');
+        $this->assertSame(0, $exit, Artisan::output());
+        $cohorts = PoolCohort::query()->orderBy('id')->get();
+        $this->assertCount(2, $cohorts);
+
+        $service = new CohortAssignmentService(new LabelStateMachine());
+        $primaryDomains = [];
+        foreach ($cohorts as $idx => $cohort) {
+            $labels = $cohort->activeLabels()->get();
+            $this->assertCount(3, $labels);
+            $this->assertSame(3, $labels->pluck('parent_domain_id')->unique()->count(), 'labels must sit on 3 distinct domains');
+            $actual = [
+                $labels->firstWhere('slot_role', PoolLabel::SLOT_PRIMARY)->fqdn,
+                $labels->firstWhere('slot_role', PoolLabel::SLOT_BACKUP1)->fqdn,
+                $labels->firstWhere('slot_role', PoolLabel::SLOT_BACKUP2)->fqdn,
+            ];
+            $this->assertSame($predicted[$idx + 1], $actual, 'dry-run prediction must equal the real activation');
+            $primaryDomains[] = $labels->firstWhere('slot_role', PoolLabel::SLOT_PRIMARY)->parent_domain_id;
+            foreach ($this->domains as $domain) {
+                $share = $service->domainUserShare((int) $domain->id);
+                $this->assertLessThanOrEqual(0.51, $share, "domain {$domain->domain} share {$share} exceeds cold-start-tolerant bound");
+            }
+        }
+        $this->assertSame(2, count(array_unique($primaryDomains)), 'two cohorts must not share one PRIMARY domain here');
+    }
+
+    public function test_dissolve_full_cycle_and_rebootstrap(): void
+    {
+        $ids = $this->makeEligibleUsers(12);
+        $this->assertSame(0, Artisan::call('pool:cohorts-bootstrap'));
+        $cohort = PoolCohort::query()->firstOrFail();
+
+        $renderer = app(SubscribeUrlRenderer::class);
+        $this->assertNotNull($renderer->primaryFqdnForUser($ids[0]), 'cache primed with the cohort primary');
+
+        // Dry-run dissolve: planned actions only, DB untouched.
+        $exit = Artisan::call('pool:cohorts-dissolve', ['cohort_id' => $cohort->id, '--dry-run' => true]);
+        $dryOutput = Artisan::output();
+        $this->assertSame(0, $exit, $dryOutput);
+        $this->assertSame(3, substr_count($dryOutput, 'demote '));
+        $this->assertSame(PoolCohort::STATUS_ACTIVE, $cohort->fresh()->status);
+        $this->assertSame(12, PoolCohortMember::whereNull('left_at')->count());
+        $this->assertSame(3, PoolLabel::where('state', PoolLabel::STATE_ACTIVE)->count());
+
+        // Real dissolve.
+        $exit = Artisan::call('pool:cohorts-dissolve', ['cohort_id' => $cohort->id]);
+        $this->assertSame(0, $exit, Artisan::output());
+        $this->assertSame(PoolCohort::STATUS_DISSOLVED, $cohort->fresh()->status);
+        $this->assertSame(0, PoolCohortMember::whereNull('left_at')->count());
+        $this->assertSame(12, PoolCohortMember::whereNotNull('left_at')->count());
+        $labels = PoolLabel::query()->whereIn('id', $cohort->labels()->pluck('id'))->get();
+        foreach ($labels as $label) {
+            $this->assertSame(PoolLabel::STATE_RESERVE, $label->state);
+            $this->assertNull($label->cohort_id);
+            $this->assertNull($label->slot_role);
+        }
+        $this->assertSame(3, PoolLabelEvent::where('event', PoolLabelEvent::EVENT_DEMOTED_TO_RESERVE)->count());
+        $this->assertNull($renderer->primaryFqdnForUser($ids[0]), 'dissolved cohort must no longer render a primary');
+
+        // The same users can be re-grouped by a fresh bootstrap run.
+        $this->assertSame(0, Artisan::call('pool:cohorts-bootstrap'));
+        $newCohort = PoolCohort::query()->where('status', PoolCohort::STATUS_ACTIVE)->firstOrFail();
+        $this->assertNotSame($cohort->id, $newCohort->id);
+        $memberIds = $newCohort->currentMembers()->pluck('user_id')->map(fn ($i) => (int) $i)->sort()->values()->all();
+        $this->assertSame($ids, $memberIds);
+    }
+
+    public function test_dissolve_unknown_and_already_dissolved_fail(): void
+    {
+        $this->assertSame(1, Artisan::call('pool:cohorts-dissolve', ['cohort_id' => 999999]));
+
+        $this->makeEligibleUsers(12);
+        $this->assertSame(0, Artisan::call('pool:cohorts-bootstrap'));
+        $cohort = PoolCohort::query()->firstOrFail();
+        $this->assertSame(0, Artisan::call('pool:cohorts-dissolve', ['cohort_id' => $cohort->id]));
+        $this->assertSame(1, Artisan::call('pool:cohorts-dissolve', ['cohort_id' => $cohort->id]));
+    }
+
+    public function test_bootstrap_rerun_only_groups_new_users(): void
+    {
+        $first = $this->makeEligibleUsers(12);
+        $this->assertSame(0, Artisan::call('pool:cohorts-bootstrap'));
+        $firstCohort = PoolCohort::query()->firstOrFail();
+
+        $second = $this->makeEligibleUsers(12);
+        $this->assertSame(0, Artisan::call('pool:cohorts-bootstrap'));
+
+        $this->assertSame(2, PoolCohort::count());
+        $firstMembers = $firstCohort->currentMembers()->pluck('user_id')->map(fn ($i) => (int) $i)->sort()->values()->all();
+        $this->assertSame($first, $firstMembers);
+        $secondCohort = PoolCohort::query()->where('id', '!=', $firstCohort->id)->firstOrFail();
+        $secondMembers = $secondCohort->currentMembers()->pluck('user_id')->map(fn ($i) => (int) $i)->sort()->values()->all();
+        $this->assertSame($second, $secondMembers);
+    }
+}
