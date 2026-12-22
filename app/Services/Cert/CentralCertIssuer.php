@@ -86,7 +86,7 @@ final class CentralCertIssuer
         if (empty($email)) {
             // Same metadata fallback as CertCredentialReference:
             // the ACME account contact is public metadata.
-            $email = CertCredentialReference::majority()['email'] ?? null;
+            $email = CertCredentialReference::majorityEmail() ?? null;
         }
         if (empty($email)) {
             throw new AcmeException('No ACME account email available (machine_cert_email is unset)');
@@ -136,10 +136,32 @@ final class CentralCertIssuer
         if ($key === false || !openssl_pkey_export($key, $pem)) {
             throw new AcmeException('Failed to generate the ACME account key');
         }
-        if (file_put_contents($path, $pem, LOCK_EX) === false) {
-            throw new AcmeException('Failed to persist the ACME account key');
+        // F-P-17-14: never let the private key exist at umask
+        // permissions. Write to a temp file in the same directory,
+        // chmod 0600 BEFORE the key bytes land, verify chmod did not
+        // fail silently, then rename atomically into place.
+        $tmp = tempnam($dir, '.acme-key-');
+        if ($tmp === false) {
+            throw new AcmeException('Failed to allocate a temp file for the ACME account key');
         }
-        @chmod($path, 0600);
+        try {
+            if (!chmod($tmp, 0600)) {
+                throw new AcmeException('Failed to restrict permissions on the ACME account key file');
+            }
+            if (file_put_contents($tmp, $pem, LOCK_EX) === false) {
+                throw new AcmeException('Failed to persist the ACME account key');
+            }
+            if (!rename($tmp, $path)) {
+                throw new AcmeException('Failed to persist the ACME account key');
+            }
+            if (!chmod($path, 0600)) {
+                throw new AcmeException('Failed to restrict permissions on the ACME account key file');
+            }
+        } finally {
+            if (is_file($tmp)) {
+                @unlink($tmp);
+            }
+        }
         return $pem;
     }
 

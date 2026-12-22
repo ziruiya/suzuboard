@@ -132,7 +132,10 @@ final class AcmeClient
             throw new AcmeException('ACME returned an unparseable certificate');
         }
         $san = (string) ($parsed['extensions']['subjectAltName'] ?? '');
-        if (!str_contains($san, 'DNS:' . $domain)) {
+        // F-P-17-10: exact per-entry SAN comparison (case-insensitive,
+        // as DNS is) — a substring match lets
+        // DNS:example.com.attacker.example "cover" example.com.
+        if (!self::sanCoversDomain($san, $domain)) {
             throw new AcmeException('Issued certificate does not cover ' . $domain . ' (SAN: ' . $san . ')');
         }
         if (!openssl_x509_check_private_key($certPem, $certKeyPem)) {
@@ -200,6 +203,30 @@ final class AcmeClient
     }
 
     /** @return array{0: string, 1: string} [private key PEM, CSR DER] */
+    /**
+     * True when $san (openssl subjectAltName string) contains an
+     * entry EXACTLY equal to DNS:$domain — never a substring match.
+     */
+    public static function sanCoversDomain(string $san, string $domain): bool
+    {
+        $sanEntries = array_map(fn ($e) => strtolower(trim($e)), explode(',', $san));
+        return in_array('dns:' . strtolower($domain), $sanEntries, true);
+    }
+
+    /** Strict DNS-name check for values interpolated into openssl.cnf. */
+    private static function isValidDnsName(string $domain): bool
+    {
+        if ($domain === '' || strlen($domain) > 253) {
+            return false;
+        }
+        foreach (explode('.', $domain) as $label) {
+            if (!preg_match('/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/', $label)) {
+                return false;
+            }
+        }
+        return str_contains($domain, '.');
+    }
+
     private function buildCsr(string $domain): array
     {
         $key = openssl_pkey_new([
@@ -212,6 +239,12 @@ final class AcmeClient
         $keyPem = '';
         if (!openssl_pkey_export($key, $keyPem)) {
             throw new AcmeException('Failed to export the certificate private key');
+        }
+        // F-P-17-11: $domain is interpolated into openssl.cnf below;
+        // reject anything that is not a plain DNS name (a newline
+        // would inject arbitrary cnf sections/extensions).
+        if (!self::isValidDnsName($domain)) {
+            throw new AcmeException('Refusing to build a CSR for an invalid domain name');
         }
         // PHP's openssl_csr_new only honours subjectAltName via an
         // openssl.cnf extensions section, so render a minimal one.

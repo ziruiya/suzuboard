@@ -186,9 +186,14 @@ class SystemChecks
     /** Retention (U-09): raw observations 14d, evaluations 90d; audit kept >=365d. */
     public function retention(CarbonImmutable $now): array
     {
-        $obsCut = $now->subDays((int) config('autoheal.retention.observations_days'))->toDateTimeString();
+        // F-P-17-01: a missing/invalid retention config must never
+        // collapse to 0 days (cutoff = $now would delete ALL history).
+        // Fall back to the documented 14d/90d and floor at 1 day.
+        $obsDays = max(1, (int) config('autoheal.retention.observations_days', 14));
+        $obsCut = $now->subDays($obsDays)->toDateTimeString();
         $obs = ShadowAudit::deleteWhere('autoheal_observations', fn ($q) => $q->where('observed_at', '<', $obsCut), 'checks');
-        $evalCut = $now->subDays((int) config('autoheal.retention.evaluations_days'))->toDateTimeString();
+        $evalDays = max(1, (int) config('autoheal.retention.evaluations_days', 90));
+        $evalCut = $now->subDays($evalDays)->toDateTimeString();
         $eval = ShadowAudit::deleteWhere('autoheal_evaluations', fn ($q) => $q->where('evaluated_at', '<', $evalCut), 'checks');
         return ['observations_deleted' => $obs, 'evaluations_deleted' => $eval];
     }

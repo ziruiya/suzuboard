@@ -66,23 +66,14 @@ final class CloudflareNodeTokenService
             $ownZoneId = $this->zoneIdFor($domain, $minter);
             if ($ownZoneId !== null) {
                 $zoneIds[] = $ownZoneId;
-            } else {
-                // The "domain" is not zone-resolvable yet — machine
-                // provisioning passes the machine's public IP as a
-                // placeholder until ops binds a name. Fall back to the
-                // operator-configured fleet zones so the node still
-                // gets its OWN token (never a clone of another node's).
-                $zones = $this->zoneMap($minter);
-                if ($zones === null) {
-                    return null;
-                }
-                foreach ((array) ($config['zones'] ?? []) as $fallbackName) {
-                    $fallbackName = strtolower(trim((string) $fallbackName));
-                    if (isset($zones[$fallbackName])) {
-                        $zoneIds[] = $zones[$fallbackName];
-                    }
-                }
             }
+            // F-P-17-25: NO fleet-zone fallback. A domain that does
+            // not resolve to its own zone (e.g. a placeholder IP for
+            // an unbound node) gets NO token — minting one scoped to
+            // the operator's fleet zone set would hand a placeholder
+            // node write access to many zones, violating the
+            // one-zone least-privilege contract in the header above.
+            // Fail closed: the caller issues a config without dns_env.
             if ($zoneIds === []) {
                 Log::warning('cf node token: no zone matches domain', ['domain' => $domain]);
                 return null;

@@ -77,6 +77,11 @@ class CouponService
         if ($order->discount_amount > $order->total_amount) {
             $order->discount_amount = $order->total_amount;
         }
+        // F-P-17-30: a discount can never be negative (a negative
+        // fixed-amount coupon value would RAISE the payable total).
+        if ($order->discount_amount < 0) {
+            $order->discount_amount = 0;
+        }
         if ($this->coupon->limit_use !== NULL) {
             if ($this->coupon->limit_use <= 0)
                 return false;
@@ -129,6 +134,10 @@ class CouponService
     public function check()
     {
         if (!$this->coupon || !$this->coupon->show) {
+            throw new ApiException(__('Invalid coupon'));
+        }
+        // F-P-17-30: fixed-amount (type=1) coupon values must be >= 0.
+        if ((int) $this->coupon->type === 1 && (int) $this->coupon->value < 0) {
             throw new ApiException(__('Invalid coupon'));
         }
         if ($this->coupon->limit_use <= 0 && $this->coupon->limit_use !== NULL) {

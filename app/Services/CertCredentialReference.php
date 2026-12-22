@@ -48,7 +48,7 @@ class CertCredentialReference
      * @deprecated D-P1-03: metadata reference only (email fallback
      * and closeout inventory). Never seed a node from its dns_env.
      *
-     * @return array{dns_provider: string, dns_env: array, email: string}|null
+     * @return array{dns_provider: string, email: string}|null
      */
     public static function majority(): ?array
     {
@@ -72,11 +72,21 @@ class CertCredentialReference
         }
         uasort($groups, fn($a, $b) => ($b['count'] <=> $a['count']) ?: ($b['server_id'] <=> $a['server_id']));
         $cert = reset($groups)['cert'];
+        // F-P-17-22: code-level isolation — the majority credential
+        // itself (dns_env) is NEVER returned to any caller. Grouping
+        // above only hashes dns_env to find the majority set; callers
+        // get public metadata (provider + email) only.
         return [
             'dns_provider' => $cert['dns_provider'],
-            'dns_env' => $cert['dns_env'],
             'email' => $cert['email'],
         ];
+    }
+
+    /** The majority fleet contact email (public metadata), or null. */
+    public static function majorityEmail(): ?string
+    {
+        $email = self::majority()['email'] ?? null;
+        return is_string($email) && $email !== '' ? $email : null;
     }
 
     /**
@@ -96,7 +106,7 @@ class CertCredentialReference
             // The ACME account email is metadata, not a credential:
             // borrowing the fleet's usual contact address is safe
             // and keeps the issued shape identical to production.
-            $email = self::majority()['email'] ?? null;
+            $email = self::majorityEmail() ?? null;
         }
         if (!empty($email)) {
             $config['email'] = $email;
@@ -184,7 +194,7 @@ class CertCredentialReference
         ];
         $email = admin_setting('machine_cert_email');
         if (empty($email)) {
-            $email = self::majority()['email'] ?? null;
+            $email = self::majorityEmail() ?? null;
         }
         if (!empty($email)) {
             $config['email'] = $email;
@@ -248,6 +258,10 @@ class CertCredentialReference
             return false;
         }
         $san = (string) ($parsed['extensions']['subjectAltName'] ?? '');
-        return str_contains($san, 'DNS:' . $domain);
+        // F-P-17-23: exact per-entry SAN comparison (same flaw as
+        // F-P-17-10) — substring matching lets a prefix SAN such as
+        // DNS:example.com.attacker.example pass for example.com.
+        $sanEntries = array_map(fn ($e) => strtolower(trim($e)), explode(',', $san));
+        return in_array('dns:' . strtolower($domain), $sanEntries, true);
     }
 }
