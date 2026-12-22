@@ -33,20 +33,43 @@ class EnterpriseInventoryAlert extends Model
     public static function raise(?int $purposeId, ?int $kitId, string $type, string $message): self
     {
         // One open alert per (kit, type) / (purpose, type) at a time.
-        $existing = self::where('alert_type', $type)
+        // F-P-12-29: the check and the insert now run inside one
+        // transaction, and the database enforces the invariant through
+        // the unique index on the generated open_unique_key column
+        // (non-NULL only while a row is OPEN; see the
+        // 2026_12_23_000001 migration). Two concurrent raisers can no
+        // longer both pass the existence check: the loser's insert is
+        // rejected by the unique index and it re-reads and returns the
+        // winner's row instead of creating a duplicate OPEN alert.
+        try {
+            return \Illuminate\Support\Facades\DB::transaction(function () use ($purposeId, $kitId, $type, $message) {
+                $existing = self::openAlert($purposeId, $kitId, $type);
+                if ($existing) {
+                    return $existing;
+                }
+                return self::create([
+                    'purpose_id' => $purposeId,
+                    'kit_id' => $kitId,
+                    'alert_type' => $type,
+                    'message' => $message,
+                    'status' => self::STATUS_OPEN,
+                ]);
+            });
+        } catch (\Illuminate\Database\QueryException) {
+            $existing = self::openAlert($purposeId, $kitId, $type);
+            if ($existing) {
+                return $existing;
+            }
+            throw new \RuntimeException('EnterpriseInventoryAlert::raise could not create or find the open alert.');
+        }
+    }
+
+    private static function openAlert(?int $purposeId, ?int $kitId, string $type): ?self
+    {
+        return self::where('alert_type', $type)
             ->where('status', self::STATUS_OPEN)
             ->when($kitId, fn($q) => $q->where('kit_id', $kitId), fn($q) => $q->whereNull('kit_id'))
             ->when($purposeId, fn($q) => $q->where('purpose_id', $purposeId), fn($q) => $q->whereNull('purpose_id'))
             ->first();
-        if ($existing) {
-            return $existing;
-        }
-        return self::create([
-            'purpose_id' => $purposeId,
-            'kit_id' => $kitId,
-            'alert_type' => $type,
-            'message' => $message,
-            'status' => self::STATUS_OPEN,
-        ]);
     }
 }

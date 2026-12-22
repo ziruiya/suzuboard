@@ -111,7 +111,12 @@ class GiftCardCode extends Model
     public function isAvailable(): bool
     {
         // 检查状态
-        if (in_array($this->status, [self::STATUS_EXPIRED, self::STATUS_DISABLED])) {
+        // F-P-12-37: STATUS_USED is terminal for availability. It is
+        // only assigned by markAsUsed() once the usage budget is
+        // exhausted, so a USED code never has redemptions left; the
+        // previous omission let USED codes pass as available and made
+        // the status machine contradict the usage_count check below.
+        if (in_array($this->status, [self::STATUS_USED, self::STATUS_EXPIRED, self::STATUS_DISABLED])) {
             return false;
         }
 
@@ -155,14 +160,16 @@ class GiftCardCode extends Model
         $now = time();
 
         $affected = static::whereKey($this->id)
-            ->whereNotIn('status', [self::STATUS_EXPIRED, self::STATUS_DISABLED])
+            ->whereNotIn('status', [self::STATUS_USED, self::STATUS_EXPIRED, self::STATUS_DISABLED])
             ->where(function ($query) use ($now) {
                 $query->whereNull('expires_at')
                     ->orWhere('expires_at', '>=', $now);
             })
             ->whereColumn('usage_count', '<', 'max_usage')
             ->update([
-                'status' => self::STATUS_USED,
+                // F-P-12-37: USED only once the budget is exhausted;
+                // a multi-use code keeps its current status otherwise.
+                'status' => DB::raw('CASE WHEN usage_count + 1 >= max_usage THEN ' . self::STATUS_USED . ' ELSE status END'),
                 'user_id' => $user->id,
                 'used_at' => $now,
                 'usage_count' => DB::raw('usage_count + 1'),
@@ -173,10 +180,16 @@ class GiftCardCode extends Model
             return false;
         }
 
-        $this->status = self::STATUS_USED;
         $this->user_id = $user->id;
         $this->used_at = $now;
         $this->usage_count += 1;
+        // F-P-12-37: USED means the usage budget is exhausted. A
+        // multi-use code keeps STATUS_UNUSED (and stays redeemable)
+        // until its final permitted use; only then does it become
+        // USED, which isAvailable() treats as terminal.
+        if ($this->usage_count >= $this->max_usage) {
+            $this->status = self::STATUS_USED;
+        }
         $this->syncOriginal();
 
         return true;
@@ -217,7 +230,12 @@ class GiftCardCode extends Model
 
     protected static function codeRandomBytes(): string
     {
-        return random_bytes(6);
+        // F-P-12-38: 16 bytes = 128 bits of entropy (32 hex chars).
+        // The previous 6 bytes gave a 48-bit online guessing space
+        // for a money-bearing credential. The code column is widened
+        // to 64 chars by the 2026_12_23_000002 migration so prefixed
+        // codes (prefix + 32 hex) always fit.
+        return random_bytes(16);
     }
 
     /**
@@ -271,8 +289,11 @@ class GiftCardCode extends Model
      */
     public static function validateCodeFormat(string $code): bool
     {
-        // 基本格式验证：字母数字组合，长度8-32
-        return preg_match('/^[A-Z0-9]{8,32}$/', $code);
+        // 基本格式验证：字母数字组合，长度8-64
+        // F-P-12-38: the upper bound follows the generated format
+        // (prefix + 32 hex chars from 128-bit entropy) and the widened
+        // code column; legacy 14-char codes remain acceptable.
+        return preg_match('/^[A-Z0-9]{8,64}$/', $code);
     }
 
     /**

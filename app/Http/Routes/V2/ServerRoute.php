@@ -29,6 +29,9 @@ class ServerRoute
 
         $router->group([
             'prefix' => 'server/machine',
+            // F-P-12-06: explicit route-layer machine authentication,
+            // consistent with the 'server' group's server.v2 guard.
+            'middleware' => \App\Http\Middleware\ServerMachineAuth::class,
         ], function ($route) {
             $route->post('nodes', [MachineController::class, 'nodes']);
             $route->post('status', [MachineController::class, 'status']);

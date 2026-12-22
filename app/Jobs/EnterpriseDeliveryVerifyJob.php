@@ -41,6 +41,18 @@ class EnterpriseDeliveryVerifyJob implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
+    // F-P-12-08: queue-level retry contract. Previously the job declared
+    // no $tries/$timeout/$backoff, so an exception thrown by the probe
+    // stage (network/service failure inside verifyDelivery) failed the
+    // job on the queue's single default attempt: neither the
+    // re-dispatch chain below nor the terminal alert could ever run,
+    // and the intent stayed silently RESERVED. A queue retry re-runs
+    // the SAME chain attempt (the attempt counter lives in the job
+    // payload), so it composes with - never replaces - the chain.
+    public int $tries = 3;
+    public int $timeout = 30;
+    public array $backoff = [10, 30];
+
     public function __construct(
         public int $kitId,
         public int $intentId,
@@ -192,6 +204,42 @@ class EnterpriseDeliveryVerifyJob implements ShouldQueue
         if ($dispatch !== null) {
             [$nextAttempt, $nextDeferrals, $nextDeadline, $nextDelay] = $dispatch;
             self::dispatch($this->kitId, $this->intentId, $nextAttempt, $nextDeferrals, $nextDeadline)->delay($nextDelay);
+        }
+    }
+
+    /**
+     * F-P-12-08: terminal queue failure (all $tries exhausted, e.g. the
+     * probe stage kept throwing). The class header promises the final
+     * attempt reliably raises the persistent alert; without failed()
+     * that promise was false for the exception path. The alert is
+     * raised only when the intent is still RESERVED for this kit -
+     * a delivery that completed in the meantime must not be flagged -
+     * and raise() itself is idempotent per (kit, type). This method
+     * must never throw: it runs in the queue failure path.
+     */
+    public function failed(?\Throwable $exception = null): void
+    {
+        try {
+            $kit = EnterpriseInventoryKit::find($this->kitId);
+            $intent = EnterpriseOrderIntent::find($this->intentId);
+            if (!$kit || !$intent
+                || $intent->status !== EnterpriseOrderIntent::STATUS_RESERVED
+                || (int) $intent->kit_id !== (int) $this->kitId) {
+                return;
+            }
+            EnterpriseInventoryLog::record(
+                $kit->id,
+                'delivery.verify.job_failed',
+                "delivery verification job for intent #{$intent->id} failed terminally at attempt {$this->attempt}: " . ($exception?->getMessage() ?? 'unknown error')
+            );
+            EnterpriseInventoryAlert::raise(
+                $kit->purpose_id,
+                $kit->id,
+                EnterpriseInventoryAlert::TYPE_DELIVERY_VERIFY_FAILED,
+                "Delivery verification failed for kit #{$kit->id} (order intent #{$intent->id}): verification job exhausted its retries"
+            );
+        } catch (\Throwable) {
+            // Never mask the original queue failure.
         }
     }
 }
