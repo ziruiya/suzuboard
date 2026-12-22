@@ -267,7 +267,7 @@
       rowVisible: rowVisible,
       createFetchOwnership: createFetchOwnership,
       wrapNodesFetch: wrapNodesFetch,
-      parseDialogUserId,
+      parseDialogUserId, resolveDialogUserId,
       validateGovStatusPayload,
       govStateView, fmtGovTs
     };
@@ -848,6 +848,24 @@
     return match ? parseInt(match[1], 10) : null;
   }
 
+  /* The dialog user id is acted on by governance/shard write POSTs, so
+     a first-match read of the visible text is not enough (F-T-01-14):
+     any muted element whose text ends in a colon-number would win if it
+     happened to render first. Require consensus instead: every such
+     element in the dialog must agree on one id; conflicting or absent
+     evidence yields null and the overlays stay out (fail-closed). */
+  function resolveDialogUserId(texts) {
+    if (!Array.isArray(texts)) return null;
+    var found = null;
+    for (var i = 0; i < texts.length; i++) {
+      var id = parseDialogUserId(texts[i]);
+      if (id === null) continue;
+      if (found === null) found = id;
+      else if (id !== found) return null;
+    }
+    return found;
+  }
+
   function validateGovStatusPayload(j) {
     if (!j || j.status !== 'success') return null;
     var data = j.data;
@@ -923,10 +941,9 @@
       var candidates = [];
       document.querySelectorAll('[role="dialog"]').forEach(function (dialog) {
         var headers = dialog.querySelectorAll('div.text-muted-foreground');
-        var id = null;
-        for (var i = 0; i < headers.length && id === null; i++) {
-          id = parseDialogUserId(headers[i].textContent);
-        }
+        var texts = [];
+        headers.forEach(function (header) { texts.push(header.textContent); });
+        var id = resolveDialogUserId(texts);
         if (id === null) return;
 
         var sections = dialog.querySelectorAll('div.rounded-lg.border.p-4');
@@ -1161,10 +1178,9 @@
       var candidates = [];
       document.querySelectorAll('[role="dialog"]').forEach(function (dialog) {
         var headers = dialog.querySelectorAll('div.text-muted-foreground');
-        var id = null;
-        for (var i = 0; i < headers.length && id === null; i++) {
-          id = parseDialogUserId(headers[i].textContent);
-        }
+        var texts = [];
+        headers.forEach(function (header) { texts.push(header.textContent); });
+        var id = resolveDialogUserId(texts);
         if (id === null) return;
         var sections = dialog.querySelectorAll('div.rounded-lg.border.p-4');
         if (sections.length < 2) return;
@@ -1185,8 +1201,16 @@
       shardRow = null;
     }
 
+    function matchesShardDialog(state, candidate) {
+      return candidate && candidate.id === state.id && candidate.dialog === state.dialog &&
+        candidate.anchor === state.anchor && state.dialog.contains(state.row);
+    }
+
     function ownsShardDialog(state) {
-      return shardRow === state && state.dialog.contains(state.row);
+      if (shardRow !== state) return false;
+      if (matchesShardDialog(state, findShardDialog())) return true;
+      removeShardRow();
+      return false;
     }
 
     async function shardRequest(path, method, body) {
@@ -1229,6 +1253,7 @@
         withdraw.className = 'ml-2 rounded border border-input px-2 py-0.5 text-xs hover:bg-accent';
         withdraw.textContent = '撤回迁组';
         withdraw.addEventListener('click', function () {
+          if (!ownsShardDialog(state)) return;
           withdraw.disabled = true;
           shardRequest('moves/' + data.in_flight_move.id + '/withdraw', 'POST', JSON.stringify({}))
             .then(function () { return loadShardRow(state); })
@@ -1263,6 +1288,7 @@
       go.className = 'ml-2 rounded border border-input px-2 py-0.5 text-xs hover:bg-accent';
       go.textContent = '发起迁组';
       go.addEventListener('click', function () {
+        if (!ownsShardDialog(state)) return;
         go.disabled = true;
         shardRequest('users/' + state.id + '/move', 'POST',
           JSON.stringify({ to_shard_id: parseInt(select.value, 10) }))
@@ -1292,7 +1318,7 @@
 
     function reconcileShardRow() {
       var candidate = findShardDialog();
-      if (shardRow && (!candidate || candidate.id !== shardRow.id || candidate.dialog !== shardRow.dialog)) {
+      if (shardRow && !matchesShardDialog(shardRow, candidate)) {
         removeShardRow();
       }
       if (!candidate) return;

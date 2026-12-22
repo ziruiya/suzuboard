@@ -290,7 +290,7 @@ async function caseT5() {
 
 caseT5().catch((e) => { console.error(e); process.exitCode = 1; });
 
-const { parseDialogUserId, validateGovStatusPayload, govStateView, fmtGovTs } =
+const { parseDialogUserId, resolveDialogUserId, validateGovStatusPayload, govStateView, fmtGovTs } =
   require(path.join(__dirname, '..', '..', 'public', 'suzu-assets', 'admin-ext.js'));
 
 assert.strictEqual(parseDialogUserId('用户编号： 123 '), 123);
@@ -298,6 +298,21 @@ assert.strictEqual(parseDialogUserId('Account:42'), 42);
 assert.strictEqual(parseDialogUserId('Account:42 users'), null);
 assert.strictEqual(parseDialogUserId(null), null);
 assert.strictEqual(parseDialogUserId('a'.repeat(63) + ':1'), null);
+
+// F-T-01-14: the dialog user id feeds governance/shard write POSTs, so
+// it is only trusted when every colon-number muted element in the
+// dialog agrees on it. A first-match read would silently take whichever
+// element renders first (e.g. an unrelated field ending in a number).
+assert.strictEqual(resolveDialogUserId(['User detail - ID: 7']), 7);
+assert.strictEqual(resolveDialogUserId(['User detail - ID: 7', 'Ref: 7']), 7);
+assert.strictEqual(resolveDialogUserId(['no number here', 'ID: 7']), 7);
+assert.strictEqual(resolveDialogUserId(['Balance: 999', 'User detail - ID: 7']), null);
+assert.strictEqual(resolveDialogUserId(['User detail - ID: 7', 'Order: 8']), null);
+assert.strictEqual(resolveDialogUserId(['no number here']), null);
+assert.strictEqual(resolveDialogUserId([]), null);
+assert.strictEqual(resolveDialogUserId(null), null);
+assert.strictEqual(resolveDialogUserId([null, 42, 'ID: 3']), 3);
+console.log('admin-ext resolveDialogUserId tests: PASS');
 
 const expiry = new Date(2026, 11, 3, 4, 5).getTime() / 1000;
 const govBase = { user_id: 123, exempt: false, gov: null, suppressed_until: null };
