@@ -30,7 +30,9 @@ class Shadowsocks extends AbstractProtocol
         foreach ($servers as $item) {
             if (
                 $item['type'] === 'shadowsocks'
-                && in_array(data_get($item, 'protocol_settings.cipher'), ['aes-128-gcm', 'aes-256-gcm', 'aes-192-gcm', 'chacha20-ietf-poly1305'])
+                // F-F-02-14: include SS2022 and xchacha ciphers that the
+                // other builders already support.
+                && in_array(data_get($item, 'protocol_settings.cipher'), ['aes-128-gcm', 'aes-256-gcm', 'aes-192-gcm', 'chacha20-ietf-poly1305', 'xchacha20-ietf-poly1305', '2022-blake3-aes-128-gcm', '2022-blake3-aes-256-gcm', '2022-blake3-chacha20-poly1305'])
             ) {
                 array_push($configs, self::SIP008($item, $user));
             }
@@ -55,6 +57,12 @@ class Shadowsocks extends AbstractProtocol
             "password" => $server['password'],
             "method" => data_get($server, 'protocol_settings.cipher')
         ];
+        // F-F-02-15: carry plugin configuration instead of silently
+        // downgrading plugin nodes to bare connections.
+        if (data_get($server, 'protocol_settings.plugin') && data_get($server, 'protocol_settings.plugin_opts')) {
+            $config['plugin'] = data_get($server, 'protocol_settings.plugin');
+            $config['plugin_opts'] = data_get($server, 'protocol_settings.plugin_opts');
+        }
         return $config;
     }
 }

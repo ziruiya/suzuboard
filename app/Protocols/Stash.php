@@ -139,7 +139,10 @@ class Stash extends AbstractProtocol
             }
         }
 
-        $config['proxies'] = array_merge($config['proxies'] ? $config['proxies'] : [], $proxy);
+        // F-F-02-42: tolerate templates missing any of the three keys.
+        $config['proxies'] = array_merge($config['proxies'] ?? [], $proxy);
+        $config['proxy-groups'] = $config['proxy-groups'] ?? [];
+        $config['rules'] = $config['rules'] ?? [];
         foreach ($config['proxy-groups'] as $k => $v) {
             if (!is_array($config['proxy-groups'][$k]['proxies']))
                 $config['proxy-groups'][$k]['proxies'] = [];
@@ -166,9 +169,15 @@ class Stash extends AbstractProtocol
         });
         $config['proxy-groups'] = array_values($config['proxy-groups']);
         // Force the current subscription domain to be a direct rule
+        // F-F-02-32: never splice the raw Host header into a rule line —
+        // validate it as a plain hostname (optional :port) first so commas
+        // or other separators cannot inject extra rule fields.
         $subsDomain = request()->header('Host');
         if ($subsDomain) {
-            array_unshift($config['rules'], "DOMAIN,{$subsDomain},DIRECT");
+            $hostOnly = trim((string) $subsDomain);
+            if (preg_match('/^(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+)(:\d{1,5})?$/', $hostOnly) === 1) {
+                array_unshift($config['rules'], "DOMAIN,{$hostOnly},DIRECT");
+            }
         }
 
         // AI domain split (2026-12-24): add a url-test group holding
@@ -197,9 +206,19 @@ class Stash extends AbstractProtocol
             $insertAt = ($subsDomain && ($config['rules'][0] ?? null) === "DOMAIN,{$subsDomain},DIRECT") ? 1 : 0;
             array_splice($config['rules'], $insertAt, 0, AiDomainSplit::clashRules(AiDomainSplit::GROUP_NAME));
         }
+        // F-F-02-33: substitute $app_name inside config string values
+        // before dumping, so the YAML dumper quotes/escapes the result;
+        // never str_replace over finished YAML text.
+        $appNameValue = (string) admin_setting('app_name', 'Suzu');
+        $replaceInValues = function ($value) use (&$replaceInValues, $appNameValue) {
+            if (is_array($value)) {
+                return array_map($replaceInValues, $value);
+            }
+            return is_string($value) ? str_replace('$app_name', $appNameValue, $value) : $value;
+        };
+        $config = $replaceInValues($config);
 
         $yaml = Yaml::dump($config, 2, 4, Yaml::DUMP_EMPTY_ARRAY_AS_SEQUENCE);
-        $yaml = str_replace('$app_name', admin_setting('app_name', 'Suzu'), $yaml);
         return response($yaml)
             ->header('content-type', 'text/yaml')
             ->header('subscription-userinfo', "upload={$user['u']}; download={$user['d']}; total={$user['transfer_enable']}; expire={$user['expired_at']}")
@@ -238,10 +257,11 @@ class Stash extends AbstractProtocol
             // 根据插件类型进行字段映射
             switch ($plugin) {
                 case 'obfs':
-                    $array['plugin-opts'] = [
-                        'mode' => $parsedOpts['obfs'],
-                        'host' => $parsedOpts['obfs-host'],
-                    ];
+                    // F-F-02-34: guard both keys (QuantumultX already did).
+                    $array['plugin-opts'] = array_filter([
+                        'mode' => $parsedOpts['obfs'] ?? null,
+                        'host' => $parsedOpts['obfs-host'] ?? null,
+                    ], fn($v) => $v !== null);
 
                     // 可选path参数
                     if (isset($parsedOpts['path'])) {
@@ -473,7 +493,9 @@ class Stash extends AbstractProtocol
         if (isset($server['ports'])) {
             $array['ports'] = $server['ports'];
         }
-        switch (data_get($protocol_settings, 'version')) {
+        // F-F-02-35: cast to int (string "1"/"2" storage) and give unknown
+        // versions a valid hysteria2 shape instead of a type-less entry.
+        switch ((int) data_get($protocol_settings, 'version', 2)) {
             case 1:
                 $array['type'] = 'hysteria';
                 $array['auth-str'] = $password;
@@ -483,6 +505,7 @@ class Stash extends AbstractProtocol
                 }
                 break;
             case 2:
+            default:
                 $array['type'] = 'hysteria2';
                 $array['auth'] = $password;
                 $array['fast-open'] = true;
@@ -514,7 +537,7 @@ class Stash extends AbstractProtocol
             'version' => data_get($protocol_settings, 'version', 5),
         ];
 
-        if (data_get($protocol_settings, 'version') === 4) {
+        if ((int) data_get($protocol_settings, 'version') === 4) {
             $array['token'] = $password;
         } else {
             $array['uuid'] = $password;
@@ -595,21 +618,29 @@ class Stash extends AbstractProtocol
 
     private function isRegex($exp)
     {
-        if (empty($exp)) {
+        // F-F-02-37: suppress warnings (@), catch \Throwable (preg warnings
+        // are not Exceptions), and reject over-long / nested-quantifier
+        // patterns that can hang subscription generation (ReDoS).
+        if (empty($exp) || !is_string($exp) || strlen($exp) > 200
+            || preg_match('/\([^)]*[+*][^)]*\)\s*[+*]/', $exp) === 1) {
             return false;
         }
         try {
-            return preg_match($exp, '') !== false;
-        } catch (\Exception $e) {
+            return @preg_match($exp, '') !== false;
+        } catch (\Throwable $e) {
             return false;
         }
     }
 
     private function isMatch($exp, $str)
     {
+        if (!$this->isRegex($exp)) {
+            return false;
+        }
         try {
-            return preg_match($exp, $str);
-        } catch (\Exception $e) {
+            $result = @preg_match($exp, $str);
+            return $result === false ? false : $result;
+        } catch (\Throwable $e) {
             return false;
         }
     }

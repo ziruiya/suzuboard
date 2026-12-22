@@ -90,15 +90,36 @@ class Shadowrocket extends AbstractProtocol
         $plugin = data_get($protocol_settings, 'plugin') == 'obfs' ? 'obfs-local' : data_get($protocol_settings, 'plugin');
         $plugin_opts = data_get($protocol_settings, 'plugin_opts');
         if ($plugin && $plugin_opts) {
-            $uri .= '/?' . 'plugin=' . $plugin . ';' . rawurlencode($plugin_opts);
+            // F-F-02-07: encode each plugin-opt value individually so the
+            // ';' and '=' separators survive for obfs-local to parse.
+            $pairs = [];
+            foreach (explode(';', (string) $plugin_opts) as $pair) {
+                $pair = trim($pair);
+                if ($pair === '') {
+                    continue;
+                }
+                if (str_contains($pair, '=')) {
+                    [$k, $v] = explode('=', $pair, 2);
+                    $pairs[] = trim($k) . '=' . rawurlencode(trim($v));
+                } else {
+                    $pairs[] = rawurlencode($pair);
+                }
+            }
+            $uri .= '/?' . 'plugin=' . $plugin . ';' . implode(';', $pairs);
         }
         return $uri . "#{$name}\r\n";
+    }
+
+    /** F-F-02-06: URL-safe base64 (no padding) for URI userinfo. */
+    private static function b64Url(string $value): string
+    {
+        return rtrim(strtr(base64_encode($value), '+/', '-_'), '=');
     }
 
     public static function buildVmess($uuid, $server)
     {
         $protocol_settings = $server['protocol_settings'];
-        $userinfo = base64_encode('auto:' . $uuid . '@' . Helper::wrapIPv6($server['host']) . ':' . $server['port']);
+        $userinfo = self::b64Url('auto:' . $uuid . '@' . Helper::wrapIPv6($server['host']) . ':' . $server['port']);
         $config = [
             'tfo' => 1,
             'remark' => $server['name'],
@@ -175,22 +196,27 @@ class Shadowrocket extends AbstractProtocol
     public static function buildVless($uuid, $server)
     {
         $protocol_settings = $server['protocol_settings'];
-        $userinfo = base64_encode('auto:' . $uuid . '@' . Helper::wrapIPv6($server['host']) . ':' . $server['port']);
+        $userinfo = self::b64Url('auto:' . $uuid . '@' . Helper::wrapIPv6($server['host']) . ':' . $server['port']);
         $config = [
             'tfo' => 1,
             'remark' => $server['name'],
         ];
 
         // 判断是否开启xtls
+        // F-F-02-12: flow=none means no XTLS and must not force tls=1;
+        // only real xtls flows imply TLS. Plain TLS is decided by the
+        // tls switch below.
         if (data_get($protocol_settings, 'flow')) {
             $xtlsMap = [
-                'none' => 0,
                 'xtls-rprx-direct' => 1,
                 'xtls-rprx-vision' => 2
             ];
-            if (array_key_exists(data_get($protocol_settings, 'flow'), $xtlsMap)) {
+            $flow = data_get($protocol_settings, 'flow');
+            if (array_key_exists($flow, $xtlsMap)) {
                 $config['tls'] = 1;
-                $config['xtls'] = $xtlsMap[data_get($protocol_settings, 'flow')];
+                $config['xtls'] = $xtlsMap[$flow];
+            } elseif ($flow === 'none') {
+                $config['xtls'] = 0;
             }
         }
         switch (data_get($protocol_settings, 'tls')) {
@@ -314,7 +340,12 @@ class Shadowrocket extends AbstractProtocol
             case 'ws':
                 $host = data_get($protocol_settings, 'network_settings.headers.Host');
                 $path = data_get($protocol_settings, 'network_settings.path');
-                $params['plugin'] = "obfs-local;obfs=websocket;obfs-host={$host};obfs-uri={$path}";
+                // F-F-02-08: strip ';' from values so they cannot inject
+                // extra plugin parameters (http_build_query below handles
+                // transport encoding of the assembled plugin string).
+                $safeHost = str_replace(';', '', (string) $host);
+                $safePath = str_replace(';', '', (string) $path);
+                $params['plugin'] = "obfs-local;obfs=websocket;obfs-host={$safeHost};obfs-uri={$safePath}";
                 break;
             case 'h2':
                 $params['obfs'] = 'h2';
@@ -422,7 +453,7 @@ class Shadowrocket extends AbstractProtocol
             'insecure' => data_get($protocol_settings, 'tls.allow_insecure'),
             'congestion_control' => data_get($protocol_settings, 'congestion_control', 'cubic')
         ];
-        if (data_get($protocol_settings, 'version') === 4) {
+        if ((int) data_get($protocol_settings, 'version') === 4) {
             $params['token'] = $password;
         } else {
             $params['uuid'] = $password;
@@ -455,7 +486,9 @@ class Shadowrocket extends AbstractProtocol
         $protocol_settings = $server['protocol_settings'];
         $name = rawurlencode($server['name']);
         $addr = Helper::wrapIPv6($server['host']);
-        $uri = 'socks://' . base64_encode("{$password}:{$password}@{$addr}:{$server['port']}") . "?method=auto#{$name}";
+        // F-F-02-11: URL-safe base64 userinfo; drop the non-standard
+        // method=auto parameter.
+        $uri = 'socks://' . self::b64Url("{$password}:{$password}@{$addr}:{$server['port']}") . "#{$name}";
         $uri .= "\r\n";
         return $uri;
     }

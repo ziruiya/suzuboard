@@ -5,6 +5,7 @@ namespace App\Protocols;
 use App\Utils\Helper;
 use App\Support\AbstractProtocol;
 use App\Models\Server;
+use Illuminate\Support\Facades\Log;
 
 class QuantumultX extends AbstractProtocol
 {
@@ -22,8 +23,19 @@ class QuantumultX extends AbstractProtocol
     protected const TRANSPORTS = [
         'vmess' => [0 => ['tcp', 'tcp-http', 'ws'], 1 => ['tcp', 'ws']],
         'vless' => [0 => ['tcp', 'tcp-http', 'ws'], 1 => ['tcp', 'ws'], 2 => ['tcp']],
-        'trojan' => [1 => ['tcp', 'ws']],
+        'trojan' => [1 => ['tcp', 'ws'], 2 => ['tcp', 'ws']],
     ];
+
+    /**
+     * F-F-02-01: QX lines are comma-separated key=value pairs. A raw comma
+     * or CRLF inside any interpolated value shifts the parse and can inject
+     * forged parameters (e.g. a second udp-relay). Percent-encode commas,
+     * strip CR/LF; '=' is safe because QX splits each pair on the first '='.
+     */
+    private static function qx($value): string
+    {
+        return str_replace([',', "\r", "\n"], ['%2C', '', ''], (string) ($value ?? ''));
+    }
 
     public function handle()
     {
@@ -54,8 +66,8 @@ class QuantumultX extends AbstractProtocol
         $addr = Helper::wrapIPv6($server['host']);
         $config = [
             "shadowsocks={$addr}:{$server['port']}",
-            "method=" . data_get($protocol_settings, 'cipher'),
-            "password={$password}",
+            "method=" . self::qx(data_get($protocol_settings, 'cipher')),
+            "password=" . self::qx($password),
         ];
 
         if (data_get($protocol_settings, 'plugin') && data_get($protocol_settings, 'plugin_opts')) {
@@ -73,14 +85,35 @@ class QuantumultX extends AbstractProtocol
                 ->all();
             if ($plugin === 'obfs') {
                 if (isset($parsedOpts['obfs'])) {
-                    $config[] = "obfs={$parsedOpts['obfs']}";
+                    $config[] = "obfs=" . self::qx($parsedOpts['obfs']);
                 }
                 if (isset($parsedOpts['obfs-host'])) {
-                    $config[] = "obfs-host={$parsedOpts['obfs-host']}";
+                    $config[] = "obfs-host=" . self::qx($parsedOpts['obfs-host']);
                 }
                 if (isset($parsedOpts['path'])) {
-                    $config[] = "obfs-uri={$parsedOpts['path']}";
+                    $config[] = "obfs-uri=" . self::qx($parsedOpts['path']);
                 }
+            } elseif ($plugin === 'v2ray-plugin') {
+                // F-F-02-02: previously every non-obfs plugin was silently
+                // dropped. Map v2ray-plugin websocket mode onto QX obfs.
+                $mode = $parsedOpts['mode'] ?? 'websocket';
+                if ($mode === 'websocket') {
+                    // 'tls' arrives as a bare flag (no '='), which the
+                    // key=value parser above drops; check raw segments.
+                    $useTls = isset($parsedOpts['tls'])
+                        || in_array('tls', array_map('trim', explode(';', (string) $pluginOpts)), true);
+                    $config[] = 'obfs=' . ($useTls ? 'wss' : 'ws');
+                    if (isset($parsedOpts['host'])) {
+                        $config[] = "obfs-host=" . self::qx($parsedOpts['host']);
+                    }
+                    if (isset($parsedOpts['path'])) {
+                        $config[] = "obfs-uri=" . self::qx($parsedOpts['path']);
+                    }
+                } else {
+                    Log::warning('[QuantumultX] unsupported v2ray-plugin mode; node emitted without plugin', ['mode' => $mode]);
+                }
+            } elseif ($plugin !== null && $plugin !== '') {
+                Log::warning('[QuantumultX] unsupported shadowsocks plugin; node emitted without plugin', ['plugin' => $plugin]);
             }
         }
 
@@ -93,13 +126,14 @@ class QuantumultX extends AbstractProtocol
     {
         $protocol_settings = $server['protocol_settings'];
         if (!self::supportsTransport('vmess', $protocol_settings)) {
+            Log::warning('[QuantumultX] vmess node skipped: unsupported transport', ['server_id' => $server['id'] ?? null, 'tls' => data_get($protocol_settings, 'tls'), 'network' => data_get($protocol_settings, 'network')]);
             return '';
         }
         $addr = Helper::wrapIPv6($server['host']);
         $config = [
             "vmess={$addr}:{$server['port']}",
-            "method=" . data_get($protocol_settings, 'cipher', 'chacha20-poly1305'),
-            "password={$uuid}",
+            "method=" . self::qx(data_get($protocol_settings, 'cipher', 'chacha20-poly1305')),
+            "password=" . self::qx($uuid),
         ];
 
         self::applyTransportSettings($config, $protocol_settings);
@@ -112,19 +146,20 @@ class QuantumultX extends AbstractProtocol
     {
         $protocol_settings = $server['protocol_settings'];
         if (!self::supportsTransport('vless', $protocol_settings)) {
+            Log::warning('[QuantumultX] vless node skipped: unsupported transport', ['server_id' => $server['id'] ?? null, 'tls' => data_get($protocol_settings, 'tls'), 'network' => data_get($protocol_settings, 'network')]);
             return '';
         }
         $addr = Helper::wrapIPv6($server['host']);
         $config = [
             "vless={$addr}:{$server['port']}",
             'method=none',
-            "password={$uuid}",
+            "password=" . self::qx($uuid),
         ];
 
         self::applyTransportSettings($config, $protocol_settings);
 
         if ($flow = data_get($protocol_settings, 'flow')) {
-            $config[] = "vless-flow={$flow}";
+            $config[] = "vless-flow=" . self::qx($flow);
         }
 
         self::applyCommonSettings($config, $server);
@@ -143,7 +178,7 @@ class QuantumultX extends AbstractProtocol
             case 'ws':
                 $config[] = $tlsMode ? 'obfs=wss' : 'obfs=ws';
                 if ($path = data_get($settings, 'network_settings.path')) {
-                    $config[] = "obfs-uri={$path}";
+                    $config[] = "obfs-uri=" . self::qx($path);
                 }
                 $host = data_get($settings, 'network_settings.headers.Host');
                 break;
@@ -152,7 +187,7 @@ class QuantumultX extends AbstractProtocol
                 if ($headerType === 'http') {
                     $config[] = 'obfs=http';
                     $paths = data_get($settings, 'network_settings.header.request.path', ['/']);
-                    $config[] = 'obfs-uri=' . (is_array($paths) ? ($paths[0] ?? '/') : $paths);
+                    $config[] = 'obfs-uri=' . self::qx(is_array($paths) ? ($paths[0] ?? '/') : $paths);
                     $hostVal = data_get($settings, 'network_settings.header.request.headers.Host');
                     $host = is_array($hostVal) ? ($hostVal[0] ?? null) : $hostVal;
                 } elseif ($tlsMode) {
@@ -165,10 +200,10 @@ class QuantumultX extends AbstractProtocol
             case 2: // Reality
                 $host = $host ?? data_get($settings, 'reality_settings.server_name');
                 if ($pubKey = data_get($settings, 'reality_settings.public_key')) {
-                    $config[] = "reality-base64-pubkey={$pubKey}";
+                    $config[] = "reality-base64-pubkey=" . self::qx($pubKey);
                 }
                 if ($shortId = data_get($settings, 'reality_settings.short_id')) {
-                    $config[] = "reality-hex-shortid={$shortId}";
+                    $config[] = "reality-hex-shortid=" . self::qx($shortId);
                 }
                 break;
             case 1: // TLS
@@ -180,7 +215,7 @@ class QuantumultX extends AbstractProtocol
         }
 
         if ($host) {
-            $config[] = ($nativeTls && !$isWs) ? "tls-host={$host}" : "obfs-host={$host}";
+            $config[] = ($nativeTls && !$isWs) ? "tls-host=" . self::qx($host) : "obfs-host=" . self::qx($host);
         }
     }
 
@@ -190,19 +225,20 @@ class QuantumultX extends AbstractProtocol
         if ($server['type'] !== Server::TYPE_HTTP) {
             $config[] = 'udp-relay=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false');
         }
-        $config[] = "tag={$server['name']}";
+        $config[] = "tag=" . self::qx($server['name']);
     }
 
     public static function buildTrojan($password, $server)
     {
         $protocol_settings = $server['protocol_settings'];
         if (!self::supportsTransport('trojan', $protocol_settings)) {
+            Log::warning('[QuantumultX] trojan node skipped: unsupported transport', ['server_id' => $server['id'] ?? null, 'tls' => data_get($protocol_settings, 'tls'), 'network' => data_get($protocol_settings, 'network')]);
             return '';
         }
         $addr = Helper::wrapIPv6($server['host']);
         $config = [
             "trojan={$addr}:{$server['port']}",
-            "password={$password}",
+            "password=" . self::qx($password),
         ];
 
         $tlsData = [
@@ -221,9 +257,9 @@ class QuantumultX extends AbstractProtocol
         $addr = Helper::wrapIPv6($server['host']);
         $config = [
             "anytls={$addr}:{$server['port']}",
-            "password={$password}",
+            "password=" . self::qx($password),
             'udp-relay=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false'),
-            "tag={$server['name']}",
+            "tag=" . self::qx($server['name']),
             "over-tls=true",
         ];
 
@@ -235,7 +271,7 @@ class QuantumultX extends AbstractProtocol
         }
 
         if ($serverName = data_get($protocol_settings, 'tls.server_name')) {
-            $config[] = "tls-host=$serverName";
+            $config[] = "tls-host=" . self::qx($serverName);
         }
 
         return implode(',', array_filter($config)) . "\r\n";
@@ -260,8 +296,8 @@ class QuantumultX extends AbstractProtocol
         $addr = Helper::wrapIPv6($server['host']);
         $config = [
             "socks5={$addr}:{$server['port']}",
-            "username={$password}",
-            "password={$password}",
+            "username=" . self::qx($password),
+            "password=" . self::qx($password),
         ];
 
         self::applyTransportSettings($config, self::nativeProxySettings($protocol_settings), true);
@@ -276,8 +312,8 @@ class QuantumultX extends AbstractProtocol
         $addr = Helper::wrapIPv6($server['host']);
         $config = [
             "http={$addr}:{$server['port']}",
-            "username={$password}",
-            "password={$password}",
+            "username=" . self::qx($password),
+            "password=" . self::qx($password),
         ];
 
         self::applyTransportSettings($config, self::nativeProxySettings($protocol_settings), true);

@@ -158,52 +158,70 @@ class SingBox extends AbstractProtocol
         }
 
         // A saved null explicitly selects the built-in template.
-        return json_decode($content ?? file_get_contents(resource_path('rules/default.sing-box.json')), true);
+        $decoded = json_decode($content ?? file_get_contents(resource_path('rules/default.sing-box.json')), true);
+        // F-F-02-31: never propagate a null/invalid template into
+        // buildOutbounds; fall back to the built-in default, then to an
+        // empty-outbounds skeleton.
+        if (!is_array($decoded) || !isset($decoded['outbounds']) || !is_array($decoded['outbounds'])) {
+            Log::warning('SingBox template decoded without outbounds; falling back to built-in default');
+            $decoded = json_decode((string) @file_get_contents(resource_path('rules/default.sing-box.json')), true);
+            if (!is_array($decoded) || !isset($decoded['outbounds']) || !is_array($decoded['outbounds'])) {
+                $decoded = is_array($decoded) ? $decoded : [];
+                $decoded['outbounds'] = [];
+            }
+        }
+        return $decoded;
     }
 
     protected function buildOutbounds()
     {
-        $outbounds = $this->config['outbounds'];
+        $outbounds = $this->config['outbounds'] ?? [];
         $proxies = [];
         foreach ($this->servers as $item) {
             $protocol_settings = $item['protocol_settings'];
+            // F-F-02-23: respect a node-level password override for every
+            // protocol (previously only shadowsocks did); fall back to the
+            // user uuid when the node carries no password of its own.
+            $credential = !empty($item['password']) ? $item['password'] : $this->user['uuid'];
             if ($item['type'] === Server::TYPE_SHADOWSOCKS) {
                 $ssConfig = $this->buildShadowsocks($item['password'], $item);
                 $proxies[] = $ssConfig;
             }
             if ($item['type'] === Server::TYPE_TROJAN) {
-                $trojanConfig = $this->buildTrojan($this->user['uuid'], $item);
+                $trojanConfig = $this->buildTrojan($credential, $item);
                 $proxies[] = $trojanConfig;
             }
             if ($item['type'] === Server::TYPE_VMESS) {
-                $vmessConfig = $this->buildVmess($this->user['uuid'], $item);
+                $vmessConfig = $this->buildVmess($credential, $item);
                 $proxies[] = $vmessConfig;
             }
             if (
                 $item['type'] === Server::TYPE_VLESS
-                && in_array(data_get($protocol_settings, 'network'), ['tcp', 'ws', 'grpc', 'http', 'quic', 'httpupgrade'])
+                // F-F-02-22: h2/xhttp are buildable by buildTransport and
+                // must not be silently dropped by this whitelist.
+                && in_array(data_get($protocol_settings, 'network'), ['tcp', 'ws', 'grpc', 'http', 'quic', 'httpupgrade', 'h2', 'xhttp'])
             ) {
-                $vlessConfig = $this->buildVless($this->user['uuid'], $item);
+                $vlessConfig = $this->buildVless($credential, $item);
                 $proxies[] = $vlessConfig;
             }
             if ($item['type'] === Server::TYPE_HYSTERIA) {
-                $hysteriaConfig = $this->buildHysteria($this->user['uuid'], $item);
+                $hysteriaConfig = $this->buildHysteria($credential, $item);
                 $proxies[] = $hysteriaConfig;
             }
             if ($item['type'] === Server::TYPE_TUIC) {
-                $tuicConfig = $this->buildTuic($this->user['uuid'], $item);
+                $tuicConfig = $this->buildTuic($credential, $item);
                 $proxies[] = $tuicConfig;
             }
             if ($item['type'] === Server::TYPE_ANYTLS) {
-                $anytlsConfig = $this->buildAnyTLS($this->user['uuid'], $item);
+                $anytlsConfig = $this->buildAnyTLS($credential, $item);
                 $proxies[] = $anytlsConfig;
             }
             if ($item['type'] === Server::TYPE_SOCKS) {
-                $socksConfig = $this->buildSocks($this->user['uuid'], $item);
+                $socksConfig = $this->buildSocks($credential, $item);
                 $proxies[] = $socksConfig;
             }
             if ($item['type'] === Server::TYPE_HTTP) {
-                $httpConfig = $this->buildHttp($this->user['uuid'], $item);
+                $httpConfig = $this->buildHttp($credential, $item);
                 $proxies[] = $httpConfig;
             }
         }
@@ -307,6 +325,13 @@ class SingBox extends AbstractProtocol
      */
     protected function matchesPattern(string $pattern, string $subject): bool
     {
+        // F-F-02-24: ReDoS guard — reject over-long patterns and nested
+        // quantifiers (the classic catastrophic-backtracking shape)
+        // before the pattern ever reaches preg_match.
+        if (strlen($pattern) > 200 || preg_match('/\([^)]*[+*][^)]*\)\s*[+*]/', $pattern) === 1) {
+            Log::warning('[SingBox] outbound pattern rejected by complexity guard', ['pattern' => $pattern]);
+            return false;
+        }
         static $cache = [];
 
         if (!isset($cache[$pattern])) {
@@ -464,7 +489,11 @@ class SingBox extends AbstractProtocol
             return $this->clientVersion;
         }
 
-        return '1.13.0';
+        // F-F-02-25: non-sing-box clients (hiddify/sfm/...) must not be
+        // assumed to run the newest core. Use a conservative floor whose
+        // format every supported client generation can parse; the legacy
+        // downgrade ladder in adaptConfigForVersion handles the rest.
+        return '1.11.0';
     }
 
     /**
@@ -703,7 +732,7 @@ class SingBox extends AbstractProtocol
             'alter_id' => 0,
         ];
 
-        if ($protocol_settings['tls']) {
+        if (data_get($protocol_settings, 'tls')) {
             $array['tls'] = [
                 'enabled' => true,
                 'insecure' => (bool) data_get($protocol_settings, 'tls_settings.allow_insecure'),
@@ -854,7 +883,7 @@ class SingBox extends AbstractProtocol
             'up_mbps' => data_get($protocol_settings, 'bandwidth.up'),
             'down_mbps' => data_get($protocol_settings, 'bandwidth.down'),
         ];
-        $versionConfig = match (data_get($protocol_settings, 'version', 1)) {
+        $versionConfig = match ((int) data_get($protocol_settings, 'version', 1)) {
             2 => [
                 'type' => 'hysteria2',
                 'password' => $password,
@@ -901,7 +930,7 @@ class SingBox extends AbstractProtocol
         }
         $this->appendEch($array['tls'], data_get($protocol_settings, 'tls.ech'));
 
-        if (data_get($protocol_settings, 'version') === 4) {
+        if ((int) data_get($protocol_settings, 'version') === 4) {
             $array['token'] = $password;
         } else {
             $array['uuid'] = $password;
@@ -1019,6 +1048,12 @@ class SingBox extends AbstractProtocol
                 'path' => data_get($protocol_settings, 'network_settings.path'),
                 'host' => data_get($protocol_settings, 'network_settings.host', $server['host']),
                 'headers' => data_get($protocol_settings, 'network_settings.headers')
+            ],
+            'xhttp' => [
+                'type' => 'xhttp',
+                'path' => data_get($protocol_settings, 'network_settings.path'),
+                'host' => data_get($protocol_settings, 'network_settings.host', $server['host']),
+                'mode' => data_get($protocol_settings, 'network_settings.mode', 'auto')
             ],
             'quic' => ['type' => 'quic'],
             default => null
