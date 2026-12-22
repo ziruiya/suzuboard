@@ -38,8 +38,24 @@ return new class extends Migration
             $created = true;
         }
 
-        if ($created && Schema::hasTable('v2_user')) {
+        // F-D-04-16: the backfill is NOT gated on $created. If the
+        // table already exists (a previous run created it but the
+        // backfill was interrupted, or it was pre-created manually),
+        // the missing opening_snapshot rows must still be written -
+        // the unique idempotency_key + insertOrIgnore below make
+        // re-running safe for users who already have their row.
+        // ($created is retained only as creation bookkeeping.)
+        //
+        // F-D-04-17: the whole backfill runs inside ONE transaction,
+        // so every chunk reads the same consistent snapshot of
+        // v2_user.balance instead of each chunk observing a different
+        // moment while live balance writes interleave with the
+        // migration. On InnoDB (REPEATABLE READ) all chunk SELECTs
+        // share the transaction's read view; on SQLite the write
+        // transaction serialises concurrent writers.
+        if (Schema::hasTable('v2_user')) {
             $now = time();
+            DB::transaction(function () use ($now): void {
             DB::table('v2_user')
                 ->select(['id', 'balance'])
                 ->orderBy('id')
@@ -61,6 +77,7 @@ return new class extends Migration
                         DB::table('suzu_balance_logs')->insertOrIgnore($rows);
                     }
                 }, 'id');
+            });
         }
     }
 

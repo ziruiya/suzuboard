@@ -34,6 +34,10 @@ return new class extends Migration {
      */
     public function up(): void
     {
+        // F-D-04-37: per-table guard - a mid-up() failure leaves earlier tables
+        // committed (MySQL DDL auto-commits); re-running must skip existing
+        // tables and create only the missing rest.
+        if (!Schema::hasTable('pool_parent_domains')) {
         Schema::create('pool_parent_domains', function (Blueprint $table) {
             $table->increments('id');
             $table->string('domain', 191);
@@ -54,14 +58,24 @@ return new class extends Migration {
             $table->unique('domain', 'pool_parent_domains_domain_unique');
             $table->index(['role', 'enabled'], 'pool_parent_domains_role_idx');
         });
+        }
 
+        // F-D-04-37: per-table guard - a mid-up() failure leaves earlier tables
+        // committed (MySQL DDL auto-commits); re-running must skip existing
+        // tables and create only the missing rest.
+        if (!Schema::hasTable('pool_cohorts')) {
         Schema::create('pool_cohorts', function (Blueprint $table) {
             $table->increments('id');
             // ACTIVE / DISSOLVED
             $table->string('status', 16)->default('ACTIVE');
             $table->timestamps();
         });
+        }
 
+        // F-D-04-37: per-table guard - a mid-up() failure leaves earlier tables
+        // committed (MySQL DDL auto-commits); re-running must skip existing
+        // tables and create only the missing rest.
+        if (!Schema::hasTable('pool_cohort_members')) {
         Schema::create('pool_cohort_members', function (Blueprint $table) {
             $table->increments('id');
             $table->unsignedInteger('cohort_id');
@@ -72,7 +86,12 @@ return new class extends Migration {
             $table->index(['cohort_id', 'left_at'], 'pool_cohort_members_cohort_idx');
             $table->index(['user_id', 'left_at'], 'pool_cohort_members_user_idx');
         });
+        }
 
+        // F-D-04-37: per-table guard - a mid-up() failure leaves earlier tables
+        // committed (MySQL DDL auto-commits); re-running must skip existing
+        // tables and create only the missing rest.
+        if (!Schema::hasTable('pool_labels')) {
         Schema::create('pool_labels', function (Blueprint $table) {
             $table->increments('id');
             // 12-char base32 label (a-z2-7), unique per parent domain.
@@ -101,7 +120,12 @@ return new class extends Migration {
             $table->index(['cohort_id', 'state'], 'pool_labels_cohort_state_idx');
             $table->index(['state', 'rotation_due_at'], 'pool_labels_rotation_idx');
         });
+        }
 
+        // F-D-04-37: per-table guard - a mid-up() failure leaves earlier tables
+        // committed (MySQL DDL auto-commits); re-running must skip existing
+        // tables and create only the missing rest.
+        if (!Schema::hasTable('pool_label_events')) {
         Schema::create('pool_label_events', function (Blueprint $table) {
             $table->increments('id');
             $table->unsignedInteger('label_id');
@@ -116,7 +140,12 @@ return new class extends Migration {
             $table->index(['label_id', 'created_at'], 'pool_label_events_label_idx');
             $table->index(['event', 'created_at'], 'pool_label_events_event_idx');
         });
+        }
 
+        // F-D-04-37: per-table guard - a mid-up() failure leaves earlier tables
+        // committed (MySQL DDL auto-commits); re-running must skip existing
+        // tables and create only the missing rest.
+        if (!Schema::hasTable('pool_sentinel_signals')) {
         Schema::create('pool_sentinel_signals', function (Blueprint $table) {
             $table->increments('id');
             $table->unsignedInteger('label_id');
@@ -129,7 +158,12 @@ return new class extends Migration {
             $table->unique(['label_id', 'round_key'], 'pool_sentinel_signals_round_unique');
             $table->index(['label_id', 'observed_at'], 'pool_sentinel_signals_label_idx');
         });
+        }
 
+        // F-D-04-37: per-table guard - a mid-up() failure leaves earlier tables
+        // committed (MySQL DDL auto-commits); re-running must skip existing
+        // tables and create only the missing rest.
+        if (!Schema::hasTable('pool_circuit_breakers')) {
         Schema::create('pool_circuit_breakers', function (Blueprint $table) {
             $table->increments('id');
             // GLOBAL / DOMAIN
@@ -144,7 +178,12 @@ return new class extends Migration {
             $table->timestamps();
             $table->index(['scope_type', 'scope_id', 'released_at'], 'pool_breakers_scope_idx');
         });
+        }
 
+        // F-D-04-37: per-table guard - a mid-up() failure leaves earlier tables
+        // committed (MySQL DDL auto-commits); re-running must skip existing
+        // tables and create only the missing rest.
+        if (!Schema::hasTable('pool_work_orders')) {
         Schema::create('pool_work_orders', function (Blueprint $table) {
             $table->increments('id');
             // DOMAIN_PURCHASE / MANUAL_RETIREMENT_REVIEW / QUARANTINE_REVIEW
@@ -159,7 +198,12 @@ return new class extends Migration {
             $table->timestamps();
             $table->index(['type', 'status'], 'pool_work_orders_type_status_idx');
         });
+        }
 
+        // F-D-04-37: per-table guard - a mid-up() failure leaves earlier tables
+        // committed (MySQL DDL auto-commits); re-running must skip existing
+        // tables and create only the missing rest.
+        if (!Schema::hasTable('pool_mint_batches')) {
         Schema::create('pool_mint_batches', function (Blueprint $table) {
             $table->increments('id');
             $table->unsignedInteger('parent_domain_id');
@@ -172,6 +216,7 @@ return new class extends Migration {
             $table->timestamps();
             $table->index(['parent_domain_id', 'status'], 'pool_mint_batches_domain_status_idx');
         });
+        }
     }
 
     public function down(): void

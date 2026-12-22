@@ -22,6 +22,13 @@ return new class extends Migration
      */
     public function up(): void
     {
+        // F-D-04-09: idempotent - skip when the table is missing or
+        // the column already exists, so a re-run completes instead of
+        // failing on a duplicate column.
+        if (!Schema::hasTable('v2_server') || Schema::hasColumn('v2_server', 'ss2022_key_stage')) {
+            return;
+        }
+
         Schema::table('v2_server', function (Blueprint $table) {
             $table->unsignedTinyInteger('ss2022_key_stage')->default(0)->after('ss2022_key');
         });

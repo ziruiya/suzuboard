@@ -18,13 +18,22 @@ return new class extends Migration {
      */
     public function up(): void
     {
+        // F-D-04-08: per-table guard - a mid-up() failure leaves earlier tables
+        // committed (MySQL DDL auto-commits); re-running must skip existing
+        // tables and create only the missing rest.
+        if (!Schema::hasTable('browse_dests')) {
         Schema::create('browse_dests', function (Blueprint $table) {
             $table->increments('id');
             $table->string('dest', 255);
             $table->unsignedTinyInteger('kind')->default(0); // 0=domain, 1=ip:port
             $table->unique('dest', 'browse_dests_dest_unique');
         });
+        }
 
+        // F-D-04-08: per-table guard - a mid-up() failure leaves earlier tables
+        // committed (MySQL DDL auto-commits); re-running must skip existing
+        // tables and create only the missing rest.
+        if (!Schema::hasTable('browse_facts')) {
         Schema::create('browse_facts', function (Blueprint $table) {
             $table->unsignedInteger('user_id');
             $table->unsignedInteger('hour_ts'); // UTC epoch, hour aligned
@@ -35,7 +44,12 @@ return new class extends Migration {
             $table->primary(['user_id', 'hour_ts', 'dest_id'], 'browse_facts_pk');
             $table->index(['dest_id', 'hour_ts'], 'browse_facts_dest_hour_idx');
         });
+        }
 
+        // F-D-04-08: per-table guard - a mid-up() failure leaves earlier tables
+        // committed (MySQL DDL auto-commits); re-running must skip existing
+        // tables and create only the missing rest.
+        if (!Schema::hasTable('browse_ingest_log')) {
         Schema::create('browse_ingest_log', function (Blueprint $table) {
             $table->integer('node_id');
             $table->unsignedInteger('hour_ts');
@@ -44,7 +58,12 @@ return new class extends Migration {
             $table->unsignedInteger('received_at'); // UTC epoch
             $table->primary(['node_id', 'hour_ts'], 'browse_ingest_log_pk');
         });
+        }
 
+        // F-D-04-08: per-table guard - a mid-up() failure leaves earlier tables
+        // committed (MySQL DDL auto-commits); re-running must skip existing
+        // tables and create only the missing rest.
+        if (!Schema::hasTable('browse_stage_parts')) {
         Schema::create('browse_stage_parts', function (Blueprint $table) {
             $table->integer('node_id');
             $table->unsignedInteger('hour_ts');
@@ -56,7 +75,12 @@ return new class extends Migration {
             $table->unsignedInteger('received_at'); // UTC epoch
             $table->primary(['node_id', 'hour_ts', 'part_no'], 'browse_stage_parts_pk');
         });
+        }
 
+        // F-D-04-08: per-table guard - a mid-up() failure leaves earlier tables
+        // committed (MySQL DDL auto-commits); re-running must skip existing
+        // tables and create only the missing rest.
+        if (!Schema::hasTable('browse_stage_rows')) {
         Schema::create('browse_stage_rows', function (Blueprint $table) {
             $table->integer('node_id');
             $table->unsignedInteger('hour_ts');
@@ -68,13 +92,19 @@ return new class extends Migration {
             $table->unsignedMediumInteger('hits')->default(1);
             $table->primary(['node_id', 'hour_ts', 'user_id', 'dest', 'kind'], 'browse_stage_rows_pk');
         });
+        }
 
+        // F-D-04-08: per-table guard - a mid-up() failure leaves earlier tables
+        // committed (MySQL DDL auto-commits); re-running must skip existing
+        // tables and create only the missing rest.
+        if (!Schema::hasTable('browse_repair_requests')) {
         Schema::create('browse_repair_requests', function (Blueprint $table) {
             $table->integer('node_id');
             $table->unsignedInteger('hour_ts');
             $table->unsignedInteger('created_at'); // UTC epoch
             $table->primary(['node_id', 'hour_ts'], 'browse_repair_requests_pk');
         });
+        }
     }
 
     public function down(): void

@@ -30,6 +30,7 @@ return new class extends Migration {
         });
 
         if (!$this->hasTradeLevelUnique()) {
+            $this->dropMismatchedNamedIndex();
             Schema::table('v2_commission_log', function (Blueprint $table) {
                 $table->unique(['trade_no', 'level'], self::INDEX_NAME);
             });
@@ -90,7 +91,40 @@ return new class extends Migration {
 
     private function hasTradeLevelUnique(): bool
     {
+        // F-D-04-18: a same-name index only counts when it actually
+        // IS the unique constraint over exactly (trade_no, level).
+        // A non-unique or wrong-column index carrying this name must
+        // not let up() skip creating the real constraint.
         return collect(Schema::getIndexes('v2_commission_log'))
-            ->contains(fn ($index) => ($index['name'] ?? null) === self::INDEX_NAME);
+            ->contains(fn ($index) => ($index['name'] ?? null) === self::INDEX_NAME
+                && !empty($index['unique'])
+                && ($index['columns'] ?? null) === ['trade_no', 'level']);
+    }
+
+    /**
+     * F-D-04-18: drop a same-name index that does not satisfy the
+     * constraint (non-unique or wrong columns) so up() can create
+     * the real unique index under the canonical name instead of
+     * colliding with the impostor.
+     */
+    private function dropMismatchedNamedIndex(): void
+    {
+        foreach (Schema::getIndexes('v2_commission_log') as $index) {
+            if (($index['name'] ?? null) !== self::INDEX_NAME) {
+                continue;
+            }
+            if (!empty($index['unique']) && ($index['columns'] ?? null) === ['trade_no', 'level']) {
+                return; // genuine constraint - nothing to drop
+            }
+            $isUnique = !empty($index['unique']);
+            Schema::table('v2_commission_log', function (Blueprint $table) use ($isUnique) {
+                if ($isUnique) {
+                    $table->dropUnique(self::INDEX_NAME);
+                } else {
+                    $table->dropIndex(self::INDEX_NAME);
+                }
+            });
+            return;
+        }
     }
 };

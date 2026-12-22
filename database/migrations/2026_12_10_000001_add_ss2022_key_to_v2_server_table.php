@@ -19,6 +19,13 @@ return new class extends Migration
      */
     public function up(): void
     {
+        // F-D-04-03: idempotent - skip when the table is missing or
+        // the column already exists, so a re-run completes instead of
+        // failing on a duplicate column.
+        if (!Schema::hasTable('v2_server') || Schema::hasColumn('v2_server', 'ss2022_key')) {
+            return;
+        }
+
         Schema::table('v2_server', function (Blueprint $table) {
             $table->string('ss2022_key', 64)->nullable()->after('cert_config');
         });

@@ -40,9 +40,49 @@ return new class extends Migration
     {
         // Non-destructive rollback: archive by rename, mirroring the
         // convention of the other 2026-12 suzu migrations.
-        if (!Schema::hasTable('v2_guest_identity')) {
+        //
+        // F-D-04-20: the archive name is not a fixed literal - if an
+        // archive from a previous rollback cycle already exists, the
+        // next ordinal is used instead of failing; and the table's
+        // indexes are renamed alongside the table (index names are
+        // database-global on some drivers, so leaving the original
+        // names on the archive would block a later up() from
+        // recreating the live indexes).
+        $this->archiveTable('v2_guest_identity');
+    }
+
+    private function archiveTable(string $table): void
+    {
+        if (!Schema::hasTable($table)) {
             return;
         }
-        Schema::rename('v2_guest_identity', 'v2_guest_identity_arc_20261218000001');
+
+        [$archive, $ordinal] = $this->archiveNameFor($table);
+
+        foreach (Schema::getIndexes($table) as $index) {
+            if (($index['primary'] ?? false) || empty($index['name'])) {
+                continue;
+            }
+            $from = $index['name'];
+            Schema::table($table, function (Blueprint $blueprint) use ($from, $ordinal) {
+                $blueprint->renameIndex($from, $from . '_arc' . $ordinal);
+            });
+        }
+
+        Schema::rename($table, $archive);
+    }
+
+    /** @return array{0: string, 1: int} archive table name and its cycle ordinal */
+    private function archiveNameFor(string $table): array
+    {
+        $base = $table . '_arc_20261218000001';
+        if (!Schema::hasTable($base)) {
+            return [$base, 1];
+        }
+        for ($ordinal = 2; ; $ordinal++) {
+            if (!Schema::hasTable($base . '_' . $ordinal)) {
+                return [$base . '_' . $ordinal, $ordinal];
+            }
+        }
     }
 };

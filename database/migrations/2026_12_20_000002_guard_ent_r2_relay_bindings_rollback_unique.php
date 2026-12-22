@@ -35,6 +35,13 @@ use Illuminate\Support\Facades\Schema;
  *   3. Otherwise (normal state) up() is a pure verification no-op.
  *   up() never touches row data.
  *
+ * F-D-04-45: the entry-unique check verifies the index itself, not
+ * just its name - ent_rules_entry_uniq only counts when it is a
+ * UNIQUE index over exactly (provider, public_entry_port, role_key).
+ * A same-name non-unique or wrong-column index is dropped and the
+ * real unique is rebuilt (after the duplicate precheck), instead of
+ * this guard certifying a state whose entry uniqueness is missing.
+ *
  * down() - precheck guard, per checklist Q3 in
  * database/migrations/README.md ("before down() re-adds a narrower
  * unique key it must precheck for duplicates and abort BEFORE any
@@ -62,19 +69,29 @@ return new class extends Migration
             return;
         }
 
-        $indexes = collect(Schema::getIndexes(self::TABLE))
+        $allIndexes = Schema::getIndexes(self::TABLE);
+        $indexes = collect($allIndexes)
             ->map(fn (array $index) => $index['name'] ?? null)
             ->filter()
             ->all();
 
-        if (in_array(self::LEGACY_UNIQUE, $indexes, true) && in_array(self::ENTRY_UNIQUE, $indexes, true)) {
+        // F-D-04-45: satisfied only by a genuinely UNIQUE index over
+        // exactly the role-aware columns, under any name.
+        $entryUniqueSatisfied = collect($allIndexes)->contains(
+            fn (array $index) => !empty($index['unique'])
+                && ($index['columns'] ?? null) === ['provider', 'public_entry_port', 'role_key']
+        );
+        $namedEntryIndex = collect($allIndexes)
+            ->first(fn (array $index) => ($index['name'] ?? null) === self::ENTRY_UNIQUE);
+
+        if (in_array(self::LEGACY_UNIQUE, $indexes, true) && $entryUniqueSatisfied) {
             Schema::table(self::TABLE, function (Blueprint $table) {
                 $table->dropUnique(self::LEGACY_UNIQUE);
             });
             $indexes = array_values(array_diff($indexes, [self::LEGACY_UNIQUE]));
         }
 
-        if (!in_array(self::ENTRY_UNIQUE, $indexes, true)) {
+        if (!$entryUniqueSatisfied) {
             // Precheck BEFORE any DDL (checklist Q3): duplicates under
             // the role-aware key would make the rebuild fail midway.
             $duplicates = DB::table(self::TABLE)
@@ -93,6 +110,22 @@ return new class extends Migration
                     . ' - duplicate (provider, public_entry_port, role_key) groups exist: ' . $summary
                     . '. Resolve the duplicates manually; no DDL has been executed.'
                 );
+            }
+
+            // F-D-04-45: a same-name impostor (non-unique or wrong
+            // columns) must be dropped first, or creating the real
+            // unique under the canonical name would collide with it.
+            // This runs only after the duplicate precheck above has
+            // passed, so no DDL precedes the precheck.
+            if ($namedEntryIndex !== null) {
+                $namedIsUnique = !empty($namedEntryIndex['unique']);
+                Schema::table(self::TABLE, function (Blueprint $table) use ($namedIsUnique) {
+                    if ($namedIsUnique) {
+                        $table->dropUnique(self::ENTRY_UNIQUE);
+                    } else {
+                        $table->dropIndex(self::ENTRY_UNIQUE);
+                    }
+                });
             }
 
             Schema::table(self::TABLE, function (Blueprint $table) {

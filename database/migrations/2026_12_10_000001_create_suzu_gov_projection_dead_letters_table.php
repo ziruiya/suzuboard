@@ -12,12 +12,27 @@ return new class extends Migration
         // applied_deltas, strict event-insert conflicts, ...) are recorded
         // here in a separate transaction together with their checkpoint,
         // so one bad batch can never stall the GOV usage projection.
+        //
+        // F-D-04-05: idempotent - skip when the table already exists,
+        // and abort loudly (instead of failing on a raw FK error) when
+        // the referenced suzu_gov_applied_batches table is missing.
+        if (Schema::hasTable('suzu_gov_projection_dead_letters')) {
+            return;
+        }
+        if (!Schema::hasTable('suzu_gov_applied_batches')) {
+            throw new \RuntimeException(
+                'suzu_gov_applied_batches is missing - run 2026_11_28_000004_create_suzu_gov_usage_projection before creating suzu_gov_projection_dead_letters.'
+            );
+        }
         Schema::create('suzu_gov_projection_dead_letters', function (Blueprint $table) {
             $table->unsignedBigInteger('source_id')->primary();
             $table->char('batch_identity', 64);
             $table->text('error');
             $table->integer('failed_at');
-            $table->foreign('source_id')->references('id')->on('suzu_gov_applied_batches')->cascadeOnDelete();
+            // F-D-04-06: RESTRICT, not CASCADE - deleting an applied-batch
+            // row must never silently destroy the dead-letter error
+            // evidence recorded against it (quarantine audit chain).
+            $table->foreign('source_id')->references('id')->on('suzu_gov_applied_batches')->restrictOnDelete();
         });
     }
 

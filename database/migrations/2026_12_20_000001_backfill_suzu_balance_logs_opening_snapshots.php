@@ -48,6 +48,19 @@ use Illuminate\Support\Facades\Schema;
  * still restores ledger self-consistency from the snapshot onward,
  * which is the invariant the original migration promised.
  *
+ * F-D-04-43: that limitation used to hide a worse defect - for a user
+ * who already had post-launch ledger rows but no opening row, adding
+ * an opening row with delta = current full balance makes the ledger's
+ * delta-sum double-count (the existing rows already sum towards that
+ * same balance). up() therefore now SKIPS any user who already has
+ * ANY suzu_balance_logs row: such a ledger has already started and
+ * cannot be re-based by appending a synthetic opening row; repairing
+ * it needs a case-by-case reconciliation, not this backfill. Only
+ * users with a completely empty ledger (the original defect's actual
+ * victims: table created, backfill never ran) receive an opening row,
+ * for whom delta = balance_after = balance is exactly consistent.
+ * Skipped user ids are logged so the residual set is auditable.
+ *
  * down(): IRREVERSIBLE BY DESIGN, explicitly. Compensation rows are
  * indistinguishable from rows inserted by the original migration (same
  * idempotency_key by design - a different key would create duplicate
@@ -83,15 +96,30 @@ return new class extends Migration
             return;
         }
 
-        // Unconditional backfill - this is the whole point of the
-        // compensation. No $created-style gate.
+        // Backfill for users with an EMPTY ledger only - this is the
+        // whole point of the compensation. No $created-style gate.
+        // F-D-04-43: users who already have any ledger row are
+        // skipped (see header) so their delta-sum is never
+        // double-counted by a synthetic opening row.
         $now = time();
+        $skippedUserIds = [];
         DB::table('v2_user')
             ->select(['id', 'balance'])
             ->orderBy('id')
-            ->chunkById(500, function ($users) use ($now): void {
+            ->chunkById(500, function ($users) use ($now, &$skippedUserIds): void {
+                $chunkIds = $users->map(fn ($user) => (int) $user->id)->all();
+                $usersWithLedgerRows = DB::table('suzu_balance_logs')
+                    ->whereIn('user_id', $chunkIds)
+                    ->distinct()
+                    ->pluck('user_id')
+                    ->map(fn ($id) => (int) $id)
+                    ->all();
                 $rows = [];
                 foreach ($users as $user) {
+                    if (in_array((int) $user->id, $usersWithLedgerRows, true)) {
+                        $skippedUserIds[] = (int) $user->id;
+                        continue;
+                    }
                     $bal = (int) ($user->balance ?? 0);
                     $rows[] = [
                         'user_id' => (int) $user->id,
@@ -107,6 +135,14 @@ return new class extends Migration
                     DB::table('suzu_balance_logs')->insertOrIgnore($rows);
                 }
             }, 'id');
+        if ($skippedUserIds !== []) {
+            \Illuminate\Support\Facades\Log::warning(
+                'F-D-04-43 opening-snapshot backfill skipped users who already have suzu_balance_logs rows; '
+                . 'appending a synthetic opening row would double-count their ledger delta-sum. '
+                . 'These users need case-by-case reconciliation.',
+                ['skipped_user_ids' => $skippedUserIds]
+            );
+        }
     }
 
     public function down(): void
