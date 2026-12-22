@@ -22,10 +22,10 @@ final class DatabaseIsolation
         // Include already resolved connections and later named connections / purges.
         $protect = static function (Connection $connection): void {
             $connection->beforeExecuting(static function (string $sql) use ($connection): void {
-                // Keep ordinary read-only tests independent of the scratch DB marker.
-                if (!preg_match('/\A\s*select\b[^;]*;?\s*\z/i', $sql)) {
-                    self::verify($connection);
-                }
+                // Verify every statement, reads included: a SELECT against a
+                // non-test database leaks production data just as a write
+                // corrupts it, and SELECT ... INTO / locking reads mutate.
+                self::verify($connection);
             });
         };
         foreach ($app['db']->getConnections() as $connection) {
@@ -44,8 +44,18 @@ final class DatabaseIsolation
         // instead of dereferencing null.
         $pdo = $connection->getPdo();
         if ($pdo === null) {
+            // Merge combination (DB-09 x R2-P2-079): with no live PDO,
+            // first verify the configured target (079: fail-closed,
+            // same criteria -- never reconnect towards an unverified
+            // target), then reconnect (DB-09: fork/disconnect cycles
+            // leave PDO null on the first write) and fall through to
+            // the live-PDO verification below.
+            self::verifyConfiguredTarget($connection);
             $connection->reconnect();
             $pdo = $connection->getPdo();
+            if ($pdo === null) {
+                return;
+            }
         }
         $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
         if ($driver === 'sqlite') {
@@ -65,6 +75,27 @@ final class DatabaseIsolation
                 return;
             }
             throw new RuntimeException("Refusing MySQL database '$name': expected panel_test_<id>.");
+        }
+        throw new RuntimeException("Refusing unverified test database driver: $driver");
+    }
+
+    private static function verifyConfiguredTarget(Connection $connection): void
+    {
+        $driver = (string) $connection->getConfig('driver');
+        $database = (string) $connection->getConfig('database');
+        if ($driver === 'sqlite') {
+            if ($database === ':memory:'
+                || (realpath(dirname($database)) === realpath(sys_get_temp_dir())
+                    && preg_match('/\Apanel_test_[a-zA-Z0-9_-]+\.sqlite\z/', basename($database)))) {
+                return;
+            }
+            throw new RuntimeException("Refusing non-test SQLite database: $database");
+        }
+        if ($driver === 'mysql') {
+            if (preg_match('/\Apanel_test_[a-z0-9_]+\z/', $database)) {
+                return;
+            }
+            throw new RuntimeException("Refusing MySQL database '$database': expected panel_test_<id>.");
         }
         throw new RuntimeException("Refusing unverified test database driver: $driver");
     }

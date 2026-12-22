@@ -118,8 +118,13 @@ class AdminFilterWhitelistTest extends TestCase
         $this->createUser('beta');
         $path = $this->admin . '/user/fetch';
 
+        // The probe value must match no fixture row: every fixture user has
+        // password 'fixture', so filtering password='fixture' would return
+        // total=3 whether the credential filter was ignored or applied.
+        // A value present in no row makes the two outcomes distinguishable
+        // (ignored -> total=3, applied -> total=0).
         foreach (['password', 'token', 'password_salt', 'not_a_column', 'invite_user.password', 'orders.id'] as $field) {
-            $this->postJson($path, ['filter' => [['id' => $field, 'value' => 'fixture']]])
+            $this->postJson($path, ['filter' => [['id' => $field, 'value' => 'r2p2079-no-such-value']]])
                 ->assertOk()->assertJsonPath('total', 3);
         }
         $this->postJson($path, ['filter' => [['value' => 'x'], 'oops']])

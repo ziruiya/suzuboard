@@ -120,6 +120,10 @@ class PanelAArchiveUploadTest extends TestCase
     {
         foreach (['plugin', 'theme'] as $kind) {
             yield "$kind traversal" => [$kind, 'package\\..\\outside.txt', null, null, 'Invalid ZIP entry path'];
+            yield "$kind traversal forward slash" => [$kind, 'package/../outside.txt', null, null, 'Invalid ZIP entry path'];
+            yield "$kind traversal forward slash root" => [$kind, '../outside.txt', null, null, 'Invalid ZIP entry path'];
+            yield "$kind absolute path" => [$kind, '/outside.txt', null, null, 'Invalid ZIP entry path'];
+            yield "$kind absolute windows path" => [$kind, 'C:/outside.txt', null, null, 'Invalid ZIP entry path'];
             yield "$kind symlink" => [$kind, null, 0120000, null, 'Unsupported ZIP entry type'];
             yield "$kind duplicate" => [$kind, 'package\\.\\config.json', null, null, 'Conflicting ZIP entry paths'];
             yield "$kind conflict" => [$kind, 'package/config.json/child', null, null, 'Conflicting ZIP entry paths'];
