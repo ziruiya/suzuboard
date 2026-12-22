@@ -152,6 +152,14 @@ class SuzuDnsCutoverService
         try {
             return $this->withBindingLock($lock, function () use ($binding, $cutoverChange, $expectedRevision, $actorId, $oldIp) {
                 $binding = $binding->fresh() ?? $binding;
+                // R2-P2-069 / F-P-31-33: re-read the cutover row INSIDE
+                // the lock (the caller's copy may be stale) and re-check
+                // the already-rolled-back state against fresh state, so
+                // two concurrent rollbacks cannot both pass.
+                $cutoverChange = $cutoverChange->fresh() ?? $cutoverChange;
+                if ($cutoverChange->rollback_status === SuzuEndpointChange::ROLLBACK_DONE) {
+                    throw new SuzuEndpointException('this cutover has already been rolled back');
+                }
                 return $this->rollbackLocked($binding, $cutoverChange, $expectedRevision, $actorId, (string) $oldIp);
             });
         } finally {
@@ -162,6 +170,24 @@ class SuzuDnsCutoverService
     private function rollbackLocked(SuzuEndpointBinding $binding, SuzuEndpointChange $cutoverChange, int $expectedRevision, ?int $actorId, string $oldIp): array
     {
         $this->assertBindingReady($binding);
+        // R2-P2-069 / F-P-31-33: a rollback is only valid for the
+        // binding's LATEST cutover whose result is still in place. If
+        // a newer cutover superseded this one, or the binding no
+        // longer holds this cutover's result IP, rolling back would
+        // silently overwrite a legitimate newer change with a stale IP.
+        $resultIp = $cutoverChange->new_binding['current_entry_ip'] ?? null;
+        if ($resultIp === null || (string) $binding->current_entry_ip !== (string) $resultIp) {
+            throw new SuzuEndpointException('rollback refused: the binding no longer holds this cutover\'s result value (a newer change superseded it); refusing to overwrite current DNS state with a stale value');
+        }
+        $newerCutover = SuzuEndpointChange::query()
+            ->where('contract_id', $cutoverChange->contract_id)
+            ->where('action', SuzuEndpointChange::ACTION_DNS_CUTOVER)
+            ->where('id', '>', $cutoverChange->id)
+            ->where('rollback_status', '!=', SuzuEndpointChange::ROLLBACK_DONE)
+            ->exists();
+        if ($newerCutover) {
+            throw new SuzuEndpointException('rollback refused: a newer cutover exists for this binding; only the latest cutover can be rolled back');
+        }
         if ($binding->revision !== $expectedRevision) {
             throw new SuzuEndpointException(
                 "revision conflict: binding is at {$binding->revision}, request presented {$expectedRevision}; reload and retry"
@@ -213,10 +239,26 @@ class SuzuDnsCutoverService
         return ['binding' => $binding, 'change' => $change];
     }
 
-    /** SB-ER-011: the per-binding serialization lock. */
+    /** SB-ER-011: the per-binding serialization lock.
+     *  R2-P2-069 / F-P-31-32: the TTL must outlive the worst case
+     *  inside the critical section — three serial Cloudflare calls
+     *  (read old, PATCH, read back), each bounded by the configured
+     *  timeout (default 15s = 45s worst case). The old fixed 30s TTL
+     *  expired mid-cutover under slow responses and let a second
+     *  operation into the same binding. TTL = 3 x timeout + 30s
+     *  margin, floored at 90s. */
     private function bindingLock(SuzuEndpointBinding $binding): \Illuminate\Contracts\Cache\Lock
     {
-        return \Illuminate\Support\Facades\Cache::lock('suzu-dns-cutover:binding:' . $binding->id, 30);
+        $timeout = (int) config('suzu_endpoint.cloudflare.timeout', 15);
+        $ttl = max(90, $timeout * 3 + 30);
+        return \Illuminate\Support\Facades\Cache::lock('suzu-dns-cutover:binding:' . $binding->id, $ttl);
+    }
+
+    /** Lock TTL (seconds) for the per-binding lock; exposed for tests. */
+    public function bindingLockTtlSeconds(): int
+    {
+        $timeout = (int) config('suzu_endpoint.cloudflare.timeout', 15);
+        return max(90, $timeout * 3 + 30);
     }
 
     private function withBindingLock(\Illuminate\Contracts\Cache\Lock $lock, callable $fn): mixed

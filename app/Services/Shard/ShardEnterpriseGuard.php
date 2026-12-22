@@ -5,6 +5,7 @@ namespace App\Services\Shard;
 use App\Models\Server;
 use App\Models\ServerMachine;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -45,19 +46,34 @@ final class ShardEnterpriseGuard
     public const OP_REASSIGN = 'reassign';
     public const OP_ROLE_CHANGE = 'role_change';
 
+    /**
+     * R2-P2-069 / F-P-31-01 (fail-closed): a missing structured
+     * enterprise source table must NEVER silently shrink the
+     * enterprise set (that made disable/delete/retire/reassign
+     * guards fail open when a migration had not run or a table was
+     * dropped). Missing source = loud refusal, not an empty set.
+     */
+    private function requireEnterpriseSourceTables(array $tables): void
+    {
+        foreach ($tables as $table) {
+            if (!Schema::hasTable($table)) {
+                Log::error('shard.enterprise_source_missing', ['table' => $table]);
+                throw new ShardException('enterprise_source_missing',
+                    "enterprise source table {$table} is missing; enterprise determination is unavailable and the guard fails closed");
+            }
+        }
+    }
+
     /** @return int[] enterprise server-group ids (structured sources). */
     public function enterpriseGroupIds(): array
     {
+        $this->requireEnterpriseSourceTables(['suzu_enterprise_inventory_kits', 'suzu_machine_fulfillments']);
         $fromPlans = DB::table('v2_plan')->whereIn('id', [6, 7])->whereNotNull('group_id')
             ->pluck('group_id')->map(fn ($v) => (int) $v)->all();
-        $fromKits = Schema::hasTable('suzu_enterprise_inventory_kits')
-            ? DB::table('suzu_enterprise_inventory_kits')->whereNotNull('stock_group_id')
-                ->pluck('stock_group_id')->map(fn ($v) => (int) $v)->all()
-            : [];
-        $fromFulfil = Schema::hasTable('suzu_machine_fulfillments')
-            ? DB::table('suzu_machine_fulfillments')->whereNotNull('group_id')
-                ->pluck('group_id')->map(fn ($v) => (int) $v)->all()
-            : [];
+        $fromKits = DB::table('suzu_enterprise_inventory_kits')->whereNotNull('stock_group_id')
+            ->pluck('stock_group_id')->map(fn ($v) => (int) $v)->all();
+        $fromFulfil = DB::table('suzu_machine_fulfillments')->whereNotNull('group_id')
+            ->pluck('group_id')->map(fn ($v) => (int) $v)->all();
         $set = array_values(array_unique(array_merge($fromPlans, $fromKits, $fromFulfil)));
         sort($set);
         return $set;
@@ -66,9 +82,7 @@ final class ShardEnterpriseGuard
     /** @return int[] v2_server ids registered as enterprise inventory nodes. */
     public function enterpriseInventoryServerIds(): array
     {
-        if (!Schema::hasTable('suzu_enterprise_inventory_nodes')) {
-            return [];
-        }
+        $this->requireEnterpriseSourceTables(['suzu_enterprise_inventory_nodes']);
         return DB::table('suzu_enterprise_inventory_nodes')->whereNotNull('server_id')
             ->pluck('server_id')->map(fn ($v) => (int) $v)->unique()->values()->all();
     }
@@ -119,9 +133,7 @@ final class ShardEnterpriseGuard
      */
     private function enterprisePurposeIdsForMachine(int $machineId): array
     {
-        if (!Schema::hasTable('suzu_enterprise_purpose')) {
-            return [];
-        }
+        $this->requireEnterpriseSourceTables(['suzu_enterprise_purpose']);
         return DB::table('suzu_enterprise_purpose')
             ->where('machine_id', $machineId)->pluck('id')
             ->map(static fn ($id) => (int) $id)->all();

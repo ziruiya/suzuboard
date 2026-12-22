@@ -253,7 +253,14 @@ class SubscriptionTokenService
     private function withRotationGuard(callable $callback): mixed
     {
         return DB::transaction(function () use ($callback) {
-            DB::table('suzu_token_rotation_guard')->where('id', 1)->lockForUpdate()->first();
+            // R2-P2-069 / F-P-31-28 (fail-closed): the guard row IS the
+            // serialization lock. If the seed row is missing (migration
+            // not run / row deleted) the lock was never held — refuse
+            // loudly instead of running the callback unserialized.
+            $guard = DB::table('suzu_token_rotation_guard')->where('id', 1)->lockForUpdate()->first();
+            if (!$guard) {
+                throw new \RuntimeException('suzu_token_rotation_guard row id=1 is missing; token rotation is refused (fail-closed) until the seed row is restored');
+            }
             return $callback();
         });
     }
@@ -338,14 +345,26 @@ class SubscriptionTokenService
     }
 
     /** R-04: a fresh token must collide with no live current or prev token. */
+    /** Max generation attempts before giving up (F-P-31-29). */
+    public const TOKEN_GENERATION_MAX_ATTEMPTS = 100;
+
     private function generateUniqueToken(?callable $generator = null): string
     {
         $generator ??= fn () => Helper::guid();
-        do {
+        // R2-P2-069 / F-P-31-29: bounded attempts. This loop runs inside
+        // the rotation-guard row-lock transaction; an unbounded loop
+        // (degenerate generator returning an occupied value forever)
+        // would hold the global lock and block every rotation and
+        // initial issuance indefinitely.
+        for ($attempt = 1; $attempt <= self::TOKEN_GENERATION_MAX_ATTEMPTS; $attempt++) {
             $token = $generator();
             $exists = User::where('token', $token)->orWhere('prev_token_hash', self::hashPrevToken($token))->exists();
-        } while ($exists);
-        return $token;
+            if (!$exists) {
+                return $token;
+            }
+        }
+        throw new \RuntimeException('could not generate a unique subscription token after '
+            . self::TOKEN_GENERATION_MAX_ATTEMPTS . ' attempts; refusing instead of looping inside the rotation guard lock');
     }
 
     /** R-17 fields only — never a plaintext token, URL or credential. */

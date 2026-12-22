@@ -30,8 +30,9 @@ use Illuminate\Support\Facades\DB;
  *     refuse the eventual re-point for other kinds anyway);
  *   - the target shard exists and is SERVING (status=1);
  *   - target != current shard;
- *   - no other prepared move exists for the user (one in-flight
- *     move per user; the lifecycle layer counts the same state).
+ *   - no other in-flight (prepared or committed) move exists for the user
+ *     (one in-flight move per user; the lifecycle layer counts the same
+ *     states, R2-P2-069 / F-P-31-15).
  *
  * Withdrawal is the inverse admin action for a prepared row:
  * state -> failed with failure_reason recording the withdrawal.
@@ -66,8 +67,12 @@ final class ShardMoveService
             if ((int) $target->status !== ServerShard::STATUS_SERVING) {
                 throw new ShardException('move_target_not_serving', '目标组别未在接客状态 (status!=1)');
             }
+            // R2-P2-069 / F-P-31-15: the in-flight set is prepared UNION
+            // committed (same口径 as ShardLifecycleService) — a committed
+            // move is still in flight until it converges or fails, so a
+            // second prepared move must be refused while one exists.
             $inFlight = ShardMove::where('user_id', $userId)
-                ->where('state', ShardMove::STATE_PREPARED)->exists();
+                ->whereIn('state', [ShardMove::STATE_PREPARED, ShardMove::STATE_COMMITTED])->exists();
             if ($inFlight) {
                 throw new ShardException('move_already_in_flight', '该用户已有在途迁组单');
             }

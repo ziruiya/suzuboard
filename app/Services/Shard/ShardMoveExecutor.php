@@ -72,51 +72,65 @@ final class ShardMoveExecutor
      */
     public function commit(int $moveId, string $actor): ShardMove
     {
-        $move = ShardMove::findOrFail($moveId);
-        if ($move->state === ShardMove::STATE_COMMITTED) {
-            return $move;
-        }
-        if ($move->state !== ShardMove::STATE_PREPARED) {
-            throw new ShardException('move_not_committable',
-                "move {$moveId} is {$move->state}, not prepared");
-        }
-        if (!$this->phase->moveEnabled()) {
-            throw new ShardException('move_disabled',
-                'shard_move_enabled=0: prepared moves do not advance while the switch is off (contract 5.4)');
-        }
+        // R2-P2-069 / F-P-31-10: the WHOLE commit — state pre-check,
+        // attribution switch and the committed stamp — runs inside ONE
+        // transaction that first takes the move row lock. Two
+        // concurrent commits of the same prepared move can no longer
+        // both pass the pre-check and double-switch the attribution
+        // (duplicate reason=admin_move audit rows); the second commit
+        // blocks on the row lock, then sees state=committed and
+        // returns idempotently. The attribution service joins this
+        // transaction (its own DB::transaction nests), so a failure
+        // after the switch rolls the switch back with the stamp.
+        try {
+            return DB::transaction(function () use ($moveId, $actor) {
+                $move = ShardMove::query()->where('id', $moveId)->lockForUpdate()->first();
+                if (!$move) {
+                    throw new \Illuminate\Database\Eloquent\ModelNotFoundException(
+                        'No query results for model [' . ShardMove::class . "] {$moveId}");
+                }
+                if ($move->state === ShardMove::STATE_COMMITTED) {
+                    return $move;
+                }
+                if ($move->state !== ShardMove::STATE_PREPARED) {
+                    throw new ShardException('move_not_committable',
+                        "move {$moveId} is {$move->state}, not prepared");
+                }
+                if (!$this->phase->moveEnabled()) {
+                    throw new ShardException('move_disabled',
+                        'shard_move_enabled=0: prepared moves do not advance while the switch is off (contract 5.4)');
+                }
 
-        $user = User::findOrFail((int) $move->user_id);
-        $alreadyThere = (int) $user->shard_kind === ShardAttributionService::KIND_FORMAL
-            && (int) $user->shard_id === (int) $move->to_shard_id;
-        if (!$alreadyThere) {
-            try {
-                $this->attribution->switchFormalAttribution(
-                    $user,
-                    (int) $move->to_shard_id,
-                    $actor,
-                    [ServerShard::STATUS_SERVING],
-                    true
-                );
-            } catch (ShardException $e) {
-                return $this->markFailed($move,
-                    'commit_refused: ' . $e->reason . ' - ' . $e->getMessage());
-            }
-        }
+                $user = User::findOrFail((int) $move->user_id);
+                $alreadyThere = (int) $user->shard_kind === ShardAttributionService::KIND_FORMAL
+                    && (int) $user->shard_id === (int) $move->to_shard_id;
+                if (!$alreadyThere) {
+                    try {
+                        $this->attribution->switchFormalAttribution(
+                            $user,
+                            (int) $move->to_shard_id,
+                            $actor,
+                            [ServerShard::STATUS_SERVING],
+                            true
+                        );
+                    } catch (ShardException $e) {
+                        // markFailed takes the move row lock in its own
+                        // transaction; it must run AFTER this transaction
+                        // releases the lock, so signal it via a marker.
+                        throw new CommitRefusedException($e);
+                    }
+                }
 
-        return DB::transaction(function () use ($move) {
-            $locked = ShardMove::query()->where('id', $move->id)->lockForUpdate()->first();
-            if ($locked->state === ShardMove::STATE_COMMITTED) {
-                return $locked;
-            }
-            if ($locked->state !== ShardMove::STATE_PREPARED) {
-                throw new ShardException('move_not_committable',
-                    "move {$move->id} became {$locked->state} during commit");
-            }
-            $locked->state = ShardMove::STATE_COMMITTED;
-            $locked->committed_at = time();
-            $locked->save();
-            return $locked;
-        });
+                $move->state = ShardMove::STATE_COMMITTED;
+                $move->committed_at = time();
+                $move->save();
+                return $move;
+            });
+        } catch (CommitRefusedException $refused) {
+            $move = ShardMove::findOrFail($moveId);
+            return $this->markFailed($move,
+                'commit_refused: ' . $refused->shard->reason . ' - ' . $refused->shard->getMessage());
+        }
     }
 
     /**
@@ -298,5 +312,14 @@ final class ShardMoveExecutor
             $locked->save();
             return $locked;
         });
+    }
+}
+
+/** Internal control-flow marker for ShardMoveExecutor::commit (F-P-31-10). */
+final class CommitRefusedException extends \RuntimeException
+{
+    public function __construct(public readonly ShardException $shard)
+    {
+        parent::__construct($shard->getMessage());
     }
 }

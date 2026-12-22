@@ -130,24 +130,36 @@ final class ShardPhaseService
      */
     public function setBoundaryEnabled(bool $on, string $actor): void
     {
-        if (!$on && $this->boundaryEnabled()) {
-            $otherServing = ServerShard::query()
-                ->where('id', '!=', 1)
-                ->whereIn('status', [ServerShard::STATUS_SERVING, ServerShard::STATUS_EXIT_ONLY])
-                ->count();
-            if ($otherServing > 0) {
-                throw new ShardException('boundary_disable_barred',
-                    "cannot disable the shard boundary: {$otherServing} other shard(s) are serving/exit-only (contract 5.2)");
+        // R2-P2-069 / F-P-31-17: guard checks and the switch write run
+        // in ONE transaction. The boundary settings row is locked
+        // first (the serialization point for boundary flips), then the
+        // shard and in-flight-move rows are read under lockForUpdate,
+        // so a shard turning serving or a move being prepared between
+        // check and write can no longer slip past the guard (TOCTOU,
+        // fail-open direction closed).
+        DB::transaction(function () use ($on, $actor) {
+            Setting::query()->where('name', self::BOUNDARY_KEY)->lockForUpdate()->first();
+            if (!$on && $this->boundaryEnabled()) {
+                $otherServing = ServerShard::query()
+                    ->where('id', '!=', 1)
+                    ->whereIn('status', [ServerShard::STATUS_SERVING, ServerShard::STATUS_EXIT_ONLY])
+                    ->lockForUpdate()
+                    ->count();
+                if ($otherServing > 0) {
+                    throw new ShardException('boundary_disable_barred',
+                        "cannot disable the shard boundary: {$otherServing} other shard(s) are serving/exit-only (contract 5.2)");
+                }
+                $inFlight = ShardMove::query()
+                    ->whereIn('state', [ShardMove::STATE_PREPARED, ShardMove::STATE_COMMITTED])
+                    ->lockForUpdate()
+                    ->count();
+                if ($inFlight > 0) {
+                    throw new ShardException('boundary_disable_barred',
+                        "cannot disable the shard boundary: {$inFlight} move(s) in flight (contract 5.2)");
+                }
             }
-            $inFlight = ShardMove::query()
-                ->whereIn('state', [ShardMove::STATE_PREPARED, ShardMove::STATE_COMMITTED])
-                ->count();
-            if ($inFlight > 0) {
-                throw new ShardException('boundary_disable_barred',
-                    "cannot disable the shard boundary: {$inFlight} move(s) in flight (contract 5.2)");
-            }
-        }
-        $this->writeSwitch(self::BOUNDARY_KEY, $on, $actor);
+            $this->writeSwitch(self::BOUNDARY_KEY, $on, $actor);
+        });
     }
 
     private function writeSwitch(string $key, bool $on, string $actor): void

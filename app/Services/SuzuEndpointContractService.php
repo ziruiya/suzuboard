@@ -110,17 +110,24 @@ class SuzuEndpointContractService
         $fields = $this->extractFrozenFields($server);
         $hash = $this->contractHash($fields);
 
-        $latest = SuzuEndpointContract::where('logical_node_id', $server->id)
-            ->orderByDesc('version')
-            ->first();
+        // R2-P2-069 / F-P-31-36: the latest-contract read happens
+        // INSIDE the transaction under lockForUpdate. Previously it was
+        // read unlocked before the transaction, so two concurrent
+        // snapshots of the same node could both compute version+1 from
+        // the same stale latest and fork the version chain with two
+        // ACTIVE contracts at the same version.
+        return DB::transaction(function () use ($server, $fields, $hash, $actorId) {
+            $latest = SuzuEndpointContract::where('logical_node_id', $server->id)
+                ->orderByDesc('version')
+                ->lockForUpdate()
+                ->first();
 
-        if ($latest && $latest->contract_hash === $hash) {
-            return ['contract' => $latest, 'alarm' => false, 'drift' => [], 'created' => false];
-        }
+            if ($latest && $latest->contract_hash === $hash) {
+                return ['contract' => $latest, 'alarm' => false, 'drift' => [], 'created' => false];
+            }
 
-        $drift = $latest ? $this->diffFields($latest->frozenFields(), $fields) : [];
+            $drift = $latest ? $this->diffFields($latest->frozenFields(), $fields) : [];
 
-        return DB::transaction(function () use ($server, $fields, $hash, $latest, $drift, $actorId) {
             if ($latest && $latest->status === SuzuEndpointContract::STATUS_ACTIVE) {
                 $latest->status = SuzuEndpointContract::STATUS_SUPERSEDED;
                 $latest->save();
