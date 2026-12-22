@@ -271,6 +271,7 @@ class ModelGuardedAllowListTest extends TestCase
 
     public function test_setting_create_blocks_client_supplied_id(): void
     {
+        $maxIdBefore = (int) Setting::max('id');
         $setting = Setting::create([
             'id' => 999,
             'name' => 'guarded_key',
@@ -278,7 +279,12 @@ class ModelGuardedAllowListTest extends TestCase
             'group' => 'guarded_group',
         ]);
 
-        $this->assertNotSame(999, (int) $setting->id);
+        // The id must be the next server-side auto-increment value, not
+        // merely "not 999": no row may exist under the client id, and
+        // the persisted row (found by name) carries the generated id.
+        $this->assertSame($maxIdBefore + 1, (int) $setting->id);
+        $this->assertDatabaseMissing('v2_settings', ['id' => 999]);
+        $this->assertSame((int) $setting->id, (int) DB::table('v2_settings')->where('name', 'guarded_key')->value('id'));
         $this->assertSame('guarded_key', $setting->name);
         $this->assertSame('v1', DB::table('v2_settings')->where('name', 'guarded_key')->value('value'));
         $this->assertSame('guarded_group', DB::table('v2_settings')->where('name', 'guarded_key')->value('group'));
@@ -290,13 +296,16 @@ class ModelGuardedAllowListTest extends TestCase
 
     public function test_subscribe_template_create_blocks_client_supplied_id(): void
     {
+        $maxIdBefore = (int) SubscribeTemplate::max('id');
         $template = SubscribeTemplate::create([
             'id' => 999,
             'name' => 'guarded_tpl',
             'content' => 'content-1',
         ]);
 
-        $this->assertNotSame(999, (int) $template->id);
+        $this->assertSame($maxIdBefore + 1, (int) $template->id);
+        $this->assertDatabaseMissing('v2_subscribe_templates', ['id' => 999]);
+        $this->assertSame((int) $template->id, (int) DB::table('v2_subscribe_templates')->where('name', 'guarded_tpl')->value('id'));
         $this->assertSame('content-1', DB::table('v2_subscribe_templates')->where('name', 'guarded_tpl')->value('content'));
 
         SubscribeTemplate::setContent('guarded_tpl', 'content-2');

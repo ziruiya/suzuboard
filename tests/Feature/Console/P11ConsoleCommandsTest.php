@@ -21,32 +21,63 @@ class P11ConsoleCommandsTest extends TestCase
     public function test_shard_activate_step3_failure_rolls_back_all_writes(): void
     {
         $file = tempnam(sys_get_temp_dir(), 'p11-lines-');
-        file_put_contents($file, '');
+        // Step 1 (catch-up backfill) refuses an empty or unknown line
+        // set, so seed one real server row and feed its id: the test
+        // only exercises the step-3 rollback contract if steps 1-2
+        // genuinely pass first.
+        $lineServer = \App\Models\Server::query()->create([
+            'name' => 'p11-line', 'type' => 'vless', 'host' => 'p11.example.test',
+            'port' => '443', 'server_port' => 443, 'rate' => 1,
+            'group_ids' => ['1'], 'show' => true, 'enabled' => true,
+        ]);
+        file_put_contents($file, $lineServer->id . "\n");
 
         // Saboteur: the fourth step-3 write (move switch) blows up after
         // the activation state and two switches have already been written.
-        DB::listen(function ($query) {
-            if (str_contains($query->sql, 'shard_move_enabled')) {
+        // The switch key travels as a query binding, not as SQL text, so
+        // the listener must match bindings as well as the SQL string.
+        // The switch rows are updated by id, so the key name only ever
+        // appears as a binding on the read-before-write inside the
+        // switch write path; match SQL text and bindings alike. The
+        // saboteur is armed only while the command runs — disarmed
+        // before the read-back assertions below (moveEnabled() itself
+        // queries by the key name).
+        $armed = new \stdClass;
+        $armed->on = true;
+        DB::listen(function ($query) use ($armed) {
+            if ($armed->on && (str_contains($query->sql, 'shard_move_enabled')
+                || in_array('shard_move_enabled', $query->bindings, true))) {
                 throw new \RuntimeException('sabotaged move switch write');
             }
         });
 
         $exit = null;
+        $thrown = null;
         try {
             $exit = \Illuminate\Support\Facades\Artisan::call('shard:activate', [
                 '--line-ids-file' => $file, '--actor' => 'admin:1', '--confirm-writes-paused' => true,
             ]);
-        } catch (\Throwable) {
-            $exit = -1;
+        } catch (\Throwable $e) {
+            $thrown = $e;
         } finally {
             unlink($file);
         }
+        $armed->on = false;
 
-        $this->assertNotSame(0, $exit);
+        // Exit-code contract, pinned exactly: a step-3 write failure is
+        // NOT a graceful non-zero return. The sabotage exception escapes
+        // Artisan::call uncaught, so no exit code is ever produced; the
+        // old assertNotSame(0, $exit) could not tell that crash apart
+        // from a clean FAILURE return (and, with the original empty
+        // line file, the command never even reached step 3).
+        $this->assertNull($exit, 'a step-3 crash must not be mistaken for a graceful failure return');
+        $this->assertInstanceOf(\RuntimeException::class, $thrown);
+        $this->assertSame('sabotaged move switch write', $thrown->getMessage());
         $phase = app(ShardPhaseService::class);
         $this->assertFalse($phase->isActivated(), 'activation state must roll back with the failed step 3');
         $this->assertFalse($phase->autosignEnabled(), 'autosign switch must roll back with the failed step 3');
         $this->assertFalse($phase->boundaryEnabled(), 'boundary switch must roll back with the failed step 3');
+        $this->assertFalse($phase->moveEnabled(), 'move switch must roll back with the failed step 3');
     }
 
     public function test_migrate_from_v2b_failure_returns_failure_exit_code(): void

@@ -41,10 +41,8 @@ class EmailIdentityTest extends TestCase
 
     public function test_email_normalization_does_not_remove_accents(): void
     {
-        $this->assertNotSame(
-            User::normalizeEmail('jose@example.com'),
-            User::normalizeEmail('josé@example.com')
-        );
+        $this->assertSame('jose@example.com', User::normalizeEmail('jose@example.com'));
+        $this->assertSame('josé@example.com', User::normalizeEmail('josé@example.com'));
     }
 
     public function test_generated_user_without_password_is_rejected(): void

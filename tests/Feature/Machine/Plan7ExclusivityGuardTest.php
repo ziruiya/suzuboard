@@ -133,12 +133,15 @@ class Plan7ExclusivityGuardTest extends MachineTestCase
     public function test_manage_assignment_path_and_locked_guard_reject_fulfillment_machine(): void
     {
         $fulfillment = $this->deliveredFulfillment();
-        $response = app(ManageController::class)->update(Request::create('/', 'POST', [
+        $rawResponse = app(ManageController::class)->update(Request::create('/', 'POST', [
             'id' => $this->vipServer->id,
             'machine_id' => $fulfillment->machine_id,
-        ]))->getData(true);
+        ]));
+        $response = $rawResponse->getData(true);
 
-        $this->assertNotSame('success', $response['status']);
+        $this->assertSame(422, $rawResponse->getStatusCode());
+        $this->assertSame('fail', $response['status']);
+        $this->assertStringContainsString('enterprise dependencies block this reassign', $response['message']);
         $this->assertSame((int) $this->vipMachine->id, (int) $this->vipServer->fresh()->machine_id);
         $this->assertNotNull(MachineRoleService::nodeAssignmentError((int) $fulfillment->machine_id));
 
@@ -243,9 +246,14 @@ class Plan7ExclusivityGuardTest extends MachineTestCase
         $fulfillment->save();
         $purpose = $this->purpose();
 
-        [, $response] = $this->updateBlueprint($purpose, (int) $fulfillment->machine_id);
+        [$status, $response] = $this->updateBlueprint($purpose, (int) $fulfillment->machine_id);
 
-        $this->assertNotSame('success', $response['status']);
+        $this->assertSame(422, $status);
+        $this->assertSame('fail', $response['status']);
+        $this->assertSame(
+            'machine ' . $fulfillment->machine_id . ' belongs to fulfilment ' . $fulfillment->id . ' and cannot be assigned to enterprise inventory',
+            $response['message']
+        );
         $this->assertSame((int) $this->vipMachine->id, (int) $purpose->fresh()->machine_id);
         $this->assertSame((int) $fulfillment->id, MachineExclusivityGuard::ownerFulfillmentId((int) $fulfillment->machine_id));
     }

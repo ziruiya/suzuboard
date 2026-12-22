@@ -167,7 +167,8 @@ namespace Tests\Feature\Payment {
             $this->assertSame(OrderService::PAYMENT_APPLIED, $result);
             $fresh = Order::findOrFail($order->id);
             $this->assertSame('CB-P4-OK', $fresh->callback_no);
-            $this->assertNotSame(Order::STATUS_PENDING, $fresh->status);
+            $this->assertSame(Order::STATUS_COMPLETED, $fresh->status, 'reconciled evidence must fulfil the order to COMPLETED, not any non-PENDING state');
+            $this->assertNotNull($fresh->paid_at);
         }
 
         public function test_balance_covered_order_still_pays_without_evidence(): void

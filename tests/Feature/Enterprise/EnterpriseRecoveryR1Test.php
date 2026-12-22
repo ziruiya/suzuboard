@@ -252,8 +252,27 @@ class EnterpriseRecoveryR1Test extends EnterpriseTestCase
     {
         $kit = $this->quarantinedByHealthKit();
         $this->registerRulePair();
+        $oldServerIds = \App\Models\EnterpriseInventoryNode::where('kit_id', $kit->id)
+            ->pluck('server_id')->map(fn ($v) => (int) $v)->all();
+        $serverCountBefore = \App\Models\Server::count();
         $rebuilt = app(EnterpriseKitBuilderService::class)->rebuildKit($kit->fresh());
-        $this->assertNotSame(EnterpriseInventoryKit::STATUS_QUARANTINED, $rebuilt->fresh()->status);
+        // Destructive rebuild, pinned exactly (not merely "not
+        // QUARANTINED"): the kit verifies READY again, its node pair is
+        // re-bound to freshly created servers (the quarantined nodes'
+        // servers are replaced, never reused), and the kit's rules
+        // rotate — the old pair DISABLED, a fresh pair IN_USE.
+        $this->assertSame(EnterpriseInventoryKit::STATUS_READY, $rebuilt->fresh()->status);
+        $nodesAfter = \App\Models\EnterpriseInventoryNode::where('kit_id', $kit->id)->get();
+        $this->assertCount(2, $nodesAfter);
+        $this->assertSame(['backup', 'primary'], $nodesAfter->pluck('node_role')->sort()->values()->all());
+        foreach ($nodesAfter as $node) {
+            $this->assertNotNull($node->server_id);
+            $this->assertNotContains((int) $node->server_id, $oldServerIds, 'rebuild must bind fresh servers, not the quarantined ones');
+        }
+        $this->assertSame($serverCountBefore + 2, \App\Models\Server::count());
+        $rulesAfter = \App\Models\EnterpriseInventoryRule::where('kit_id', $kit->id)->get();
+        $this->assertSame(2, $rulesAfter->where('status', 'DISABLED')->count(), 'the rebuild disables the old rule pair');
+        $this->assertSame(2, $rulesAfter->where('status', 'IN_USE')->count(), 'the rebuild installs a fresh IN_USE rule pair');
         $this->assertTrue(
             EnterpriseInventoryLog::where('kit_id', $kit->id)->where('event', 'kit.rebuild')->exists()
         );

@@ -269,7 +269,7 @@ class AutohealH0Test extends TestCase
         for ($i = 0; $i < 3; $i++) {
             $this->obs($id, 'agent.instance', ['alive' => false, 'clock_offset_ms' => 60000]);
         }
-        $this->assertNotSame('DOWN', $this->engine->evaluate($id, $this->now));
+        $this->assertSame('UNKNOWN', $this->engine->evaluate($id, $this->now), 'clock-skewed evidence is excluded, so the verdict must be UNKNOWN, not merely not-DOWN');
     }
 
     public function test_v16_single_root_event_and_single_sim_transaction_for_many_children(): void
@@ -410,8 +410,8 @@ class AutohealH0Test extends TestCase
             $this->engine->recordObservation($id, 'agent', 'agent.instance',
                 ['alive' => null, 'config_applied' => true], $this->now->addMinutes($i));
         }
-        $this->assertNotSame('DOWN', $this->engine->evaluate($id, $this->now->addMinutes(3)));
-        $this->assertNotSame('DOWN', $this->state($id)->health_state);
+        $this->assertSame('UNKNOWN', $this->engine->evaluate($id, $this->now->addMinutes(3)), 'alive=null is indeterminate measurement: verdict must be UNKNOWN');
+        $this->assertSame('UNKNOWN', $this->state($id)->health_state);
     }
 
     public function test_m14r1_overseas_contradiction_blocks_external(): void
@@ -427,7 +427,9 @@ class AutohealH0Test extends TestCase
         // evidence can never ground an EXTERNAL attribution.
         $this->engine->recordObservation($id, 'probe', 'probe.handshake',
             ['ok' => true, 'probe_point' => 'overseas-jp'], $this->now->addMinutes(3));
-        $this->assertNotSame('DOWN', $this->engine->evaluate($id, $this->now->addMinutes(3)));
+        $this->assertSame('SUSPECT', $this->engine->evaluate($id, $this->now->addMinutes(3)), 'contradictory overseas evidence can ground neither DOWN nor EXTERNAL: verdict must be SUSPECT');
+        $this->assertSame('SUSPECT', $this->state($id)->health_state);
+        $this->assertSame('UNKNOWN', $this->state($id)->fault_domain);
     }
 
     public function test_m12r1_probe_plan_is_per_entry(): void

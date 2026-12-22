@@ -117,10 +117,14 @@ class EntR4SnapshotTest extends EnterpriseTestCase
         EnterpriseKitContractSnapshot::where('kit_id', $kit->id)->delete();
 
         $buyer = $this->makeUser();
+        $versionBefore = (int) $kit->fresh()->current_contract_version;
         $order = $this->purchaseAndPay($buyer);
 
-        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status, 'a kit with no contract baseline must not be delivered silently');
-        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $order->status, 'a kit with no contract baseline must not be delivered silently');
+        $kitAfter = $kit->fresh();
+        $this->assertSame(EnterpriseInventoryKit::STATUS_HELD, $kitAfter->status, 'fail-closed: the kit stays HELD (reserved by the paid order), never ASSIGNED');
+        $this->assertSame($versionBefore, (int) $kitAfter->current_contract_version, 'fail-closed: no assignment snapshot version may be written');
+        $this->assertNull($buyer->fresh()->plan_id, 'fail-closed: the buyer must not be bound to a plan');
     }
 
     public function test_assignment_with_incomplete_current_version_fails_closed(): void
@@ -135,10 +139,14 @@ class EntR4SnapshotTest extends EnterpriseTestCase
             ->delete();
 
         $buyer = $this->makeUser();
+        $versionBefore = (int) $kit->fresh()->current_contract_version;
         $order = $this->purchaseAndPay($buyer);
 
-        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status, 'incomplete current snapshot set must not be bound to a customer');
-        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $order->status, 'incomplete current snapshot set must not be bound to a customer');
+        $kitAfter = $kit->fresh();
+        $this->assertSame(EnterpriseInventoryKit::STATUS_HELD, $kitAfter->status, 'fail-closed: the kit stays HELD (reserved by the paid order), never ASSIGNED');
+        $this->assertSame($versionBefore, (int) $kitAfter->current_contract_version, 'fail-closed: no assignment snapshot version may be written');
+        $this->assertNull($buyer->fresh()->plan_id, 'fail-closed: the buyer must not be bound to a plan');
     }
 
     public function test_assignment_with_foreign_server_in_current_version_fails_closed(): void
@@ -154,10 +162,14 @@ class EntR4SnapshotTest extends EnterpriseTestCase
         $row->save();
 
         $buyer = $this->makeUser();
+        $versionBefore = (int) $kit->fresh()->current_contract_version;
         $order = $this->purchaseAndPay($buyer);
 
-        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status, 'identity-inconsistent current snapshot set must fail closed');
-        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $order->status, 'identity-inconsistent current snapshot set must fail closed');
+        $kitAfter = $kit->fresh();
+        $this->assertSame(EnterpriseInventoryKit::STATUS_HELD, $kitAfter->status, 'fail-closed: the kit stays HELD (reserved by the paid order), never ASSIGNED');
+        $this->assertSame($versionBefore, (int) $kitAfter->current_contract_version, 'fail-closed: no assignment snapshot version may be written');
+        $this->assertNull($buyer->fresh()->plan_id, 'fail-closed: the buyer must not be bound to a plan');
     }
 
     public function test_assignment_with_missing_backup_node_fails_closed(): void
@@ -169,10 +181,14 @@ class EntR4SnapshotTest extends EnterpriseTestCase
             ->delete();
 
         $buyer = $this->makeUser();
+        $versionBefore = (int) $kit->fresh()->current_contract_version;
         $order = $this->purchaseAndPay($buyer);
 
-        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status);
-        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $order->status);
+        $kitAfter = $kit->fresh();
+        $this->assertSame(EnterpriseInventoryKit::STATUS_HELD, $kitAfter->status, 'fail-closed: the kit stays HELD (reserved by the paid order), never ASSIGNED');
+        $this->assertSame($versionBefore, (int) $kitAfter->current_contract_version, 'fail-closed: no assignment snapshot version may be written');
+        $this->assertNull($buyer->fresh()->plan_id, 'fail-closed: the buyer must not be bound to a plan');
     }
 
     public function test_assignment_with_unbound_node_server_fails_closed(): void
@@ -183,10 +199,14 @@ class EntR4SnapshotTest extends EnterpriseTestCase
             ->update(['server_id' => null]);
 
         $buyer = $this->makeUser();
+        $versionBefore = (int) $kit->fresh()->current_contract_version;
         $order = $this->purchaseAndPay($buyer);
 
-        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status);
-        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $order->status);
+        $kitAfter = $kit->fresh();
+        $this->assertSame(EnterpriseInventoryKit::STATUS_HELD, $kitAfter->status, 'fail-closed: the kit stays HELD (reserved by the paid order), never ASSIGNED');
+        $this->assertSame($versionBefore, (int) $kitAfter->current_contract_version, 'fail-closed: no assignment snapshot version may be written');
+        $this->assertNull($buyer->fresh()->plan_id, 'fail-closed: the buyer must not be bound to a plan');
     }
 
     public function test_assignment_with_snapshot_entry_port_drift_fails_closed(): void
@@ -201,10 +221,14 @@ class EntR4SnapshotTest extends EnterpriseTestCase
         $row->save();
 
         $buyer = $this->makeUser();
+        $versionBefore = (int) $kit->fresh()->current_contract_version;
         $order = $this->purchaseAndPay($buyer);
 
-        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status, 'entry-port drift in the current snapshot must fail closed');
-        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $order->status, 'entry-port drift in the current snapshot must fail closed');
+        $kitAfter = $kit->fresh();
+        $this->assertSame(EnterpriseInventoryKit::STATUS_HELD, $kitAfter->status, 'fail-closed: the kit stays HELD (reserved by the paid order), never ASSIGNED');
+        $this->assertSame($versionBefore, (int) $kitAfter->current_contract_version, 'fail-closed: no assignment snapshot version may be written');
+        $this->assertNull($buyer->fresh()->plan_id, 'fail-closed: the buyer must not be bound to a plan');
     }
 
     public function test_assignment_with_snapshot_protocol_field_missing_fails_closed(): void
@@ -219,10 +243,14 @@ class EntR4SnapshotTest extends EnterpriseTestCase
             ->update(['public_key' => null]);
 
         $buyer = $this->makeUser();
+        $versionBefore = (int) $kit->fresh()->current_contract_version;
         $order = $this->purchaseAndPay($buyer);
 
-        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status, 'missing protocol fields in the current snapshot must fail closed');
-        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $order->status, 'missing protocol fields in the current snapshot must fail closed');
+        $kitAfter = $kit->fresh();
+        $this->assertSame(EnterpriseInventoryKit::STATUS_HELD, $kitAfter->status, 'fail-closed: the kit stays HELD (reserved by the paid order), never ASSIGNED');
+        $this->assertSame($versionBefore, (int) $kitAfter->current_contract_version, 'fail-closed: no assignment snapshot version may be written');
+        $this->assertNull($buyer->fresh()->plan_id, 'fail-closed: the buyer must not be bound to a plan');
     }
 
     public function test_assignment_with_binding_drift_fails_closed(): void
@@ -247,10 +275,14 @@ class EntR4SnapshotTest extends EnterpriseTestCase
         ]);
 
         $buyer = $this->makeUser();
+        $versionBefore = (int) $kit->fresh()->current_contract_version;
         $order = $this->purchaseAndPay($buyer);
 
-        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status, 'snapshot/binding entry drift must fail closed');
-        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $order->status, 'snapshot/binding entry drift must fail closed');
+        $kitAfter = $kit->fresh();
+        $this->assertSame(EnterpriseInventoryKit::STATUS_HELD, $kitAfter->status, 'fail-closed: the kit stays HELD (reserved by the paid order), never ASSIGNED');
+        $this->assertSame($versionBefore, (int) $kitAfter->current_contract_version, 'fail-closed: no assignment snapshot version may be written');
+        $this->assertNull($buyer->fresh()->plan_id, 'fail-closed: the buyer must not be bound to a plan');
     }
 
     /** Create a frozen entry binding row for one of the kit's nodes. */
@@ -312,10 +344,14 @@ class EntR4SnapshotTest extends EnterpriseTestCase
         $this->createBinding($kit, 'backup', ['status' => \App\Models\EnterpriseEntryBinding::STATUS_APPLIED]);
 
         $buyer = $this->makeUser();
+        $versionBefore = (int) $kit->fresh()->current_contract_version;
         $order = $this->purchaseAndPay($buyer);
 
-        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status, 'a non-COMPLETE binding must fail closed on the migrated track');
-        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $order->status, 'a non-COMPLETE binding must fail closed on the migrated track');
+        $kitAfter = $kit->fresh();
+        $this->assertSame(EnterpriseInventoryKit::STATUS_HELD, $kitAfter->status, 'fail-closed: the kit stays HELD (reserved by the paid order), never ASSIGNED');
+        $this->assertSame($versionBefore, (int) $kitAfter->current_contract_version, 'fail-closed: no assignment snapshot version may be written');
+        $this->assertNull($buyer->fresh()->plan_id, 'fail-closed: the buyer must not be bound to a plan');
     }
 
     public function test_assignment_with_missing_binding_fails_closed(): void
@@ -326,10 +362,14 @@ class EntR4SnapshotTest extends EnterpriseTestCase
         $this->createBinding($kit, 'primary');
 
         $buyer = $this->makeUser();
+        $versionBefore = (int) $kit->fresh()->current_contract_version;
         $order = $this->purchaseAndPay($buyer);
 
-        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status, 'a migrated kit missing one binding must fail closed');
-        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $order->status, 'a migrated kit missing one binding must fail closed');
+        $kitAfter = $kit->fresh();
+        $this->assertSame(EnterpriseInventoryKit::STATUS_HELD, $kitAfter->status, 'fail-closed: the kit stays HELD (reserved by the paid order), never ASSIGNED');
+        $this->assertSame($versionBefore, (int) $kitAfter->current_contract_version, 'fail-closed: no assignment snapshot version may be written');
+        $this->assertNull($buyer->fresh()->plan_id, 'fail-closed: the buyer must not be bound to a plan');
     }
 
     public function test_assignment_with_entry_address_drift_fails_closed(): void
@@ -348,10 +388,14 @@ class EntR4SnapshotTest extends EnterpriseTestCase
         $row->save();
 
         $buyer = $this->makeUser();
+        $versionBefore = (int) $kit->fresh()->current_contract_version;
         $order = $this->purchaseAndPay($buyer);
 
-        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status, 'entry_address drift against the frozen binding must fail closed');
-        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $order->status, 'entry_address drift against the frozen binding must fail closed');
+        $kitAfter = $kit->fresh();
+        $this->assertSame(EnterpriseInventoryKit::STATUS_HELD, $kitAfter->status, 'fail-closed: the kit stays HELD (reserved by the paid order), never ASSIGNED');
+        $this->assertSame($versionBefore, (int) $kitAfter->current_contract_version, 'fail-closed: no assignment snapshot version may be written');
+        $this->assertNull($buyer->fresh()->plan_id, 'fail-closed: the buyer must not be bound to a plan');
     }
 
     public function test_assignment_with_missing_current_version_does_not_fall_back(): void
@@ -365,10 +409,14 @@ class EntR4SnapshotTest extends EnterpriseTestCase
         $kit->save();
 
         $buyer = $this->makeUser();
+        $versionBefore = (int) $kit->fresh()->current_contract_version;
         $order = $this->purchaseAndPay($buyer);
 
-        $this->assertNotSame(Order::STATUS_COMPLETED, (int) $order->status, 'missing current version must not fall back to another version');
-        $this->assertNotSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+        $this->assertSame(Order::STATUS_PROCESSING, (int) $order->status, 'missing current version must not fall back to another version');
+        $kitAfter = $kit->fresh();
+        $this->assertSame(EnterpriseInventoryKit::STATUS_HELD, $kitAfter->status, 'fail-closed: the kit stays HELD (reserved by the paid order), never ASSIGNED');
+        $this->assertSame($versionBefore, (int) $kitAfter->current_contract_version, 'fail-closed: no assignment snapshot version may be written');
+        $this->assertNull($buyer->fresh()->plan_id, 'fail-closed: the buyer must not be bound to a plan');
         $this->assertSame(0, EnterpriseKitContractSnapshot::where('kit_id', $kit->id)->where('contract_version', '>', 1)->count());
     }
 }

@@ -87,6 +87,12 @@ class SubtokenGraceTest extends TestCase
         $fresh = $this->user->fresh();
         $this->assertNotSame($this->tokenA, $fresh->token);
         $this->assertNotSame($this->uuidA, $fresh->uuid);
+        // Credential strength, pinned by shape: the rotated token is a
+        // 32-char lowercase hex string (Helper::guid md5 form) and the
+        // uuid a version-4 UUID — a short or predictable sequence would
+        // fail these even though it differs from the old value.
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{32}$/', $fresh->token);
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $fresh->uuid);
         $this->assertNull($fresh->prev_token);
         $this->assertNull($fresh->prev_token_expires_at);
 

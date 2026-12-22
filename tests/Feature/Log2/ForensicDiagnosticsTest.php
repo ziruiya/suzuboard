@@ -59,8 +59,8 @@ class ForensicDiagnosticsTest extends TestCase
         $this->assertSame(2, DB::table('log_forensic_inbox')->where('status', 'applied')->count());
         $this->assertSame(2, DB::table('log_user_node_forensic_5m')
             ->where('window_start_utc', '2026-12-01 11:00:00')->count());
-        $this->assertNotSame('HIGH', DB::table('log_user_node_forensic_5m')
-            ->where('window_start_utc', '2026-12-01 11:00:00')->value('evidence_quality'));
+        $this->assertSame('LOW', DB::table('log_user_node_forensic_5m')
+            ->where('window_start_utc', '2026-12-01 11:00:00')->value('evidence_quality'), 'an incomplete shard set (2 of 3 applied) must score LOW');
     }
 
     public function test_cv_03_duplicate_shard_does_not_increase_any_count(): void
@@ -704,8 +704,8 @@ class ForensicDiagnosticsTest extends TestCase
 
         DB::table('log_user_node_activity_5m')->insert($this->activityRow('2026-12-01 11:00:00', 7));
         $this->artisan('log2:reconcile')->assertSuccessful();
-        $this->assertNotSame('LOW', DB::table('log_user_node_forensic_5m')
-            ->where('window_start_utc', '2026-12-01 11:00:00')->value('evidence_quality'));
+        $this->assertSame('MED', DB::table('log_user_node_forensic_5m')
+            ->where('window_start_utc', '2026-12-01 11:00:00')->value('evidence_quality'), 'reconcile with M1 evidence present must lift the stored quality to MED exactly — HIGH would mean late evidence upgraded the fact');
     }
 
     public function test_r2b_authoritative_window_selection_across_generations(): void
@@ -799,9 +799,9 @@ class ForensicDiagnosticsTest extends TestCase
 
         DB::table('log_user_node_activity_5m')->insert($this->activityRow('2026-12-01 11:00:00', 7));
         $this->artisan('log2:reconcile')->assertSuccessful();
-        $this->assertNotSame('LOW', DB::table('log_user_node_forensic_5m')
+        $this->assertSame('MED', DB::table('log_user_node_forensic_5m')
             ->where('window_start_utc', '2026-12-01 11:00:00')
-            ->where('agent_generation', 7)->value('evidence_quality'));
+            ->where('agent_generation', 7)->value('evidence_quality'), 'with M1 evidence present the reconciled quality must be MED exactly');
 
         DB::table('log_user_node_activity_5m')->where([
             'node_id' => $this->node->id,
@@ -1177,10 +1177,10 @@ class ForensicDiagnosticsTest extends TestCase
 
     public function test_cv_13_complete_delivery_does_not_hide_independent_evidence_defects(): void
     {
-        $this->assertNotSame('HIGH', ForensicInbox::evidenceQuality(
+        $this->assertSame('MED', ForensicInbox::evidenceQuality(
             1.0, 'measured', 300, 'synced', 'VERIFIED_DIRECT',
             countsOnly: true, appliedShards: 1, declaredShards: 1,
-        ));
+        ), 'counts-only evidence deducts exactly one quality step: MED');
         $this->assertSame('LOW', ForensicInbox::evidenceQuality(
             1.0, 'measured', 300, 'synced', 'VERIFIED_DIRECT',
             targetIpMissing: true, lateCorrected: true, m1Missing: true, sketchOverflow: true,

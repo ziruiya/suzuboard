@@ -113,7 +113,7 @@ class OrderServiceConcurrencyTest extends TestCase
             $secondService->redeem();
             $this->fail('The second stale gift card redeem should fail.');
         } catch (ApiException $exception) {
-            $this->assertNotSame('', $exception->getMessage());
+            $this->assertSame('兑换码不可用：已使用', $exception->getMessage(), 'the second redeem must be rejected by the already-used gate specifically, not by any other validation');
         }
 
         $user->refresh();

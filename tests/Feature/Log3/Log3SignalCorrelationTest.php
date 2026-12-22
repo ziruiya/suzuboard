@@ -123,7 +123,15 @@ class Log3SignalCorrelationTest extends TestCase
             'window_start_utc' => $start,
             'reason' => 'multiple_mappings',
         ]);
-        $this->assertNotSame((int) $this->mapping->id, (int) $overlap->id);
+        // The isolation property is not "two inserts got different PKs"
+        // (always true) but that the overlap is its own registration and
+        // resolve() names BOTH mappings as the ambiguity candidates.
+        $this->assertSame('entry-v2', $overlap->mapping_version);
+        $this->assertSame('B', $overlap->group_key);
+        $this->assertEqualsCanonicalizing(
+            [(int) $this->mapping->id, (int) $overlap->id],
+            array_map('intval', $ambiguous['candidate_mapping_ids'])
+        );
     }
 
     public function test_retired_mapping_keeps_its_historical_effective_window(): void
@@ -160,7 +168,10 @@ class Log3SignalCorrelationTest extends TestCase
         $this->assertSame([], $l2['rows']);
         $this->assertCount(1, $l2['ambiguous_users']);
         $this->assertSame('AMBIGUOUS', $l2['ambiguous_users'][0]['association_status']);
-        $this->assertNotSame((int) $this->mapping->id, (int) $overlap->id);
+        $this->assertSame('multiple_mappings', $l2['ambiguous_users'][0]['reason']);
+        $this->assertSame(901, (int) $l2['ambiguous_users'][0]['node_id']);
+        $this->assertSame(10, (int) $l2['ambiguous_users'][0]['subject_user_id']);
+        $this->assertSame('entry-v2', $overlap->mapping_version);
     }
 
     public function test_investigation_routes_use_the_existing_admin_middleware(): void

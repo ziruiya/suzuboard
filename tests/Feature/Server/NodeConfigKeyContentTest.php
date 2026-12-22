@@ -153,7 +153,8 @@ class NodeConfigKeyContentTest extends TestCase
         $node = $this->makeServer();
 
         $missing = $this->v1Config(['node_id' => $node->id]);
-        $this->assertNotSame(200, $missing->getStatusCode());
+        $missing->assertUnprocessable();
+        $missing->assertJsonValidationErrors(['token']);
         $this->assertStringNotContainsString(self::KEY, $missing->getContent());
 
         $wrong = $this->v1Config(['token' => 'not-a-token', 'node_id' => $node->id]);

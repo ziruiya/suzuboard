@@ -117,7 +117,7 @@ class A016CouponUserLimitTest extends TestCase
             $service->check();
             $this->fail('PENDING order occupying coupon must block reuse when limit_use_with_user=1.');
         } catch (ApiException $e) {
-            $this->assertNotSame('', $e->getMessage());
+            $this->assertSame('该优惠券每人只能用 1 次', $e->getMessage(), 'rejection must come from the per-user limit gate, not any other coupon check');
         }
 
         // CouponService::use() also calls check() and must reject.
@@ -128,12 +128,16 @@ class A016CouponUserLimitTest extends TestCase
             'period' => Plan::PERIOD_MONTHLY,
             'total_amount' => 10000,
         ]);
+        $ordersBefore = Order::count();
+        $limitUseBefore = (int) $coupon->fresh()->limit_use;
         try {
             (new CouponService($coupon->code))->use($newOrder);
             $this->fail('CouponService::use() must also reject when PENDING order already uses the per-user quota.');
         } catch (ApiException $e) {
-            $this->assertNotSame('', $e->getMessage());
+            $this->assertSame('该优惠券每人只能用 1 次', $e->getMessage(), 'use() rejection must come from the per-user limit gate');
         }
+        $this->assertSame($ordersBefore, Order::count(), 'a rejected use() must not persist an order');
+        $this->assertSame($limitUseBefore, (int) $coupon->fresh()->limit_use, 'a rejected use() must not consume the coupon global limit');
     }
 
     public function test_m13_m1_009_cancelled_order_does_not_count_toward_per_user_limit_regression(): void
@@ -181,16 +185,18 @@ class A016CouponUserLimitTest extends TestCase
                 $service->check();
                 $this->fail("Status {$status} should reject coupon check when limit_use_with_user=1.");
             } catch (ApiException $e) {
-                $this->assertNotSame('', $e->getMessage());
+                $this->assertSame('该优惠券每人只能用 1 次', $e->getMessage(), "rejection for status {$status} must come from the per-user limit gate");
             }
 
             if (in_array($status, [Order::STATUS_COMPLETED, Order::STATUS_DISCOUNTED], true)) {
+                $ordersBefore = Order::count();
                 try {
                     OrderService::createFromRequest($user, $plan, Plan::PERIOD_MONTHLY, $coupon->code);
                     $this->fail("OrderService::createFromRequest must reject coupon when status {$status} used quota.");
                 } catch (ApiException $e) {
-                    $this->assertNotSame('', $e->getMessage());
+                    $this->assertSame('该优惠券每人只能用 1 次', $e->getMessage(), "createFromRequest rejection for status {$status} must come from the per-user limit gate");
                 }
+                $this->assertSame($ordersBefore, Order::count(), 'a rejected createFromRequest must not persist an order');
             }
         }
     }

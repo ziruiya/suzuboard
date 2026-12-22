@@ -593,7 +593,9 @@ class MoneyP2FixTest extends TestCase
         // Pre-fix this returned false: 3000 !== the order's current
         // quote 3100, so a real payment was rejected.
         $this->assertTrue($ok);
-        $this->assertNotSame(Order::STATUS_PENDING, (int) $order->fresh()->status);
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $order->fresh()->status, 'reconciling against the earlier attempt must complete the order, not land it in any non-PENDING state');
+        $this->assertSame('TXN-ATTEMPT-A', $order->fresh()->callback_no);
+        $this->assertNotNull($order->fresh()->paid_at);
         $attemptA = OrderPaymentAttempt::where('order_id', $order->id)
             ->where('payment_id', $paymentA->id)->first();
         $this->assertSame('TXN-ATTEMPT-A', $attemptA->callback_no);

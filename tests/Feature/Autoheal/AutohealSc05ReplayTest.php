@@ -109,7 +109,7 @@ class AutohealSc05ReplayTest extends TestCase
 
         $this->assertSame(1, DB::table('autoheal_alerts')->where('object_id', $entry)
             ->where('kind', 'evidence_insufficient')->count());
-        $this->assertNotSame('DOWN', $this->state($entry)->health_state);
+        $this->assertSame('HEALTHY', $this->state($entry)->health_state, 'one failing mainland point with the other OK must leave the entry HEALTHY (alert only), not merely not-DOWN');
         $this->assertSame($at->toDateTimeString(), $this->state($entry)->last_failure_at);
     }
 

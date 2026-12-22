@@ -48,8 +48,19 @@ class RelayConsistencyScenariosTest extends RelayTestCase
 
     public function test_s2_hash_mismatch(): void
     {
+        // Ground truth before the ack: nothing has ever been applied.
+        $this->assertSame(0, (int) $this->machine->fresh()->relay_applied_version);
+        $this->assertNull($this->machine->fresh()->relay_applied_hash);
+        $this->assertSame(RelayRule::STATUS_APPLYING, $this->rule->fresh()->status);
+
         $this->assertFalse($this->config->handleAck($this->machine, $this->doc['version'], str_repeat('0', 64), true));
-        $this->assertNotSame($this->doc['version'], (int) $this->machine->fresh()->relay_applied_version);
+
+        // Hash mismatch means "change nothing": applied version, applied
+        // hash and rule status must be exactly what they were before.
+        $after = $this->machine->fresh();
+        $this->assertSame(0, (int) $after->relay_applied_version);
+        $this->assertNull($after->relay_applied_hash);
+        $this->assertSame(RelayRule::STATUS_APPLYING, $this->rule->fresh()->status);
     }
 
     public function test_s3_unknown_version(): void
