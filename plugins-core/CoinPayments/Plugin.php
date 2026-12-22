@@ -91,7 +91,15 @@ class Plugin extends AbstractPlugin implements PaymentInterface
         $headerName = 'Hmac';
         $signHeader = isset($headers[$headerName]) ? $headers[$headerName] : '';
 
-        $hmac = hash_hmac("sha512", $request, trim($this->getConfig('coinpayments_ipn_secret')));
+        // F-G-01-19 (R2-P1-06): an empty/unconfigured IPN secret makes the
+        // HMAC publicly recomputable, so anyone could forge an IPN.
+        // Reject before computing the HMAC (same guard as Epay/Mgate).
+        $ipnSecret = $this->getConfig('coinpayments_ipn_secret');
+        if (!is_string($ipnSecret) || trim($ipnSecret) === '') {
+            throw new ApiException('CoinPayments IPN secret is not configured', 400);
+        }
+
+        $hmac = hash_hmac("sha512", $request, trim($ipnSecret));
 
         if (!hash_equals($hmac, $signHeader)) {
             throw new ApiException('HMAC signature does not match', 400);

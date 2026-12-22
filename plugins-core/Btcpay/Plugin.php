@@ -87,7 +87,15 @@ class Plugin extends AbstractPlugin implements PaymentInterface
         $signraturHeader = isset($headers[$headerName]) ? $headers[$headerName] : '';
         $json_param = json_decode($payload, true);
 
-        $computedSignature = "sha256=" . \hash_hmac('sha256', $payload, $this->getConfig('btcpay_webhook_key'));
+        // F-G-01-13 (R2-P1-06): an empty/unconfigured webhook key makes the
+        // HMAC publicly recomputable, so anyone could forge a webhook.
+        // Reject before computing the HMAC (same guard as Epay/Mgate).
+        $webhookKey = $this->getConfig('btcpay_webhook_key');
+        if (!is_string($webhookKey) || trim($webhookKey) === '') {
+            throw new ApiException('BTCPay webhook key is not configured', 400);
+        }
+
+        $computedSignature = "sha256=" . \hash_hmac('sha256', $payload, $webhookKey);
 
         if (!$this->hashEqual($signraturHeader, $computedSignature)) {
             throw new ApiException('HMAC signature does not match', 400);
