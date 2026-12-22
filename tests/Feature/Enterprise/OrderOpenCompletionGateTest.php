@@ -113,31 +113,194 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $this->assertSame(Order::STATUS_PROCESSING, (int) $machineOrder->fresh()->status);
         $this->assertUserUntouched($machineUser);
 
-        // Enterprise unenumerated status fails closed (defensive check with persisted intent row).
+        // The enterprise unenumerated-status cell lives in
+        // test_enterprise_unenumerated_status_defensive_gate_blocks_completion()
+        // (F-TP-06-02: split out so the enterprise defensive cell runs
+        // independently of the machine launch-cap setup above, and so its
+        // injected result is derived from the real assignment service).
+    }
+
+    /**
+     * F-TP-06-02: capture a REAL EnterpriseAssignmentService::assignWithinOpen()
+     * result from a throwaway no-inventory order. Defensive-gate cells below
+     * derive their injected result from this real shape instead of a
+     * hand-copied key list: if the real return structure or the real status
+     * vocabulary changes, this capture (and the contract test further down)
+     * fails loudly instead of the stubbed cells silently continuing to pass.
+     *
+     * Must be called before any READY kit exists for the fixture purpose, so
+     * the probe deterministically lands on the waiting-inventory branch.
+     */
+    private function realAssignmentResultForProbe(): array
+    {
+        $probeUser = $this->makeUser();
+        $probeOrder = OrderService::createFromRequest($probeUser, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+
+        $result = app(EnterpriseAssignmentService::class)->assignWithinOpen($probeOrder, $probeUser, $this->enterprisePlan);
+
+        $this->assertIsArray($result, 'probe order without inventory must return a waiting result array');
+        $this->assertSame(
+            EnterpriseOrderIntent::STATUS_PAID_WAITING_INVENTORY,
+            $result['intent']->fresh()->status,
+        );
+
+        return $result;
+    }
+
+    /**
+     * F-TP-06-02: build the result injected for a defensive state by taking a
+     * REAL assignWithinOpen() result and swapping only the intent for a real
+     * persisted intent row already in the forced state. The key set is
+     * asserted identical to the real service's current shape.
+     */
+    private function forcedAssignmentResult(array $realResult, EnterpriseOrderIntent $forcedIntent): array
+    {
+        $result = $realResult;
+        $result['intent'] = $forcedIntent;
+        $result['delivery_kit_id'] = null;
+
+        $this->assertSame(array_keys($realResult), array_keys($result));
+
+        return $result;
+    }
+
+    private function bindForcedAssignmentService(array $forcedResult): void
+    {
+        $this->app->instance(EnterpriseAssignmentService::class, new class($forcedResult) extends EnterpriseAssignmentService {
+            public function __construct(private array $forcedResult)
+            {
+            }
+            public function assignWithinOpen(Order $order, User $user, Plan $plan): ?array
+            {
+                return $this->forcedResult;
+            }
+        });
+    }
+
+    /**
+     * F-TP-06-02 contract pin: every branch of the REAL
+     * EnterpriseAssignmentService::assignWithinOpen() is driven here with no
+     * container substitution. The gate in OrderService::open() only ever sees
+     * what this service returns, so this test pins (a) the exact return key
+     * set, (b) that the returned intent is the persisted row for the order,
+     * and (c) that every non-null branch's persisted intent status is inside
+     * OrderService::COMPLETION_STATUS_WHITELIST['enterprise']. If the real
+     * service ever starts returning FAILED / HELD / an unenumerated status —
+     * the regression the defensive cells below guard the gate against — this
+     * test goes red, and the defensive cells' injected shape (derived from a
+     * real result via forcedAssignmentResult()) drifts with the real service
+     * instead of freezing a hand-copied replica.
+     */
+    public function test_enterprise_assign_within_open_return_contract_is_pinned_to_real_service(): void
+    {
+        $expectedKeys = ['delivery_kit_id', 'intent', 'purpose_id'];
+        $whitelist = OrderService::COMPLETION_STATUS_WHITELIST['enterprise'];
+
+        // Branch 1: no inventory -> PAID_WAITING_INVENTORY, no delivery kit.
+        $waitUser = $this->makeUser();
+        $waitOrder = OrderService::createFromRequest($waitUser, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+        $waitResult = app(EnterpriseAssignmentService::class)->assignWithinOpen($waitOrder, $waitUser, $this->enterprisePlan);
+        $this->assertIsArray($waitResult);
+        $keys = array_keys($waitResult);
+        sort($keys);
+        $this->assertSame($expectedKeys, $keys);
+        $this->assertInstanceOf(EnterpriseOrderIntent::class, $waitResult['intent']);
+        $this->assertTrue($waitResult['intent']->exists);
+        $this->assertSame(
+            EnterpriseOrderIntent::where('order_id', $waitOrder->id)->firstOrFail()->id,
+            $waitResult['intent']->id,
+        );
+        $this->assertSame($waitResult['intent']->purpose_id, $waitResult['purpose_id']);
+        $this->assertNull($waitResult['delivery_kit_id']);
+        $this->assertSame(EnterpriseOrderIntent::STATUS_PAID_WAITING_INVENTORY, $waitResult['intent']->fresh()->status);
+        $this->assertContains($waitResult['intent']->fresh()->status, $whitelist);
+
+        // Branch 2: READY kit claim -> RESERVED, delivery kit id set.
+        $kit = $this->buildReadyKit();
+        $claimUser = $this->makeUser();
+        $claimOrder = OrderService::createFromRequest($claimUser, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+        $claimResult = app(EnterpriseAssignmentService::class)->assignWithinOpen($claimOrder, $claimUser, $this->enterprisePlan);
+        $this->assertIsArray($claimResult);
+        $keys = array_keys($claimResult);
+        sort($keys);
+        $this->assertSame($expectedKeys, $keys);
+        $this->assertSame(
+            EnterpriseOrderIntent::where('order_id', $claimOrder->id)->firstOrFail()->id,
+            $claimResult['intent']->id,
+        );
+        $this->assertSame($claimResult['intent']->purpose_id, $claimResult['purpose_id']);
+        $this->assertSame((int) $kit->id, (int) $claimResult['delivery_kit_id']);
+        $this->assertSame(EnterpriseOrderIntent::STATUS_RESERVED, $claimResult['intent']->fresh()->status);
+        $this->assertContains($claimResult['intent']->fresh()->status, $whitelist);
+
+        // Branch 3: renewal for the kit owner -> DELIVERED, no new delivery kit.
+        // The branch-2 claim was driven through the service directly (not
+        // through paid()): claimKit() writes the kit link onto the in-memory
+        // user model and OrderService::open() is what persists it, so persist
+        // it here exactly as open() would. Also close out the claim order:
+        // createFromRequest() refuses a new order while an earlier one is
+        // still incomplete.
+        $claimUser->save();
+        $claimOrder->status = Order::STATUS_COMPLETED;
+        $claimOrder->paid_at = time();
+        $claimOrder->save();
+        $renewalOrder = OrderService::createFromRequest($claimUser->fresh(), $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+        $renewalResult = app(EnterpriseAssignmentService::class)->assignWithinOpen($renewalOrder, $claimUser->fresh(), $this->enterprisePlan);
+        $this->assertIsArray($renewalResult);
+        $keys = array_keys($renewalResult);
+        sort($keys);
+        $this->assertSame($expectedKeys, $keys);
+        $this->assertSame(
+            EnterpriseOrderIntent::where('order_id', $renewalOrder->id)->firstOrFail()->id,
+            $renewalResult['intent']->id,
+        );
+        $this->assertSame($renewalResult['intent']->purpose_id, $renewalResult['purpose_id']);
+        $this->assertNull($renewalResult['delivery_kit_id']);
+        $this->assertSame(EnterpriseOrderIntent::STATUS_DELIVERED, $renewalResult['intent']->fresh()->status);
+        $this->assertContains($renewalResult['intent']->fresh()->status, $whitelist);
+
+        // Branch 4: missing intent row -> null (gate sees no enterprise result).
+        $noIntentUser = $this->makeUser();
+        $noIntentOrder = OrderService::createFromRequest($noIntentUser, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+        EnterpriseOrderIntent::where('order_id', $noIntentOrder->id)->delete();
+        $this->assertNull(app(EnterpriseAssignmentService::class)->assignWithinOpen($noIntentOrder, $noIntentUser, $this->enterprisePlan));
+
+        // Branch 5: intent exists but purpose row missing -> null.
+        $noPurposeUser = $this->makeUser();
+        $noPurposeOrder = OrderService::createFromRequest($noPurposeUser, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+        EnterpriseOrderIntent::where('order_id', $noPurposeOrder->id)->update(['purpose_id' => 999999]);
+        $this->assertNull(app(EnterpriseAssignmentService::class)->assignWithinOpen($noPurposeOrder, $noPurposeUser, $this->enterprisePlan));
+    }
+
+    public function test_enterprise_unenumerated_status_defensive_gate_blocks_completion(): void
+    {
+        // Capture the real service shape before any kit exists (probe order
+        // lands on the waiting branch; see realAssignmentResultForProbe()).
+        $realResult = $this->realAssignmentResultForProbe();
+
         $entUser = $this->makeUser();
         $entOrder = OrderService::createFromRequest($entUser, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
         $intent = EnterpriseOrderIntent::where('order_id', $entOrder->id)->firstOrFail();
         $intent->status = 'FUTURE_UNENUMERATED_STATUS';
         $intent->save();
 
-        $persistedIntent = $intent->fresh();
-        $this->app->instance(EnterpriseAssignmentService::class, new class($persistedIntent) extends EnterpriseAssignmentService {
-            public function __construct(private EnterpriseOrderIntent $forcedIntent)
-            {
-            }
-            public function assignWithinOpen(Order $order, User $user, Plan $plan): ?array
-            {
-                return [
-                    'intent' => $this->forcedIntent,
-                    'delivery_kit_id' => null,
-                    'purpose_id' => $this->forcedIntent->purpose_id,
-                ];
+        $logs = [];
+        Log::listen(function (MessageLogged $event) use (&$logs) {
+            if ($event->message === 'order.open.blocked_by_completion_whitelist') {
+                $logs[] = $event->context;
             }
         });
+
+        $this->bindForcedAssignmentService($this->forcedAssignmentResult($realResult, $intent->fresh()));
 
         $this->assertTrue((new OrderService($entOrder))->paid('CB-' . $entOrder->trade_no, ['trade_no' => $entOrder->trade_no, 'paid_amount_cents' => (int) $entOrder->total_amount + (int) ($entOrder->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_PROCESSING, (int) $entOrder->fresh()->status);
         $this->assertUserUntouched($entUser);
+        // The gate must have rejected on exactly this status, not on some
+        // incidental earlier failure, and the persisted row must be untouched.
+        $this->assertCount(1, $logs);
+        $this->assertSame('FUTURE_UNENUMERATED_STATUS', $logs[0]['enterprise_status']);
+        $this->assertSame('FUTURE_UNENUMERATED_STATUS', $intent->fresh()->status);
     }
 
     public function test_e1_enterprise_null_missing_intent_or_purpose_blocks_completion(): void
@@ -259,11 +422,35 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
      * E-5 (FAILED) & E-6 (HELD) are defensive gate entries:
      * EnterpriseAssignmentService::assignWithinOpen() unconditionally overwrites
      * intent->status to DELIVERED / PAID_WAITING_INVENTORY / RESERVED in current
-     * code. Real FAILED (via releaseHold) and HELD (via holdForOrder) intent rows
-     * are returned through a thin stub to exercise OrderService's defensive gate.
+     * code, so FAILED / HELD intent rows cannot reach the gate through the real
+     * call chain today. F-TP-06-02 discipline for these cells:
+     *  - the forced intent rows are REAL persisted rows produced by the real
+     *    service (releaseHold() -> FAILED, holdForOrder() -> HELD);
+     *  - the injected result is NOT a hand-copied replica of the service's
+     *    return shape: it is derived from a real assignWithinOpen() result via
+     *    forcedAssignmentResult(), with the key set asserted identical;
+     *  - the real service's own return contract (keys + whitelist membership
+     *    of every branch) is pinned separately by
+     *    test_enterprise_assign_within_open_return_contract_is_pinned_to_real_service(),
+     *    so if the real service ever changes shape or starts returning one of
+     *    these states, this file goes red instead of the stub silently
+     *    continuing to pass;
+     *  - each cell also asserts the gate's block log carried exactly the
+     *    forced status, proving the rejection happened on that status.
      */
     public function test_e5_and_e6_enterprise_failed_and_held_defensive_gate_blocks_completion(): void
     {
+        // Capture the real service shape first, before any kit exists (probe
+        // order lands on the waiting branch; see realAssignmentResultForProbe()).
+        $realResult = $this->realAssignmentResultForProbe();
+
+        $logs = [];
+        Log::listen(function (MessageLogged $event) use (&$logs) {
+            if ($event->message === 'order.open.blocked_by_completion_whitelist') {
+                $logs[] = $event->context;
+            }
+        });
+
         // E-5: real FAILED intent via releaseHold().
         $kit = $this->buildReadyKit();
         $userFailed = $this->makeUser();
@@ -273,22 +460,13 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $failedIntent = $failedIntent->fresh();
         $this->assertSame(EnterpriseOrderIntent::STATUS_FAILED, $failedIntent->status);
 
-        $this->app->instance(EnterpriseAssignmentService::class, new class($failedIntent) extends EnterpriseAssignmentService {
-            public function __construct(private EnterpriseOrderIntent $forcedIntent)
-            {
-            }
-            public function assignWithinOpen(Order $order, User $user, Plan $plan): ?array
-            {
-                return [
-                    'intent' => $this->forcedIntent,
-                    'delivery_kit_id' => null,
-                    'purpose_id' => $this->forcedIntent->purpose_id,
-                ];
-            }
-        });
+        $this->bindForcedAssignmentService($this->forcedAssignmentResult($realResult, $failedIntent));
         $this->assertTrue((new OrderService($orderFailed))->paid('CB-' . $orderFailed->trade_no, ['trade_no' => $orderFailed->trade_no, 'paid_amount_cents' => (int) $orderFailed->total_amount + (int) ($orderFailed->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_PROCESSING, (int) $orderFailed->fresh()->status);
         $this->assertUserUntouched($userFailed);
+        $this->assertCount(1, $logs);
+        $this->assertSame(EnterpriseOrderIntent::STATUS_FAILED, $logs[0]['enterprise_status']);
+        $this->assertSame(EnterpriseOrderIntent::STATUS_FAILED, $failedIntent->fresh()->status);
 
         // E-6: real HELD intent created by holdForOrder() (create before swapping service stub).
         $this->app->forgetInstance(EnterpriseAssignmentService::class);
@@ -297,23 +475,14 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $heldIntent = EnterpriseOrderIntent::where('order_id', $orderHeld->id)->firstOrFail();
         $this->assertSame(EnterpriseOrderIntent::STATUS_HELD, $heldIntent->status);
 
-        $this->app->instance(EnterpriseAssignmentService::class, new class($heldIntent) extends EnterpriseAssignmentService {
-            public function __construct(private EnterpriseOrderIntent $forcedIntent)
-            {
-            }
-            public function assignWithinOpen(Order $order, User $user, Plan $plan): ?array
-            {
-                return [
-                    'intent' => $this->forcedIntent,
-                    'delivery_kit_id' => null,
-                    'purpose_id' => $this->forcedIntent->purpose_id,
-                ];
-            }
-        });
+        $this->bindForcedAssignmentService($this->forcedAssignmentResult($realResult, $heldIntent));
         $this->assertTrue((new OrderService($orderHeld))->paid('CB-' . $orderHeld->trade_no, ['trade_no' => $orderHeld->trade_no, 'paid_amount_cents' => (int) $orderHeld->total_amount + (int) ($orderHeld->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_PROCESSING, (int) $orderHeld->fresh()->status);
         $this->assertUserUntouched($userHeld);
         $this->assertSame(EnterpriseInventoryKit::STATUS_HELD, $kit->fresh()->status);
+        $this->assertCount(2, $logs);
+        $this->assertSame(EnterpriseOrderIntent::STATUS_HELD, $logs[1]['enterprise_status']);
+        $this->assertSame(EnterpriseOrderIntent::STATUS_HELD, $heldIntent->fresh()->status);
     }
 
     public function test_e7_enterprise_exception_rolls_back_and_stays_processing(): void

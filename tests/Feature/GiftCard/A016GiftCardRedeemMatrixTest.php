@@ -639,6 +639,181 @@ class A016GiftCardRedeemMatrixTest extends TestCase
         $this->assertSame(1, BalanceLog::where('idempotency_key', $inviteKey)->count());
     }
 
+    // ---------------- F-TP-06-21 ----------------
+    // Replay / invalidation attack surface through the REAL redeem() path.
+    // Before this section the fixture only ever created status=1 templates
+    // and STATUS_UNUSED codes, and the F-A15-01 anti-replay check simulated
+    // a replay by calling giveRewards()/giveInviteRewards() directly with a
+    // hand-reset usage_count. The cases below drive a second redeem() call
+    // (and disabled / expired / exhausted variants) through the real entry
+    // point, so a state-machine regression that stops blocking replays turns
+    // this file red.
+
+    public function test_f_tp_06_21_used_code_second_redeem_through_real_redeem_is_rejected_and_grants_nothing_twice(): void
+    {
+        $inviter = $this->makeUser(['balance' => 100]);
+        $user = $this->makeUser(['balance' => 50, 'invite_user_id' => $inviter->id]);
+        [, $code] = $this->makeCard(GiftCardTemplate::TYPE_GENERAL, [
+            'balance' => 1000,
+            'invite_reward_rate' => 0.2,
+        ]);
+
+        (new GiftCardService($code->code))->setUser($user)->redeem();
+
+        $this->assertSame(1050, (int) $user->fresh()->balance);
+        $this->assertSame(300, (int) $inviter->fresh()->balance);
+        $this->assertSame(GiftCardCode::STATUS_USED, (int) $code->fresh()->status);
+        $this->assertSame(1, (int) $code->fresh()->usage_count);
+        $this->assertSame(1, GiftCardUsage::where('code_id', $code->id)->count());
+
+        // Replay through the real entry point, same user, fresh service instance.
+        try {
+            (new GiftCardService($code->code))->setUser($user->fresh())->redeem();
+            $this->fail('Second redeem() of a used single-use code must be rejected.');
+        } catch (ApiException $e) {
+            $this->assertSame('兑换码不可用：已使用', $e->getMessage());
+        }
+
+        // Replay by a different user must be rejected as well.
+        $otherUser = $this->makeUser(['balance' => 0]);
+        try {
+            (new GiftCardService($code->code))->setUser($otherUser)->redeem();
+            $this->fail('Redeem() of a used code by another user must be rejected.');
+        } catch (ApiException $e) {
+            $this->assertSame('兑换码不可用：已使用', $e->getMessage());
+        }
+
+        $this->assertSame(1050, (int) $user->fresh()->balance);
+        $this->assertSame(300, (int) $inviter->fresh()->balance);
+        $this->assertSame(0, (int) $otherUser->fresh()->balance);
+        $this->assertSame(1, (int) $code->fresh()->usage_count);
+        $this->assertSame(1, GiftCardUsage::where('code_id', $code->id)->count());
+        $this->assertSame(1, BalanceLog::where('idempotency_key', sprintf('gift_card_redeem:%d:0:self', $code->id))->count());
+        $this->assertSame(1, BalanceLog::where('idempotency_key', sprintf('gift_card_redeem:%d:0:invite', $code->id))->count());
+    }
+
+    public function test_f_tp_06_21_disabled_template_rejected_through_real_redeem(): void
+    {
+        $user = $this->makeUser(['balance' => 70]);
+        [, $code] = $this->makeCard(GiftCardTemplate::TYPE_GENERAL, [
+            'balance' => 400,
+        ], ['status' => 0]);
+
+        try {
+            (new GiftCardService($code->code))->setUser($user)->redeem();
+            $this->fail('Redeem() under a disabled template must be rejected.');
+        } catch (ApiException $e) {
+            $this->assertSame('该礼品卡类型已停用', $e->getMessage());
+        }
+
+        $this->assertSame(70, (int) $user->fresh()->balance);
+        $this->assertSame(GiftCardCode::STATUS_UNUSED, (int) $code->fresh()->status);
+        $this->assertSame(0, (int) $code->fresh()->usage_count);
+        $this->assertSame(0, GiftCardUsage::where('code_id', $code->id)->count());
+        $this->assertSame(0, BalanceLog::where('user_id', $user->id)->count());
+    }
+
+    public function test_f_tp_06_21_disabled_code_rejected_through_real_redeem(): void
+    {
+        $user = $this->makeUser(['balance' => 70]);
+        [, $code] = $this->makeCard(GiftCardTemplate::TYPE_GENERAL, [
+            'balance' => 400,
+        ], [], ['status' => GiftCardCode::STATUS_DISABLED]);
+
+        try {
+            (new GiftCardService($code->code))->setUser($user)->redeem();
+            $this->fail('Redeem() of a disabled code must be rejected.');
+        } catch (ApiException $e) {
+            $this->assertSame('兑换码不可用：已禁用', $e->getMessage());
+        }
+
+        $this->assertSame(70, (int) $user->fresh()->balance);
+        $this->assertSame(GiftCardCode::STATUS_DISABLED, (int) $code->fresh()->status);
+        $this->assertSame(0, (int) $code->fresh()->usage_count);
+        $this->assertSame(0, GiftCardUsage::where('code_id', $code->id)->count());
+        $this->assertSame(0, BalanceLog::where('user_id', $user->id)->count());
+    }
+
+    public function test_f_tp_06_21_expired_code_rejected_through_real_redeem(): void
+    {
+        $user = $this->makeUser(['balance' => 70]);
+
+        // Variant A: code already in the EXPIRED state.
+        [, $expiredStatusCode] = $this->makeCard(GiftCardTemplate::TYPE_GENERAL, [
+            'balance' => 400,
+        ], [], ['status' => GiftCardCode::STATUS_EXPIRED]);
+
+        try {
+            (new GiftCardService($expiredStatusCode->code))->setUser($user)->redeem();
+            $this->fail('Redeem() of an expired-status code must be rejected.');
+        } catch (ApiException $e) {
+            $this->assertSame('兑换码不可用：已过期', $e->getMessage());
+        }
+
+        // Variant B: still UNUSED on paper, but expires_at is in the past.
+        [, $pastExpiryCode] = $this->makeCard(GiftCardTemplate::TYPE_GENERAL, [
+            'balance' => 400,
+        ], [], ['expires_at' => time() - 3600]);
+
+        try {
+            (new GiftCardService($pastExpiryCode->code))->setUser($user)->redeem();
+            $this->fail('Redeem() of a code past its expires_at must be rejected.');
+        } catch (ApiException $e) {
+            $this->assertStringContainsString('兑换码不可用', $e->getMessage());
+        }
+
+        $this->assertSame(70, (int) $user->fresh()->balance);
+        foreach ([$expiredStatusCode, $pastExpiryCode] as $rejectedCode) {
+            $this->assertSame(0, (int) $rejectedCode->fresh()->usage_count);
+            $this->assertSame(0, GiftCardUsage::where('code_id', $rejectedCode->id)->count());
+        }
+        $this->assertSame(0, BalanceLog::where('user_id', $user->id)->count());
+    }
+
+    public function test_f_tp_06_21_max_usage_exhausted_rejected_through_real_redeem(): void
+    {
+        $user1 = $this->makeUser(['balance' => 0]);
+        $user2 = $this->makeUser(['balance' => 0]);
+        $user3 = $this->makeUser(['balance' => 0]);
+        [, $code] = $this->makeCard(
+            GiftCardTemplate::TYPE_GENERAL,
+            ['balance' => 250],
+            [],
+            ['max_usage' => 2]
+        );
+
+        (new GiftCardService($code->code))->setUser($user1)->redeem();
+        (new GiftCardService($code->code))->setUser($user2)->redeem();
+
+        $this->assertSame(250, (int) $user1->fresh()->balance);
+        $this->assertSame(250, (int) $user2->fresh()->balance);
+        $this->assertSame(2, (int) $code->fresh()->usage_count);
+        $this->assertSame(2, GiftCardUsage::where('code_id', $code->id)->count());
+
+        // Third redemption exceeds max_usage: the state machine itself must
+        // stop it at the real redeem() entry point.
+        try {
+            (new GiftCardService($code->code))->setUser($user3)->redeem();
+            $this->fail('Redeem() beyond max_usage must be rejected.');
+        } catch (ApiException $e) {
+            $this->assertSame('兑换码不可用：已使用', $e->getMessage());
+        }
+
+        // A repeat redemption by an earlier user is equally exhausted.
+        try {
+            (new GiftCardService($code->code))->setUser($user1->fresh())->redeem();
+            $this->fail('Repeat redeem() beyond max_usage must be rejected.');
+        } catch (ApiException $e) {
+            $this->assertSame('兑换码不可用：已使用', $e->getMessage());
+        }
+
+        $this->assertSame(250, (int) $user1->fresh()->balance);
+        $this->assertSame(250, (int) $user2->fresh()->balance);
+        $this->assertSame(0, (int) $user3->fresh()->balance);
+        $this->assertSame(2, (int) $code->fresh()->usage_count);
+        $this->assertSame(2, GiftCardUsage::where('code_id', $code->id)->count());
+    }
+
     public function test_f_a15_01_multi_use_code_uses_distinct_per_use_keys(): void
     {
         $user1 = $this->makeUser(['balance' => 0]);
