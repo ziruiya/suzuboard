@@ -149,6 +149,7 @@ class EnterpriseVerifyRetryTest extends EnterpriseTestCase
 
         $kit = $this->buildReadyKit($sw1);
         $this->assertCount(2, $kit->nodes);
+        $mintedTokens = [];
         foreach ($kit->nodes as $node) {
             $cert = $node->server->cert_config;
             $this->assertIsArray($cert);
@@ -163,7 +164,19 @@ class EnterpriseVerifyRetryTest extends EnterpriseTestCase
             $this->assertStringStartsWith('minted-for-', $token);
             $this->assertNotSame('test-token-not-a-secret', $token);
             $this->assertSame('ops@example.com', $cert['email']);
+            $mintedTokens[] = $token;
         }
+        // F-TP-05-18 / D-P1-03: per-node minting means the two nodes of
+        // one kit must never share a token. The per-node checks above
+        // alone would still pass if the builder minted once and cloned
+        // that single token into both nodes, so distinctness across
+        // nodes is asserted explicitly (strictly stronger oracle).
+        $this->assertCount(2, $mintedTokens);
+        $this->assertSame(
+            $mintedTokens,
+            array_values(array_unique($mintedTokens)),
+            'each node must carry its own minted token; two nodes sharing one token means mint-once-and-clone'
+        );
 
         // Reality path untouched: no cert_config at all.
         $realityKit = $this->buildReadyKit();
