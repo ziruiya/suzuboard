@@ -201,6 +201,49 @@ class A013M10006CancelTransactionTest extends EnterpriseTestCase
         $this->assertSame(MachineFulfillment::STATUS_CANCELLED, $fulfillment->fresh()->status);
     }
 
+    public function test_cancel_is_idempotent_second_cancel_refunds_nothing_twice(): void
+    {
+        [$kit, $plan, $coupon] = $this->makeDualPlanWithCoupon();
+        $user = $this->makeUser(['balance' => 5000]);
+
+        $order = OrderService::createFromRequest(
+            $user,
+            $plan,
+            Plan::PERIOD_MONTHLY,
+            $coupon->code,
+            'JP_TIKTOK',
+            'JP'
+        );
+        (new OrderService($order))->settleBalanceAtCheckout();
+        $this->assertSame(0, (int) $user->fresh()->balance);
+        $this->assertSame(4, (int) $coupon->fresh()->limit_use);
+
+        $intent = EnterpriseOrderIntent::where('order_id', $order->id)->firstOrFail();
+        $fulfillment = MachineFulfillment::where('order_id', $order->id)->firstOrFail();
+
+        $this->assertTrue((new OrderService($order))->cancel());
+        $this->assertSame(Order::STATUS_CANCELLED, (int) $order->fresh()->status);
+        $this->assertSame(5000, (int) $user->fresh()->balance);
+        $this->assertSame(5, (int) $coupon->fresh()->limit_use);
+
+        // Second cancel on the same (now CANCELLED) order must be a no-op:
+        // no second balance refund, no second coupon limit_use release,
+        // no state drift on any of the four surfaces.
+        $this->assertFalse((new OrderService($order->fresh()))->cancel());
+        $this->assertSame(Order::STATUS_CANCELLED, (int) $order->fresh()->status);
+        $this->assertSame(5000, (int) $user->fresh()->balance);
+        $this->assertSame(5, (int) $coupon->fresh()->limit_use);
+        $this->assertSame(EnterpriseOrderIntent::STATUS_FAILED, $intent->fresh()->status);
+        $this->assertSame(EnterpriseInventoryKit::STATUS_READY, $kit->fresh()->status);
+        $this->assertNull($kit->fresh()->held_order_id);
+        $this->assertSame(MachineFulfillment::STATUS_CANCELLED, $fulfillment->fresh()->status);
+
+        // Third cancel: still nothing moves.
+        $this->assertFalse((new OrderService($order->fresh()))->cancel());
+        $this->assertSame(5000, (int) $user->fresh()->balance);
+        $this->assertSame(5, (int) $coupon->fresh()->limit_use);
+    }
+
     public function test_cancel_noop_branches_without_intent_or_without_waiting_fulfillment(): void
     {
         $plainPlan = Plan::create([

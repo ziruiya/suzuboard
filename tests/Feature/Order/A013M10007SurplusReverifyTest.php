@@ -153,15 +153,44 @@ class A013M10007SurplusReverifyTest extends TestCase
             }
         });
 
-        $this->assertTrue((new OrderService($upgrade))->paid('CB-007A-' . $upgrade->trade_no, ['trade_no' => $upgrade->trade_no, 'paid_amount_cents' => (int) $upgrade->total_amount + (int) ($upgrade->handling_amount ?? 0), 'paid_currency' => 'CNY']));
+        // Exact oracle (replaces the former interval-only assertion and the
+        // dead $expectedProbe): replicate the production probe exactly as
+        // applyReverifiedSurplusOnOpen() builds it - same replica, same
+        // cleared fields, same getSurplusValue() - with the clock frozen so
+        // the probe and open() observe the same instant, then derive the
+        // expected effective credit with the production formula
+        // (min(created, reverified) - pre-surplus price, capped at created).
+        \Carbon\Carbon::setTestNow(\Carbon\Carbon::createFromTimestamp(time()));
+        try {
+            $probe = $upgrade->replicate();
+            $probe->id = $upgrade->id;
+            $probe->surplus_amount = 0;
+            $probe->surplus_credit = 0;
+            $probe->surplus_order_ids = [];
+            $probeService = new class($probe) extends OrderService {
+                public function probeSurplusValue(User $user, Order $order): void
+                {
+                    $this->getSurplusValue($user, $order);
+                }
+            };
+            $probeService->probeSurplusValue($user, $probe);
+            $reverifiedSurplusAmount = (int) $probe->surplus_amount;
+            $preSurplusOrderAmount = max(0, $createdSurplusAmount - $createdCredit) + (int) $upgrade->total_amount;
+            $expectedCredit = min(
+                $createdCredit,
+                max(0, min($createdSurplusAmount, $reverifiedSurplusAmount) - $preSurplusOrderAmount)
+            );
+            // Sanity: srcB alone must still yield a positive, reduced credit.
+            $this->assertGreaterThan(0, $expectedCredit);
+            $this->assertLessThan($createdCredit, $expectedCredit);
 
-        $expectedProbe = $upgrade->replicate();
-        $expectedProbe->surplus_amount = 0;
-        $expectedProbe->surplus_order_ids = [];
-        // srcB alone (~6000 * 20/30 ≈ 4000) minus newPlan price (2000) ≈ 2000.
+            $this->assertTrue((new OrderService($upgrade))->paid('CB-007A-' . $upgrade->trade_no, ['trade_no' => $upgrade->trade_no, 'paid_amount_cents' => (int) $upgrade->total_amount + (int) ($upgrade->handling_amount ?? 0), 'paid_currency' => 'CNY']));
+        } finally {
+            \Carbon\Carbon::setTestNow();
+        }
+
         $userFresh = $user->fresh();
-        $this->assertLessThan($createdCredit, (int) $userFresh->balance);
-        $this->assertGreaterThan(0, (int) $userFresh->balance);
+        $this->assertSame($expectedCredit, (int) $userFresh->balance);
 
         // Structured discrepancy log emitted with required fields.
         $this->assertCount(1, $logs);

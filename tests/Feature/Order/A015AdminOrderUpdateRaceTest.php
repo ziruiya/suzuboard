@@ -97,6 +97,38 @@ class A015AdminOrderUpdateRaceTest extends TestCase
         ]);
     }
 
+    /**
+     * F-TP-11-25: prove the child is genuinely blocked inside update()
+     * before the parent commits, instead of assuming it from a fixed
+     * sleep. While the parent still holds its transaction, observe a
+     * stability window: the child must stay alive, and its entered
+     * barrier must stay empty (the child overwrites it with the JSON
+     * result only after update() returns). A child that could proceed
+     * (no lock held) finishes in milliseconds and fails this check, so
+     * a serial-after-the-fact execution can no longer pass as a race.
+     */
+    private function childProvenBlockedOnLock(int $pid, string $enteredBarrier): bool
+    {
+        $deadline = microtime(true) + 10;
+        while (!is_file($enteredBarrier) && microtime(true) < $deadline) {
+            usleep(1000);
+        }
+        if (!is_file($enteredBarrier)) {
+            return false;
+        }
+        $stableUntil = microtime(true) + 0.3;
+        while (microtime(true) < $stableUntil) {
+            if (is_file($enteredBarrier) && (string) file_get_contents($enteredBarrier) !== '') {
+                return false; // child already returned: it never blocked
+            }
+            if (function_exists('posix_kill') && !@posix_kill($pid, 0)) {
+                return false; // child exited during the window
+            }
+            usleep(5000);
+        }
+        return true;
+    }
+
     public function test_dual_process_concurrent_update_blocks_second_request_on_post_lock_state(): void
     {
         // DB-09 gate: explicit skip locally, hard failure in CI / dedicated runs.
@@ -114,14 +146,10 @@ class A015AdminOrderUpdateRaceTest extends TestCase
             // Parent process: enters update() first, holds the transaction/row lock
             // while transitioning commission_status -> 2, signals child to enter
             // update() concurrently against the locked row, then commits.
-            Order::saving(function () use ($lockedBarrier, $childEnteredBarrier): void {
+            $blockedVerified = false;
+            Order::saving(function () use ($lockedBarrier, $childEnteredBarrier, $pid, &$blockedVerified): void {
                 touch($lockedBarrier);
-                $deadline = microtime(true) + 10;
-                while (!is_file($childEnteredBarrier) && microtime(true) < $deadline) {
-                    usleep(1000);
-                }
-                // Give child a moment to block inside its transaction/lock acquisition.
-                usleep(50000);
+                $blockedVerified = $this->childProvenBlockedOnLock($pid, $childEnteredBarrier);
             });
 
             $req = OrderUpdate::create('/', 'POST', [
@@ -137,6 +165,7 @@ class A015AdminOrderUpdateRaceTest extends TestCase
             @unlink($childEnteredBarrier);
 
             $this->assertTrue(pcntl_wifexited($status) && pcntl_wexitstatus($status) === 0);
+            $this->assertTrue($blockedVerified, 'child was not proven blocked on the lock before the parent committed');
             $this->assertSame(200, $response->getStatusCode());
             $this->assertSame(400, $childData['status'] ?? null);
             $this->assertSame('佣金已发放，不可再变更状态', $childData['message'] ?? null);
@@ -186,14 +215,11 @@ class A015AdminOrderUpdateRaceTest extends TestCase
         $this->assertNotSame(-1, $pid);
 
         if ($pid > 0) {
-            DB::transaction(function () use ($order, $lockedBarrier, $childEnteredBarrier): void {
+            $blockedVerified = false;
+            DB::transaction(function () use ($order, $lockedBarrier, $childEnteredBarrier, $pid, &$blockedVerified): void {
                 $locked = Order::whereKey($order->id)->lockForUpdate()->firstOrFail();
                 touch($lockedBarrier);
-                $deadline = microtime(true) + 10;
-                while (!is_file($childEnteredBarrier) && microtime(true) < $deadline) {
-                    usleep(1000);
-                }
-                usleep(50000);
+                $blockedVerified = $this->childProvenBlockedOnLock($pid, $childEnteredBarrier);
                 $locked->status = Order::STATUS_CANCELLED;
                 $locked->save();
             });
@@ -204,6 +230,7 @@ class A015AdminOrderUpdateRaceTest extends TestCase
             @unlink($childEnteredBarrier);
 
             $this->assertTrue(pcntl_wifexited($status) && pcntl_wexitstatus($status) === 0);
+            $this->assertTrue($blockedVerified, 'child was not proven blocked on the lock before the parent committed');
             $this->assertSame(400, $childData['status'] ?? null);
             $this->assertSame('只有已完成订单可以进入佣金发放队列', $childData['message'] ?? null);
             $this->assertSame(0, (int) Order::findOrFail($order->id)->commission_status);

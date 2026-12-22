@@ -365,8 +365,15 @@ class OpsRegistryServiceTest extends TestCase
         // for any user (including root, unlike chmod-based simulations).
         $blocked = $this->root . '/blocked';
         file_put_contents($blocked, 'not a directory');
-        $this->expectException(OpsRegistryException::class);
-        $service->generateArtifacts(['runtime' => $blocked . '/runtime-config.js']);
+        try {
+            $service->generateArtifacts(['runtime' => $blocked . '/runtime-config.js']);
+            $this->fail('generateArtifacts should have thrown OpsRegistryException');
+        } catch (OpsRegistryException $e) {
+            $this->assertNotSame('', $e->getMessage());
+        }
+        // The assertion this test is named for (previously dead code after
+        // expectException): the failed artifact generation must not have
+        // disturbed the in-memory effective config.
         $this->assertSame('https://www.example.com', $service->appUrl());
     }
 

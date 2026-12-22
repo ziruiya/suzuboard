@@ -15,8 +15,10 @@ use Tests\TestCase;
  * This static guard scans every file in database/migrations and fails when
  * a destructive statement has no explicit exemption note. A statement is
  * destructive when it is one of:
- *   - Schema::drop(...) / Schema::dropIfExists(...)
- *   - ->dropColumn(...) / ->dropConstrainedForeignId(...)
+ *   - Schema::drop(...) / Schema::dropIfExists(...) / Schema::dropColumns(...)
+ *   - ->dropColumn(...) / ->dropColumns(...) / ->dropConstrainedForeignId(...)
+ *   - DB::delete('DELETE FROM ...') raw facade deletes
+ *   - ->forceDelete() / ->Delete() (case variants) and Model::destroy(...)
  *   - ->truncate() / TRUNCATE TABLE
  *   - DB::statement(...) / DB::unprepared(...) whose SQL contains DROP,
  *     TRUNCATE or DELETE FROM
@@ -47,7 +49,7 @@ use Tests\TestCase;
  */
 class MigrationDestructiveGuardTest extends TestCase
 {
-    private const EXEMPTION_MARKER = "migration-guard: exempt";
+    private const EXEMPTION_MARKER = "migration-guard: exempt -";
 
     /**
      * Frozen stock ->delete() lines, registered by FIX-P9.
@@ -143,14 +145,16 @@ class MigrationDestructiveGuardTest extends TestCase
             if (str_starts_with($trimmed, "//") || str_starts_with($trimmed, "*") || str_starts_with($trimmed, "/*")) {
                 continue;
             }
-            if (preg_match("/Schema::drop(IfExists)?\s*\(/", $line)
-                || preg_match("/->dropColumn\s*\(|->dropConstrainedForeignId\s*\(/", $line)
-                || preg_match("/->delete\s*\(/", $line)
+            if (preg_match("/Schema::drop(IfExists|Columns)?\s*\(/", $line)
+                || preg_match("/->dropColumns?\s*\(|->dropConstrainedForeignId\s*\(/", $line)
+                || preg_match("/->delete\s*\(/i", $line)
+                || preg_match("/->forceDelete\s*\(/", $line)
+                || preg_match("/::destroy\s*\(/", $line)
                 || preg_match("/->truncate\s*\(|TRUNCATE\s+TABLE/i", $line)) {
                 $hits[] = $lineNo;
                 continue;
             }
-            if (preg_match("/DB::(statement|unprepared)\s*\(/", $line)) {
+            if (preg_match("/DB::(statement|unprepared|delete)\s*\(/", $line)) {
                 $buffer = $line;
                 for ($j = $i + 1; $j < $count && strpos($buffer, ";") === false && $j <= $i + 15; $j++) {
                     $buffer .= "\n" . $lines[$j];
@@ -191,6 +195,37 @@ class MigrationDestructiveGuardTest extends TestCase
         $this->assertFalse(self::isRegisteredLegacyRowDelete("2027_01_01_000000_new_migration.php", 18, $registered));
     }
 
+    public function test_detector_flags_plural_drop_columns_raw_delete_force_delete_and_destroy(): void
+    {
+        $code = "Schema::dropColumns('v2_server', ['ips']);\n"
+            . "\$table->dropColumns(['ips', 'excludes']);\n"
+            . "DB::delete('DELETE FROM v2_server WHERE id = 1');\n"
+            . "\$order->forceDelete();\n"
+            . "User::destroy([1, 2]);\n"
+            . "\$model->Delete();";
+        $this->assertSame([1, 2, 3, 4, 5, 6], self::findDestructiveLines(explode("\n", $code)));
+    }
+
+    public function test_exemption_requires_dash_reason_approval_and_comment_line(): void
+    {
+        $drop = "Schema::dropIfExists('v2_server');";
+        // Marker without the " -" separator.
+        $lines = explode("\n", "// migration-guard: exempt reason | approval: TEST\n" . $drop);
+        $this->assertFalse(self::hasExemptionAbove($lines, 2));
+        // Marker + reason but no approval reference.
+        $lines = explode("\n", "// migration-guard: exempt - down() drops its own table\n" . $drop);
+        $this->assertFalse(self::hasExemptionAbove($lines, 2));
+        // Marker with empty approval reference.
+        $lines = explode("\n", "// migration-guard: exempt - down() drops its own table | approval: \n" . $drop);
+        $this->assertFalse(self::hasExemptionAbove($lines, 2));
+        // Full marker embedded in a code/string line, not a comment.
+        $lines = explode("\n", "\$note = 'migration-guard: exempt - fake | approval: TEST';\n" . $drop);
+        $this->assertFalse(self::hasExemptionAbove($lines, 2));
+        // Full contract on a comment line passes.
+        $lines = explode("\n", "// migration-guard: exempt - down() drops its own table | approval: TEST\n" . $drop);
+        $this->assertTrue(self::hasExemptionAbove($lines, 2));
+    }
+
     public static function isRegisteredLegacyRowDelete(string $basename, int $lineNo, string $line): bool
     {
         $expected = self::LEGACY_ROW_DELETE_LINES[$basename][$lineNo] ?? null;
@@ -202,7 +237,21 @@ class MigrationDestructiveGuardTest extends TestCase
     public static function hasExemptionAbove(array $lines, int $lineNo): bool
     {
         for ($k = $lineNo - 2; $k >= max(0, $lineNo - 4); $k--) {
-            if (str_contains($lines[$k], self::EXEMPTION_MARKER)) {
+            $trimmed = ltrim($lines[$k]);
+            // The exemption must live on a comment line: a marker embedded
+            // in code or in a string literal is not a governance note.
+            if (!str_starts_with($trimmed, "//") && !str_starts_with($trimmed, "*") && !str_starts_with($trimmed, "/*")) {
+                continue;
+            }
+            $pos = strpos($lines[$k], self::EXEMPTION_MARKER);
+            if ($pos === false) {
+                continue;
+            }
+            // Header contract: "migration-guard: exempt - <reason> |
+            // approval: <reference>". Marker alone, a missing reason or a
+            // missing approval reference does not exempt anything.
+            $rest = substr($lines[$k], $pos + strlen(self::EXEMPTION_MARKER));
+            if (preg_match('/^\s*\S.*\|\s*approval:\s*\S/', $rest)) {
                 return true;
             }
         }
