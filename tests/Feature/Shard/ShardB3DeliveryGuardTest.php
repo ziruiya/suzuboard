@@ -208,13 +208,32 @@ class ShardB3DeliveryGuardTest extends TestCase
 
     private function subscribe(User $user, ?array $servers = null): string
     {
+        if ($servers === null) {
+            // DB-08: the plain path now goes through the real
+            // subscription route + 'client' middleware, authenticated
+            // by the user's subscription token (query 'token'), so the
+            // token-auth chain itself is under test.
+            $response = $this->call('GET', '/api/v1/client/subscribe', ['token' => $user->token], [], [], [
+                'HTTP_USER_AGENT' => 'sing-box/1.12.0',
+            ]);
+            return (string) $response->getContent();
+        }
+        // The explicit-$servers variant is an injection seam for the
+        // delivery-guard unit semantics (no HTTP equivalent exists);
+        // it stays a direct doSubscribe() call by design.
         $request = Request::create('/api/v1/client/subscribe', 'GET');
         $request->headers->set('User-Agent', 'sing-box/1.12.0');
         $controller = app(ClientController::class);
-        $response = $servers === null
-            ? $controller->doSubscribe($request, $user)
-            : $controller->doSubscribe($request, $user, $servers);
+        $response = $controller->doSubscribe($request, $user, $servers);
         return (string) $response->getContent();
+    }
+
+    public function test_subscribe_route_rejects_missing_and_invalid_tokens(): void
+    {
+        $this->call('GET', '/api/v1/client/subscribe', [], [], [], ['HTTP_USER_AGENT' => 'sing-box/1.12.0'])
+            ->assertForbidden();
+        $this->call('GET', '/api/v1/client/subscribe', ['token' => 'not-a-real-token'], [], [], ['HTTP_USER_AGENT' => 'sing-box/1.12.0'])
+            ->assertForbidden();
     }
 
     private function boundaryOn(): void

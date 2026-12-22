@@ -11,7 +11,9 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use App\Models\User;
 use Illuminate\Support\Facades\Route;
+use Laravel\Sanctum\Sanctum;
 use Illuminate\Support\Facades\Schema;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -28,10 +30,18 @@ class PanelAAdminSettingsTest extends TestCase
         config(['database.default' => 'sqlite', 'database.connections.sqlite.database' => ':memory:']);
         DB::purge('sqlite');
 
-        Route::post('/test-panel-a/user', [UserController::class, 'update']);
-        Route::post('/test-panel-a/webhook', [ConfigController::class, 'setTelegramWebhook']);
-        Route::post('/test-panel-a/save', [ConfigController::class, 'save']);
-        Route::post('/test-panel-a/fetch', [ConfigController::class, 'fetch']);
+        // DB-08: the stand-in routes now run through the real 'admin'
+        // middleware (same class as the production admin route group),
+        // and every test below authenticates as an administrator via
+        // Sanctum instead of reaching the controllers unauthenticated.
+        Route::post('/test-panel-a/user', [UserController::class, 'update'])->middleware('admin');
+        Route::post('/test-panel-a/webhook', [ConfigController::class, 'setTelegramWebhook'])->middleware('admin');
+        Route::post('/test-panel-a/save', [ConfigController::class, 'save'])->middleware('admin');
+        Route::post('/test-panel-a/fetch', [ConfigController::class, 'fetch'])->middleware('admin');
+
+        $admin = new User();
+        $admin->forceFill(['id' => 900001, 'email' => 'panel-a-admin@example.test', 'is_admin' => 1, 'banned' => 0]);
+        Sanctum::actingAs($admin);
 
         (require database_path('migrations/2025_01_18_140511_create_plugins_table.php'))->up();
 
@@ -70,6 +80,20 @@ class PanelAAdminSettingsTest extends TestCase
             'v2board.telegram_webhook_url' => 'https://panel.example',
         ]);
         admin_setting(['telegram_bot_token' => self::OLD_TOKEN]);
+    }
+
+    public function test_panel_a_routes_reject_anonymous_and_non_admin_callers(): void
+    {
+        // Drop the administrator identity installed in setUp.
+        $this->app->make('auth')->forgetGuards();
+        $this->postJson('/test-panel-a/fetch', ['key' => 'email'])->assertForbidden();
+        $this->postJson('/test-panel-a/save', ['app_name' => 'x'])->assertForbidden();
+
+        $nonAdmin = new User();
+        $nonAdmin->forceFill(['id' => 900002, 'email' => 'panel-a-user@example.test', 'is_admin' => 0, 'banned' => 0]);
+        Sanctum::actingAs($nonAdmin);
+        $this->postJson('/test-panel-a/fetch', ['key' => 'email'])->assertForbidden();
+        $this->postJson('/test-panel-a/user', ['id' => 1, 'remarks' => 'nope'])->assertForbidden();
     }
 
     #[DataProvider('inviteInputs')]

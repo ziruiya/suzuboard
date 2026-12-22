@@ -35,6 +35,7 @@ use App\Services\OrderService;
 use App\Services\TrafficResetService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
+use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
 /**
@@ -331,16 +332,58 @@ class MoneyP2FixTest extends TestCase
 
     // ---------------- SB-MONEY-012 ----------------
 
+    private ?User $adminUser = null;
+
+    private function adminPath(string $path): string
+    {
+        return '/api/v2/' . admin_setting(
+            'secure_path',
+            admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))
+        ) . $path;
+    }
+
+    private function actingAdmin(): void
+    {
+        $this->adminUser ??= $this->makeUser(['is_admin' => 1]);
+        Sanctum::actingAs($this->adminUser);
+    }
+
     private function assignViaAdmin(User $user, Plan $plan, array $extra = []): mixed
     {
-        $request = OrderAssign::createFrom(Request::create('/admin/order/assign', 'POST', array_merge([
+        // DB-08: real admin route + middleware chain, Sanctum admin.
+        $this->actingAdmin();
+        return $this->postJson($this->adminPath('/order/assign'), array_merge([
             'plan_id' => $plan->id,
             'email' => $user->email,
             'total_amount' => 9900,
             'period' => 'month_price',
-        ], $extra)));
-        $request->setContainer(app());
-        return (new AdminOrderController())->assign($request);
+        ], $extra));
+    }
+
+    private function rejectViaHttp(string $reference): mixed
+    {
+        $this->actingAdmin();
+        return $this->postJson($this->adminPath('/commission-withdraw/reject'), ['reference' => $reference]);
+    }
+
+    private function settleViaHttp(string $reference): mixed
+    {
+        $this->actingAdmin();
+        return $this->postJson($this->adminPath('/commission-withdraw/settle'), ['reference' => $reference]);
+    }
+
+    public function test_admin_money_routes_reject_anonymous_and_non_admin(): void
+    {
+        $user = $this->makeUser();
+        $plan = $this->makePlan();
+        $payload = ['plan_id' => $plan->id, 'email' => $user->email, 'total_amount' => 9900, 'period' => 'month_price'];
+        $this->postJson($this->adminPath('/order/assign'), $payload)->assertForbidden();
+        $this->postJson($this->adminPath('/commission-withdraw/reject'), ['reference' => 'WD-X'])->assertForbidden();
+        $this->postJson($this->adminPath('/commission-withdraw/settle'), ['reference' => 'WD-X'])->assertForbidden();
+        Sanctum::actingAs($this->makeUser());
+        $this->postJson($this->adminPath('/order/assign'), $payload)->assertForbidden();
+        $this->postJson($this->adminPath('/commission-withdraw/settle'), ['reference' => 'WD-X'])->assertForbidden();
+        $this->assertSame(0, Order::where('user_id', $user->id)->count());
     }
 
     public function test_admin_assign_enterprise_order_requires_and_records_purpose(): void
@@ -493,9 +536,7 @@ class MoneyP2FixTest extends TestCase
         $this->assertSame(20000, (int) $user->fresh()->commission_balance);
 
         // Rejection releases the freeze; the transfer then succeeds.
-        (new CommissionWithdrawalController())->reject(Request::create('/', 'POST', [
-            'reference' => $withdrawal->reference,
-        ]));
+        $this->rejectViaHttp($withdrawal->reference)->assertOk();
         $this->assertSame(CommissionWithdrawal::STATUS_REJECTED, $withdrawal->fresh()->status);
         $this->transferViaController($user->fresh(), 20000);
         $this->assertSame(20000, (int) $user->fresh()->balance);
@@ -508,13 +549,12 @@ class MoneyP2FixTest extends TestCase
         $this->withdrawViaController($user);
         $withdrawal = CommissionWithdrawal::where('user_id', $user->id)->firstOrFail();
 
-        $controller = new CommissionWithdrawalController();
-        $controller->settle(Request::create('/', 'POST', ['reference' => $withdrawal->reference]));
+        $this->settleViaHttp($withdrawal->reference)->assertOk();
         $this->assertSame(CommissionWithdrawal::STATUS_PAID, $withdrawal->fresh()->status);
         $this->assertSame(0, (int) $user->fresh()->commission_balance);
 
         // One-shot: a second settle changes nothing.
-        $controller->settle(Request::create('/', 'POST', ['reference' => $withdrawal->reference]));
+        $this->settleViaHttp($withdrawal->reference);
         $this->assertSame(0, (int) $user->fresh()->commission_balance);
     }
 

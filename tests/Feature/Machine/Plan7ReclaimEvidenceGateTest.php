@@ -159,10 +159,14 @@ class Plan7ReclaimEvidenceGateTest extends MachineTestCase
         $fulfillment->reclaim_checklist = $checklist;
         $fulfillment->save();
 
-        $redact = new \ReflectionMethod(MachineFulfillmentController::class, 'reclaimChecklistForAdmin');
-        $redact->setAccessible(true);
-        $output = $redact->invoke(app(MachineFulfillmentController::class), $fulfillment->fresh());
-        $json = json_encode($output, JSON_THROW_ON_ERROR);
+        // DB-08: the redaction is now verified through the real admin
+        // detail endpoint (route + 'admin' middleware + response
+        // assembly), not by reflecting into the private method.
+        \Laravel\Sanctum\Sanctum::actingAs($this->makeUser(['is_admin' => 1]));
+        $response = $this->getJson($this->adminPath('/suzu/machine-fulfillment/' . $fulfillment->id));
+        $response->assertOk();
+        $json = $response->getContent();
+        $output = $response->json('data.reclaim_checklist');
 
         $this->assertStringNotContainsString($legacyToken, $json);
         $this->assertSame(
@@ -170,6 +174,32 @@ class Plan7ReclaimEvidenceGateTest extends MachineTestCase
             $output['_evidence']['_revocation']['pre_revocation_token_hash']
         );
     }
+
+    public function test_machine_fulfillment_detail_route_rejects_anonymous_and_non_admin(): void
+    {
+        $fulfillment = $this->reclaimPending();
+        $url = $this->adminPath('/suzu/machine-fulfillment/' . $fulfillment->id);
+        $this->getJson($url)->assertForbidden();
+        \Laravel\Sanctum\Sanctum::actingAs($this->makeUser());
+        $this->getJson($url)->assertForbidden();
+    }
+
+    private function adminPath(string $path): string
+    {
+        // MachineTestCase rotates config(app.key) after the routes were
+        // registered, so the secure_path segment must be read back from
+        // the route table rather than recomputed from the current key.
+        foreach (\Illuminate\Support\Facades\Route::getRoutes() as $route) {
+            if (preg_match('#^api/v2/([^/]+)/config/fetch$#', $route->uri(), $m)) {
+                return '/api/v2/' . $m[1] . $path;
+            }
+        }
+        return '/api/v2/' . admin_setting(
+            'secure_path',
+            admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))
+        ) . $path;
+    }
+
 
     public function test_legacy_access_verification_rejects_future_checked_at(): void
     {

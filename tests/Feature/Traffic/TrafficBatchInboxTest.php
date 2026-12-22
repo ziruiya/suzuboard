@@ -122,14 +122,34 @@ class TrafficBatchInboxTest extends TestCase
             ->first();
     }
 
-    private function reportRequest(Server $server, array $traffic, array $envelope): Request
+    // DB-08: reports now arrive through the real /api/v2/server/report
+    // route + 'server.v2' middleware. The fixture nodes carry no
+    // per-node credential, so the legacy global server token (set in
+    // reportViaHttp) authenticates them during the transition window;
+    // node_info is resolved by the middleware from node_id.
+    private function reportRequest(Server $server, array $traffic, array $envelope): \Illuminate\Testing\TestResponse
     {
-        $request = Request::create('/api/v2/server/report', 'POST', [
+        admin_setting(['server_token' => 'traffic-inbox-test-token']);
+        return $this->postJson('/api/v2/server/report', [
             'traffic' => $traffic,
             'traffic_batch' => $envelope,
+            'token' => 'traffic-inbox-test-token',
+            'node_id' => $server->id,
         ]);
-        $request->attributes->set('node_info', $server);
-        return $request;
+    }
+
+    public function test_report_route_rejects_missing_and_wrong_tokens(): void
+    {
+        $server = $this->makeServer();
+        // No token at all: credential validation rejects with 422.
+        $this->postJson('/api/v2/server/report', [
+            'traffic' => [], 'traffic_batch' => $this->meta('unauth-batch'), 'node_id' => $server->id,
+        ])->assertUnprocessable();
+        admin_setting(['server_token' => 'traffic-inbox-test-token']);
+        $this->postJson('/api/v2/server/report', [
+            'traffic' => [], 'traffic_batch' => $this->meta('unauth-batch'),
+            'token' => 'wrong-token', 'node_id' => $server->id,
+        ])->assertUnprocessable();
     }
 
     // ---------------- ③ receipt + replay ----------------
@@ -170,9 +190,8 @@ class TrafficBatchInboxTest extends TestCase
     {
         $user = $this->makeUser();
         $server = $this->makeServer();
-        $controller = new ServerController();
-
-        $ok = $controller->report($this->reportRequest($server, [$user->id => [100, 100]], $this->meta('inbox-batch-2')));
+        
+        $ok = $this->reportRequest($server, [$user->id => [100, 100]], $this->meta('inbox-batch-2'));
         $this->assertSame(200, $ok->getStatusCode());
         $this->assertSame(100, (int) User::findOrFail($user->id)->u);
 
@@ -180,7 +199,7 @@ class TrafficBatchInboxTest extends TestCase
         // synchronously — the agent keeps its batch instead of being
         // told "success" while the conflict is only found later in a
         // queue job.
-        $refused = $controller->report($this->reportRequest($server, [$user->id => [999, 999]], $this->meta('inbox-batch-2')));
+        $refused = $this->reportRequest($server, [$user->id => [999, 999]], $this->meta('inbox-batch-2'));
         $this->assertSame(409, $refused->getStatusCode());
         $this->assertSame(100, (int) User::findOrFail($user->id)->u);
         $this->assertSame(100, (int) StatUser::where('user_id', $user->id)->firstOrFail()->u);
@@ -192,13 +211,12 @@ class TrafficBatchInboxTest extends TestCase
     {
         $user = $this->makeUser();
         $server = $this->makeServer();
-        $controller = new ServerController();
-
+        
         // Simulate the inbox being unwritable: the receipt insert
         // fails, so the endpoint must NOT acknowledge the batch.
         DB::statement('ALTER TABLE suzu_traffic_batches RENAME TO suzu_traffic_batches_down');
         try {
-            $response = $controller->report($this->reportRequest($server, [$user->id => [100, 100]], $this->meta('inbox-batch-3')));
+            $response = $this->reportRequest($server, [$user->id => [100, 100]], $this->meta('inbox-batch-3'));
         } finally {
             DB::statement('ALTER TABLE suzu_traffic_batches_down RENAME TO suzu_traffic_batches');
         }
@@ -506,18 +524,17 @@ class TrafficBatchInboxTest extends TestCase
         $staying = $this->makeUser(['group_id' => 1]);
         $data = [$moving->id => [100, 20], $staying->id => [200, 40]];
         $meta = $this->meta('group-replay');
-        $controller = new ServerController();
-
-        $this->assertSame(200, $controller->report($this->reportRequest($server, $data, $meta))->getStatusCode());
+        
+        $this->assertSame(200, $this->reportRequest($server, $data, $meta)->getStatusCode());
         $moving->forceFill(['group_id' => 2])->saveQuietly();
-        $this->assertSame(200, $controller->report($this->reportRequest($server, array_reverse($data, true), $meta))->getStatusCode());
+        $this->assertSame(200, $this->reportRequest($server, array_reverse($data, true), $meta)->getStatusCode());
         $this->assertSame(100, (int) $moving->fresh()->u);
         $this->assertSame(200, (int) $staying->fresh()->u);
         $row = $this->inboxRow(TrafficBatchGuard::keyForBatchId($server->id, $meta['batch_id'], 0));
         $this->assertSame($data, json_decode($row->payload, true)['data']);
 
         $data[$moving->id] = [101, 20];
-        $this->assertSame(409, $controller->report($this->reportRequest($server, $data, $meta))->getStatusCode());
+        $this->assertSame(409, $this->reportRequest($server, $data, $meta)->getStatusCode());
     }
 
     public function test_fully_filtered_first_report_still_reserves_original_identity(): void
@@ -526,14 +543,13 @@ class TrafficBatchInboxTest extends TestCase
         $user = $this->makeUser(['group_id' => 2]);
         $meta = $this->meta('empty-filtered-batch');
         $data = [$user->id => [100, 0]];
-        $controller = new ServerController();
-
-        $this->assertSame(200, $controller->report($this->reportRequest($server, $data, $meta))->getStatusCode());
+        
+        $this->assertSame(200, $this->reportRequest($server, $data, $meta)->getStatusCode());
         $user->forceFill(['group_id' => 1])->saveQuietly();
-        $this->assertSame(200, $controller->report($this->reportRequest($server, $data, $meta))->getStatusCode());
+        $this->assertSame(200, $this->reportRequest($server, $data, $meta)->getStatusCode());
         $this->assertSame(0, (int) $user->fresh()->u);
         $this->assertDatabaseCount('suzu_traffic_batches', 1);
-        $this->assertSame(409, $controller->report($this->reportRequest($server, [$user->id => [200, 0]], $meta))->getStatusCode());
+        $this->assertSame(409, $this->reportRequest($server, [$user->id => [200, 0]], $meta)->getStatusCode());
     }
 
     public function test_second_chunk_insert_failure_rolls_back_entire_receipt_and_retry_converges(): void
@@ -548,15 +564,14 @@ class TrafficBatchInboxTest extends TestCase
             WHEN NEW.processor = 'inbox' AND NEW.batch_hash = '{$secondKey}'
             BEGIN SELECT RAISE(ABORT, 'second chunk write failed'); END");
 
-        $controller = new ServerController();
-        $this->assertSame(500, $controller->report($this->reportRequest($server, $data, $meta))->getStatusCode());
+                $this->assertSame(500, $this->reportRequest($server, $data, $meta)->getStatusCode());
         $this->assertDatabaseCount('suzu_traffic_batches', 0);
         $this->assertSame(0, (int) $first->fresh()->u);
         $this->assertSame(0, (int) $last->fresh()->u);
         DB::unprepared('DROP TRIGGER fail_second_receipt');
 
         foreach (range(1, 2) as $attempt) {
-            $this->assertSame(200, $controller->report($this->reportRequest($server, $data, $meta))->getStatusCode());
+            $this->assertSame(200, $this->reportRequest($server, $data, $meta)->getStatusCode());
             $this->assertSame(100, (int) $first->fresh()->u);
             $this->assertSame(144, (int) $last->fresh()->u);
         }

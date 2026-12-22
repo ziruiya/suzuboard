@@ -44,6 +44,52 @@ class AdminFilterWhitelistTest extends TestCase
         $this->assertFalse($this->subject->column(123, $allowed));
     }
 
+    public function test_case_whitespace_backtick_and_relation_variants_are_rejected(): void
+    {
+        // DB-08 (F-TP-26-31): the bypass-shaped variants the original
+        // file never covered. The trait compares strictly, so every
+        // non-canonical spelling must be rejected rather than
+        // normalised into a match.
+        $allowed = ['id', 'email', 'created_at'];
+        foreach (['Email', 'EMAIL', 'eMail', ' email', 'email ', " \temail\n", '`email`', 'email`', 'EMAIL '] as $variant) {
+            $this->assertFalse($this->subject->column($variant, $allowed), "variant must be rejected: " . json_encode($variant));
+            $this->assertFalse($this->subject->field($variant, $allowed), "field variant must be rejected: " . json_encode($variant));
+        }
+        $rels = ['invite_user' => ['id', 'email'], 'plan' => ['id', 'name']];
+        foreach (['Invite_User.email', 'INVITE_USER.email', 'invite_user.Email', 'invite_user.EMAIL', ' invite_user.email', 'invite_user.email ', 'invite_user.`email`', 'Plan.name', 'plan.Name'] as $variant) {
+            $this->assertNull($this->subject->relation($variant, $rels), "relation variant must be rejected: " . json_encode($variant));
+            $this->assertFalse($this->subject->field($variant, [], $rels), "relation field variant must be rejected: " . json_encode($variant));
+        }
+    }
+
+    public function test_real_admin_user_controller_whitelist_is_the_minimal_open_set(): void
+    {
+        // DB-08: pin the whitelist a real admin controller actually
+        // passes to the trait (Admin\UserController::fetch filter
+        // surface), instead of only exercising the trait in isolation.
+        $controller = new class {
+            use \App\Traits\AdminFilterWhitelist;
+
+            public function column(mixed $field, array $allowed): bool
+            {
+                return $this->isWhitelistedFilterColumn($field, $allowed);
+            }
+        };
+        // The constant is private; read the real controller's list
+        // reflectively rather than copying it into the test (a copy
+        // would drift and become a self-mirror oracle).
+        $allowed = (new \ReflectionClass(\App\Http\Controllers\V2\Admin\UserController::class))
+            ->getConstant('FILTERABLE_COLUMNS');
+        $this->assertIsArray($allowed);
+        $this->assertContains('email', $allowed);
+        // Note: 'uuid' is intentionally present in the real list
+        // (admins may filter by it); credential material is not.
+        foreach (['password', 'token', 'password_salt', 'Email', ' email', '`email`'] as $forbidden) {
+            $this->assertNotContains($forbidden, $allowed);
+            $this->assertFalse($controller->column($forbidden, $allowed), "{$forbidden} must not be filterable on the real admin user list");
+        }
+    }
+
     public function test_relation_filter_requires_whitelisted_relation_and_field(): void
     {
         $rels = ['invite_user' => ['id', 'email'], 'plan' => ['id', 'name']];

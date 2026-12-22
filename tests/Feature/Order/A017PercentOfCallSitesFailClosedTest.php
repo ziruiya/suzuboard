@@ -18,6 +18,7 @@ use Illuminate\Http\Request;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
 /**
@@ -165,18 +166,45 @@ class A017PercentOfCallSitesFailClosedTest extends TestCase
         $this->assertSame(150.0, (float) $logs[0]->context['percent']);
 
         // Path B: Admin\OrderController::assign (also calls setInvite inside transaction)
-        $request = OrderAssign::createFrom(Request::create('/admin/order/assign', 'POST', [
+        // DB-08: exercised through the real admin route + middleware chain.
+        $response = $this->assignViaHttp($buyer, $plan);
+
+        $this->assertSame(400, $response->getStatusCode());
+        $this->assertSame(0, Order::where('user_id', $buyer->id)->count());
+        $this->assertSame(1000, (int) $buyer->fresh()->balance, 'Path B must leave the buyer balance untouched');
+        $this->assertStringContainsString('Invalid commission rate', (string) $response->json('message'));
+        $this->assertCount(2, $logs);
+    }
+
+    private function assignViaHttp(User $buyer, Plan $plan): \Illuminate\Testing\TestResponse
+    {
+        Sanctum::actingAs($this->makeUser(['is_admin' => 1]));
+        return $this->postJson($this->adminPath('/order/assign'), [
             'plan_id' => $plan->id,
             'email' => $buyer->email,
             'total_amount' => 5000,
             'period' => 'month_price',
-        ]));
-        $request->setContainer(app());
-        $response = (new AdminOrderController())->assign($request);
+        ]);
+    }
 
-        $this->assertSame(400, $response->getStatusCode());
+    private function adminPath(string $path): string
+    {
+        return '/api/v2/' . admin_setting(
+            'secure_path',
+            admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))
+        ) . $path;
+    }
+
+
+    public function test_assign_route_rejects_anonymous_and_non_admin(): void
+    {
+        $plan = $this->makePlan();
+        $buyer = $this->makeUser();
+        $payload = ['plan_id' => $plan->id, 'email' => $buyer->email, 'total_amount' => 5000, 'period' => 'month_price'];
+        $this->postJson($this->adminPath('/order/assign'), $payload)->assertForbidden();
+        Sanctum::actingAs($this->makeUser());
+        $this->postJson($this->adminPath('/order/assign'), $payload)->assertForbidden();
         $this->assertSame(0, Order::where('user_id', $buyer->id)->count());
-        $this->assertCount(2, $logs);
     }
 
     public function test_call_site_3_system_invite_commission_above_100_fails_closed(): void
@@ -207,18 +235,13 @@ class A017PercentOfCallSitesFailClosedTest extends TestCase
         $this->assertSame('admin_setting.invite_commission', $logs[0]->context['source']);
         $this->assertSame(150, (int) $logs[0]->context['percent']);
 
-        // Admin\OrderController::assign path as well
-        $request = OrderAssign::createFrom(Request::create('/admin/order/assign', 'POST', [
-            'plan_id' => $plan->id,
-            'email' => $buyer->email,
-            'total_amount' => 5000,
-            'period' => 'month_price',
-        ]));
-        $request->setContainer(app());
-        $response = (new AdminOrderController())->assign($request);
+        // Admin\OrderController::assign path as well (DB-08: real route)
+        $response = $this->assignViaHttp($buyer, $plan);
 
         $this->assertSame(400, $response->getStatusCode());
         $this->assertSame(0, Order::where('user_id', $buyer->id)->count());
+        $this->assertSame(1000, (int) $buyer->fresh()->balance, 'Path B must leave the buyer balance untouched');
+        $this->assertStringContainsString('Invalid commission rate', (string) $response->json('message'));
         $this->assertCount(2, $logs);
     }
 

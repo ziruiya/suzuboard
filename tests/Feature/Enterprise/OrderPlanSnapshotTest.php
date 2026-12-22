@@ -2,14 +2,13 @@
 
 namespace Tests\Feature\Enterprise;
 
-use App\Http\Controllers\V2\Admin\OrderController;
-use App\Http\Requests\Admin\OrderAssign;
 use App\Models\MachineFulfillment;
 use App\Models\Order;
 use App\Models\Plan;
 use App\Services\OrderService;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\Log;
+use Laravel\Sanctum\Sanctum;
 
 class OrderPlanSnapshotTest extends EnterpriseTestCase
 {
@@ -57,12 +56,13 @@ class OrderPlanSnapshotTest extends EnterpriseTestCase
         $plan = $this->enterprisePlan;
         $plan->update(['enterprise_purpose_required' => false]);
         $user = $this->makeUser();
-        $request = OrderAssign::create('/admin/order/assign', 'POST', [
+        // DB-08: assignment goes through the real admin route
+        // (secure_path + 'admin' middleware) with a Sanctum admin.
+        Sanctum::actingAs($this->makeUser(['is_admin' => 1]));
+        $this->postJson($this->adminPath('/order/assign'), [
             'plan_id' => $plan->id, 'email' => $user->email,
             'total_amount' => 9900, 'period' => 'month_price',
-        ]);
-        $request->setContainer(app());
-        (new OrderController())->assign($request);
+        ])->assertOk();
         $order = Order::where('user_id', $user->id)->firstOrFail();
         $this->assertSame(500, $order->plan_snapshot['transfer_enable']);
         $this->payOrderWithReconciledEvidence($order);
@@ -73,6 +73,27 @@ class OrderPlanSnapshotTest extends EnterpriseTestCase
         $topup = OrderService::createTopupOrder($user->fresh(), 1);
         $this->assertSame(700, $topup->fresh()->plan_snapshot['transfer_enable']);
         $this->assertSame(500, $order->fresh()->plan_snapshot['transfer_enable']);
+    }
+
+    public function test_admin_assign_route_rejects_anonymous_and_non_admin(): void
+    {
+        $user = $this->makeUser();
+        $payload = [
+            'plan_id' => $this->enterprisePlan->id, 'email' => $user->email,
+            'total_amount' => 9900, 'period' => 'month_price',
+        ];
+        $this->postJson($this->adminPath('/order/assign'), $payload)->assertForbidden();
+        Sanctum::actingAs($this->makeUser());
+        $this->postJson($this->adminPath('/order/assign'), $payload)->assertForbidden();
+        $this->assertSame(0, Order::where('user_id', $user->id)->count());
+    }
+
+    private function adminPath(string $path): string
+    {
+        return '/api/v2/' . admin_setting(
+            'secure_path',
+            admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))
+        ) . $path;
     }
 
     public function test_only_sql_null_uses_current_plan_and_logs_order_id(): void

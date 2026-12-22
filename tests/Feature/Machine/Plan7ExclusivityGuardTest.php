@@ -14,7 +14,7 @@ use App\Services\Machine\MachineExclusivityGuard;
 use App\Services\Machine\MachineNodeProvisioner;
 use App\Services\Relay\MachineRoleService;
 use App\Services\Relay\RelayValidationException;
-use Illuminate\Http\Request;
+use Laravel\Sanctum\Sanctum;
 use Illuminate\Support\Facades\DB;
 
 class Plan7ExclusivityGuardTest extends MachineTestCase
@@ -57,14 +57,50 @@ class Plan7ExclusivityGuardTest extends MachineTestCase
         return $purpose->fresh();
     }
 
+    private ?\App\Models\User $adminUser = null;
+
+    private function adminPath(string $path): string
+    {
+        // MachineTestCase rotates config(app.key) after the routes were
+        // registered, so the secure_path segment must be read back from
+        // the route table rather than recomputed from the current key.
+        foreach (\Illuminate\Support\Facades\Route::getRoutes() as $route) {
+            if (preg_match('#^api/v2/([^/]+)/config/fetch$#', $route->uri(), $m)) {
+                return '/api/v2/' . $m[1] . $path;
+            }
+        }
+        return '/api/v2/' . admin_setting(
+            'secure_path',
+            admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))
+        ) . $path;
+    }
+
+    private function actingAdmin(): void
+    {
+        $this->adminUser ??= $this->makeUser(['is_admin' => 1]);
+        Sanctum::actingAs($this->adminUser);
+    }
+
     private function updateBlueprint(EnterprisePurpose $purpose, int $machineId): array
     {
-        $response = app(EnterpriseInventoryController::class)->updateBlueprint(Request::create('/', 'POST', [
+        // DB-08: through the real admin route + middleware chain.
+        $this->actingAdmin();
+        $response = $this->postJson($this->adminPath('/suzu/enterprise/purposes/blueprint'), [
             'confirm' => true,
             'purpose_id' => $purpose->id,
             'machine_id' => $machineId,
-        ]));
-        return [$response->getStatusCode(), $response->getData(true)];
+        ]);
+        return [$response->getStatusCode(), $response->json()];
+    }
+
+    public function test_admin_entry_points_reject_anonymous_and_non_admin(): void
+    {
+        $purpose = $this->purpose();
+        $payload = ['confirm' => true, 'purpose_id' => $purpose->id, 'machine_id' => $this->vipMachine->id];
+        $this->postJson($this->adminPath('/suzu/enterprise/purposes/blueprint'), $payload)->assertForbidden();
+        $this->postJson($this->adminPath('/server/manage/update'), ['id' => $this->vipServer->id, 'machine_id' => $this->vipMachine->id])->assertForbidden();
+        Sanctum::actingAs($this->makeUser());
+        $this->postJson($this->adminPath('/suzu/enterprise/purposes/blueprint'), $payload)->assertForbidden();
     }
 
     public function test_update_blueprint_rejects_fulfillment_machine_without_changing_purpose(): void
@@ -133,11 +169,12 @@ class Plan7ExclusivityGuardTest extends MachineTestCase
     public function test_manage_assignment_path_and_locked_guard_reject_fulfillment_machine(): void
     {
         $fulfillment = $this->deliveredFulfillment();
-        $rawResponse = app(ManageController::class)->update(Request::create('/', 'POST', [
+        // DB-08: ManageController::update via the real admin route.
+        $this->actingAdmin();
+        $response = $this->postJson($this->adminPath('/server/manage/update'), [
             'id' => $this->vipServer->id,
             'machine_id' => $fulfillment->machine_id,
-        ]));
-        $response = $rawResponse->getData(true);
+        ])->json();
 
         $this->assertSame(422, $rawResponse->getStatusCode());
         $this->assertSame('fail', $response['status']);

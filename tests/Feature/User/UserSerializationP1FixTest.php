@@ -97,8 +97,10 @@ class UserSerializationP1FixTest extends EnterpriseTestCase
         $inviter = $this->makeCredentialUser();
         $invitee = $this->makeCredentialUser(['invite_user_id' => $inviter->id]);
 
-        $request = Request::create('/admin/user/getUserInfoById', 'POST', ['id' => $invitee->id]);
-        $response = app(AdminUserController::class)->getUserInfoById($request);
+        // DB-08: through the real admin route + 'admin' middleware.
+        \Laravel\Sanctum\Sanctum::actingAs($this->makeCredentialUser(['is_admin' => 1]));
+        $response = $this->getJson($this->adminPath('/user/getUserInfoById') . '?id=' . $invitee->id);
+        $response->assertOk();
         $payload = json_decode($response->getContent(), true);
         $data = $payload['data'] ?? $payload;
 
@@ -111,6 +113,30 @@ class UserSerializationP1FixTest extends EnterpriseTestCase
         $this->assertStringNotContainsString($inviter->uuid, $json);
         $this->assertStringNotContainsString($invitee->token, $json);
         $this->assertStringNotContainsString($invitee->uuid, $json);
+    }
+
+    public function test_admin_user_detail_route_rejects_anonymous_and_non_admin(): void
+    {
+        $invitee = $this->makeCredentialUser();
+        $url = $this->adminPath('/user/getUserInfoById') . '?id=' . $invitee->id;
+        $this->getJson($url)->assertForbidden();
+        \Laravel\Sanctum\Sanctum::actingAs($this->makeCredentialUser());
+        $this->getJson($url)->assertForbidden();
+    }
+
+    private function adminPath(string $path): string
+    {
+        // This class rotates config(app.key) in setUp after routes were
+        // registered; read the secure_path segment from the route table.
+        foreach (\Illuminate\Support\Facades\Route::getRoutes() as $route) {
+            if (preg_match('#^api/v2/([^/]+)/config/fetch$#', $route->uri(), $m)) {
+                return '/api/v2/' . $m[1] . $path;
+            }
+        }
+        return '/api/v2/' . admin_setting(
+            'secure_path',
+            admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))
+        ) . $path;
     }
 
     public function test_admin_transform_keeps_subscribe_url_without_token_field(): void

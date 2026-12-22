@@ -2,7 +2,6 @@
 
 namespace Tests\Feature\Admin;
 
-use App\Http\Controllers\V2\Admin\UserController as AdminUserController;
 use App\Models\CommissionLog;
 use App\Models\InviteCode;
 use App\Models\Order;
@@ -12,9 +11,9 @@ use App\Models\Ticket;
 use App\Models\User;
 use App\Services\Plugin\HookManager;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
 /**
@@ -107,14 +106,44 @@ class A018UserDestroyFundGateTest extends TestCase
         ]);
     }
 
+    private ?User $adminUser = null;
+
+    private function adminPath(string $path): string
+    {
+        return '/api/v2/' . admin_setting(
+            'secure_path',
+            admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))
+        ) . $path;
+    }
+
     private function callDestroy(int $userId): array
     {
-        $request = Request::create('/admin/user/destroy', 'POST', ['id' => $userId]);
-        $response = app(AdminUserController::class)->destroy($request);
+        // DB-08: go through the real admin route + middleware chain
+        // (secure_path prefix, 'admin' + 'log' middleware, Sanctum auth)
+        // instead of invoking the controller directly.
+        $this->adminUser ??= $this->makeUser(['is_admin' => 1]);
+        Sanctum::actingAs($this->adminUser);
+        $response = $this->postJson($this->adminPath('/user/destroy'), ['id' => $userId]);
         return [
             'status' => $response->getStatusCode(),
             'body' => json_decode($response->getContent(), true),
         ];
+    }
+
+    public function test_destroy_via_real_route_rejects_anonymous_and_non_admin(): void
+    {
+        $target = $this->makeUser(['balance' => 1]);
+
+        // No credentials at all.
+        $this->postJson($this->adminPath('/user/destroy'), ['id' => $target->id])
+            ->assertForbidden();
+
+        // Authenticated but not an administrator.
+        Sanctum::actingAs($this->makeUser());
+        $this->postJson($this->adminPath('/user/destroy'), ['id' => $target->id])
+            ->assertForbidden();
+
+        $this->assertNotNull(User::find($target->id), 'rejected destroy must not delete the user');
     }
 
     public function test_fund_gate_matrix_refuses_every_blocker_and_allows_clean_user(): void

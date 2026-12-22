@@ -101,12 +101,25 @@ class InviteGenerationMysqlTest extends TestCase
         $this->assertSame(0, pcntl_wexitstatus($status));
     }
 
-    private function generateInvite(User $user): JsonResponse
+    private function generateInvite(User $user): \Illuminate\Testing\TestResponse
     {
-        $request = Request::create('/api/v1/user/invite/save');
-        $request->setUserResolver(fn () => $user);
+        // DB-08: through the real /api/v1/user route + 'user'
+        // middleware with Sanctum auth. (The race test itself only
+        // runs under PANEL_D_MYSQL=1; the anonymous-rejection test
+        // below runs in the default suite.)
+        \Laravel\Sanctum\Sanctum::actingAs($user);
 
-        return app(InviteController::class)->save($request);
+        return $this->getJson('/api/v1/user/invite/save');
+    }
+
+    public function test_invite_save_route_rejects_anonymous_callers(): void
+    {
+        // This class deliberately avoids RefreshDatabase (the MySQL
+        // race test forks real connections), so migrate the default
+        // in-memory database here to let the request reach the
+        // middleware chain at all.
+        \Illuminate\Support\Facades\Artisan::call('migrate:fresh', ['--force' => true]);
+        $this->getJson('/api/v1/user/invite/save')->assertForbidden();
     }
 
     private function waitForUserRowLock(int $workerId, int $parentId): void

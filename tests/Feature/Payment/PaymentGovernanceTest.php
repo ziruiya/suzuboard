@@ -8,6 +8,7 @@ use App\Services\Payment\{PaymentEvents, PaymentSecretException, PaymentSecretSt
 use App\Services\PaymentService;
 use App\Services\Plugin\{AbstractPlugin, PluginManager};
 use Illuminate\Http\Request;
+use Laravel\Sanctum\Sanctum;
 use Illuminate\Support\Facades\{Artisan, DB, File, Http};
 
 class PaymentGovernanceTest extends VerificationCase
@@ -23,11 +24,13 @@ class PaymentGovernanceTest extends VerificationCase
         $manager = app(PluginManager::class);
         (new \ReflectionProperty($manager, 'loadedPlugins'))->setValue($manager, ['epay' => $plugin]);
         $this->payment->update(['enable' => false]);
-        $admin = new PaymentController();
-        $request = Request::create('/', 'POST', ['id' => $this->payment->id]);
-        $this->assertSame(400, $admin->show($request)->getStatusCode());
+        // DB-08: payment admin endpoints via the real admin route +
+        // 'admin' middleware with a Sanctum administrator (created by
+        // actingAdmin() below); direct controller calls are gone.
+        $this->actingAdmin();
+        $this->assertSame(400, $this->postJson($this->adminPath('/payment/show'), ['id' => $this->payment->id])->getStatusCode());
         $this->payment->update(['config' => ['verification_review_ref' => 'review-1']]);
-        $this->assertSame(200, $admin->show($request)->getStatusCode());
+        $this->assertSame(200, $this->postJson($this->adminPath('/payment/show'), ['id' => $this->payment->id])->getStatusCode());
         $this->notifyGateway()->assertStatus(400);
         Http::assertNothingSent();
         $this->assertSame(Order::STATUS_PENDING, $this->order->fresh()->status);
@@ -56,23 +59,23 @@ class PaymentGovernanceTest extends VerificationCase
         config(['payment-secrets' => ['demo' => 'fiction.json', 'escape' => '../bad']]);
         admin_setting(['app_url' => 'https://example.test']);
         try {
-            $controller = new PaymentController();
-            $fetch = $controller->fetch()->getContent();
+            $this->actingAdmin();
+            $fetch = $this->getJson($this->adminPath('/payment/fetch'))->assertOk()->getContent();
             $this->assertStringNotContainsString('epay-secret', $fetch);
             $this->assertStringContainsString(substr(hash('sha256', 'epay-secret'), 0, 8), $fetch);
             $this->assertSame('', (new PaymentService('EPay', $this->payment->id))->form()['key']['value']);
             foreach (['fictional-new', '', 'fictional-rotated'] as $key) {
-                $res = $controller->save(Request::create('/', 'POST', [
+                $res = $this->postJson($this->adminPath('/payment/save'), [
                     'id' => $this->payment->id, 'payment' => 'EPay', 'name' => 'test',
                     'config' => ['key_secret_ref' => 'demo', 'key' => $key, 'pid' => '1001', 'url' => 'https://example.test'],
-                ]));
+                ]);
                 $this->assertSame(200, $res->getStatusCode());
                 $this->assertArrayNotHasKey('key', $this->payment->fresh()->config);
             }
             $path = storage_path('secrets/fiction.json');
             $this->assertSame(0600, fileperms($path) & 0777);
             $this->assertSame(2, app(PaymentSecretStore::class)->read('demo')['version']);
-            $fetch = $controller->fetch()->getContent();
+            $fetch = $this->getJson($this->adminPath('/payment/fetch'))->assertOk()->getContent();
             $this->assertStringNotContainsString('fictional-rotated', $fetch);
             $this->assertStringContainsString(substr(hash('sha256', 'fictional-rotated'), 0, 8), $fetch);
             $this->fact();
@@ -92,19 +95,53 @@ class PaymentGovernanceTest extends VerificationCase
         }
     }
 
+    private ?\App\Models\User $adminUser = null;
+
+    private function adminPath(string $path): string
+    {
+        return '/api/v2/' . admin_setting(
+            'secure_path',
+            admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))
+        ) . $path;
+    }
+
+    private function actingAdmin(): \App\Models\User
+    {
+        if ($this->adminUser === null) {
+            $this->adminUser = $this->makeUser([
+                'email' => 'gov-admin-' . uniqid() . '@example.com',
+                'uuid' => '00000000-0000-0000-0000-' . bin2hex(random_bytes(6)),
+                'token' => bin2hex(random_bytes(16)),
+                'is_admin' => 1,
+            ]);
+        }
+        Sanctum::actingAs($this->adminUser);
+        return $this->adminUser;
+    }
+
+    public function test_admin_payment_and_paid_routes_reject_non_admin_and_anonymous(): void
+    {
+        // DB-08 regression: previously this file demonstrated a
+        // non-admin buyer completing manual paid() by direct call.
+        // Through the real route the same identity must be rejected.
+        $this->postJson($this->adminPath('/payment/show'), ['id' => $this->payment->id])->assertForbidden();
+        $this->postJson($this->adminPath('/order/paid'), ['trade_no' => $this->order->trade_no, 'note' => 'x'])->assertForbidden();
+        Sanctum::actingAs($this->buyer);
+        $this->postJson($this->adminPath('/payment/show'), ['id' => $this->payment->id])->assertForbidden();
+        $this->postJson($this->adminPath('/order/paid'), ['trade_no' => $this->order->trade_no, 'note' => 'x'])->assertForbidden();
+        $this->assertSame(Order::STATUS_PENDING, $this->order->fresh()->status);
+    }
+
     public function test_manual_note_and_monthly_split(): void
     {
-        $controller = new OrderController();
+        $admin = $this->actingAdmin();
         foreach ([null, '  '] as $note) {
-            $request = Request::create('/', 'POST', ['trade_no' => $this->order->trade_no, 'note' => $note]);
-            $this->assertSame(400, $controller->paid($request)->getStatusCode());
+            $this->assertSame(400, $this->postJson($this->adminPath('/order/paid'), ['trade_no' => $this->order->trade_no, 'note' => $note])->getStatusCode());
             $this->assertSame(Order::STATUS_PENDING, $this->order->fresh()->status);
         }
-        $request->merge(['note' => 'test reconciliation']);
-        $request->setUserResolver(fn () => $this->buyer);
-        $this->assertSame(200, $controller->paid($request)->getStatusCode());
+        $this->assertSame(200, $this->postJson($this->adminPath('/order/paid'), ['trade_no' => $this->order->trade_no, 'note' => 'test reconciliation'])->getStatusCode());
         $detail = json_decode(DB::table(PaymentEvents::TABLE)->where('verdict', 'MANUAL_PAID')->value('detail'), true);
-        $this->assertSame($this->buyer->id, $detail['admin_id']);
+        $this->assertSame($admin->id, $detail['admin_id']);
         $this->order = $this->newOrder();
         $this->notifyGateway()->assertOk();
         $this->order = $this->newOrder();

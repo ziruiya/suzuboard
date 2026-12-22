@@ -649,13 +649,30 @@ class TrafficP2FixTest extends TestCase
             'expired_at' => time() + 86400,
             'u' => 12345,
         ]);
-        $this->actingAs($admin);
-        $request = \Illuminate\Http\Request::create('/', 'POST', ['user_id' => $user->id]);
-        $response = app(\App\Http\Controllers\V2\Admin\TrafficResetController::class)->resetUser($request);
+        // DB-08: through the real admin route + 'admin' middleware.
+        \Laravel\Sanctum\Sanctum::actingAs($admin);
+        $response = $this->postJson($this->adminPath('/traffic-reset/reset-user'), ['user_id' => $user->id]);
         $this->assertSame(200, $response->getStatusCode());
         $log = TrafficResetLog::where('user_id', $user->id)->sole();
         $this->assertSame($admin->id, $log->metadata['admin_id'] ?? null);
         $this->assertArrayNotHasKey('reason', $log->metadata);
+    }
+
+    public function test_traffic_reset_route_rejects_anonymous_and_non_admin(): void
+    {
+        $user = $this->makeUser(['expired_at' => time() + 86400, 'u' => 12345]);
+        $this->postJson($this->adminPath('/traffic-reset/reset-user'), ['user_id' => $user->id])->assertForbidden();
+        \Laravel\Sanctum\Sanctum::actingAs($this->makeUser());
+        $this->postJson($this->adminPath('/traffic-reset/reset-user'), ['user_id' => $user->id])->assertForbidden();
+        $this->assertSame(12345, (int) $user->fresh()->u, 'rejected reset must not clear traffic');
+    }
+
+    private function adminPath(string $path): string
+    {
+        return '/api/v2/' . admin_setting(
+            'secure_path',
+            admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))
+        ) . $path;
     }
 
     public static function nodePublishFailures(): iterable

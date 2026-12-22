@@ -162,9 +162,9 @@ class TelegramBindingConsistencyTest extends TestCase
         $user = $this->makeUser(self::CHAT_ID);
         $other = $this->makeUser(777666);
 
-        $request = Request::create('/user/telegram/unbind', 'POST');
-        $request->setUserResolver(fn () => $user);
-        $response = app(TelegramController::class)->unbind($request);
+        // DB-08: through the real /api/v1/user route + 'user' middleware.
+        \Laravel\Sanctum\Sanctum::actingAs($user);
+        $response = $this->postJson('/api/v1/user/telegram/unbind');
 
         $this->assertSame(200, $response->getStatusCode());
         $payload = json_decode($response->getContent(), true);
@@ -177,12 +177,16 @@ class TelegramBindingConsistencyTest extends TestCase
     {
         $user = $this->makeUser(null);
 
-        $request = Request::create('/user/telegram/unbind', 'POST');
-        $request->setUserResolver(fn () => $user);
-        $response = app(TelegramController::class)->unbind($request);
+        \Laravel\Sanctum\Sanctum::actingAs($user);
+        $response = $this->postJson('/api/v1/user/telegram/unbind');
 
         $this->assertSame(200, $response->getStatusCode());
         $this->assertNull($user->fresh()->telegram_id);
+    }
+
+    public function test_unbind_route_rejects_anonymous_callers(): void
+    {
+        $this->postJson('/api/v1/user/telegram/unbind')->assertForbidden();
     }
 
     public function test_plugin_unbind_clears_only_the_callers_binding(): void

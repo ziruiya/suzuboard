@@ -2,7 +2,6 @@
 
 namespace Tests\Feature\Enterprise;
 
-use App\Http\Controllers\V1\User\EnterpriseLineController;
 use App\Models\EnterpriseKitContractSnapshot;
 use App\Models\ServerMachine;
 use App\Services\Enterprise\EnterpriseAssignmentService;
@@ -10,8 +9,7 @@ use App\Services\Enterprise\EnterpriseInventoryHealthService;
 use App\Services\Machine\PortRotationService;
 use App\Services\Relay\RelayMachineService;
 use App\Services\Relay\RelayRuleService;
-use App\Services\UserService;
-use Illuminate\Http\Request;
+use Laravel\Sanctum\Sanctum;
 
 class PortRotationInventoryTest extends EnterpriseTestCase
 {
@@ -57,12 +55,20 @@ class PortRotationInventoryTest extends EnterpriseTestCase
             $this->assertSame($node->landing_port, $contract[1]->target_port);
         }
 
-        $request = Request::create('/api/v1/user/enterprise/lines');
-        $request->setUserResolver(fn () => $user);
-        $response = app(EnterpriseLineController::class)->lines($request, app(UserService::class));
-        $this->assertSame($results[$servers[0]->id]['entry_port'], $response->getData(true)['data']['primary']['entry_port']);
+        // DB-08: the lines endpoint is exercised through the real
+        // /api/v1/user route + 'user' middleware with Sanctum auth.
+        Sanctum::actingAs($user);
+        $response = $this->getJson('/api/v1/user/enterprise/lines')->assertOk();
+        $this->assertSame($results[$servers[0]->id]['entry_port'], $response->json('data.primary.entry_port'));
 
         $verification = app(EnterpriseInventoryHealthService::class)->verifyDelivery($kit);
         $this->assertTrue($verification['ok'], json_encode($verification['checks']));
+    }
+
+    public function test_enterprise_lines_route_rejects_anonymous_callers(): void
+    {
+        // No Sanctum identity: the 'user' middleware must reject before
+        // any line data is served.
+        $this->getJson('/api/v1/user/enterprise/lines')->assertForbidden();
     }
 }

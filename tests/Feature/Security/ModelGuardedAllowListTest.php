@@ -17,6 +17,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
+use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
 /**
@@ -40,11 +41,29 @@ class ModelGuardedAllowListTest extends TestCase
         config(['cache.stores.redis.driver' => 'array-redis']);
         $this->app->make('cache')->forgetDriver('redis');
 
-        Route::post('/test-admin/user-update', [AdminUserController::class, 'update']);
-        Route::post('/test-admin/user-generate', [AdminUserController::class, 'generate']);
-        Route::post('/test-admin/user-set-invite', [AdminUserController::class, 'setInviteUser']);
-        Route::post('/test-admin/order-update', [AdminOrderController::class, 'update']);
-        Route::post('/test-admin/config-save', [ConfigController::class, 'save']);
+        // DB-08: the former unauthenticated /test-admin/* stand-in
+        // routes are gone; every call below goes to the real admin
+        // route group (secure_path prefix + 'admin' middleware) with
+        // a Sanctum administrator.
+        Sanctum::actingAs($this->makeUser(['is_admin' => 1]));
+    }
+
+    private function adminPath(string $path): string
+    {
+        return '/api/v2/' . admin_setting(
+            'secure_path',
+            admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))
+        ) . $path;
+    }
+
+    public function test_real_admin_routes_reject_anonymous_and_non_admin(): void
+    {
+        $this->app->make('auth')->forgetGuards();
+        $this->postJson($this->adminPath('/user/generate'), [])->assertForbidden();
+        $this->postJson($this->adminPath('/config/save'), [])->assertForbidden();
+        Sanctum::actingAs($this->makeUser());
+        $this->postJson($this->adminPath('/user/update'), [])->assertForbidden();
+        $this->postJson($this->adminPath('/order/update'), [])->assertForbidden();
     }
 
     private function makePlan(array $overrides = []): Plan
@@ -138,7 +157,7 @@ class ModelGuardedAllowListTest extends TestCase
     {
         $plan = $this->makePlan();
 
-        $response = $this->postJson('/test-admin/user-generate', [
+        $response = $this->postJson($this->adminPath('/user/generate'), [
             'email_prefix' => 'guardedgen',
             'email_suffix' => 'example.test',
             'plan_id' => $plan->id,
@@ -159,7 +178,7 @@ class ModelGuardedAllowListTest extends TestCase
         $plan = $this->makePlan();
         $user = $this->makeUser();
 
-        $response = $this->postJson('/test-admin/user-update', [
+        $response = $this->postJson($this->adminPath('/user/update'), [
             'id' => $user->id,
             'email' => 'adminedited@example.test',
             'balance' => 50,
@@ -187,7 +206,7 @@ class ModelGuardedAllowListTest extends TestCase
         // R-1 regression: the endpoint must actually persist
         // invite_user_id (it is not on the User $fillable allow-list,
         // so a plain instance update() silently discarded it).
-        $response = $this->postJson('/test-admin/user-set-invite', [
+        $response = $this->postJson($this->adminPath('/user/setInviteUser'), [
             'id' => $child->id,
             'invite_user_id' => $parent->id,
         ]);
@@ -203,7 +222,7 @@ class ModelGuardedAllowListTest extends TestCase
             'commission attribution must read the persisted invite_user_id');
 
         // Clearing the inviter through the same endpoint persists too.
-        $response = $this->postJson('/test-admin/user-set-invite', [
+        $response = $this->postJson($this->adminPath('/user/setInviteUser'), [
             'id' => $child->id,
             'invite_user_id' => null,
         ]);
@@ -259,7 +278,7 @@ class ModelGuardedAllowListTest extends TestCase
 
         // Admin order operation: queue a completed order for commission payout.
         $order->forceFill(['status' => Order::STATUS_COMPLETED])->save();
-        $response = $this->postJson('/test-admin/order-update', [
+        $response = $this->postJson($this->adminPath('/order/update'), [
             'trade_no' => $order->trade_no,
             'commission_status' => 1,
         ]);
@@ -314,7 +333,7 @@ class ModelGuardedAllowListTest extends TestCase
 
     public function test_config_save_persists_settings_and_subscribe_template(): void
     {
-        $response = $this->postJson('/test-admin/config-save', [
+        $response = $this->postJson($this->adminPath('/config/save'), [
             'app_name' => 'Guarded Panel',
             'subscribe_template_clash' => 'proxies: []',
         ]);

@@ -12,6 +12,7 @@ use App\Services\OrderService;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
+use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
 /**
@@ -417,10 +418,17 @@ class MoneyBatch1FixTest extends TestCase
         $plan = $this->makePlan();
         $orderA = $this->makeOrder($user, $plan);
         $orderB = $this->makeOrder($user, $plan);
-        $controller = new AdminOrderController();
-
-        $respA = $controller->paid(Request::create('/', 'POST', ['trade_no' => $orderA->trade_no, 'note' => 'test A']));
-        $respB = $controller->paid(Request::create('/', 'POST', ['trade_no' => $orderB->trade_no, 'note' => 'test B']));
+        // DB-08: manual confirmation goes through the real admin
+        // route + 'admin' middleware with a Sanctum administrator.
+        Sanctum::actingAs($this->makeUser([
+            'email' => 'money1-admin-' . uniqid() . '@example.com',
+            'uuid' => '00000000-0000-0000-0000-' . bin2hex(random_bytes(6)),
+            'token' => bin2hex(random_bytes(16)),
+            'is_admin' => 1,
+        ]));
+        $paidPath = $this->adminPath('/order/paid');
+        $respA = $this->postJson($paidPath, ['trade_no' => $orderA->trade_no, 'note' => 'test A']);
+        $respB = $this->postJson($paidPath, ['trade_no' => $orderB->trade_no, 'note' => 'test B']);
 
         $this->assertSame(200, $respA->getStatusCode());
         $this->assertSame(200, $respB->getStatusCode(), 'second manual confirmation must not collide on callback_no');
@@ -430,6 +438,30 @@ class MoneyBatch1FixTest extends TestCase
         $this->assertSame('manual_operation_' . $orderB->trade_no, $freshB->callback_no);
         $this->assertSame(Order::STATUS_COMPLETED, $freshA->status);
         $this->assertSame(Order::STATUS_COMPLETED, $freshB->status);
+    }
+
+    public function test_manual_paid_route_rejects_anonymous_and_non_admin(): void
+    {
+        $user = $this->makeUser([
+            'email' => 'money1-buyer-' . uniqid() . '@example.com',
+            'uuid' => '00000000-0000-0000-0000-' . bin2hex(random_bytes(6)),
+            'token' => bin2hex(random_bytes(16)),
+        ]);
+        $order = $this->makeOrder($user, $this->makePlan());
+        $paidPath = $this->adminPath('/order/paid');
+
+        $this->postJson($paidPath, ['trade_no' => $order->trade_no, 'note' => 'anon'])->assertForbidden();
+        Sanctum::actingAs($user);
+        $this->postJson($paidPath, ['trade_no' => $order->trade_no, 'note' => 'non-admin'])->assertForbidden();
+        $this->assertSame(Order::STATUS_PENDING, (int) $order->fresh()->status);
+    }
+
+    private function adminPath(string $path): string
+    {
+        return '/api/v2/' . admin_setting(
+            'secure_path',
+            admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))
+        ) . $path;
     }
 
     // ---------------- SB-MONEY-006 ----------------

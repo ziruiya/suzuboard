@@ -16,6 +16,7 @@ use App\Services\ThemeService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Mail;
 use Mockery;
+use Laravel\Sanctum\Sanctum;
 use Tests\Feature\Machine\MachineTestCase;
 
 class PanelETest extends MachineTestCase
@@ -83,9 +84,14 @@ class PanelETest extends MachineTestCase
             'status' => GiftCardCode::STATUS_USED,
         ]);
 
-        $controller = app(GiftCardController::class);
+        // DB-08: templates/codes are now exercised through the real
+        // admin route group (secure_path + 'admin' middleware) with a
+        // Sanctum administrator, not by invoking the controller directly.
+        $admin = $this->makeUser(['is_admin' => true]);
+        Sanctum::actingAs($admin);
+        $adminBase = $this->adminBase();
         $request = Request::create('/', 'GET', ['per_page' => 1]);
-        $templates = $controller->templates($request)->getData(true);
+        $templates = $this->getJson($adminBase . '/gift-card/templates?per_page=1')->assertOk()->json();
         $this->assertSame(2, $templates['total']);
         $this->assertSame(1, $templates['current_page']);
         $this->assertSame(1, $templates['per_page']);
@@ -94,13 +100,39 @@ class PanelETest extends MachineTestCase
         $this->assertSame(0, $templates['data'][0]['used_count']);
         $this->assertSame($template->type_name, $templates['data'][0]['type_name']);
 
-        $response = $controller->codes($request);
-        $codes = $response->getData(true);
+        $response = $this->getJson($adminBase . '/gift-card/codes?per_page=1')->assertOk();
+        $codes = $response->json();
         $this->assertSame(1, $codes['total']);
         $this->assertSame('buy***@***', $codes['data'][0]['user_email']);
         $this->assertSame('Welcome', $codes['data'][0]['template_name']);
         $this->assertArrayNotHasKey('user', $codes['data'][0]);
         $this->assertStringNotContainsString($user->email, $response->getContent());
+    }
+
+    public function test_gift_card_admin_routes_reject_anonymous_and_non_admin(): void
+    {
+        $adminBase = $this->adminBase();
+        $this->getJson($adminBase . '/gift-card/templates')->assertForbidden();
+        $this->getJson($adminBase . '/gift-card/codes')->assertForbidden();
+
+        Sanctum::actingAs($this->makeUser());
+        $this->getJson($adminBase . '/gift-card/templates')->assertForbidden();
+    }
+
+    private function adminBase(): string
+    {
+        // See Plan7ExclusivityGuardTest::adminPath - the secure_path
+        // segment is read from the registered routes because
+        // MachineTestCase rotates config(app.key) after registration.
+        foreach (\Illuminate\Support\Facades\Route::getRoutes() as $route) {
+            if (preg_match('#^api/v2/([^/]+)/config/fetch$#', $route->uri(), $m)) {
+                return '/api/v2/' . $m[1];
+            }
+        }
+        return '/api/v2/' . admin_setting(
+            'secure_path',
+            admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))
+        );
     }
 
     public function test_only_authorized_node_config_delivers_protocol_private_keys(): void
