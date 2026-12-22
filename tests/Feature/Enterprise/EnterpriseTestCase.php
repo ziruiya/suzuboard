@@ -16,6 +16,7 @@ use App\Services\Enterprise\EnterpriseKitBuilderService;
 use App\Services\Enterprise\KitProbe;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Str;
+use Tests\Support\PaysOrderWithReconciledEvidence;
 use Tests\TestCase;
 
 /**
@@ -30,6 +31,7 @@ use Tests\TestCase;
 abstract class EnterpriseTestCase extends TestCase
 {
     use RefreshDatabase;
+    use PaysOrderWithReconciledEvidence;
 
     protected bool $probeHealthy = true;
     protected ?object $probe = null;

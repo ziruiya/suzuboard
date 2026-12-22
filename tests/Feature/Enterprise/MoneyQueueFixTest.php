@@ -33,8 +33,10 @@ class MoneyQueueFixTest extends EnterpriseTestCase
             null,
             $purposeCode
         );
-        (new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']);
-        return $order->fresh();
+        // DB-07: pay through the shared reconciled-evidence fixture
+        // (see Tests\Support\PaysOrderWithReconciledEvidence for the
+        // exact scope this shortcut does and does not cover).
+        return $this->payOrderWithReconciledEvidence($order);
     }
 
 
@@ -116,7 +118,7 @@ class MoneyQueueFixTest extends EnterpriseTestCase
             'updated_at' => time(),
         ]);
         $order = OrderService::createFromRequest($user->fresh(), $machinePlan, Plan::PERIOD_MONTHLY, null, null, 'JP');
-        (new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']);
+        $this->payOrderWithReconciledEvidence($order);
 
         $fulfillment = MachineFulfillment::where('order_id', $order->id)->first();
         $this->assertNotNull($fulfillment);
@@ -125,6 +127,43 @@ class MoneyQueueFixTest extends EnterpriseTestCase
             $kitGroupId,
             (int) $user->fresh()->group_id,
             'the customer keeps the working kit group while the machine awaits delivery'
+        );
+    }
+
+    /**
+     * DB-07 (F-TP-05-24): the payment-evidence reconciliation gate
+     * itself — mismatched amount, currency or trade_no evidence must
+     * be rejected and leave the order pending, so a forged or
+     * tampered callback payload cannot open an enterprise order
+     * through paid(). (Gateway signature verification is a separate
+     * layer; see the trait docblock.)
+     */
+    public function test_mismatched_payment_evidence_is_rejected_and_order_stays_pending(): void
+    {
+        $user = $this->makeUser();
+        $order = OrderService::createFromRequest(
+            $user,
+            $this->enterprisePlan,
+            Plan::PERIOD_MONTHLY,
+            null,
+            'JP_TIKTOK'
+        );
+        $good = $this->reconciledEvidenceFor($order);
+
+        $this->assertEvidenceRejected($order, array_merge($good, [
+            'paid_amount_cents' => $good['paid_amount_cents'] - 1,
+        ]));
+        $this->assertEvidenceRejected($order, array_merge($good, [
+            'paid_currency' => 'USD',
+        ]));
+        $this->assertEvidenceRejected($order, array_merge($good, [
+            'trade_no' => 'FORGED-TRADE-NO',
+        ]));
+        // Control: the reconciled evidence is accepted afterwards.
+        $this->payOrderWithReconciledEvidence($order);
+        $this->assertSame(
+            EnterpriseOrderIntent::STATUS_PAID_WAITING_INVENTORY,
+            EnterpriseOrderIntent::where('order_id', $order->id)->firstOrFail()->status
         );
     }
 

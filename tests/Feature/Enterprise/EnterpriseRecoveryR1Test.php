@@ -34,8 +34,10 @@ class EnterpriseRecoveryR1Test extends EnterpriseTestCase
             null,
             $purposeCode
         );
-        (new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']);
-        return $order->fresh();
+        // DB-07: pay through the shared reconciled-evidence fixture
+        // (see Tests\Support\PaysOrderWithReconciledEvidence for the
+        // exact scope this shortcut does and does not cover).
+        return $this->payOrderWithReconciledEvidence($order);
     }
 
     /** Build a READY kit, then fail it three times so health quarantines it. */

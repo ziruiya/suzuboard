@@ -12,6 +12,7 @@ use App\Support\Setting;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
+use Tests\Support\PaysOrderWithReconciledEvidence;
 use Tests\TestCase;
 
 /**
@@ -27,6 +28,7 @@ class PlanPeriodEntitlementTest extends TestCase
     private array $dualGroupIds = [];   // DB-06: seeded dual-group server ids
     private array $group2OnlyIds = [];  // DB-06: seeded group-2-only server ids
     use RefreshDatabase;
+    use PaysOrderWithReconciledEvidence;
 
     protected function setUp(): void
     {
@@ -40,7 +42,7 @@ class PlanPeriodEntitlementTest extends TestCase
     public function test_monthly_purchase_keeps_group_1(): void
     {
         $user = $this->makeUser();
-        $order = $this->createAndOpen($user, $this->makeVipPlan(), Plan::PERIOD_MONTHLY);
+        $order = $this->createPaidAndOpened($user, $this->makeVipPlan(), Plan::PERIOD_MONTHLY);
 
         $this->assertSame(2900, (int) $order->total_amount);
         $this->assertSame(Order::STATUS_COMPLETED, (int) $order->status);
@@ -50,7 +52,7 @@ class PlanPeriodEntitlementTest extends TestCase
     public function test_quarterly_purchase_keeps_group_1(): void
     {
         $user = $this->makeUser();
-        $order = $this->createAndOpen($user, $this->makeVipPlan(), Plan::PERIOD_QUARTERLY);
+        $order = $this->createPaidAndOpened($user, $this->makeVipPlan(), Plan::PERIOD_QUARTERLY);
 
         $this->assertSame(7900, (int) $order->total_amount);
         $this->assertSame(1, (int) $user->fresh()->group_id);
@@ -59,7 +61,7 @@ class PlanPeriodEntitlementTest extends TestCase
     public function test_half_yearly_purchase_opens_group_2(): void
     {
         $user = $this->makeUser();
-        $order = $this->createAndOpen($user, $this->makeVipPlan(), Plan::PERIOD_HALF_YEARLY);
+        $order = $this->createPaidAndOpened($user, $this->makeVipPlan(), Plan::PERIOD_HALF_YEARLY);
 
         $this->assertSame(14900, (int) $order->total_amount);
         $this->assertSame(2, (int) $user->fresh()->group_id);
@@ -70,7 +72,7 @@ class PlanPeriodEntitlementTest extends TestCase
         $plan = $this->makeVipPlan();
         foreach ([Plan::PERIOD_YEARLY, Plan::PERIOD_TWO_YEARLY, Plan::PERIOD_THREE_YEARLY] as $period) {
             $user = $this->makeUser();
-            $this->createAndOpen($user, $plan, $period);
+            $this->createPaidAndOpened($user, $plan, $period);
             $this->assertSame(2, (int) $user->fresh()->group_id, "period $period");
         }
     }
@@ -86,7 +88,7 @@ class PlanPeriodEntitlementTest extends TestCase
         ]);
         $this->assertSame(1, (int) $user->group_id);
 
-        $order = $this->createAndOpen($user, $plan, Plan::PERIOD_HALF_YEARLY);
+        $order = $this->createPaidAndOpened($user, $plan, Plan::PERIOD_HALF_YEARLY);
 
         $this->assertSame(Order::TYPE_RENEWAL, (int) $order->type);
         $this->assertSame(2, (int) $user->fresh()->group_id);
@@ -103,7 +105,7 @@ class PlanPeriodEntitlementTest extends TestCase
         ]);
         $this->assertSame(2, (int) $user->group_id);
 
-        $order = $this->createAndOpen($user, $plan, Plan::PERIOD_QUARTERLY);
+        $order = $this->createPaidAndOpened($user, $plan, Plan::PERIOD_QUARTERLY);
 
         $this->assertSame(Order::TYPE_RENEWAL, (int) $order->type);
         $this->assertSame(1, (int) $user->fresh()->group_id);
@@ -153,7 +155,7 @@ class PlanPeriodEntitlementTest extends TestCase
         $plan = $this->makeVipPlan();
 
         $quarterlyUser = $this->makeUser();
-        $this->createAndOpen($quarterlyUser, $plan, Plan::PERIOD_QUARTERLY);
+        $this->createPaidAndOpened($quarterlyUser, $plan, Plan::PERIOD_QUARTERLY);
         // DB-06: pin WHICH servers each tier sees by name identity, not
         // just counts that restate the seeding loops (22 seeded dual-group
         // + 22 seeded group-2-only). DB-06 rework: getAvailableServers
@@ -163,7 +165,7 @@ class PlanPeriodEntitlementTest extends TestCase
         $this->assertSame($this->dualGroupIds, $quarterlyIds);
 
         $halfYearlyUser = $this->makeUser();
-        $this->createAndOpen($halfYearlyUser, $plan, Plan::PERIOD_HALF_YEARLY);
+        $this->createPaidAndOpened($halfYearlyUser, $plan, Plan::PERIOD_HALF_YEARLY);
         $halfYearlyIds = collect(ServerService::getAvailableServers($halfYearlyUser->fresh()))->map(fn ($s) => (int) $s['id'])->sort()->values()->all();
         $expectedAll = array_merge($this->dualGroupIds, $this->group2OnlyIds);
         sort($expectedAll);
@@ -172,16 +174,25 @@ class PlanPeriodEntitlementTest extends TestCase
 
     // ---------------- helpers ----------------
 
-    private function createAndOpen(User $user, Plan $plan, string $period): Order
+    /**
+     * DB-07 (F-TP-12-31): open through the real paid() gate instead of
+     * hand-writing STATUS_PROCESSING + paid_at and calling open()
+     * directly — the hand-written state bypassed paid()'s evidence
+     * reconciliation entirely, so the renewal/upgrade cover semantics
+     * below were only ever verified against the internal open() step,
+     * never against the path production actually takes
+     * (paid() -> OrderHandleJob -> open()).
+     */
+    private function createPaidAndOpened(User $user, Plan $plan, string $period): Order
     {
         $order = OrderService::createFromRequest($user, $plan, $period)->refresh();
-        $order->status = Order::STATUS_PROCESSING;
-        $order->paid_at = time();
-        $order->save();
-
-        (new OrderService($order))->open();
-
-        return $order->refresh();
+        $opened = $this->payOrderWithReconciledEvidence($order);
+        $this->assertSame(
+            Order::STATUS_COMPLETED,
+            (int) $opened->status,
+            'paid() must run the order through open() to completion'
+        );
+        return $opened;
     }
 
     private function seedProductionShapedServers(): void

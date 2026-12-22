@@ -49,8 +49,10 @@ class EnterpriseErFixesTest extends EnterpriseTestCase
             null,
             $purposeCode
         );
-        (new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']);
-        return $order->fresh();
+        // DB-07: pay through the shared reconciled-evidence fixture
+        // (see Tests\Support\PaysOrderWithReconciledEvidence for the
+        // exact scope this shortcut does and does not cover).
+        return $this->payOrderWithReconciledEvidence($order);
     }
 
     // ------------------------------------------------------------- ER-003
@@ -179,7 +181,7 @@ class EnterpriseErFixesTest extends EnterpriseTestCase
         $kit->last_probe_ok_at = now()->subHours(7);
         $kit->save();
 
-        (new OrderService($order))->paid('CB-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0), 'paid_currency' => 'CNY']);
+        $this->payOrderWithReconciledEvidence($order);
 
         $intent = $intent->fresh();
         $this->assertSame(
@@ -195,37 +197,30 @@ class EnterpriseErFixesTest extends EnterpriseTestCase
     public function test_delivery_verify_advances_one_attempt_per_execution(): void
     {
         config(['suzu_enterprise.delivery_verify_backoff_seconds' => [0, 0]]);
-        // Fabricate the exact post-claim state (kit ASSIGNED to the
-        // user, intent RESERVED) — the state the job is dispatched
-        // into — then drive the job manually under a faked queue.
-        // (Queue::fake around a real purchase is not an option:
-        // paid() opens the order through dispatchSync, which the fake
-        // would swallow.)
+        // DB-07 (F-TP-03-26): the post-claim state this job is
+        // dispatched into is produced by the REAL claim path, not
+        // fabricated: checkout holds the kit, paid() opens the order
+        // and EnterpriseAssignmentService::claimKit writes the kit
+        // ASSIGNED / intent RESERVED / user fields. Only the delivery
+        // verify job itself is faked (selectively), so the ladder can
+        // be stepped manually below; OrderHandleJob and open() run
+        // for real. (The previous shape hand-wrote the claimed state
+        // through EnterpriseInventoryKit::withoutStatusGuard, so any
+        // field the real claim writes besides status — timestamps,
+        // order linkage, counters — was invisible to this test.)
+        Queue::fake([EnterpriseDeliveryVerifyJob::class]);
         $kit = $this->buildReadyKit();
         $user = $this->makeUser();
-        $order = OrderService::createFromRequest(
-            $user,
-            $this->enterprisePlan,
-            Plan::PERIOD_MONTHLY,
-            null,
-            'JP_TIKTOK'
-        );
-        $intent = EnterpriseOrderIntent::where('order_id', $order->id)->first();
-        // ENT-R1: kit status writes are guarded to the inventory
-        // service; this fixture fabrication uses the explicit escape
-        // hatch (production code must transition instead).
-        EnterpriseInventoryKit::withoutStatusGuard(function () use ($kit, $order) {
-            $kit->status = EnterpriseInventoryKit::STATUS_ASSIGNED;
-            $kit->current_order_id = $order->id;
-            $kit->save();
-        });
-        $intent->status = EnterpriseOrderIntent::STATUS_RESERVED;
-        $intent->save();
-        $user->enterprise_kit_id = $kit->id;
-        $user->group_id = $kit->stock_group_id;
-        $user->save();
+        $order = $this->purchaseAndPay($user);
 
-        Queue::fake();
+        $intent = EnterpriseOrderIntent::where('order_id', $order->id)->firstOrFail();
+        $kit = $kit->fresh();
+        $this->assertSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->status, 'precondition: the real claim assigned the kit');
+        $this->assertSame((int) $order->id, (int) $kit->current_order_id, 'precondition: the claim linked the kit to the order');
+        $this->assertSame(EnterpriseOrderIntent::STATUS_RESERVED, $intent->status, 'precondition: the real claim reserved the intent');
+        $this->assertSame($kit->id, (int) $user->fresh()->enterprise_kit_id, 'precondition: the claim attached the kit to the user');
+        $this->assertSame((int) $kit->stock_group_id, (int) $user->fresh()->group_id, 'precondition: the claim moved the user to the kit group');
+        Queue::assertPushed(EnterpriseDeliveryVerifyJob::class, 1);
 
         $health = app(EnterpriseInventoryHealthService::class);
         $this->probe->healthy = false;

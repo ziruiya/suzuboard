@@ -13,6 +13,7 @@ use App\Support\Setting;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
+use Tests\Support\PaysOrderWithReconciledEvidence;
 use Tests\TestCase;
 
 /**
@@ -45,6 +46,7 @@ use Tests\TestCase;
 class BalanceCapCheckoutTest extends TestCase
 {
     use RefreshDatabase;
+    use PaysOrderWithReconciledEvidence;
 
     private const GB = 1073741824;
 
@@ -164,6 +166,38 @@ class BalanceCapCheckoutTest extends TestCase
             'paid_amount_cents' => 18800,
         ]));
         $this->assertSame(Order::STATUS_COMPLETED, (int) $order->fresh()->status);
+    }
+
+    /**
+     * DB-07 (F-TP-12-15): the evidence gate's rejection side. Until
+     * now the only evidence-bearing paid() in this file was the fully
+     * correct positive case, so a regression that made paid() check
+     * only the trade_no (or only the callback number) would have
+     * passed the whole file. Amount, currency and trade_no mismatches
+     * must each be rejected with the order left pending.
+     */
+    public function test_gateway_evidence_mismatch_is_rejected(): void
+    {
+        $plan = $this->makePlan();
+        $user = $this->makeUser(['balance' => 0]);
+        $order = OrderService::createFromRequest($user, $plan, Plan::PERIOD_YEARLY)->refresh();
+        $this->assertSame(28800, (int) $order->total_amount);
+
+        $good = $this->reconciledEvidenceFor($order);
+        $this->assertEvidenceRejected($order, array_merge($good, [
+            'paid_amount_cents' => $good['paid_amount_cents'] - 1,
+        ]));
+        $this->assertEvidenceRejected($order, array_merge($good, [
+            'paid_currency' => 'USD',
+        ]));
+        $this->assertEvidenceRejected($order, array_merge($good, [
+            'trade_no' => 'SOMEONE-ELSES-ORDER',
+        ]));
+
+        // Control: the exact evidence completes the order.
+        $this->payOrderWithReconciledEvidence($order);
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $order->fresh()->status);
+        $this->assertSame($plan->id, (int) $user->fresh()->plan_id);
     }
 
     public function test_checkout_settlement_is_idempotent(): void
@@ -313,7 +347,7 @@ class BalanceCapCheckoutTest extends TestCase
             'd' => 3 * self::GB,
         ]);
 
-        $this->createAndOpen($user, $plan, Plan::PERIOD_MONTHLY);
+        $this->createPaidAndOpened($user, $plan, Plan::PERIOD_MONTHLY);
 
         $fresh = $user->fresh();
         // Expiry is purchase time + one month, NOT old expiry + month.
@@ -336,7 +370,7 @@ class BalanceCapCheckoutTest extends TestCase
             'd' => 1 * self::GB,
         ]);
 
-        $this->createAndOpen($user, $plan, Plan::PERIOD_MONTHLY);
+        $this->createPaidAndOpened($user, $plan, Plan::PERIOD_MONTHLY);
 
         $fresh = $user->fresh();
         $this->assertSame($plan->id, (int) $fresh->plan_id);
@@ -358,7 +392,7 @@ class BalanceCapCheckoutTest extends TestCase
             'd' => 2 * self::GB,
         ]);
 
-        $this->createAndOpen($user, $plan, Plan::PERIOD_MONTHLY);
+        $this->createPaidAndOpened($user, $plan, Plan::PERIOD_MONTHLY);
 
         $fresh = $user->fresh();
         $this->assertGreaterThan(time() + 27 * 86400, (int) $fresh->expired_at);
@@ -369,16 +403,25 @@ class BalanceCapCheckoutTest extends TestCase
 
     // ---------------- fixtures ----------------
 
-    private function createAndOpen(User $user, Plan $plan, string $period): Order
+    /**
+     * DB-07 (F-TP-12-20): open through the real paid() gate instead of
+     * hand-writing STATUS_PROCESSING + paid_at and calling open()
+     * directly — the hand-written state bypassed paid()'s evidence
+     * reconciliation entirely, so the renewal/upgrade cover semantics
+     * below were only ever verified against the internal open() step,
+     * never against the path production actually takes
+     * (paid() -> OrderHandleJob -> open()).
+     */
+    private function createPaidAndOpened(User $user, Plan $plan, string $period): Order
     {
         $order = OrderService::createFromRequest($user, $plan, $period)->refresh();
-        $order->status = Order::STATUS_PROCESSING;
-        $order->paid_at = time();
-        $order->save();
-
-        (new OrderService($order))->open();
-
-        return $order->refresh();
+        $opened = $this->payOrderWithReconciledEvidence($order);
+        $this->assertSame(
+            Order::STATUS_COMPLETED,
+            (int) $opened->status,
+            'paid() must run the order through open() to completion'
+        );
+        return $opened;
     }
 
     private function craftPendingOrder(User $user, Plan $plan, array $amounts): Order
