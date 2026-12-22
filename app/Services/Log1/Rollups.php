@@ -31,7 +31,13 @@ class Rollups
         for ($i = 0; $i < $limit; $i++) {
             $worked = DB::transaction(function () use ($now, $replay) {
                 $this->inbox->lock();
+                // F-P-22-07: the queue must select only the statuses the
+                // closing update below can clear (applied/superseded). Any
+                // other status still carrying rollup_pending would be
+                // re-selected by min() every iteration, recomputing the same
+                // window up to $limit times and starving later windows.
                 $queue = DB::table('log_m1_inbox')->where('rollup_pending', true)
+                    ->whereIn('status', ['applied', 'superseded'])
                     ->whereBetween('window_start_utc', [
                         Retention::cutoff($now, 7)->toDateTimeString(), $now->subMinutes(5)->toDateTimeString(),
                     ]);

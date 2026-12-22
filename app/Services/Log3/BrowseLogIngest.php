@@ -109,68 +109,132 @@ class BrowseLogIngest
 
         $fullSha = strtolower((string) $payload['full_sha256']);
 
-        // Already applied? Fingerprint decides duplicate vs dispute.
+        // F-P-22-21: serialize the check-and-stage sequence per
+        // (node, hour). The applied check, the first-part authority check
+        // and the staged-part count were previously check-then-act outside
+        // any lock, so concurrent pushes could both pass and one died on
+        // the ledger unique key instead of getting the duplicate ack (or
+        // the part count was inflated into a premature assembly check).
+        // A per-(node,hour) lock row taken FOR UPDATE inside the
+        // transaction makes concurrent pushes queue on the row; the loser
+        // then observes the winner's committed state. Staging keeps its
+        // own commit (a failed apply must leave staging intact, SS5.2),
+        // so the assembly/apply phase below re-takes the lock and
+        // re-checks the ledger before applying.
+        $earlyReply = DB::transaction(function () use ($machine, $nodeId, $hourTs, $partNo, $totalParts, $totalRows, $fullSha, $partSha, $rows, $now): ?array {
+            $this->lockHour($nodeId, $hourTs);
+
+            // Already applied? Fingerprint decides duplicate vs dispute.
+            $appliedReply = $this->appliedReply($machine, $nodeId, $hourTs, $totalRows, $fullSha);
+            if ($appliedReply !== null) {
+                return $appliedReply;
+            }
+
+            // Stage the part (L1 rules in the class docblock).
+            $stageResult = $this->stagePart($machine, $nodeId, $hourTs, $partNo, $totalParts, $totalRows, $fullSha, $partSha, $rows, $now);
+            if ($stageResult !== null) {
+                return $stageResult;
+            }
+
+            $stagedParts = DB::table('browse_stage_parts')
+                ->where('node_id', $nodeId)->where('hour_ts', $hourTs)->count();
+            if ($stagedParts < $totalParts) {
+                return $this->reply(200, [
+                    'status' => 'staged',
+                    'received_parts' => $stagedParts,
+                    'total_parts' => $totalParts,
+                ], $nodeId);
+            }
+
+            return null; // complete set staged; assembly phase follows
+        });
+        if ($earlyReply !== null) {
+            return $earlyReply;
+        }
+
+        return DB::transaction(function () use ($machine, $nodeId, $hourTs, $totalRows, $fullSha, $now): array {
+            $this->lockHour($nodeId, $hourTs);
+
+            // A concurrent push may have applied the hour while this one
+            // waited on the lock: the ledger decides duplicate vs dispute.
+            $appliedReply = $this->appliedReply($machine, $nodeId, $hourTs, $totalRows, $fullSha);
+            if ($appliedReply !== null) {
+                return $appliedReply;
+            }
+
+            // Complete set: verify staged row count and fingerprint before
+            // anything is applied. Failure voids the whole staging session.
+            $stagedRows = $this->stagedRows($nodeId, $hourTs);
+            if (count($stagedRows) !== $totalRows
+                || !hash_equals(BrowseHash::forRows($stagedRows), $fullSha)) {
+                DB::transaction(function () use ($nodeId, $hourTs): void {
+                    DB::table('browse_stage_rows')->where('node_id', $nodeId)->where('hour_ts', $hourTs)->delete();
+                    DB::table('browse_stage_parts')->where('node_id', $nodeId)->where('hour_ts', $hourTs)->delete();
+                });
+                $this->audit('agent', (string) $machine->id, 'ingest', 'browse_hour', $nodeId . ':' . $hourTs, [
+                    'outcome' => 'rejected', 'reason' => 'assembled_fingerprint_mismatch',
+                    'node_id' => $nodeId, 'staged_rows' => count($stagedRows), 'declared_rows' => $totalRows,
+                ], null);
+                Log::warning('browse-log assembled set failed fingerprint verification; staging voided', [
+                    'event' => 'browse_ingest_verify_failed', 'node_id' => $nodeId, 'hour_ts' => $hourTs,
+                ]);
+
+                return $this->reply(422, ['status' => 'rejected', 'reason' => 'assembled_fingerprint_mismatch'], $nodeId);
+            }
+
+            $this->apply($machine, $nodeId, $hourTs, $totalRows, $fullSha, $stagedRows, $now);
+
+            return $this->reply(200, ['status' => 'applied'], $nodeId);
+        });
+    }
+
+    /**
+     * F-P-22-21: take the per-(node, hour) serialization row FOR UPDATE.
+     * Must be called inside a transaction; concurrent pushes for the same
+     * hour queue on this row and observe each other's committed state.
+     */
+    private function lockHour(int $nodeId, int $hourTs): void
+    {
+        DB::table('browse_ingest_locks')->insertOrIgnore([
+            'node_id' => $nodeId, 'hour_ts' => $hourTs,
+        ]);
+        DB::table('browse_ingest_locks')
+            ->where('node_id', $nodeId)->where('hour_ts', $hourTs)
+            ->lockForUpdate()->first();
+    }
+
+    /**
+     * The reply for an already-applied hour (duplicate when the declared
+     * fingerprint matches, dispute when it does not), or null when the
+     * hour has not been applied.
+     *
+     * @return array{status:int, body:array<string,mixed>}|null
+     */
+    private function appliedReply(ServerMachine $machine, int $nodeId, int $hourTs,
+        int $totalRows, string $fullSha): ?array
+    {
         $applied = DB::table('browse_ingest_log')
             ->where('node_id', $nodeId)->where('hour_ts', $hourTs)->first();
-        if ($applied) {
-            if ((int) $applied->row_count === $totalRows
-                && hash_equals((string) $applied->payload_sha, $fullSha)) {
-                return $this->reply(200, ['status' => 'duplicate'], $nodeId);
-            }
-            $this->audit('agent', (string) $machine->id, 'ingest', 'browse_hour', $nodeId . ':' . $hourTs, [
-                'outcome' => 'dispute',
-                'node_id' => $nodeId,
-                'applied_row_count' => (int) $applied->row_count,
-                'applied_sha' => (string) $applied->payload_sha,
-                'declared_row_count' => $totalRows,
-                'declared_sha' => $fullSha,
-            ], null);
-            Log::warning('browse-log dispute: re-push fingerprint differs from applied hour', [
-                'event' => 'browse_ingest_dispute', 'node_id' => $nodeId, 'hour_ts' => $hourTs,
-            ]);
-
-            return $this->reply(409, ['status' => 'dispute', 'reason' => 'fingerprint_differs_from_applied'], $nodeId);
+        if (!$applied) {
+            return null;
         }
-
-        // Stage the part (L1 rules in the class docblock).
-        $stageResult = $this->stagePart($machine, $nodeId, $hourTs, $partNo, $totalParts, $totalRows, $fullSha, $partSha, $rows, $now);
-        if ($stageResult !== null) {
-            return $stageResult;
+        if ((int) $applied->row_count === $totalRows
+            && hash_equals((string) $applied->payload_sha, $fullSha)) {
+            return $this->reply(200, ['status' => 'duplicate'], $nodeId);
         }
+        $this->audit('agent', (string) $machine->id, 'ingest', 'browse_hour', $nodeId . ':' . $hourTs, [
+            'outcome' => 'dispute',
+            'node_id' => $nodeId,
+            'applied_row_count' => (int) $applied->row_count,
+            'applied_sha' => (string) $applied->payload_sha,
+            'declared_row_count' => $totalRows,
+            'declared_sha' => $fullSha,
+        ], null);
+        Log::warning('browse-log dispute: re-push fingerprint differs from applied hour', [
+            'event' => 'browse_ingest_dispute', 'node_id' => $nodeId, 'hour_ts' => $hourTs,
+        ]);
 
-        $stagedParts = DB::table('browse_stage_parts')
-            ->where('node_id', $nodeId)->where('hour_ts', $hourTs)->count();
-        if ($stagedParts < $totalParts) {
-            return $this->reply(200, [
-                'status' => 'staged',
-                'received_parts' => $stagedParts,
-                'total_parts' => $totalParts,
-            ], $nodeId);
-        }
-
-        // Complete set: verify staged row count and fingerprint before
-        // anything is applied. Failure voids the whole staging session.
-        $stagedRows = $this->stagedRows($nodeId, $hourTs);
-        if (count($stagedRows) !== $totalRows
-            || !hash_equals(BrowseHash::forRows($stagedRows), $fullSha)) {
-            DB::transaction(function () use ($nodeId, $hourTs): void {
-                DB::table('browse_stage_rows')->where('node_id', $nodeId)->where('hour_ts', $hourTs)->delete();
-                DB::table('browse_stage_parts')->where('node_id', $nodeId)->where('hour_ts', $hourTs)->delete();
-            });
-            $this->audit('agent', (string) $machine->id, 'ingest', 'browse_hour', $nodeId . ':' . $hourTs, [
-                'outcome' => 'rejected', 'reason' => 'assembled_fingerprint_mismatch',
-                'node_id' => $nodeId, 'staged_rows' => count($stagedRows), 'declared_rows' => $totalRows,
-            ], null);
-            Log::warning('browse-log assembled set failed fingerprint verification; staging voided', [
-                'event' => 'browse_ingest_verify_failed', 'node_id' => $nodeId, 'hour_ts' => $hourTs,
-            ]);
-
-            return $this->reply(422, ['status' => 'rejected', 'reason' => 'assembled_fingerprint_mismatch'], $nodeId);
-        }
-
-        $this->apply($machine, $nodeId, $hourTs, $totalRows, $fullSha, $stagedRows, $now);
-
-        return $this->reply(200, ['status' => 'applied'], $nodeId);
+        return $this->reply(409, ['status' => 'dispute', 'reason' => 'fingerprint_differs_from_applied'], $nodeId);
     }
 
     /** @return array{status:int, body:array<string,mixed>} */
@@ -276,6 +340,15 @@ class BrowseLogIngest
                 || !is_int($row['l']) || $row['l'] < $row['f'] || $row['l'] > 3599) {
                 return null;
             }
+            // F-P-22-20: dest must be a destination-observable value of the
+            // shape its kind declares (0=domain, 1=ip:port). Control bytes,
+            // '|' and line breaks are refused outright: they would break the
+            // canonical fingerprint rendering (F-P-22-19) and the display
+            // surfaces the dictionary feeds.
+            if (preg_match('/[\x00-\x20\x7F|]/', $row['d'])
+                || !$this->destMatchesKind($row['d'], $row['k'])) {
+                return null;
+            }
             $key = $row['u'] . '|' . $row['d'] . '|' . $row['k'];
             if (isset($seen[$key])) {
                 return null; // one lite row per (user, dest, kind) per part
@@ -291,6 +364,56 @@ class BrowseLogIngest
     }
 
     /**
+     * F-P-22-20 shape check, matching the exporter forms: kind 0 is a
+     * domain (dot-separated LDH labels, at least one dot, alphabetic TLD),
+     * kind 1 is an IP literal with an optional :port suffix (bracketed
+     * for IPv6). A bare IP literal is not a kind-0 domain.
+     */
+    private function destMatchesKind(string $dest, int $kind): bool
+    {
+        if ($kind === 1) {
+            $host = $dest;
+            if (str_starts_with($dest, '[')) {
+                if (!preg_match('/\A\[([^\]]+)\](?::([0-9]{1,5}))?\z/', $dest, $m)) {
+                    return false;
+                }
+                $host = $m[1];
+                if (($m[2] ?? '') !== '' && (int) $m[2] > 65535) {
+                    return false;
+                }
+
+                return filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
+            }
+            if (substr_count($dest, ':') > 1) {
+                return false; // unbracketed IPv6 is not an accepted form
+            }
+            if (str_contains($dest, ':')) {
+                [$host, $port] = explode(':', $dest, 2);
+                if (!preg_match('/\A[0-9]{1,5}\z/', $port) || (int) $port > 65535) {
+                    return false;
+                }
+            }
+
+            return filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false;
+        }
+
+        if (filter_var($dest, FILTER_VALIDATE_IP) !== false) {
+            return false; // an IP literal must travel as kind 1
+        }
+        if (!str_contains($dest, '.') || str_starts_with($dest, '.') || str_ends_with($dest, '.')) {
+            return false;
+        }
+        foreach (explode('.', $dest) as $label) {
+            if (!preg_match('/\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/i', $label)) {
+                return false;
+            }
+        }
+        $tld = substr($dest, strrpos($dest, '.') + 1);
+
+        return preg_match('/\A[a-z]{2,}\z/i', $tld) === 1;
+    }
+
+    /**
      * Stage one part. Returns a reply array when the part must be
      * rejected, or null when staging succeeded (including the
      * idempotent same-sha repeat).
@@ -302,9 +425,12 @@ class BrowseLogIngest
         int $totalParts, int $totalRows, string $fullSha, string $partSha, array $rows,
         CarbonImmutable $now): ?array
     {
+        // F-P-22-21: this check runs under handle()'s per-(node,hour)
+        // lock; lockForUpdate on the staged parts keeps the first-part
+        // authority check and the insert below in one serial order.
         $existing = DB::table('browse_stage_parts')
             ->where('node_id', $nodeId)->where('hour_ts', $hourTs)
-            ->orderBy('received_at')->orderBy('part_no')->get();
+            ->orderBy('received_at')->orderBy('part_no')->lockForUpdate()->get();
 
         if ($existing->isNotEmpty()) {
             $first = $existing->first();
@@ -384,13 +510,16 @@ class BrowseLogIngest
             ]);
             $destIds = [];
             foreach ($rows as $row) {
-                $destKey = $row['d'];
+                // F-P-22-22: the dictionary key is (dest, kind). Keying the
+                // cache or the lookup by dest alone merged facts of the
+                // other kind into whichever dictionary row came first.
+                $destKey = $row['d'] . "\0" . $row['k'];
                 if (!isset($destIds[$destKey])) {
                     DB::table('browse_dests')->insertOrIgnore([
                         'dest' => $row['d'], 'kind' => $row['k'],
                     ]);
                     $destIds[$destKey] = (int) DB::table('browse_dests')
-                        ->where('dest', $row['d'])->value('id');
+                        ->where('dest', $row['d'])->where('kind', $row['k'])->value('id');
                 }
                 $inserted = DB::table('browse_facts')->insertOrIgnore([
                     'user_id' => $row['u'], 'hour_ts' => $hourTs,

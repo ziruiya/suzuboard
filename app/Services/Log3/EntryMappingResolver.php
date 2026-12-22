@@ -41,18 +41,44 @@ final class EntryMappingResolver
             throw ValidationException::withMessages(['machine_id' => 'machine_id must be a positive integer or null.']);
         }
 
-        $id = DB::table('log3_entry_mappings')->insertGetId([
-            'mapping_version' => trim($data['mapping_version']),
-            'entry_kind' => $data['entry_kind'],
-            'machine_id' => $data['machine_id'] ?? null,
-            'group_key' => $data['group_key'],
-            'alias_set' => json_encode($data['alias_set'], JSON_THROW_ON_ERROR),
-            'effective_from' => $from->toDateTimeString(),
-            'effective_to' => $to?->toDateTimeString(),
-            'status' => 'active',
-            'created_at' => now('UTC')->toDateTimeString(),
-            'updated_at' => now('UTC')->toDateTimeString(),
-        ]);
+        // F-P-22-29: refuse a registration that overlaps an existing
+        // active mapping on node set x effective period. resolve() would
+        // otherwise deterministically answer multiple_mappings for every
+        // shared node in the overlap and the whole segment's attribution
+        // would turn AMBIGUOUS. The re-check runs in the same transaction
+        // as the insert, with the active rows locked, so two concurrent
+        // overlapping registrations cannot both pass.
+        $newNodes = array_map('intval', $data['alias_set']['node_ids']);
+        $id = DB::transaction(function () use ($data, $from, $to, $newNodes): int {
+            $overlapping = DB::table('log3_entry_mappings')
+                ->where('status', 'active')
+                ->where('effective_from', '<', $to?->toDateTimeString() ?? '9999-12-31 23:59:59')
+                ->where(fn ($query) => $query->whereNull('effective_to')
+                    ->orWhere('effective_to', '>', $from->toDateTimeString()))
+                ->lockForUpdate()->get(['id', 'alias_set']);
+            foreach ($overlapping as $existing) {
+                $decoded = json_decode((string) $existing->alias_set, true);
+                $existingNodes = array_map('intval', $decoded['node_ids'] ?? (array_is_list($decoded ?? []) ? $decoded : []));
+                if (array_intersect($newNodes, $existingNodes)) {
+                    throw ValidationException::withMessages([
+                        'mapping' => 'Mapping overlaps active mapping #' . $existing->id . ' on node set and effective period.',
+                    ]);
+                }
+            }
+
+            return DB::table('log3_entry_mappings')->insertGetId([
+                'mapping_version' => trim($data['mapping_version']),
+                'entry_kind' => $data['entry_kind'],
+                'machine_id' => $data['machine_id'] ?? null,
+                'group_key' => $data['group_key'],
+                'alias_set' => json_encode($data['alias_set'], JSON_THROW_ON_ERROR),
+                'effective_from' => $from->toDateTimeString(),
+                'effective_to' => $to?->toDateTimeString(),
+                'status' => 'active',
+                'created_at' => now('UTC')->toDateTimeString(),
+                'updated_at' => now('UTC')->toDateTimeString(),
+            ]);
+        });
 
         return DB::table('log3_entry_mappings')->where('id', $id)->first();
     }

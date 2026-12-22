@@ -105,15 +105,11 @@ class Log3SignalCorrelationTest extends TestCase
         $this->assertNull($missing['mapping']);
         $this->assertSame('no_mapping', $missing['reason']);
 
-        $overlap = $this->mappings->register([
-            'mapping_version' => 'entry-v2',
-            'entry_kind' => 'seller_entry',
-            'machine_id' => null,
-            'group_key' => 'B',
-            'alias_set' => ['node_ids' => [901]],
-            'effective_from' => '2026-12-01 10:00:00',
-            'effective_to' => null,
-        ]);
+        // R2-P2-060 / F-P-22-29: register() now refuses overlapping
+        // mappings, so the pre-existing (legacy) overlap this test needs
+        // is seeded directly, exactly as pre-guard data would stand.
+        // Assertions below are unchanged.
+        $overlap = $this->legacyOverlap();
         $ambiguous = $this->mappings->resolve(901, $start, 7, 10);
         $this->assertNull($ambiguous['mapping']);
         $this->assertSame('multiple_mappings', $ambiguous['reason']);
@@ -149,15 +145,11 @@ class Log3SignalCorrelationTest extends TestCase
 
     public function test_ambiguous_user_is_not_ranked_in_l2(): void
     {
-        $overlap = $this->mappings->register([
-            'mapping_version' => 'entry-v2',
-            'entry_kind' => 'seller_entry',
-            'machine_id' => null,
-            'group_key' => 'B',
-            'alias_set' => ['node_ids' => [901]],
-            'effective_from' => '2026-12-01 10:00:00',
-            'effective_to' => null,
-        ]);
+        // R2-P2-060 / F-P-22-29: register() now refuses overlapping
+        // mappings, so the pre-existing (legacy) overlap this test needs
+        // is seeded directly, exactly as pre-guard data would stand.
+        // Assertions below are unchanged.
+        $overlap = $this->legacyOverlap();
         $this->addWindow(
             '2026-12-01 11:00:00',
             $this->fact(10, 50, 200, 0.80),
@@ -180,6 +172,25 @@ class Log3SignalCorrelationTest extends TestCase
         $this->assertNotNull($route);
         $this->assertContains('admin', $route->gatherMiddleware());
         $this->assertContains('log', $route->gatherMiddleware());
+    }
+
+
+    private function legacyOverlap(): object
+    {
+        $id = DB::table('log3_entry_mappings')->insertGetId([
+            'mapping_version' => 'entry-v2',
+            'entry_kind' => 'seller_entry',
+            'machine_id' => null,
+            'group_key' => 'B',
+            'alias_set' => json_encode(['node_ids' => [901]]),
+            'effective_from' => '2026-12-01 10:00:00',
+            'effective_to' => null,
+            'status' => 'active',
+            'created_at' => '2026-12-01 10:00:00',
+            'updated_at' => '2026-12-01 10:00:00',
+        ]);
+
+        return DB::table('log3_entry_mappings')->where('id', $id)->first();
     }
 
     private function addWindow(string $windowStart, array $fact): void

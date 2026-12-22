@@ -624,8 +624,13 @@ class ForensicInbox
             ];
         }
 
+        // F-P-22-13: only applied M1 reports are effective evidence (the
+        // same rule as Rollups::users()). Pending/superseded/expired reports
+        // must not establish evidence_present, evidence_quality or the
+        // m1 fingerprint.
         $fallbackRows = DB::table('log_m1_inbox')
             ->where($slot)->where('agent_generation', $generation)
+            ->where('status', 'applied')
             ->whereNotNull('report_rows')->orderBy('id')->get(['id', 'status', 'report_rows']);
         $receipts = [];
         foreach ($fallbackRows as $receipt) {

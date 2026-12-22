@@ -25,14 +25,47 @@ class Retention
 
         $now = CarbonImmutable::now('UTC');
         foreach (self::partitionsRegistry() as $table => [$column, $days]) {
-            $alreadyPartitioned = DB::table('information_schema.PARTITIONS')
+            $names = DB::table('information_schema.PARTITIONS')
                 ->whereRaw('TABLE_SCHEMA = DATABASE()')->where('TABLE_NAME', $table)
-                ->whereNotNull('PARTITION_NAME')->exists();
-            if ($alreadyPartitioned) {
+                ->whereNotNull('PARTITION_NAME')
+                ->orderBy('PARTITION_ORDINAL_POSITION')->pluck('PARTITION_NAME')->all();
+            if (!$names) {
+                $daily = self::definitions(self::cutoff($now, $days), $now->startOfDay()->addDays(3));
+                DB::statement("ALTER TABLE `$table` PARTITION BY RANGE COLUMNS (`$column`) ($daily, PARTITION p_future VALUES LESS THAN (MAXVALUE))");
                 continue;
             }
-            $daily = self::definitions(self::cutoff($now, $days), $now->startOfDay()->addDays(3));
-            DB::statement("ALTER TABLE `$table` PARTITION BY RANGE COLUMNS (`$column`) ($daily, PARTITION p_future VALUES LESS THAN (MAXVALUE))");
+            // F-P-22-03: "any partition exists" is not "fully provisioned".
+            // A half-partitioned table (missing p_future, or missing daily
+            // segments) must be healed here, otherwise partitions() throws
+            // on the missing p_future and the retention chain never recovers.
+            $dailyNames = array_values(array_filter(
+                $names,
+                fn ($name) => preg_match('/\Ap[0-9]{8}\z/', (string) $name),
+            ));
+            $complete = end($names) === 'p_future' && $dailyNames
+                && self::missingDailyPartitions($dailyNames, self::cutoff($now, $days), $now->startOfDay()->addDays(3)) === [];
+            if ($complete) {
+                continue;
+            }
+            if (end($names) !== 'p_future') {
+                // No trailing MAXVALUE partition to reorganize: append one.
+                // Existing partitions keep their bounds; rows at/after the
+                // last bound land in p_future.
+                DB::statement("ALTER TABLE `$table` ADD PARTITION (PARTITION p_future VALUES LESS THAN (MAXVALUE))");
+                $names[] = 'p_future';
+            }
+            $missing = self::missingDailyPartitions(
+                $dailyNames,
+                $dailyNames ? CarbonImmutable::createFromFormat('!Ymd', substr((string) end($dailyNames), 1), 'UTC')->addDay()
+                    : self::cutoff($now, $days),
+                $now->startOfDay()->addDays(3),
+            );
+            if ($missing !== []) {
+                $first = $missing[0];
+                $last = $missing[count($missing) - 1];
+                $daily = self::definitions($first, $last);
+                DB::statement("ALTER TABLE `$table` REORGANIZE PARTITION p_future INTO ($daily, PARTITION p_future VALUES LESS THAN (MAXVALUE))");
+            }
         }
     }
 
@@ -171,6 +204,26 @@ class Retention
     {
         return DB::table('information_schema.PARTITIONS')
             ->whereRaw('TABLE_SCHEMA = DATABASE()')->where('TABLE_NAME', $table);
+    }
+
+    /**
+     * Daily partition days in [$first, $through] that have no pYYYYMMDD
+     * partition yet (F-P-22-03 completeness check).
+     *
+     * @param list<string> $dailyNames
+     * @return list<CarbonImmutable>
+     */
+    private static function missingDailyPartitions(array $dailyNames, CarbonImmutable $first, CarbonImmutable $through): array
+    {
+        $present = array_flip($dailyNames);
+        $missing = [];
+        for ($day = $first; $day->lte($through); $day = $day->addDay()) {
+            if (!isset($present[$day->format('\\pYmd')])) {
+                $missing[] = $day;
+            }
+        }
+
+        return $missing;
     }
 
     private static function definitions(CarbonImmutable $first, CarbonImmutable $last): string
