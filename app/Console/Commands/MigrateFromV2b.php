@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\DB;
 
 class MigrateFromV2b extends Command
 {
-    protected $signature = 'migrateFromV2b {version?}';
+    protected $signature = 'migrateFromV2b {version?} {--force : Skip the confirmation prompt (explicit opt-in for scripted runs)}';
     protected $description = '供不同版本V2b迁移到本项目的脚本';
 
     public function handle()
@@ -131,6 +131,19 @@ class MigrateFromV2b extends Command
         }
 
         if (array_key_exists($version, $sqlCommands)) {
+
+            // F-P-02-01: the statements below are destructive DDL
+            // (DROP COLUMN / RENAME / CREATE) against production tables
+            // and cannot be rolled back (DDL implicit commit, see the
+            // FIX-P11 note below). Require an explicit confirmation -
+            // an interactive confirm(), or --force for scripted runs -
+            // matching the guard strength of reset:user / send:remindMail,
+            // so a mistyped version argument cannot mutate the schema
+            // unconfirmed.
+            if (!$this->option('force') && !$this->confirm("即将对生产数据库执行版本 {$version} 的破坏性 DDL（DROP/RENAME/CREATE，隐式提交不可回滚），确认继续？")) {
+                $this->error('未确认，已中止：未执行任何 DDL。脚本化调用请显式传 --force。');
+                return self::FAILURE;
+            }
 
             // FIX-P11 (F-P-02-5): these are DDL statements; MySQL commits
             // DDL implicitly, so no transaction can roll them back. Track

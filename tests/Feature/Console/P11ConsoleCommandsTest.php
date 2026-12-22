@@ -84,7 +84,7 @@ class P11ConsoleCommandsTest extends TestCase
     {
         // On an empty schema the first dev231027 DDL cannot apply; the
         // command must surface FAILURE instead of swallowing the error.
-        $exit = \Illuminate\Support\Facades\Artisan::call('migrateFromV2b', ['version' => 'dev231027']);
+        $exit = \Illuminate\Support\Facades\Artisan::call('migrateFromV2b', ['version' => 'dev231027', '--force' => true]);
         $this->assertSame(1, $exit);
         $output = \Illuminate\Support\Facades\Artisan::output();
         $this->assertStringContainsString('无法自动回滚', $output);

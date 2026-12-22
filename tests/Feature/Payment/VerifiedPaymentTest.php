@@ -116,25 +116,25 @@ class VerifiedPaymentTest extends VerificationCase
 
     public function test_release_persistence_gate_and_pause(): void
     {
-        $this->artisan('payment:release-state ENFORCED')->assertFailed();
-        $this->artisan('payment:release-state PREPARED')->assertFailed();
+        $this->artisan('payment:release-state', ['state' => 'ENFORCED', '--admin' => 1])->assertFailed();
+        $this->artisan('payment:release-state', ['state' => 'PREPARED', '--admin' => 1])->assertFailed();
         admin_setting(['payment_poll_last_success_at' => time() - 901]);
-        $this->artisan('payment:release-state PREPARED')->assertFailed();
+        $this->artisan('payment:release-state', ['state' => 'PREPARED', '--admin' => 1])->assertFailed();
         admin_setting(['payment_poll_last_success_at' => time()]);
-        $this->artisan('payment:release-state PREPARED')->assertSuccessful();
-        $this->artisan('payment:release-state ENFORCED')->assertSuccessful();
+        $this->artisan('payment:release-state', ['state' => 'PREPARED', '--admin' => 1])->assertSuccessful();
+        $this->artisan('payment:release-state', ['state' => 'ENFORCED', '--admin' => 1])->assertSuccessful();
         $this->assertSame(PaymentReleaseState::ENFORCED, (new PaymentReleaseStateService())->current());
         $this->assertSame(OrderService::PAYMENT_FAILED, (new OrderService($this->order))->applyPayment('old', [
             'trade_no' => $this->order->trade_no, 'paid_amount_cents' => 2900, 'paid_currency' => 'CNY',
         ]));
-        $this->artisan('payment:release-state OBSERVATION')->assertFailed();
-        $this->artisan('payment:release-state PAUSED_SAFE')->assertSuccessful();
+        $this->artisan('payment:release-state', ['state' => 'OBSERVATION', '--admin' => 1])->assertFailed();
+        $this->artisan('payment:release-state', ['state' => 'PAUSED_SAFE', '--admin' => 1])->assertSuccessful();
         $this->notifyGateway()->assertStatus(400);
         (new PollPaymentVerificationJob($this->order->id))->handle();
         $this->assertSame(Order::STATUS_PENDING, $this->order->fresh()->status);
         $this->assertSame(1, PaymentQueue::backlog());
         $this->assertStringContainsString('[high]', end($this->alerts));
-        $this->artisan('payment:release-state ENFORCED')->assertSuccessful();
+        $this->artisan('payment:release-state', ['state' => 'ENFORCED', '--admin' => 1])->assertSuccessful();
         $this->notifyGateway()->assertOk();
         $this->assertSame(0, PaymentQueue::backlog());
         $this->assertStringNotContainsString('legacy_would', DB::table(PaymentEvents::TABLE)->latest('id')->value('detail'));
@@ -275,12 +275,12 @@ class VerifiedPaymentTest extends VerificationCase
     public function test_paused_additional_payment_remains_visible_until_receipted(): void
     {
         $this->notifyGateway()->assertOk();
-        $this->artisan('payment:release-state PAUSED_SAFE')->assertSuccessful();
+        $this->artisan('payment:release-state', ['state' => 'PAUSED_SAFE', '--admin' => 1])->assertSuccessful();
         $this->reply = ['trade_no' => 'second-payment'];
         $this->notifyGateway()->assertStatus(400);
         $this->assertSame(1, PaymentQueue::backlog());
         $this->assertDatabaseCount('suzu_order_receipts', 0);
-        $this->artisan('payment:release-state ENFORCED')->assertSuccessful();
+        $this->artisan('payment:release-state', ['state' => 'ENFORCED', '--admin' => 1])->assertSuccessful();
         $this->notifyGateway()->assertOk();
         $this->assertSame(0, PaymentQueue::backlog());
         $this->assertDatabaseCount('suzu_order_receipts', 1);

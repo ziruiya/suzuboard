@@ -59,7 +59,12 @@ class ShardActivate extends Command
         }
 
         $this->info('== step 1: final catch-up backfill');
-        $code = $this->call('shard:backfill', ['--line-ids-file' => $lineFile]);
+        // F-P-02-36 impact chain: shard:backfill now requires an explicit
+        // --actor and --force/confirmation for non-dry-run writes. This
+        // command has already taken the operator's --actor and the
+        // --confirm-writes-paused attestation above, so it forwards both
+        // to the internal catch-up call instead of failing the gate.
+        $code = $this->call('shard:backfill', ['--line-ids-file' => $lineFile, '--actor' => $actor, '--force' => true]);
         if ($code !== self::SUCCESS) {
             $this->error('ABORT: catch-up backfill failed; activation state untouched.');
             return self::FAILURE;

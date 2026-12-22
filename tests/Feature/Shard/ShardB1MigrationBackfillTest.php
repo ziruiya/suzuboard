@@ -129,7 +129,7 @@ class ShardB1MigrationBackfillTest extends TestCase
         $this->assertSame(0, DB::table('v2_server')->whereNotNull('shard_id')->count());
         $this->assertSame(0, DB::table('v2_server_machine')->whereNotNull('shard_id')->count());
 
-        $this->assertSame(0, Artisan::call('shard:backfill', ['--line-ids-file' => $this->lineFile]));
+        $this->assertSame(0, Artisan::call('shard:backfill', ['--line-ids-file' => $this->lineFile, '--actor' => 'b1-test-operator', '--force' => true]));
         $this->assertKind($fx['admin'], 1, 1);
         $this->assertKind($fx['paid3'], 1, 1);
         $this->assertKind($fx['paid5'], 1, 1);
@@ -149,7 +149,7 @@ class ShardB1MigrationBackfillTest extends TestCase
         foreach ($logs as $l) {
             $this->assertSame('backfill', $l->reason);
             $this->assertNull($l->order_id);
-            $this->assertSame('system', $l->actor);
+            $this->assertSame('b1-test-operator', $l->actor);
             $this->assertNull($l->from_shard_id);
             $this->assertSame(0, (int) $l->from_kind);
             $this->assertSame(1, (int) $l->to_shard_id);
@@ -174,11 +174,11 @@ class ShardB1MigrationBackfillTest extends TestCase
         $formal = $this->user(3, 1, ['shard_id' => 1, 'shard_kind' => 1]);
         $tempOnly = $this->user(5, 2, ['shard_id' => null, 'shard_kind' => 2]);
 
-        Artisan::call('shard:backfill', ['--line-ids-file' => $this->lineFile]);
+        Artisan::call('shard:backfill', ['--line-ids-file' => $this->lineFile, '--actor' => 'b1-test-operator', '--force' => true]);
         $snapshot = $this->snapshot();
         $logCount = DB::table('v2_user_shard_log')->count();
 
-        $this->assertSame(0, Artisan::call('shard:backfill', ['--line-ids-file' => $this->lineFile]));
+        $this->assertSame(0, Artisan::call('shard:backfill', ['--line-ids-file' => $this->lineFile, '--actor' => 'b1-test-operator', '--force' => true]));
         $this->assertStringContainsString('users changed=0 audit_rows_written=0', Artisan::output());
         $this->assertSame($snapshot, $this->snapshot());
         $this->assertSame($logCount, DB::table('v2_user_shard_log')->count());
@@ -194,7 +194,7 @@ class ShardB1MigrationBackfillTest extends TestCase
     {
         $fx = $this->fixture();
         file_put_contents($this->lineFile, "1,2,{$fx['s_ent']}\n");
-        $this->assertSame(1, Artisan::call('shard:backfill', ['--line-ids-file' => $this->lineFile]));
+        $this->assertSame(1, Artisan::call('shard:backfill', ['--line-ids-file' => $this->lineFile, '--actor' => 'b1-test-operator', '--force' => true]));
         $this->assertSame(1, Artisan::call('shard:backfill', ['--dry-run' => true]));
         $this->assertSame(0, DB::table('v2_user')->whereNotNull('shard_id')->count());
         $this->assertSame(0, DB::table('v2_server')->whereNotNull('shard_id')->count());

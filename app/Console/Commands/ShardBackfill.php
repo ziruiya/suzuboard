@@ -23,8 +23,9 @@ use Illuminate\Support\Facades\Schema;
  * Five requirements (contract INV-10, BRIEF-B1 §1.2):
  *  1. restricted use (above); no route/scheduler wiring;
  *  2. every real user change writes one v2_user_shard_log row
- *     (reason=backfill, order_id=NULL, actor=system, from/to filled) in the same
- *     transaction; server/machine changes are listed row by row in the report;
+ *     (reason=backfill, order_id=NULL, actor=<operator from --actor>, from/to
+ *     filled) in the same transaction; server/machine changes are listed row
+ *     by row in the report;
  *  3. re-entrant: a second run changes nothing;
  *  4. never overwrites: users are written only when shard_kind=0 AND
  *     shard_id IS NULL, servers/machines only when shard_id IS NULL - enforced
@@ -39,7 +40,9 @@ class ShardBackfill extends Command
     protected $signature = 'shard:backfill
         {--dry-run : Read-only: print the full classification report, write nothing}
         {--line-ids-file= : File with the v2_server ids of the in-service lines (the 429 HTTP pull set taken before migration)}
-        {--reference-user= : Optional user id whose current authorisation (ServerService::getAvailableServers) is compared with the line set (report only)}';
+        {--reference-user= : Optional user id whose current authorisation (ServerService::getAvailableServers) is compared with the line set (report only)}
+        {--actor= : Operator identity recorded in the v2_user_shard_log audit rows (required for non-dry-run; F-P-02-36)}
+        {--force : Skip the confirmation prompt for a non-dry-run (explicit opt-in for scripted runs; F-P-02-36)}';
 
     protected $description = 'Shard B1: one-off initial shard attribution backfill (INV-10 controlled exception; migration window only, not a business entry point)';
 
@@ -72,7 +75,24 @@ class ShardBackfill extends Command
             return self::SUCCESS;
         }
 
-        $u = $this->applyUsers($userPlan);
+        // F-P-02-36: a non-dry-run writes shard attribution for every
+        // user/server/machine. It must not run on a bare invocation
+        // (e.g. a forgotten --dry-run in a production window): require
+        // an explicit operator identity for the audit rows, plus
+        // --force for scripted runs or an interactive confirmation.
+        $actor = trim((string) $this->option('actor'));
+        if ($actor === '') {
+            $this->error('ABORT: non-dry-run requires an explicit --actor=<operator> (recorded in the audit rows).');
+            return self::FAILURE;
+        }
+        if (!$this->option('force')
+            && (!$this->input->isInteractive() || !$this->confirm('shard:backfill 即将真实落库全量分片归属（非 dry-run），确认继续？'))) {
+            $this->error('ABORT: non-dry-run requires --force (scripted runs) or an interactive confirmation.');
+            return self::FAILURE;
+        }
+        $this->p("actor={$actor}");
+
+        $u = $this->applyUsers($userPlan, $actor);
         $s = $this->applyServers($serverPlan['rows']);
         $m = $this->applyMachines($machinePlan);
         $this->p('');
@@ -364,13 +384,13 @@ class ShardBackfill extends Command
     }
 
     /** INV-10 whitelist: the only new write point for v2_user.shard_id / shard_kind. */
-    private function applyUsers(array $plan): array
+    private function applyUsers(array $plan, string $actor = 'system'): array
     {
         $changed = 0;
         $audit = 0;
         $raced = 0;
         foreach ($plan as $p) {
-            DB::transaction(function () use ($p, &$changed, &$audit, &$raced) {
+            DB::transaction(function () use ($p, $actor, &$changed, &$audit, &$raced) {
                 $n = DB::table('v2_user')
                     ->where('id', $p['id'])
                     ->whereNull('shard_id')
@@ -388,7 +408,7 @@ class ShardBackfill extends Command
                     'to_kind' => $p['kind'],
                     'reason' => 'backfill',
                     'order_id' => null,
-                    'actor' => 'system',
+                    'actor' => $actor,
                     'created_at' => time(),
                 ]);
                 $changed++;

@@ -51,10 +51,29 @@ class ResetUser extends Command
         // zero grace, one audit event per user, no notification mail.
         $service = app(\App\Services\SubscriptionTokenService::class);
         $users = User::all();
+        // F-P-02-31: one user's failure must not abort the whole bulk
+        // reset mid-way with no record of where it stopped. Isolate
+        // each user, keep going, and finish with an explicit
+        // succeeded/failed summary (failed users listed) plus a
+        // FAILURE exit code when anything failed.
+        $succeeded = 0;
+        $failed = [];
         foreach ($users as $user)
         {
-            $service->resetForBulk($user);
-            $this->info("已重置用户{$user->email}的安全信息");
+            try {
+                $service->resetForBulk($user);
+                $succeeded++;
+                $this->info("已重置用户{$user->email}的安全信息");
+            } catch (\Throwable $e) {
+                $failed[] = $user->email;
+                $this->error("重置用户{$user->email}失败: " . $e->getMessage());
+            }
         }
+        $this->info("重置完成：成功 {$succeeded} 人，失败 " . count($failed) . ' 人');
+        if ($failed !== []) {
+            $this->error('失败用户清单: ' . implode(', ', $failed));
+            return self::FAILURE;
+        }
+        return self::SUCCESS;
     }
 }
