@@ -42,6 +42,19 @@ class TrafficTopupPurchaseTest extends TestCase
     private function makePlan(array $overrides = []): Plan
     {
         return Plan::create(array_merge([
+            // R2-P2-002 rework (F-D-01-18): pin the reset method
+            // explicitly. This helper previously relied on the
+            // v2_plan.reset_traffic_method DB default(0); F-D-01-18
+            // removed that default because null is the
+            // FOLLOW_SYSTEM sentinel, so an unset column now reads
+            // back null and TrafficResetService requires a usable
+            // system Setting (absent in this test environment) and
+            // throws 'Traffic reset policy unavailable'. The old
+            // default 0 is exactly Plan::RESET_TRAFFIC_FIRST_DAY_MONTH,
+            // so setting it explicitly reproduces the identical
+            // scenario this suite always ran; callers may still
+            // override it via $overrides.
+            'reset_traffic_method' => Plan::RESET_TRAFFIC_FIRST_DAY_MONTH,
             'group_id' => null,
             'name' => 'P' . (++$this->seq),
             'transfer_enable' => 200,
