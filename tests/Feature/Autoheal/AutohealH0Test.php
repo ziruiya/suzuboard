@@ -32,7 +32,10 @@ class AutohealH0Test extends TestCase
     {
         parent::setUp();
         // FIX2-F2: retired IPs are deployment-injected in production; fixture here.
-        config(['autoheal.retired_ips' => ['81.31.232.170', '154.36.148.215', '185.151.146.61', '38.47.120.70']]);
+        // F-TP-02-06: fixture addresses are RFC 5737 documentation ranges
+        // (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24) - never real
+        // fleet addresses, so no production history leaks via the repo.
+        config(['autoheal.retired_ips' => ['192.0.2.170', '198.51.100.215', '203.0.113.61', '198.51.100.70']]);
         $this->now = CarbonImmutable::parse('2026-11-29T12:00:00Z');
         $this->travelTo($this->now);
         $this->engine = JudgementEngine::fromConfig();
@@ -83,7 +86,7 @@ class AutohealH0Test extends TestCase
 
     public function test_v01_retired_machine_never_faults_alerts_or_enters_candidates(): void
     {
-        $id = $this->object('machine', 'machine:ip:81.31.232.170');
+        $id = $this->object('machine', 'machine:ip:192.0.2.170');
         $this->registry->setLifecycle($id, 'RETIRED');
         for ($i = 0; $i < 3; $i++) {
             $this->obs($id, 'agent.instance', ['alive' => false]);
@@ -239,7 +242,7 @@ class AutohealH0Test extends TestCase
         $this->assertSame('HEALTHY', $this->engine->evaluate($id, $t->addMinutes(12)));
     }
 
-    public function test_m07_cross_machine_ingest_is_dropped(): void
+    public function test_m07_ingest_endpoint_disabled_refuses_all_reports(): void
     {
         $owner = ServerMachine::query()->create(['name' => 'owner', 'token' => 'owner-token', 'is_active' => true]);
         $other = ServerMachine::query()->create(['name' => 'other', 'token' => 'other-token', 'is_active' => true]);
@@ -259,9 +262,41 @@ class AutohealH0Test extends TestCase
         // Ingest endpoint stopped 2026-12-10 (AUTOHEAL shadow ended by
         // user order; route disabled in AutohealRoute): every report is
         // refused at the router, so nothing can be recorded at all.
+        // F-TP-02-08: this case proves ONLY the disabled-endpoint
+        // behaviour. The cross-machine ownership property itself is
+        // covered at the service layer by
+        // test_m07_cross_machine_ingest_is_dropped below, so it stays
+        // regression-netted if the endpoint is ever re-enabled.
         $this->postJson('/api/v2/diagnostics/autoheal/ingest', $payload)->assertStatus(404);
         // The foreign machine's report about the owner's node is dropped.
         $this->assertSame(0, DB::table('autoheal_observations')->count());
+    }
+
+    public function test_m07_cross_machine_ingest_is_dropped(): void
+    {
+        $owner = ServerMachine::query()->create(['name' => 'owner', 'token' => 'owner-token', 'is_active' => true]);
+        $other = ServerMachine::query()->create(['name' => 'other', 'token' => 'other-token', 'is_active' => true]);
+        $node = Server::query()->create([
+            'name' => 'owned node', 'type' => 'vless', 'host' => 'owned.example.test', 'port' => '443',
+            'server_port' => 443, 'group_ids' => [], 'show' => 1, 'enabled' => true, 'rate' => 1,
+            'sort' => 991, 'protocol_settings' => [], 'machine_id' => $owner->id,
+        ]);
+        $this->registry->syncFromSources();
+        $ingest = new HealthIngest($this->engine);
+        $report = [[
+            'node_id' => $node->id, 'observed_at' => '2026-11-29T12:00:00Z',
+            'instance' => ['alive' => false],
+        ]];
+        // M-07 ownership: the inbound object is registered to $owner,
+        // so a report about it carrying $other's machine_id finds no
+        // target object and is dropped whole.
+        $this->assertSame(0, $ingest->receive(['machine_id' => $other->id, 'reports' => $report], $this->now));
+        $this->assertSame(0, DB::table('autoheal_observations')->count());
+        // Positive control: the owning machine's identical report IS
+        // recorded, proving the drop above comes from the ownership
+        // check and not from a broken ingest path.
+        $this->assertSame(1, $ingest->receive(['machine_id' => $owner->id, 'reports' => $report], $this->now));
+        $this->assertSame(1, DB::table('autoheal_observations')->count());
     }
 
     public function test_v10_stale_m1_marks_impact_unknown(): void
@@ -474,9 +509,9 @@ class AutohealH0Test extends TestCase
     {
         // A machine object already carrying a retired IP in its metadata:
         // the seed must not create a second machine:ip: identity for it.
-        $mid = $this->object('machine', 'machine:4242', ['metadata' => ['ip' => '81.31.232.170']]);
+        $mid = $this->object('machine', 'machine:4242', ['metadata' => ['ip' => '192.0.2.170']]);
         $this->registry->seedRetired();
-        $this->assertSame(0, DB::table('autoheal_objects')->where('object_key', 'machine:ip:81.31.232.170')->count());
+        $this->assertSame(0, DB::table('autoheal_objects')->where('object_key', 'machine:ip:192.0.2.170')->count());
         $this->assertSame(3, DB::table('autoheal_objects')->where('object_key', 'like', 'machine:ip:%')->count());
         // Metadata merge: collector keys survive later syncs.
         $alias = $this->object('dns_alias', 'dns_alias:keep.example', ['metadata' => ['last_recursive' => ['192.0.2.5']]]);

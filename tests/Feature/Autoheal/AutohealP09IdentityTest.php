@@ -88,10 +88,21 @@ class AutohealP09IdentityTest extends TestCase
         $connections = config('database.connections');
         $this->assertArrayHasKey('autoheal', $connections);
         $this->assertSame('autoheal', AutohealDb::CONNECTION);
-        $this->assertSame(
-            config('database.connections.autoheal.username'),
-            env('AUTOHEAL_DB_USERNAME') ?: config('database.connections.autoheal.username')
-        );
+        // F-TP-02-11: credentials must come ONLY from the AUTOHEAL_DB_*
+        // env vars - no fallback expression on either side of the
+        // comparison. The previous assertion compared the config value
+        // against `env(...) ?: <the same config value>`, which is
+        // trivially true whenever the env var is unset and could never
+        // fail.
+        $this->assertSame(env('AUTOHEAL_DB_USERNAME'), $connections['autoheal']['username']);
+        $this->assertSame(env('AUTOHEAL_DB_PASSWORD'), $connections['autoheal']['password']);
+        // Distinct from the panel identity: the panel (mysql)
+        // connection resolves its credentials from DB_USERNAME /
+        // DB_PASSWORD with non-empty defaults, so if the autoheal
+        // identity ever fell back onto the panel credentials these
+        // would become equal and fail here.
+        $this->assertNotSame($connections['mysql']['username'], $connections['autoheal']['username']);
+        $this->assertNotSame($connections['mysql']['password'], $connections['autoheal']['password']);
     }
 
     public function test_autoheal_db_routes_only_autoheal_tables(): void
