@@ -70,23 +70,29 @@ class MachineFulfillmentService
         // MachineFulfillment::RENEWAL_STATUSES) — a repurchase during
         // reclaim creates a fresh fulfilment instead of being folded
         // into the record being dismantled.
-        $active = $this->renewalForUser((int) $user->id, (int) $plan->id);
-        if ($active) {
-            if (!$order->machine_region_code) {
-                $order->machine_region_code = $active->region_code;
-                $order->save();
-            }
-            return $active;
-        }
-
-        $code = MachineRegionCatalog::normalize($regionCode);
-        if (!$code) {
-            throw new \InvalidArgumentException('Please select a region for the dedicated-VPS plan');
-        }
-        return DB::transaction(function () use ($order, $plan, $user, $code) {
+        return DB::transaction(function () use ($order, $plan, $user, $regionCode) {
             $lockedPlan = Plan::where('id', $plan->id)->lockForUpdate()->first();
             if (!$lockedPlan) {
                 throw new \App\Exceptions\ApiException('Subscription plan does not exist');
+            }
+            // F-P-24-01: the renewal check must run INSIDE the
+            // transaction, after the plan row lock serializes checkouts
+            // for this plan. The previous transaction-external check
+            // could not see a concurrent checkout's uncommitted
+            // fulfilment, so two simultaneous orders for the same
+            // user+plan could both pass it and create dual fulfilments
+            // whenever the launch-cap count did not happen to cover it.
+            $active = $this->renewalForUser((int) $user->id, (int) $lockedPlan->id, true);
+            if ($active) {
+                if (!$order->machine_region_code) {
+                    $order->machine_region_code = $active->region_code;
+                    $order->save();
+                }
+                return $active;
+            }
+            $code = MachineRegionCatalog::normalize($regionCode);
+            if (!$code) {
+                throw new \InvalidArgumentException('Please select a region for the dedicated-VPS plan');
             }
             $this->assertLaunchSlotAvailable((int) $lockedPlan->id, (int) $order->id, null);
 
@@ -118,12 +124,13 @@ class MachineFulfillmentService
     }
 
     /** The fulfilment a new purchase would renew (SB-ER-005). */
-    public function renewalForUser(int $userId, ?int $planId = null): ?MachineFulfillment
+    public function renewalForUser(int $userId, ?int $planId = null, bool $lock = false): ?MachineFulfillment
     {
         return MachineFulfillment::where('user_id', $userId)
             ->when($planId, fn($q) => $q->where('plan_id', $planId))
             ->whereIn('status', MachineFulfillment::RENEWAL_STATUSES)
             ->orderByDesc('id')
+            ->when($lock, fn($q) => $q->lockForUpdate())
             ->first();
     }
 
@@ -185,12 +192,25 @@ class MachineFulfillmentService
     /** Post-commit hook for OrderService::cancel(). */
     public function cancelForOrder(Order $order): void
     {
-        $fulfillment = $this->forOrder((int) $order->id);
-        if ($fulfillment && $fulfillment->status === MachineFulfillment::STATUS_WAITING_PAYMENT) {
+        // F-P-24-02: re-read under a row lock inside a transaction and
+        // re-check the status on the locked row (the same discipline
+        // markPaid() already uses). The previous unlocked check-then-save
+        // could overwrite a fulfilment that markPaid() had concurrently
+        // advanced to PAID_PENDING_PURCHASE, silently cancelling a PAID
+        // fulfilment in a flow that has no refund branch.
+        DB::transaction(function () use ($order) {
+            $seed = $this->forOrder((int) $order->id);
+            if (!$seed) {
+                return;
+            }
+            $fulfillment = MachineFulfillment::whereKey($seed->id)->lockForUpdate()->firstOrFail();
+            if ($fulfillment->status !== MachineFulfillment::STATUS_WAITING_PAYMENT) {
+                return;
+            }
             $fulfillment->status = MachineFulfillment::STATUS_CANCELLED;
             $fulfillment->save();
             MachineFulfillmentLog::record($fulfillment->id, 'fulfillment.cancelled', 'unpaid order cancelled');
-        }
+        });
     }
 
     private function markPaid(MachineFulfillment $fulfillment, Order $order): bool
@@ -452,24 +472,54 @@ class MachineFulfillmentService
      */
     public function detectInstallAndVerify(MachineFulfillment $f): MachineFulfillment
     {
-        if ($f->status !== MachineFulfillment::STATUS_WAITING_INSTALL || !$f->machine_id) {
-            return $f;
+        // F-P-24-03: claim the WAITING_INSTALL -> INSTALLING transition
+        // under a row lock with a status re-check on the locked row, so
+        // two concurrent passes (tick + retryVerify) cannot both enter
+        // the verification leg for the same fulfilment.
+        $claimed = DB::transaction(function () use ($f) {
+            $locked = MachineFulfillment::whereKey($f->id)->lockForUpdate()->first();
+            if (!$locked || $locked->status !== MachineFulfillment::STATUS_WAITING_INSTALL || !$locked->machine_id) {
+                return null;
+            }
+            $machine = ServerMachine::find($locked->machine_id);
+            if (!$machine || !$machine->last_seen_at || !$locked->provisioned_at) {
+                return null;
+            }
+            if ((int) $machine->last_seen_at < $locked->provisioned_at->timestamp) {
+                return null;
+            }
+            return $this->transition($locked, MachineFulfillment::STATUS_INSTALLING, 'fulfillment.installing', 'agent heartbeat received');
+        });
+        if (!$claimed) {
+            return $f->fresh() ?? $f;
         }
-        $machine = ServerMachine::find($f->machine_id);
-        if (!$machine || !$machine->last_seen_at || !$f->provisioned_at) {
-            return $f;
-        }
-        if ((int) $machine->last_seen_at < $f->provisioned_at->timestamp) {
-            return $f;
-        }
-        $this->transition($f, MachineFulfillment::STATUS_INSTALLING, 'fulfillment.installing', 'agent heartbeat received');
-        return $this->runVerification($f->fresh());
+        return $this->runVerification($claimed->fresh());
     }
 
     public function runVerification(MachineFulfillment $f): MachineFulfillment
     {
-        $this->transition($f, MachineFulfillment::STATUS_VERIFYING, 'fulfillment.verifying', null);
-        $f = $f->fresh();
+        // F-P-24-03: claim the verification leg under a row lock. Only
+        // a fulfilment still awaiting verification (WAITING_INSTALL /
+        // INSTALLING / VERIFY_FAILED) may enter; a row already
+        // VERIFYING (concurrent leg in progress) or DELIVERED (leg
+        // already completed) is returned untouched, so verification —
+        // and with it delivery and the delivered notification — can
+        // never run twice for the same fulfilment.
+        $claimed = DB::transaction(function () use ($f) {
+            $locked = MachineFulfillment::whereKey($f->id)->lockForUpdate()->first();
+            if (!$locked || !in_array($locked->status, [
+                MachineFulfillment::STATUS_WAITING_INSTALL,
+                MachineFulfillment::STATUS_INSTALLING,
+                MachineFulfillment::STATUS_VERIFY_FAILED,
+            ], true)) {
+                return null;
+            }
+            return $this->transition($locked, MachineFulfillment::STATUS_VERIFYING, 'fulfillment.verifying', null);
+        });
+        if (!$claimed) {
+            return $f->fresh() ?? $f;
+        }
+        $f = $claimed->fresh();
 
         $report = [];
         $machine = $f->machine_id ? ServerMachine::find($f->machine_id) : null;
@@ -518,13 +568,33 @@ class MachineFulfillmentService
         $outsiderVisible = $this->availableServerIds($outsider);
         $report['isolation'] = count(array_intersect($f->nodeIds(), $outsiderVisible)) === 0;
 
-        $f->verify_report = json_encode($report);
-        $f->verified_at = now();
-        $f->save();
-
+        // F-P-24-03: persist the report only if the locked row is
+        // still the VERIFYING row this leg claimed; a concurrent actor
+        // that moved the fulfilment on (e.g. delivered it) wins and
+        // this leg must not overwrite its state or re-deliver.
         $ok = !in_array(false, $report, true);
+        $settled = DB::transaction(function () use ($f, $report) {
+            $locked = MachineFulfillment::whereKey($f->id)->lockForUpdate()->first();
+            if (!$locked || $locked->status !== MachineFulfillment::STATUS_VERIFYING) {
+                return null;
+            }
+            $locked->verify_report = json_encode($report);
+            $locked->verified_at = now();
+            $locked->save();
+            return $locked;
+        });
+        if (!$settled) {
+            return $f->fresh() ?? $f;
+        }
+        $f = $settled;
         if (!$ok) {
-            return $this->transition($f, MachineFulfillment::STATUS_VERIFY_FAILED, 'fulfillment.verify_failed', json_encode($report));
+            return DB::transaction(function () use ($f, $report) {
+                $locked = MachineFulfillment::whereKey($f->id)->lockForUpdate()->firstOrFail();
+                if ($locked->status !== MachineFulfillment::STATUS_VERIFYING) {
+                    return $locked;
+                }
+                return $this->transition($locked, MachineFulfillment::STATUS_VERIFY_FAILED, 'fulfillment.verify_failed', json_encode($report));
+            });
         }
         return $this->deliver($f);
     }
@@ -543,7 +613,8 @@ class MachineFulfillmentService
      */
     public function deliver(MachineFulfillment $f): MachineFulfillment
     {
-        DB::transaction(function () use ($f) {
+        $transitioned = false;
+        DB::transaction(function () use ($f, &$transitioned) {
             $seed = MachineFulfillment::whereKey($f->id)->firstOrFail();
             if ($seed->machine_id) {
                 ServerMachine::whereKey($seed->machine_id)->lockForUpdate()->first();
@@ -555,6 +626,12 @@ class MachineFulfillmentService
             if ($f->region_switch_pending) {
                 throw new \InvalidArgumentException('region switch retirement is pending');
             }
+            // F-P-24-03: re-check the status on the locked row. Only a
+            // fulfilment in VERIFYING (the leg runVerification claimed)
+            // may be delivered; an already-DELIVERED row must never be
+            // transitioned to DELIVERED a second time (delivered_at
+            // overwrite + duplicate delivered notification).
+            $this->assertStatus($f, [MachineFulfillment::STATUS_VERIFYING]);
             $user = User::lockForUpdate()->find($f->user_id);
             if (!$user) {
                 throw new \RuntimeException('fulfilment user missing');
@@ -568,9 +645,12 @@ class MachineFulfillmentService
             $this->membership->addGroupToVipServers((int) $f->group_id);
             $f->delivered_at = now();
             $this->transition($f, MachineFulfillment::STATUS_DELIVERED, 'fulfillment.delivered', 'group + VIP granted');
+            $transitioned = true;
         });
         $fresh = $f->fresh();
-        $this->notifications->delivered($fresh);
+        if ($transitioned) {
+            $this->notifications->delivered($fresh);
+        }
         return $fresh;
     }
 
@@ -608,10 +688,19 @@ class MachineFulfillmentService
             return;
         }
         DB::transaction(function () use ($f, $reason) {
-            $this->stopEntitlement($f);
-            $f->grace_until = now()->addHours(self::GRACE_HOURS);
-            $f->save();
-            $this->transition($f, MachineFulfillment::STATUS_GRACE_HELD, 'fulfillment.superseded', $reason);
+            // F-P-24-05: re-read under a row lock and re-check the
+            // status on the locked row (D-P1-17 discipline). A stale
+            // selected instance must not drag a fulfilment that a
+            // concurrent tick/open() path restored or delivered back
+            // into GRACE_HELD and strip its entitlement.
+            $locked = MachineFulfillment::whereKey($f->id)->lockForUpdate()->first();
+            if (!$locked || $locked->status !== MachineFulfillment::STATUS_DELIVERED) {
+                return;
+            }
+            $this->stopEntitlement($locked);
+            $locked->grace_until = now()->addHours(self::GRACE_HOURS);
+            $locked->save();
+            $this->transition($locked, MachineFulfillment::STATUS_GRACE_HELD, 'fulfillment.superseded', $reason);
         });
     }
 
@@ -634,10 +723,20 @@ class MachineFulfillmentService
     private function beginGrace(MachineFulfillment $f, Carbon $graceUntil, string $event, string $detail): void
     {
         DB::transaction(function () use ($f, $graceUntil, $event, $detail) {
-            $this->stopEntitlement($f);
-            $f->grace_until = $graceUntil;
-            $f->save();
-            $this->transition($f, MachineFulfillment::STATUS_GRACE_HELD, $event, $detail);
+            // F-P-24-05: same locked re-check as supersedeActiveMachine
+            // — beginGrace is only ever entered for a DELIVERED
+            // fulfilment (tick expiry path); if the locked row has
+            // concurrently been restored/moved on, leave it untouched
+            // instead of forcing it into GRACE_HELD via a stale
+            // instance and stripping its entitlement.
+            $locked = MachineFulfillment::whereKey($f->id)->lockForUpdate()->first();
+            if (!$locked || $locked->status !== MachineFulfillment::STATUS_DELIVERED) {
+                return;
+            }
+            $this->stopEntitlement($locked);
+            $locked->grace_until = $graceUntil;
+            $locked->save();
+            $this->transition($locked, MachineFulfillment::STATUS_GRACE_HELD, $event, $detail);
         });
     }
 

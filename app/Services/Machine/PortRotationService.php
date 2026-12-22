@@ -10,6 +10,7 @@ use App\Models\PortRotationLog;
 use App\Models\RelayPortClaim;
 use App\Models\RelayRule;
 use App\Models\Server;
+use App\Models\ServerMachine;
 use App\Models\User;
 use App\Services\Relay\RelayPorts;
 use App\Services\Relay\RelayRuleService;
@@ -181,6 +182,28 @@ class PortRotationService
     /** Rotate one dedicated node; only its ports may change. */
     private function rotateNode(Server $server): array
     {
+        // F-P-24-14: serialize port allocation across users. The
+        // per-user row lock in rotateForUser() only serializes the
+        // SAME user; two users rotating on a shared relay/landing
+        // machine could both probe the same port free and collide.
+        // Re-read the node under a row lock and lock the involved
+        // machine rows (in id order) before probing, and make every
+        // probe below a locking read, so a concurrent rotation on the
+        // same machine waits and then probes the committed state.
+        $server = Server::whereKey($server->id)->lockForUpdate()->firstOrFail();
+        $machineIds = array_filter([(int) ($server->machine_id ?? 0)]);
+        $ruleSeed = RelayRule::where('target_type', RelayRule::TARGET_NODE)
+            ->where('target_node_id', $server->id)
+            ->where('enabled', true)
+            ->first();
+        if ($ruleSeed && $ruleSeed->machine_id) {
+            $machineIds[] = (int) $ruleSeed->machine_id;
+        }
+        $machineIds = array_values(array_unique($machineIds));
+        sort($machineIds);
+        foreach ($machineIds as $machineId) {
+            ServerMachine::whereKey($machineId)->lockForUpdate()->first();
+        }
         // Front-proxied nodes (direct_port set) are shared-fleet nodes,
         // never rotation customers: rotating server_port would move the
         // derived landing endpoint out from under the front proxy.
@@ -201,12 +224,14 @@ class PortRotationService
                 return $port !== (int) $rule->listen_port && !RelayPortClaim::where('machine_id', $machine->id)
                     ->where('listen_port', $port)
                     ->where('rule_id', '!=', $rule->id)
+                    ->lockForUpdate()
                     ->exists();
             });
             $newLanding = $this->allocatePoolPort(function (int $port) use ($server) {
                 return $port !== (int) $server->server_port && !Server::where('machine_id', $server->machine_id)
                     ->where('server_port', $port)
                     ->where('id', '!=', $server->id)
+                    ->lockForUpdate()
                     ->exists();
             });
             // Order matters (GPT review R01): the node row must carry the
@@ -236,6 +261,7 @@ class PortRotationService
                 return $port !== (int) $server->server_port && !Server::where('machine_id', $server->machine_id)
                     ->where('server_port', $port)
                     ->where('id', '!=', $server->id)
+                    ->lockForUpdate()
                     ->exists();
             });
             $server->server_port = $newPort;
