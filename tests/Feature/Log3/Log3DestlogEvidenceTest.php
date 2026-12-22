@@ -97,6 +97,54 @@ class Log3DestlogEvidenceTest extends TestCase
         $this->assertDatabaseHas('log3_freeze_commands', ['id' => $commandId, 'status' => 'uploaded']);
     }
 
+    public function test_machine_token_rejection_covers_poll_slices_and_ack(): void
+    {
+        $commandId = $this->issueFreeze('token-rejection');
+        $other = ServerMachine::query()->create(['name' => 'other', 'token' => 'other-token', 'is_active' => true]);
+        $row = $this->row('token-rejection.example');
+        $validPayload = $this->slicePayload($commandId, [$row], DestlogHash::forRows([$row]));
+
+        // Poll: a wrong token, another machine's token, and a missing token
+        // are all refused before any pending-command data is disclosed.
+        $pollBase = '/api/v2/diagnostics/destlog/commands?machine_id=' . $this->machine->id;
+        foreach (['&token=wrong-token', '&token=' . $other->token, ''] as $suffix) {
+            $response = $this->getJson($pollBase . $suffix);
+            $response->assertUnauthorized();
+            $this->assertArrayNotHasKey('commands', $response->json());
+            $this->assertStringNotContainsString('token-rejection', (string) $response->getContent());
+        }
+
+        // Slices: a wrong or missing token persists nothing and audits nothing.
+        $wrongTokenPayload = $validPayload;
+        $wrongTokenPayload['token'] = 'wrong-token';
+        $this->postJson('/api/v2/diagnostics/destlog/slices', $wrongTokenPayload)->assertUnauthorized();
+        $missingTokenPayload = $validPayload;
+        unset($missingTokenPayload['token']);
+        $this->postJson('/api/v2/diagnostics/destlog/slices', $missingTokenPayload)->assertUnauthorized();
+        $this->assertDatabaseCount('log3_evidence_slices', 0);
+        $this->assertDatabaseCount('log3_evidence_rows', 0);
+        $this->assertDatabaseCount('log3_access_audit', 0);
+
+        // Ack: a wrong or missing token leaves the command pending and unaudited.
+        $sliceId = $this->uploadSlice($commandId, 'token-rejection.example');
+        $ackUrl = '/api/v2/diagnostics/destlog/commands/' . $commandId . '/ack';
+        $this->postJson($ackUrl, [
+            'machine_id' => $this->machine->id, 'token' => 'wrong-token',
+            'status' => 'uploaded', 'slice_id' => $sliceId,
+        ])->assertUnauthorized();
+        $this->postJson($ackUrl, [
+            'machine_id' => $this->machine->id,
+            'status' => 'uploaded', 'slice_id' => $sliceId,
+        ])->assertUnauthorized();
+        $this->assertDatabaseHas('log3_freeze_commands', ['id' => $commandId, 'status' => 'pending']);
+        $this->assertSame(0, DB::table('log3_access_audit')->where('action', 'ack')->count());
+
+        // Control: the valid token still acks, proving the refusals above are
+        // token decisions rather than a broken route.
+        $this->ack($commandId, ['status' => 'uploaded', 'slice_id' => $sliceId])
+            ->assertOk()->assertJsonPath('status', 'uploaded');
+    }
+
     public function test_hash_and_row_count_mismatch_persist_nothing(): void
     {
         $commandId = $this->issueFreeze('negative');
