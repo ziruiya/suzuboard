@@ -41,7 +41,17 @@ class EnterpriseRecoveryBatch extends Command
         }
         $kitIds = EnterpriseKitRecoveryService::FROZEN_KIT_IDS;
         if ($kits = $this->option('kits')) {
-            $kitIds = array_map('intval', explode(',', (string) $kits));
+            $kitIds = array_values(array_unique(array_map('intval', explode(',', (string) $kits))));
+            // F-P-01-27: the command layer itself must refuse kit ids
+            // outside the frozen whitelist (previously --kits was
+            // passed through unchecked here and only the service
+            // layer happened to re-verify). Fail before any service
+            // call so the CLI contract matches its docblock.
+            $outside = array_diff($kitIds, EnterpriseKitRecoveryService::FROZEN_KIT_IDS);
+            if ($outside !== []) {
+                $this->error('Kit ids outside the frozen whitelist: ' . implode(',', $outside));
+                return self::FAILURE;
+            }
         }
         $admin = $this->option('admin');
         $dryRun = (bool) $this->option('dry-run');

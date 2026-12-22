@@ -57,8 +57,17 @@ class ClearUser extends Command
 
             return self::SUCCESS;
         }
-        $builder->delete();
-        $this->info("已删除{$count}位没有任何数据的用户");
+        // F-P-01-23: delete per model, not via the query builder —
+        // a builder delete() fires no Eloquent model events, so data
+        // cleaned up by model observers/listeners was left behind as
+        // orphan records. Selection criteria are unchanged.
+        $deleted = 0;
+        foreach ($builder->get() as $user) {
+            if ($user->delete()) {
+                $deleted++;
+            }
+        }
+        $this->info("已删除{$deleted}位没有任何数据的用户");
 
         return self::SUCCESS;
     }

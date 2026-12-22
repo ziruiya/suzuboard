@@ -21,7 +21,7 @@ class Log3BrowseRepairHour extends Command
 {
     protected $signature = 'log3:browse-repair-hour
         {hour : UTC hour start: epoch seconds or "Y-m-d H:00" / ISO-8601}
-        {--by= : operator identity recorded in the audit row}
+        {--by= : operator identity CLAIMED by the caller (recorded in the audit scope as an untrusted claim; the audit actor itself is the OS account running the command)}
         {--reason= : why this hour is being rebuilt}
         {--force : Required: actually delete the hour\'s merged facts and ingest fingerprint ledger}';
 
@@ -57,11 +57,21 @@ class Log3BrowseRepairHour extends Command
             return self::FAILURE;
         }
 
-        $by = (string) ($this->option('by') ?: 'cli');
+        // F-P-01-44: the audit actor must not be caller-supplied
+        // free text — anyone could impersonate anyone via --by and
+        // the audit trail would be worthless. The authoritative
+        // actor is the OS account actually running this command;
+        // the --by value survives only as an explicitly labelled
+        // untrusted claim inside the audit scope.
+        $claimedBy = $this->option('by') ? (string) $this->option('by') : null;
+        $osUser = function_exists('posix_getpwuid') && function_exists('posix_geteuid')
+            ? (posix_getpwuid(posix_geteuid())['name'] ?? null)
+            : null;
+        $by = 'cli:' . ($osUser ?: (getenv('USER') ?: 'unknown'));
         $reason = $this->option('reason') ? (string) $this->option('reason') : null;
         $now = CarbonImmutable::now('UTC');
         $factsDeleted = 0;
-        DB::transaction(function () use ($hourTs, $nodes, $now, $by, $reason, &$factsDeleted): void {
+        DB::transaction(function () use ($hourTs, $nodes, $now, $by, $claimedBy, $reason, &$factsDeleted): void {
             $factsDeleted = DB::table('browse_facts')->where('hour_ts', $hourTs)->delete();
             DB::table('browse_ingest_log')->where('hour_ts', $hourTs)->delete();
             foreach ($nodes as $nodeId) {
@@ -79,6 +89,7 @@ class Log3BrowseRepairHour extends Command
                 'scope' => json_encode([
                     'repair' => true, 'hour_ts' => $hourTs,
                     'nodes' => $nodes, 'facts_deleted' => $factsDeleted,
+                    'claimed_by' => $claimedBy,
                 ], JSON_THROW_ON_ERROR),
                 'reason' => $reason,
                 'created_at' => $now->toDateTimeString(),

@@ -26,6 +26,9 @@ class EnterpriseHealthCheck extends Command
             }
         }
         $this->info("{$mode} checks: {$passed}/{$kits->count()} passed");
-        return self::SUCCESS;
+        // F-P-01-25: a run with any failed kit must surface as a
+        // failing exit code, otherwise schedulers/monitoring can
+        // never alert on a fully failed health sweep.
+        return $passed === $kits->count() ? self::SUCCESS : self::FAILURE;
     }
 }

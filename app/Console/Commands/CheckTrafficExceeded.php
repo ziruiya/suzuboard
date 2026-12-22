@@ -100,6 +100,12 @@ class CheckTrafficExceeded extends Command
 
         foreach ($groupedUsers as $groupId => $users) {
             if (!$groupId) {
+                // F-P-01-19: users without a group cannot be notified to
+                // any node, but their pending-check rows must NOT be
+                // consumed/deleted as if checked — defer them so the
+                // check is retried (and the record is not lost) once a
+                // group is assigned.
+                $deferred += array_fill_keys($users->pluck('id')->toArray(), true);
                 continue;
             }
 

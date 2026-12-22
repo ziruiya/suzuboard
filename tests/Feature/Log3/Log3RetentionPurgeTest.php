@@ -200,7 +200,7 @@ class Log3RetentionPurgeTest extends TestCase
     {
         $this->seedAmbiguous('a-2d', $this->now->subDays(2));
 
-        $this->assertSame(0, Artisan::call('log3:purge-retention', ['--days' => 1]));
+        $this->assertSame(0, Artisan::call('log3:purge-retention', ['--days' => 1, '--force' => true]));
         $this->assertSame(0, DB::table('log3_ambiguous_entries')->count());
     }
 

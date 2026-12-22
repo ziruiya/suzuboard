@@ -268,7 +268,17 @@ class TrafficP2FixTest extends TestCase
         $exit = Artisan::call('check:traffic-exceeded');
 
         $this->assertSame(0, $exit);
-        $this->assertSame(0, DB::table('suzu_traffic_pending_checks')->count());
+        // F-P-01-19 (R2-P2-041): the exceeded fixture user has no
+        // group_id, so no node can be notified for them. Their
+        // pending-check row must be DEFERRED (kept for a later run),
+        // not consumed as if checked; the normal user's row is
+        // consumed. Previously this asserted 0 rows, pinning the
+        // record-loss behaviour the finding identifies.
+        $this->assertSame(1, DB::table('suzu_traffic_pending_checks')->count());
+        $this->assertSame(
+            $exceeded->id,
+            (int) DB::table('suzu_traffic_pending_checks')->value('user_id')
+        );
     }
 
     // ---------------- SB-TA-006-R1 (event versions) ----------------

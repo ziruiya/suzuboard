@@ -6,6 +6,7 @@ use App\Models\Server;
 use App\Services\Cert\CentralCertIssuer;
 use App\Services\CertCredentialReference;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -42,6 +43,24 @@ class CentralCertMaintain extends Command
             $this->info('Central certificate issuance is disabled (SUZU_CF_CENTRAL_CERT); nothing to do.');
             return self::SUCCESS;
         }
+        // F-P-01-11: hold a whole-run mutex. Without it, two
+        // concurrent runs could issue certificates for the same node
+        // at the same time and overwrite each other's cert_config
+        // (last writer wins, the first issued cert silently lost).
+        $lock = Cache::lock('certs:central-maintain', 21600);
+        if (!$lock->acquire()) {
+            $this->error('another central cert maintenance run is in progress; refusing to start');
+            return self::FAILURE;
+        }
+        try {
+            return $this->maintain();
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function maintain(): int
+    {
         $issuer = CentralCertIssuer::fromConfig();
         $dryRun = (bool) $this->option('dry-run');
         $onlyId = $this->option('server');

@@ -54,25 +54,32 @@ class BackupDatabase extends Command
                 return self::FAILURE;
             }
             $this->info('3️⃣：开始压缩备份文件');
-            // 使用 gzip 压缩备份文件
+            // 使用 gzip 压缩备份文件。F-P-01-07: stream the compressor
+            // output chunk by chunk into the .part file instead of
+            // loading the whole compressed backup into memory via
+            // getOutput() (memory grew linearly with backup size and
+            // OOM-killed large-database backups).
             $compressedBackupPath = $databaseBackupPath . '.gz';
-            $gzipCommand = new Process(["gzip", "-c", $databaseBackupPath]);
-            $gzipCommand->run();
-
-            if (!$gzipCommand->isSuccessful()) {
-                throw new \RuntimeException('文件压缩失败：' . $gzipCommand->getErrorOutput());
-            }
-
-            // 完整写入后再发布，避免短写或同名覆盖产生虚假备份。
-            $data = $gzipCommand->getOutput();
             $partial = $compressedBackupPath . '.part';
             $stream = fopen($partial, 'xb');
             if (!$stream) {
                 throw new \RuntimeException('无法创建压缩临时文件');
             }
+            $writeFailed = false;
             try {
-                if ($data === '' || fwrite($stream, $data) !== strlen($data) || !fflush($stream)
-                    || (function_exists('fsync') && !fsync($stream))) {
+                $gzipCommand = new Process(["gzip", "-c", $databaseBackupPath]);
+                $gzipCommand->run(function ($type, $buffer) use ($stream, &$writeFailed) {
+                    if ($type === Process::OUT && fwrite($stream, $buffer) !== strlen($buffer)) {
+                        $writeFailed = true;
+                    }
+                });
+                if (!$gzipCommand->isSuccessful()) {
+                    throw new \RuntimeException('文件压缩失败：' . $gzipCommand->getErrorOutput());
+                }
+                // 完整写入后再发布，避免短写或同名覆盖产生虚假备份。
+                if ($writeFailed || !fflush($stream)
+                    || (function_exists('fsync') && !fsync($stream))
+                    || fstat($stream)['size'] === 0) {
                     throw new \RuntimeException('压缩备份写入不完整');
                 }
             } finally {

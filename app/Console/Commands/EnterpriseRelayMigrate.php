@@ -4,7 +4,6 @@ namespace App\Console\Commands;
 
 use App\Services\Enterprise\EnterpriseRelayMigrationService;
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\Cache;
 
 /**
  * ENT-R2 executor entry. Runs the own-relay entry migration in phases.
@@ -21,7 +20,9 @@ use Illuminate\Support\Facades\Cache;
  *    WHOLE execution, however long it takes — there is no TTL that
  *    could expire mid-run, and the lock dies with the connection if
  *    the process dies. Non-MySQL environments (tests/dev) fall back
- *    to a cache lock. Dry runs are read-only and take no lock; they
+ *    to a process-held flock with the same no-TTL semantics (an
+ *    earlier 1800-second cache lock could expire mid-run, F-P-01-31).
+ *    Dry runs are read-only and take no lock; they
  *    print a coherent full plan because every phase derives its plan
  *    from the same frozen set.
  */
@@ -38,6 +39,17 @@ class EnterpriseRelayMigrate extends Command
         $phases = $phase === 'all'
             ? ['capacity', 'bindings', 'rules', 'ack', 'sync', 'snapshots', 'dns', 'verify']
             : array_map('trim', explode(',', $phase));
+
+        // F-P-01-30: validate the ENTIRE phase list up front. An
+        // invalid phase previously surfaced only in the match
+        // default arm after every earlier phase had really executed,
+        // leaving a half-finished migration behind a late failure.
+        $knownPhases = ['capacity', 'bindings', 'rules', 'ack', 'sync', 'snapshots', 'dns', 'verify'];
+        $unknownPhases = array_diff($phases, $knownPhases);
+        if ($unknownPhases !== []) {
+            $this->error('unknown phase(s): ' . implode(',', $unknownPhases) . '; nothing was executed');
+            return self::FAILURE;
+        }
 
         $lock = null;
         $mysqlLock = false;
@@ -58,11 +70,22 @@ class EnterpriseRelayMigrate extends Command
                 // from continuing to write (GPT R4 M-05-R3).
                 $lockOwnerId = (int) \Illuminate\Support\Facades\DB::selectOne('SELECT CONNECTION_ID() AS me')->me;
             } else {
-                $lock = Cache::lock('enterprise:relay-migrate', 1800);
-                if (!$lock->acquire()) {
+                // F-P-01-31: the fallback must honour the same no-TTL
+                // invariant as the MySQL named lock above (see the
+                // class docblock: held for the WHOLE execution, dies
+                // with the process). A process-held flock has no
+                // expiry; the previous 1800-second cache lock could
+                // expire mid-migration and admit a second executor.
+                $lockPath = storage_path('app/enterprise-relay-migrate.lock');
+                if (!is_dir(dirname($lockPath))) {
+                    mkdir(dirname($lockPath), 0755, true);
+                }
+                $lockHandle = fopen($lockPath, 'c');
+                if ($lockHandle === false || !flock($lockHandle, LOCK_EX | LOCK_NB)) {
                     $this->error('another relay migration executor is running (mutex held); refusing to start');
                     return self::FAILURE;
                 }
+                $lock = $lockHandle;
             }
         }
         // GPT R3 M-05-R2 + R4 M-05-R3: ownership is re-verified against
@@ -114,7 +137,10 @@ class EnterpriseRelayMigrate extends Command
             if ($mysqlLock) {
                 \Illuminate\Support\Facades\DB::selectOne("SELECT RELEASE_LOCK('enterprise:relay-migrate') AS released");
             }
-            $lock?->release();
+            if (is_resource($lock)) {
+                flock($lock, LOCK_UN);
+                fclose($lock);
+            }
         }
         return self::SUCCESS;
     }

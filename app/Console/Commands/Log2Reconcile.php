@@ -15,6 +15,13 @@ class Log2Reconcile extends Command
 
     public function handle(ForensicInbox $inbox): int
     {
+        // F-P-01-42: the log_forensic_state singleton row (id=1) is
+        // seeded by migration; when it is missing (migrations not yet
+        // applied) warn diagnosably and reconcile without a persisted
+        // cursor instead of dereferencing null and crashing.
+        if (!DB::table('log_forensic_state')->where('id', 1)->exists()) {
+            $this->warn('log_forensic_state singleton row (id=1) is missing; reconciling without a persisted cursor — run the LOG-2 migrations to restore it');
+        }
         $cutoff = Retention::cutoff(CarbonImmutable::now('UTC'), 3)->toDateTimeString();
         $limit = max(1, (int) $this->option('limit'));
         $changed = DB::transaction(function () use ($cutoff, $limit, $inbox) {
@@ -29,9 +36,9 @@ class Log2Reconcile extends Command
             };
 
             $after = null;
-            if ($state->reconcile_cursor_window_start_utc !== null
-                && $state->reconcile_cursor_node_id !== null
-                && $state->reconcile_cursor_agent_generation !== null) {
+            if ($state?->reconcile_cursor_window_start_utc !== null
+                && $state?->reconcile_cursor_node_id !== null
+                && $state?->reconcile_cursor_agent_generation !== null) {
                 $after = [
                     'window_start_utc' => $state->reconcile_cursor_window_start_utc,
                     'node_id' => (int) $state->reconcile_cursor_node_id,

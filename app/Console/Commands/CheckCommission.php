@@ -114,7 +114,25 @@ class CheckCommission extends Command
         }
         for ($l = 0; $l < $level; $l++) {
             $inviter = User::find($inviteUserId);
-            if (!$inviter) continue;
+            if (!$inviter) {
+                // F-P-01-13: a missing FIRST-level inviter means the
+                // commission was not paid at all. Returning true here
+                // let the caller stamp the order commission_status=2
+                // (settled) even though nobody received anything, and
+                // the unpaid commission was never retried. Report
+                // failure so the order stays queued (status 1). A
+                // missing inviter at deeper levels only means the
+                // invite chain ends there, which is a normal stop.
+                if ($l === 0) {
+                    Log::error('commission.payout.inviter_missing', [
+                        'order_id' => $order->id,
+                        'trade_no' => $order->trade_no,
+                        'invite_user_id' => $inviteUserId,
+                    ]);
+                    return false;
+                }
+                continue;
+            }
             if (!isset($commissionShareLevels[$l])) continue;
             // SB-MONEY-011: integer-cent share (was a float product).
             $commissionBalance = \App\Utils\MoneyAmount::percentOf((int) $order->commission_balance, $commissionShareLevels[$l]);
