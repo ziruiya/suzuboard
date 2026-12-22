@@ -36,14 +36,22 @@ class SingBoxKitProbe implements KitProbe
      */
     public function tcpReachable(string $host, int $port): bool
     {
-        $targetIp = $this->validatedTcpTarget($host, $port);
-        if ($targetIp === null) {
+        $targetIps = $this->validatedTcpTargets($host, $port);
+        if ($targetIps === []) {
             return false;
         }
-        $conn = @fsockopen($targetIp, $port, $errno, $errstr, 5);
-        if ($conn) {
-            fclose($conn);
-            return true;
+        // R-1 (rework of F-P-20-17): try every validated address in
+        // turn — an AAAA-first (or AAAA-only) name whose first answer
+        // is not listening must not mask a later validated address
+        // that is. IPv6 literals must be bracketed for fsockopen or
+        // the connection can never be attempted at all.
+        foreach ($targetIps as $targetIp) {
+            $connectHost = str_contains($targetIp, ':') ? "[{$targetIp}]" : $targetIp;
+            $conn = @fsockopen($connectHost, $port, $errno, $errstr, 5);
+            if ($conn) {
+                fclose($conn);
+                return true;
+            }
         }
         return false;
     }
@@ -58,20 +66,20 @@ class SingBoxKitProbe implements KitProbe
     /**
      * Resolve and validate a tcpReachable target.
      *
-     * @return ?string a public (or explicitly allowlisted) IP literal to connect to, null when refused
+     * @return list<string> public (or explicitly allowlisted) IP literals to connect to, empty when refused
      */
-    private function validatedTcpTarget(string $host, int $port): ?string
+    private function validatedTcpTargets(string $host, int $port): array
     {
         if ($port < 1 || $port > 65535) {
-            return null;
+            return [];
         }
         $host = trim($host);
         if ($host === '' || preg_match('/^[A-Za-z0-9.\-:]+$/', $host) !== 1) {
-            return null;
+            return [];
         }
         $allowlisted = $this->tcpTargetAllowlisted($host);
         if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
-            return ($allowlisted || self::isPublicIpAddress($host)) ? $host : null;
+            return ($allowlisted || self::isPublicIpAddress($host)) ? [$host] : [];
         }
         // Hostname: resolve every A/AAAA record and refuse the name if
         // any answer is non-public (a name that points inside even
@@ -91,14 +99,14 @@ class SingBoxKitProbe implements KitProbe
             $ips = $v4 === false ? [] : $v4;
         }
         if ($ips === []) {
-            return null;
+            return [];
         }
         foreach ($ips as $ip) {
             if (!$allowlisted && !self::isPublicIpAddress($ip)) {
-                return null;
+                return [];
             }
         }
-        return $ips[0];
+        return array_values(array_unique($ips));
     }
 
     /** True only for globally routable unicast addresses. */
@@ -107,6 +115,23 @@ class SingBoxKitProbe implements KitProbe
         $packed = @inet_pton($ip);
         if ($packed === false) {
             return false;
+        }
+        if (strlen($packed) === 16) {
+            // R-2 (rework of F-P-20-17): IPv4-mapped (::ffff:0:0/96)
+            // and IPv4-compatible (0:0:0:0:0:0::/96) addresses are
+            // judged by their embedded IPv4 address — a mapped
+            // loopback/private address is NOT public just because its
+            // 16-byte form matches none of the IPv6 deny ranges, and
+            // (with the R-1 bracket fix) fsockopen really would reach
+            // the embedded IPv4 target. :: and ::1 fall in the
+            // compatible range and stay refused via 0.0.0.0/8.
+            $isMapped = substr($packed, 0, 10) === str_repeat("\x00", 10)
+                && substr($packed, 10, 2) === "\xff\xff";
+            $isCompatible = substr($packed, 0, 12) === str_repeat("\x00", 12);
+            if ($isMapped || $isCompatible) {
+                $embedded = inet_ntop(substr($packed, 12));
+                return $embedded !== false && self::isPublicIpAddress($embedded);
+            }
         }
         if (strlen($packed) === 4) {
             $deny = [

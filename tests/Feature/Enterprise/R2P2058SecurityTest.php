@@ -75,6 +75,99 @@ class R2P2058SecurityTest extends EnterpriseTestCase
         $this->assertFalse(SingBoxKitProbe::isPublicIpAddress('not-an-ip'));
     }
 
+    // R-1 (rework): an allowlisted IPv6 loopback literal must really
+    // connect — before the fix the unbracketed IPv6 literal handed to
+    // fsockopen could never connect, so every IPv6 target (literal or
+    // AAAA-resolved) was misjudged unreachable.
+    public function test_tcp_reachable_connects_to_allowlisted_ipv6_loopback_listener(): void
+    {
+        $probe = new SingBoxKitProbe();
+        $server = @stream_socket_server('tcp://[::1]:0', $errno, $errstr);
+        if ($server === false) {
+            $this->markTestSkipped('IPv6 loopback unavailable on this host: ' . $errstr);
+        }
+        $name = stream_socket_get_name($server, false);
+        $port = (int) substr($name, strrpos($name, ':') + 1);
+        try {
+            // Without the allowlist ::1 is non-public and refused.
+            $this->assertFalse($probe->tcpReachable('::1', $port));
+            config(['suzu_endpoint.probe.tcp_allowed_hosts' => ['::1']]);
+            $this->assertTrue($probe->tcpReachable('::1', $port));
+        } finally {
+            fclose($server);
+        }
+    }
+
+    // R-1 (rework): a PUBLIC IPv6 literal must be reachable without
+    // any allowlist. Simulated with a listener bound to this host's
+    // own global IPv6 address (discovered from the interface list).
+    public function test_tcp_reachable_connects_to_public_ipv6_literal_listener(): void
+    {
+        $publicV6 = null;
+        $ifconfig = (string) @shell_exec('/sbin/ifconfig 2>/dev/null');
+        foreach (preg_split('/\s+/', $ifconfig) ?: [] as $token) {
+            $candidate = trim($token, ',');
+            if (str_contains($candidate, ':') && SingBoxKitProbe::isPublicIpAddress($candidate)) {
+                $publicV6 = $candidate;
+                break;
+            }
+        }
+        if ($publicV6 === null) {
+            $this->markTestSkipped('no global IPv6 address on this host to simulate a public literal');
+        }
+        $probe = new SingBoxKitProbe();
+        $server = @stream_socket_server('tcp://[' . $publicV6 . ']:0', $errno, $errstr);
+        if ($server === false) {
+            $this->markTestSkipped('cannot bind global IPv6 address: ' . $errstr);
+        }
+        $name = stream_socket_get_name($server, false);
+        $port = (int) substr($name, strrpos($name, ':') + 1);
+        try {
+            $this->assertTrue(SingBoxKitProbe::isPublicIpAddress($publicV6));
+            $this->assertTrue($probe->tcpReachable($publicV6, $port));
+        } finally {
+            fclose($server);
+        }
+    }
+
+    // R-2 (rework): IPv4-mapped / IPv4-compatible IPv6 forms are
+    // judged by the embedded IPv4 address. Before the fix both
+    // ::ffff:127.0.0.1 and ::ffff:10.0.0.1 were misjudged public —
+    // and with the R-1 bracket fix in place that misjudgement would
+    // have become a live internal-network bypass.
+    public function test_is_public_ip_address_rejects_ipv4_mapped_and_compatible_ipv6(): void
+    {
+        $this->assertFalse(SingBoxKitProbe::isPublicIpAddress('::ffff:127.0.0.1'));
+        $this->assertFalse(SingBoxKitProbe::isPublicIpAddress('::ffff:10.0.0.1'));
+        $this->assertFalse(SingBoxKitProbe::isPublicIpAddress('::ffff:192.168.1.1'));
+        $this->assertFalse(SingBoxKitProbe::isPublicIpAddress('::ffff:169.254.1.1'));
+        $this->assertFalse(SingBoxKitProbe::isPublicIpAddress('::127.0.0.1'));
+        $this->assertFalse(SingBoxKitProbe::isPublicIpAddress('::10.0.0.1'));
+        // Embedded public IPv4 stays public (judged by the embedded
+        // address, per the rework prescription).
+        $this->assertTrue(SingBoxKitProbe::isPublicIpAddress('::ffff:8.8.8.8'));
+        $this->assertTrue(SingBoxKitProbe::isPublicIpAddress('::8.8.8.8'));
+        // Existing IPv4 classification must not regress.
+        $this->assertTrue(SingBoxKitProbe::isPublicIpAddress('8.8.8.8'));
+        $this->assertFalse(SingBoxKitProbe::isPublicIpAddress('10.0.0.1'));
+        $this->assertFalse(SingBoxKitProbe::isPublicIpAddress('127.0.0.1'));
+
+        // End to end: a live loopback listener must NOT be reached
+        // through its mapped form, even though the bracketed connect
+        // would physically succeed.
+        $probe = new SingBoxKitProbe();
+        $server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertNotFalse($server);
+        $name = stream_socket_get_name($server, false);
+        $port = (int) substr($name, strrpos($name, ':') + 1);
+        try {
+            $this->assertFalse($probe->tcpReachable('::ffff:127.0.0.1', $port));
+            $this->assertFalse($probe->tcpReachable('::ffff:10.0.0.1', $port));
+        } finally {
+            fclose($server);
+        }
+    }
+
     // ---------------------------------------------------------------
     // F-P-20-18
     // ---------------------------------------------------------------
