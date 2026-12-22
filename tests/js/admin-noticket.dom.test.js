@@ -11,7 +11,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 
 function setup(t, markup) {
   const { window } = new JSDOM(markup, {
-    url: 'https://www.example.com/9a2d600a#/user/manage',
+    url: 'https://www.example.com/admin-test#/user/manage',
     runScripts: 'outside-only',
   });
   t.after(() => window.close());
