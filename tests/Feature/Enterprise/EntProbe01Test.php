@@ -32,9 +32,15 @@ use Mockery;
  */
 class EntProbe01Test extends EnterpriseTestCase
 {
+    private mixed $realCacheRoot = null;
+
     /** Make Cache::lock('enterprise-probe-user') time out immediately; all other locks pass through to the real store. */
     private function fakeProbeLockContention(): void
     {
+        // Capture the real cache manager before Mockery swaps the
+        // facade root (and the container binding) for a mock, so
+        // restoreRealCache() can put the genuine manager back.
+        $this->realCacheRoot ??= Cache::getFacadeRoot();
         $store = Cache::getStore();
         $timeoutLock = Mockery::mock(Lock::class);
         $timeoutLock->shouldReceive('block')->andThrow(new LockTimeoutException('probe lock busy (test)'));
@@ -45,6 +51,16 @@ class EntProbe01Test extends EnterpriseTestCase
         Cache::shouldReceive('lock')
             ->with(Mockery::on(fn($name) => $name !== 'enterprise-probe-user'), Mockery::any())
             ->andReturnUsing(fn($name, $seconds = 0) => $store->lock($name, $seconds));
+    }
+
+    /**
+     * Undo fakeProbeLockContention(): put the real cache manager back
+     * behind the Cache facade so later probes in the same test run
+     * against the real store again.
+     */
+    private function restoreRealCache(): void
+    {
+        Cache::swap($this->realCacheRoot);
     }
 
     /** Build a READY kit, then fail it three times so health quarantines it (same recipe as the R1 suite). */
@@ -119,15 +135,19 @@ class EntProbe01Test extends EnterpriseTestCase
         $episodeId = $kit->fresh()->recovery_episode_id;
         $this->assertNotNull($episodeId);
 
-        // Round 1: the probe is deferred by lock contention.
-        $healthMock = Mockery::mock(EnterpriseInventoryHealthService::class);
-        $healthMock->shouldReceive('probeKit')->andReturn([
-            'ok' => false,
-            'deferred' => true,
-            'checks' => [['name' => 'probe_lock', 'ok' => false, 'classification' => 'infrastructure', 'detail' => 'lock contention']],
-        ]);
-        $deferredRecovery = new EnterpriseKitRecoveryService(app(EnterpriseInventoryService::class), $healthMock);
+        // Round 1: the probe is deferred by lock contention. The
+        // deferred result is produced by the REAL health service
+        // (F-TP-03-06): the recovery service consumes the actual
+        // probeKit() return shape, not a hand-written copy of it, so a
+        // contract drift in probeKit() fails this test instead of
+        // passing against a stale fixture shape.
+        $this->fakeProbeLockContention();
+        $deferredRecovery = new EnterpriseKitRecoveryService(
+            app(EnterpriseInventoryService::class),
+            app(EnterpriseInventoryHealthService::class)
+        );
         $out = $deferredRecovery->runRound($kit->fresh());
+        $this->restoreRealCache();
         $this->assertSame('deferred', $out['outcome']);
 
         $kitNow = $kit->fresh();
@@ -182,14 +202,11 @@ class EntProbe01Test extends EnterpriseTestCase
             'kit_id' => $kit->id,
             'status' => EnterpriseOrderIntent::STATUS_RESERVED,
         ]);
-        $healthMock = Mockery::mock(EnterpriseInventoryHealthService::class);
-        $healthMock->shouldReceive('verifyDelivery')->andReturn([
-            'ok' => false,
-            'deferred' => true,
-            'checks' => [['name' => 'probe_lock', 'ok' => false, 'classification' => 'infrastructure', 'detail' => 'lock contention']],
-        ]);
+        // Real verifyDelivery() under lock contention produces the
+        // deferred result the job consumes (F-TP-03-06).
+        $this->fakeProbeLockContention();
 
-        (new EnterpriseDeliveryVerifyJob($kit->id, $intent->id, 1))->handle($healthMock);
+        (new EnterpriseDeliveryVerifyJob($kit->id, $intent->id, 1))->handle(app(EnterpriseInventoryHealthService::class));
 
         // Same attempt re-queued (attempt stays 1), intent untouched,
         // no exhaustion alert. R4-M02: the deferral counter and the
@@ -214,15 +231,10 @@ class EntProbe01Test extends EnterpriseTestCase
             'kit_id' => $kit->id,
             'status' => EnterpriseOrderIntent::STATUS_RESERVED,
         ]);
-        $healthMock = Mockery::mock(EnterpriseInventoryHealthService::class);
-        $healthMock->shouldReceive('verifyDelivery')->andReturn([
-            'ok' => false,
-            'deferred' => true,
-            'checks' => [['name' => 'probe_lock', 'ok' => false, 'classification' => 'infrastructure', 'detail' => 'lock contention']],
-        ]);
+        $this->fakeProbeLockContention();
 
         // Already deferred twice; the next deferral exceeds the budget.
-        (new EnterpriseDeliveryVerifyJob($kit->id, $intent->id, 1, 2, time() + 3600))->handle($healthMock);
+        (new EnterpriseDeliveryVerifyJob($kit->id, $intent->id, 1, 2, time() + 3600))->handle(app(EnterpriseInventoryHealthService::class));
 
         // Chain stops: nothing re-queued, dedicated deferral alert
         // raised, intent left RESERVED (not health-failed).
@@ -330,17 +342,12 @@ class EntProbe01Test extends EnterpriseTestCase
             'kit_id' => $kit->id,
             'status' => EnterpriseOrderIntent::STATUS_RESERVED,
         ]);
-        $healthMock = Mockery::mock(EnterpriseInventoryHealthService::class);
-        $healthMock->shouldReceive('verifyDelivery')->andReturn([
-            'ok' => false,
-            'deferred' => true,
-            'checks' => [['name' => 'probe_lock', 'ok' => false, 'classification' => 'infrastructure', 'detail' => 'lock contention']],
-        ]);
+        $this->fakeProbeLockContention();
 
         // Two independent chains hit exhaustion for the same intent:
         // exactly one OPEN deferred alert may exist.
-        (new EnterpriseDeliveryVerifyJob($kit->id, $intent->id, 1, 2, time() + 3600))->handle($healthMock);
-        (new EnterpriseDeliveryVerifyJob($kit->id, $intent->id, 1, 2, time() + 3600))->handle($healthMock);
+        (new EnterpriseDeliveryVerifyJob($kit->id, $intent->id, 1, 2, time() + 3600))->handle(app(EnterpriseInventoryHealthService::class));
+        (new EnterpriseDeliveryVerifyJob($kit->id, $intent->id, 1, 2, time() + 3600))->handle(app(EnterpriseInventoryHealthService::class));
 
         $this->assertSame(1, EnterpriseInventoryAlert::where('kit_id', $kit->id)
             ->where('alert_type', EnterpriseInventoryAlert::TYPE_DELIVERY_VERIFY_DEFERRED)
@@ -358,14 +365,13 @@ class EntProbe01Test extends EnterpriseTestCase
             'kit_id' => $kit->id,
             'status' => EnterpriseOrderIntent::STATUS_RESERVED,
         ]);
-        $healthMock = Mockery::mock(EnterpriseInventoryHealthService::class);
-        $healthMock->shouldReceive('verifyDelivery')->andReturn([
-            'ok' => false,
-            'checks' => [['name' => 'delivery204_primary', 'ok' => false, 'detail' => 'agent sync lag']],
-        ]);
+        // Real verifyDelivery() failure shape: the fake probe is
+        // unhealthy, so the real service reports ok=false with its own
+        // check rows (F-TP-03-06).
+        $this->probe->healthy = false;
         $deadline = time() + 1800;
 
-        (new EnterpriseDeliveryVerifyJob($kit->id, $intent->id, 1, 3, $deadline))->handle($healthMock);
+        (new EnterpriseDeliveryVerifyJob($kit->id, $intent->id, 1, 3, $deadline))->handle(app(EnterpriseInventoryHealthService::class));
 
         // R4-M02-R1: advancing to attempt 2 must NOT reset the
         // chain-wide deferral budget or its deadline.
@@ -385,16 +391,12 @@ class EntProbe01Test extends EnterpriseTestCase
             'kit_id' => $kit->id,
             'status' => EnterpriseOrderIntent::STATUS_RESERVED,
         ]);
-        $healthMock = Mockery::mock(EnterpriseInventoryHealthService::class);
-        $healthMock->shouldReceive('verifyDelivery')->andReturn([
-            'ok' => false,
-            'checks' => [['name' => 'delivery204_primary', 'ok' => false, 'detail' => 'tunnel down']],
-        ]);
+        $this->probe->healthy = false;
 
         // R4-M02-R2: contention earlier in the chain anchored a
         // deadline that has now passed; a real failure result must
         // not advance the chain — it ends as a deferral timeout.
-        (new EnterpriseDeliveryVerifyJob($kit->id, $intent->id, 1, 2, time() - 10))->handle($healthMock);
+        (new EnterpriseDeliveryVerifyJob($kit->id, $intent->id, 1, 2, time() - 10))->handle(app(EnterpriseInventoryHealthService::class));
 
         Queue::assertNotPushed(EnterpriseDeliveryVerifyJob::class);
         $this->assertSame(EnterpriseOrderIntent::STATUS_RESERVED, $intent->fresh()->status);
