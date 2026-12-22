@@ -121,29 +121,37 @@ class ShardInspect extends Command
             ->orderBy('id');
         $this->reportClass('G_illegal_plan_kind_combinations', $classG->count(), $classG->limit(self::ID_LIST_CAP)->pluck('id')->all());
 
-        // D: paid orders stuck in PROCESSING.
+        // D: paid orders stuck in PROCESSING. F-P-03-01: the scan must
+        // cover the whole backlog, not just the first ORDER_SCAN_CAP
+        // rows by id — orders that already carry an exception stay in
+        // PROCESSING, so a capped id-ordered scan re-consumed its whole
+        // budget on them every day and never reached the tail. Scan in
+        // id chunks until the backlog is exhausted and report the true
+        // total, so INV-11 rediscovery holds for every stuck order.
         $created = 0;
+        $scanned = 0;
         $stuckLong = [];
-        $orders = Order::query()
+        $stuckQuery = Order::query()
             ->where('status', Order::STATUS_PROCESSING)
-            ->whereNotNull('paid_at')
-            ->orderBy('id')
-            ->limit(self::ORDER_SCAN_CAP)
-            ->get();
-        foreach ($orders as $order) {
-            if ($service->openExceptionForOrder((int) $order->id) === null) {
-                if ($write) {
-                    $service->recordException((int) $order->id, (int) $order->user_id,
-                        $this->deriveReason($order));
-                    $created++;
+            ->whereNotNull('paid_at');
+        $totalStuck = (clone $stuckQuery)->count();
+        $stuckQuery->orderBy('id')->chunkById(self::ORDER_SCAN_CAP, function ($orders) use ($service, $write, $now, &$created, &$scanned, &$stuckLong) {
+            foreach ($orders as $order) {
+                $scanned++;
+                if ($service->openExceptionForOrder((int) $order->id) === null) {
+                    if ($write) {
+                        $service->recordException((int) $order->id, (int) $order->user_id,
+                            $this->deriveReason($order));
+                        $created++;
+                    }
+                }
+                if ((int) $order->paid_at < $now - 3600) {
+                    $stuckLong[] = (int) $order->id;
                 }
             }
-            if ((int) $order->paid_at < $now - 3600) {
-                $stuckLong[] = (int) $order->id;
-            }
-        }
-        $this->info(sprintf('D_paid_unopened_orders=%d exceptions_created=%d open_over_1h=%s',
-            $orders->count(), $created, json_encode($stuckLong)));
+        });
+        $this->info(sprintf('D_paid_unopened_orders=%d scanned=%d exceptions_created=%d open_over_1h=%s',
+            $totalStuck, $scanned, $created, json_encode($stuckLong)));
         if ($stuckLong !== []) {
             Log::warning('shard.inspect.paid_unopened_over_1h', ['order_ids' => $stuckLong]);
         }

@@ -7,6 +7,7 @@ use App\Utils\CacheKey;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Console\Kernel as ConsoleKernel;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 
 class Kernel extends ConsoleKernel
 {
@@ -134,7 +135,17 @@ class Kernel extends ConsoleKernel
 
         try {
             app(PluginManager::class)->initializeEnabledPlugins();
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
+            // F-P-03-35: plugin initialisation failures must never be
+            // swallowed silently — a broken or malicious plugin left
+            // the system running half-initialised with no trace in any
+            // log. Log the failure (class + message) and continue
+            // booting the core commands: a dead plugin must not take
+            // the whole console down with it, but it must be visible.
+            Log::error('plugin.initialise_failed', [
+                'exception' => get_class($e),
+                'message' => $e->getMessage(),
+            ]);
         }
         require base_path('routes/console.php');
     }

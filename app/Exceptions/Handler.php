@@ -55,8 +55,19 @@ class Handler extends ExceptionHandler
     public function report(Throwable $exception)
     {
         if ($this->containsServerSettings($exception)) {
-            Log::error('Server protocol settings database query failed', ['code' => $exception->getCode()]);
-            return;
+            // F-P-03-41: this branch used to log one line with only the
+            // exception code and skip parent::report entirely, making
+            // server-settings database failures undiagnosable (no
+            // message, no SQL, no trace — including possible config
+            // table corruption). Keep the dedicated marker line, but
+            // with the full diagnostic context, and fall through to
+            // the standard reporting path as well.
+            Log::error('Server protocol settings database query failed', [
+                'code' => $exception->getCode(),
+                'message' => $exception->getMessage(),
+                'sql' => $exception instanceof QueryException ? $exception->getSql() : null,
+                'exception' => get_class($exception),
+            ]);
         }
 
         parent::report($exception);

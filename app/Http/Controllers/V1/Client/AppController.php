@@ -26,6 +26,25 @@ class AppController extends Controller
         } else {
             $config = Yaml::parseFile($defaultConfig);
         }
+        // F-P-03-53: the template is admin-writable; a structurally
+        // incomplete YAML (missing 'proxies' / 'proxy-groups', a group
+        // without 'proxies', or a non-array document) used to 500 the
+        // client config endpoint for every user via undefined-key
+        // warnings and array_merge(null) TypeErrors. Normalise the
+        // structure defensively instead: missing pieces default to
+        // empty lists and malformed groups are dropped.
+        if (!is_array($config)) {
+            $config = [];
+        }
+        $config['proxies'] = is_array($config['proxies'] ?? null) ? $config['proxies'] : [];
+        $config['proxy-groups'] = is_array($config['proxy-groups'] ?? null) ? $config['proxy-groups'] : [];
+        foreach ($config['proxy-groups'] as $gk => $group) {
+            if (!is_array($group)) {
+                unset($config['proxy-groups'][$gk]);
+                continue;
+            }
+            $config['proxy-groups'][$gk]['proxies'] = is_array($group['proxies'] ?? null) ? $group['proxies'] : [];
+        }
         $proxy = [];
         $proxies = [];
 
@@ -52,7 +71,7 @@ class AppController extends Controller
             }
         }
 
-        $config['proxies'] = array_merge($config['proxies'] ? $config['proxies'] : [], $proxy);
+        $config['proxies'] = array_merge($config['proxies'], $proxy);
         foreach ($config['proxy-groups'] as $k => $v) {
             $config['proxy-groups'][$k]['proxies'] = array_merge($config['proxy-groups'][$k]['proxies'], $proxies);
         }

@@ -625,7 +625,12 @@ class TrafficBatchInboxTest extends TestCase
         \Illuminate\Support\Facades\Queue::assertPushed(StatUserJob::class, 1);
         \Illuminate\Support\Facades\Queue::assertPushed(StatServerJob::class, 1);
 
-        $this->artisan('suzu:traffic-batch-reconcile', ['--older-than' => 0])->assertExitCode(1);
+        // F-P-03-17 (R2-P2-043): the second run isolates nothing new
+        // and has no errors - the now-historical unrecoverable row
+        // must no longer fail every later run (that permanent FAILURE
+        // was the defect), so this run exits 0. The first run above
+        // still exits 1 because IT isolated the corrupt batch.
+        $this->artisan('suzu:traffic-batch-reconcile', ['--older-than' => 0])->assertExitCode(0);
         \Illuminate\Support\Facades\Queue::assertPushed(StatUserJob::class, 1);
     }
 

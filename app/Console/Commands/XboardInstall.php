@@ -53,8 +53,12 @@ class XboardInstall extends Command
     {
         try {
             $isDocker = file_exists('/.dockerenv');
-            $enableSqlite = getenv('ENABLE_SQLITE', false);
-            $enableRedis = getenv('ENABLE_REDIS', false);
+            // F-P-03-19: getenv returns strings, and any non-empty
+            // string (including the literal "false") is truthy in
+            // PHP — ENABLE_SQLITE=false used to FORCE sqlite. Parse
+            // the flags as booleans: only 1/true/yes/on enable.
+            $enableSqlite = $this->envFlag('ENABLE_SQLITE');
+            $enableRedis = $this->envFlag('ENABLE_REDIS');
             $adminAccount = getenv('ADMIN_ACCOUNT', false);
             $this->info("__    __ ____                      _  ");
             $this->info("\ \  / /| __ )  ___   __ _ _ __ __| | ");
@@ -62,11 +66,18 @@ class XboardInstall extends Command
             $this->info(" / /\ \ | |_) | (_) | (_| | | | (_| | ");
             $this->info("/_/  \_\|____/ \___/ \__,_|_|  \__,_| ");
             if (
-                (File::exists(base_path() . '/.env') && $this->getEnvValue('INSTALLED'))
-                || (getenv('INSTALLED', false) && $isDocker)
+                (File::exists(base_path() . '/.env') && filter_var($this->getEnvValue('INSTALLED'), FILTER_VALIDATE_BOOLEAN))
+                || ($this->envFlag('INSTALLED') && $isDocker)
             ) {
                 // already installed: nothing to do, not a failure
-                $securePath = admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback()));
+                // F-P-03-23: never fall back to the predictable
+                // crc32b(app.key) derivation for the admin path; if no
+                // secure_path is persisted yet, generate + persist a
+                // random one (same FIX-P11 helper the install path uses).
+                $securePath = admin_setting('secure_path', admin_setting('frontend_admin_path'));
+                if (!is_string($securePath) || trim($securePath) === '') {
+                    $securePath = \App\Support\AdminSecurePath::ensurePersisted();
+                }
                 $this->info("访问 http(s)://你的站点/{$securePath} 进入管理面板，你可以在用户中心修改你的密码。");
                 $this->warn("如需重新安装请清空目录下 .env 文件的内容（Docker安装方式不可以删除此文件）");
                 $this->warn("快捷清空.env命令：");
@@ -136,6 +147,14 @@ class XboardInstall extends Command
                 }
             }
 
+            // F-P-03-20: reaching here with a non-empty .env means the
+            // file carries real configuration but no truthy INSTALLED
+            // marker — overwriting it wholesale would silently destroy
+            // existing DB/Redis credentials. Back it up first; if the
+            // backup fails, abort instead of destroying it.
+            if (!$this->backupExistingEnvFile()) {
+                return self::FAILURE;
+            }
             if (!copy(base_path() . '/.env.example', base_path() . '/.env')) {
                 abort(500, '复制环境文件失败，请检查目录权限');
             }
@@ -254,9 +273,62 @@ class XboardInstall extends Command
         return $user->save();
     }
 
+    /**
+     * F-P-03-20: if an .env file with real content already exists,
+     * copy it to a timestamped .bak-<YmdHis> sibling before the
+     * install overwrites it. Returns false (after printing the
+     * reason) when the backup cannot be made — the caller aborts
+     * rather than destroying the existing configuration. An absent
+     * or empty .env (the Docker install keeps an empty one) needs
+     * no backup and returns true.
+     */
+    private function backupExistingEnvFile(): bool
+    {
+        $existingEnv = app()->environmentFilePath();
+        if (!File::exists($existingEnv) || trim((string) File::get($existingEnv)) === '') {
+            return true;
+        }
+        $backupEnv = $existingEnv . '.bak-' . date('YmdHis');
+        if (!copy($existingEnv, $backupEnv)) {
+            $this->error('既有 .env 备份失败，安装中止（未覆盖原文件）。');
+            return false;
+        }
+        $this->warn("既有 .env 已备份到：{$backupEnv}");
+        return true;
+    }
+
+    /**
+     * F-P-03-19 helper: parse a process env flag as a boolean.
+     * Only 1/true/yes/on (any case) count as enabled; "false"/"0"/""
+     * and unset all count as disabled.
+     */
+    private function envFlag(string $name): bool
+    {
+        $value = getenv($name);
+        return $value !== false && filter_var($value, FILTER_VALIDATE_BOOLEAN);
+    }
+
     private function set_env_var($key, $value)
     {
-        $value = !strpos($value, ' ') ? $value : '"' . $value . '"';
+        // F-P-03-21: serialise the value safely for a .env line. The
+        // old "quote only if it contains a space" rule let a value
+        // containing a newline inject arbitrary new config lines
+        // (including overwriting APP_KEY/INSTALLED), let embedded
+        // double quotes break the quoting structure, and missed
+        // values that START with a space (strpos === 0 is falsy).
+        // Newlines can never be represented on one .env line: refuse
+        // the write (saveToEnv propagates the failure and the caller
+        // aborts the install) instead of writing a corrupt file.
+        if (is_bool($value)) {
+            $value = $value ? 'true' : 'false';
+        }
+        $value = (string) ($value ?? '');
+        if (strpbrk($value, "\r\n") !== false) {
+            return false;
+        }
+        if ($value !== '' && !preg_match('/^[A-Za-z0-9_\.\-:\/@%+=,]+$/', $value)) {
+            $value = '"' . str_replace(['\\', '"', '$'], ['\\\\', '\\"', '\\$'], $value) . '"';
+        }
         $key = strtoupper($key);
 
         $envPath = app()->environmentFilePath();

@@ -23,9 +23,19 @@ use Illuminate\Console\Command;
  * F-BFA-2: the 1 -> 2 flip additionally requires the explicit
  * --confirm-dual-verified flag, attesting that runbook step 2
  * (real-client dual-connect verification) passed for this node.
- * Without the flag the command refuses and changes nothing. The
- * 2 -> 3 close needs no flag: it retires no key material that a
- * client could still be using beyond the accepted list.
+ * Without the flag the command refuses and changes nothing.
+ *
+ * F-P-03-05: the 2 -> 3 close DOES retire key material — the legacy
+ * key stops being accepted, so any client that has not refreshed
+ * its subscription since stage 2 is cut off. It therefore requires
+ * its own explicit attestation, --confirm-refresh-cycle-elapsed,
+ * asserting the checkable precondition the runbook gate names: the
+ * dual-accept window has covered at least one full subscription-
+ * refresh cycle, and the node has actually spent time in stage 2
+ * (its stage-2 entry timestamp, recorded on the 1 -> 2 flip, must
+ * be at least one refresh cycle — 24h — in the past). Without the
+ * flag, or with a too-young stage 2, the command refuses and
+ * changes nothing.
  *
  * The stage lives on the key-source node: passing a child node
  * advances its parent, and the command says so. Skipping a stage,
@@ -34,7 +44,10 @@ use Illuminate\Console\Command;
  */
 class Ss2022AdvanceKey extends Command
 {
-    protected $signature = 'ss2022:advance-key {server : server id} {--to= : target stage (current stage + 1)} {--confirm-dual-verified : required for 1->2: attest that runbook step 2 (real-client dual-connect verification: legacy password and stored-key password both connect) has passed for this node}';
+    /** Minimum verifiable dwell in stage 2 before 2->3 may close: one full subscription-refresh cycle. */
+    private const MIN_STAGE2_DWELL_SECONDS = 86400;
+
+    protected $signature = 'ss2022:advance-key {server : server id} {--to= : target stage (current stage + 1)} {--confirm-dual-verified : required for 1->2: attest that runbook step 2 (real-client dual-connect verification: legacy password and stored-key password both connect) has passed for this node} {--confirm-refresh-cycle-elapsed : required for 2->3: attest that the dual-accept window has covered at least one full subscription-refresh cycle for this node}';
 
     protected $description = 'BF A-route: advance a node\'s SS2022 key transition by one stage (1->2 subscription flip, 2->3 legacy retirement)';
 
@@ -78,7 +91,24 @@ class Ss2022AdvanceKey extends Command
             return self::FAILURE;
         }
 
-        $source->forceFill(['ss2022_key_stage' => $target])->saveQuietly();
+        if ($current === ServerKeyResolver::STAGE_DUAL_SUBSCRIPTION_STORED
+            && $target === ServerKeyResolver::STAGE_CLOSED) {
+            if (!$this->option('confirm-refresh-cycle-elapsed')) {
+                $this->error("server {$source->id}: refusing to advance 2->3 without --confirm-refresh-cycle-elapsed; retiring the legacy key cuts off every client that has not refreshed since stage 2 — first let the dual-accept window cover at least one full subscription-refresh cycle, then re-run with --confirm-refresh-cycle-elapsed");
+                return self::FAILURE;
+            }
+            $stage2Since = (int) ($source->getAttribute('ss2022_stage2_at') ?? 0);
+            if ($stage2Since <= 0 || time() - $stage2Since < self::MIN_STAGE2_DWELL_SECONDS) {
+                $this->error("server {$source->id}: refusing to advance 2->3; the node has not verifiably spent a full subscription-refresh cycle (24h) in stage 2" . ($stage2Since > 0 ? ' (stage 2 entered ' . (time() - $stage2Since) . 's ago)' : ' (no stage-2 entry timestamp recorded)'));
+                return self::FAILURE;
+            }
+        }
+
+        $fill = ['ss2022_key_stage' => $target];
+        if ($target === ServerKeyResolver::STAGE_DUAL_SUBSCRIPTION_STORED) {
+            $fill['ss2022_stage2_at'] = time();
+        }
+        $source->forceFill($fill)->saveQuietly();
         if ($target === ServerKeyResolver::STAGE_DUAL_SUBSCRIPTION_STORED) {
             $this->info("server {$source->id}: stage 2 — subscription now issues the stored key; the legacy key remains accepted during the refresh window");
         } else {

@@ -51,7 +51,31 @@ trait ApiResponse
                 'message' => $message,
                 'data' => $data ?? null,
                 'error' => $error,
-            ], (int) substr(((string) $code), 0, 3));
+            ], $this->httpStatusFor((int) $code, $status));
+    }
+
+    /**
+     * F-P-03-44: the HTTP status used to be derived by taking the
+     * first three decimal digits of the business code. That made the
+     * default failure code HTTP_ERROR=[200002] answer HTTP 200 — a
+     * failure indistinguishable from success for any monitor, gateway
+     * or client keying on the status code — and produced non-standard
+     * statuses for codes that do not start with a valid HTTP status
+     * (e.g. the five-digit 23001 became HTTP 230). Derive the status
+     * from the business code only when its first three digits are a
+     * real HTTP status (100-599); otherwise fall back by outcome:
+     * success -> 200, failure -> 500. A failure must never answer 2xx.
+     */
+    private function httpStatusFor(int $code, string $status): int
+    {
+        $prefix = (int) substr((string) $code, 0, 3);
+        if ($prefix >= 100 && $prefix <= 599) {
+            if ($status === 'fail' && $prefix < 400) {
+                return 500;
+            }
+            return $prefix;
+        }
+        return $status === 'fail' ? 500 : 200;
     }
 
 

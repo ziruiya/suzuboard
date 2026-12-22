@@ -52,7 +52,7 @@ if (!function_exists('admin_settings_batch')) {
 
 if (!function_exists('source_base_url')) {
     /**
-     * 获取来源基础URL，优先Referer，其次Host
+     * 获取来源基础URL：仅采信与请求同源的Referer，否则用请求自身的Host
      * @param string $path
      * @return string
      */
@@ -61,9 +61,26 @@ if (!function_exists('source_base_url')) {
         $baseUrl = '';
         $referer = request()->header('Referer');
 
+        // F-P-03-46: the Referer header is fully attacker-controlled.
+        // It used to be trusted blindly as the base for outbound links
+        // (including the payment return_url origin persisted by
+        // PaymentService), so any request could poison generated
+        // links to an attacker domain, with any scheme. Trust a
+        // Referer origin ONLY when it is same-origin with the request
+        // itself: scheme http/https and host equal to the request
+        // Host. That preserves the legitimate flow (the SPA calling
+        // from one of this site's own distribution names, where
+        // Referer and Host agree) and discards cross-origin poison.
+        // Anything else falls back to the request's own
+        // scheme + host — the more trustworthy source, now first in
+        // effect whenever the Referer is absent or foreign.
         if ($referer) {
             $parsedUrl = parse_url($referer);
-            if (isset($parsedUrl['scheme']) && isset($parsedUrl['host'])) {
+            $requestHost = strtolower((string) request()->getHost());
+            if (isset($parsedUrl['scheme'], $parsedUrl['host'])
+                && in_array(strtolower((string) $parsedUrl['scheme']), ['http', 'https'], true)
+                && strtolower((string) $parsedUrl['host']) === $requestHost
+                && !isset($parsedUrl['user']) && !isset($parsedUrl['pass'])) {
                 $baseUrl = $parsedUrl['scheme'] . '://' . $parsedUrl['host'];
                 if (isset($parsedUrl['port'])) {
                     $baseUrl .= ':' . $parsedUrl['port'];

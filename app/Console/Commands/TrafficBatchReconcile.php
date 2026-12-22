@@ -72,9 +72,15 @@ class TrafficBatchReconcile extends Command
         }
 
         $summary['backlog'] = $pending->count();
+        // F-P-03-17: the historical total of STATUS_UNRECOVERABLE rows
+        // is reported for visibility only — it must not fail the run.
+        // Counting it into the exit code made every reconcile after
+        // the first unrecoverable batch return FAILURE forever,
+        // drowning this run's real error signal. Only batches isolated
+        // by THIS run (newly_isolated) and this run's errors fail it.
         $summary['unrecoverable'] = (clone $inbox)->where('status', TrafficBatchGuard::STATUS_UNRECOVERABLE)->count();
         $this->info('traffic batch reconcile: ' . json_encode($summary));
-        return $summary['errors'] || $summary['unrecoverable'] ? self::FAILURE : self::SUCCESS;
+        return $summary['errors'] || $summary['newly_isolated'] ? self::FAILURE : self::SUCCESS;
     }
 
     private function validPayload(mixed $payload): bool

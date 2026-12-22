@@ -168,7 +168,13 @@ class Ss2022DualAcceptTest extends TestCase
             'server' => $node->id,
             '--confirm-dual-verified' => true,
         ]);
-        $this->assertSame(0, Artisan::call('ss2022:advance-key', ['server' => $node->id]));
+        // F-P-03-05 (R2-P2-043): the 2->3 close now requires its own
+        // attestation plus a verifiable full refresh cycle in stage 2.
+        $node->refresh()->forceFill(['ss2022_stage2_at' => time() - 90000])->saveQuietly();
+        $this->assertSame(0, Artisan::call('ss2022:advance-key', [
+            'server' => $node->id,
+            '--confirm-refresh-cycle-elapsed' => true,
+        ]));
         $node = $node->refresh();
 
         $this->assertSame(ServerKeyResolver::STAGE_CLOSED, ServerKeyResolver::stage($node));
@@ -295,10 +301,21 @@ class Ss2022DualAcceptTest extends TestCase
             ServerKeyResolver::stage($node->refresh())
         );
 
-        // The flag is scoped to 1->2 only: closing 2->3 without it
-        // still works (stage 3 retires no key a client could hold
-        // beyond the accepted list).
-        $this->assertSame(0, Artisan::call('ss2022:advance-key', ['server' => $node->id]));
+        // F-P-03-05 (R2-P2-043) supersedes the old asymmetry this
+        // test used to assert: 2->3 DOES retire key material (the
+        // legacy key stops being accepted), so it now requires its
+        // own attestation (--confirm-refresh-cycle-elapsed) and a
+        // verifiable full refresh cycle spent in stage 2.
+        $this->assertNotSame(0, Artisan::call('ss2022:advance-key', ['server' => $node->id]));
+        $this->assertSame(
+            ServerKeyResolver::STAGE_DUAL_SUBSCRIPTION_STORED,
+            ServerKeyResolver::stage($node->refresh())
+        );
+        $node->forceFill(['ss2022_stage2_at' => time() - 90000])->saveQuietly();
+        $this->assertSame(0, Artisan::call('ss2022:advance-key', [
+            'server' => $node->id,
+            '--confirm-refresh-cycle-elapsed' => true,
+        ]));
         $this->assertSame(ServerKeyResolver::STAGE_CLOSED, ServerKeyResolver::stage($node->refresh()));
     }
 
