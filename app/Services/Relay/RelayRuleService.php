@@ -574,6 +574,20 @@ class RelayRuleService
 
     private function assertClaimsAvailable(RelayRule $rule): void
     {
+        // F-P-29-12: the occupancy layer takes the machine row lock
+        // ITSELF. Previously its serialisation rested entirely on the
+        // convention that every caller already held the machine row
+        // lock: lockForUpdate() on the claim query locks nothing when
+        // the result set is empty (phantom rows), so any entry point
+        // that did not pre-lock the machine — a future endpoint, a
+        // script, a concurrent writer — could pass the check
+        // simultaneously with another and both create claims, leaving
+        // only the DB unique constraint to surface the conflict as an
+        // operator-facing validation error. Locking the machine row
+        // here (re-entrant for callers already holding it inside their
+        // transaction) makes the check-and-claim sequence serialise on
+        // the machine regardless of the caller's convention.
+        ServerMachine::whereKey($rule->machine_id)->lockForUpdate()->first();
         $claims = RelayPortClaim::where('machine_id', $rule->machine_id)
             ->where('listen_port', $rule->listen_port)
             ->whereIn('transport', $rule->transports())
@@ -590,24 +604,31 @@ class RelayRuleService
 
     private function syncClaims(RelayRule $rule): void
     {
-        $this->assertClaimsAvailable($rule);
-        RelayPortClaim::where('rule_id', $rule->id)->delete();
-        foreach ($rule->transports() as $transport) {
-            try {
-                RelayPortClaim::create([
-                    'machine_id' => $rule->machine_id,
-                    'rule_id' => $rule->id,
-                    'transport' => $transport,
-                    'bind_family' => $rule->bindFamily(),
-                    'bind_ip' => $rule->listen_ip,
-                    'listen_port' => $rule->listen_port,
-                ]);
-            } catch (\Illuminate\Database\QueryException $e) {
-                $rule->forceFill(['status' => RelayRule::STATUS_CONFLICT, 'last_error' => 'port claim conflict'])->save();
-                throw new RelayValidationException(
-                    'listen port ' . $rule->listen_port . '/' . $transport . ' on ' . $rule->listen_ip . ' is already claimed on this machine'
-                );
+        // F-P-29-12: run the whole check-delete-create sequence in a
+        // transaction so the machine row lock taken by
+        // assertClaimsAvailable() is held until the new claims are
+        // written, even when a caller invokes syncClaims() without an
+        // enclosing transaction (nested calls join via savepoint).
+        DB::transaction(function () use ($rule) {
+            $this->assertClaimsAvailable($rule);
+            RelayPortClaim::where('rule_id', $rule->id)->delete();
+            foreach ($rule->transports() as $transport) {
+                try {
+                    RelayPortClaim::create([
+                        'machine_id' => $rule->machine_id,
+                        'rule_id' => $rule->id,
+                        'transport' => $transport,
+                        'bind_family' => $rule->bindFamily(),
+                        'bind_ip' => $rule->listen_ip,
+                        'listen_port' => $rule->listen_port,
+                    ]);
+                } catch (\Illuminate\Database\QueryException $e) {
+                    $rule->forceFill(['status' => RelayRule::STATUS_CONFLICT, 'last_error' => 'port claim conflict'])->save();
+                    throw new RelayValidationException(
+                        'listen port ' . $rule->listen_port . '/' . $transport . ' on ' . $rule->listen_ip . ' is already claimed on this machine'
+                    );
+                }
             }
-        }
+        });
     }
 }

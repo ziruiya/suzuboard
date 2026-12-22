@@ -22,6 +22,26 @@ use Illuminate\Support\Facades\Log;
 class RelayTrafficService
 {
     public const DELETED_RULE_GRACE_SECONDS = 86400;
+
+    /**
+     * F-P-29-20: a single batch may span at most 7 days. ingest() used
+     * to accept any period with end > start > 0, and bookIntoStats()
+     * then expanded it into one pair of stat writes per UTC day inside
+     * the ingest request — a multi-year (or int-saturating) period from
+     * a faulty/hostile agent meant a huge number of segment writes in
+     * one request. 7 days bounds the expansion to at most 8 day
+     * segments while staying far above the agent's real reporting
+     * cadence (minutes).
+     */
+    public const MAX_PERIOD_SECONDS = 604800;
+
+    /**
+     * F-P-29-20: period_end may lie at most 1 hour ahead of the panel
+     * clock (agent/panel clock skew allowance). Unbounded future
+     * periods would book traffic into days/months that have not
+     * happened and poison the per-day stats those days later accrue.
+     */
+    public const MAX_PERIOD_FUTURE_SECONDS = 3600;
     /**
      * @param array $batches each: rule_code, boot_id, seq, period_start,
      *                        period_end, bytes_in, bytes_out, connections?
@@ -60,6 +80,16 @@ class RelayTrafficService
                 ];
                 continue;
             }
+            if ($end - $start > self::MAX_PERIOD_SECONDS) {
+                $rejected++;
+                $rejectedBatches[] = [
+                    'rule_code' => $ruleCode,
+                    'boot_id' => $bootId,
+                    'seq' => $seq,
+                    'reason' => 'period_too_long',
+                ];
+                continue;
+            }
             $bytesIn = max(0, (int) ($batch['bytes_in'] ?? 0));
             $bytesOut = max(0, (int) ($batch['bytes_out'] ?? 0));
 
@@ -91,6 +121,13 @@ class RelayTrafficService
                     }
                     $ruleId = (int) $tombstone->rule_id;
                     $deletedAt = (int) $tombstone->deleted_at;
+                }
+
+                // F-P-29-20: future convergence, checked only after the
+                // rule is known to exist so an unknown-rule batch keeps
+                // its unknown_rule verdict regardless of its period.
+                if ($end > now()->timestamp + self::MAX_PERIOD_FUTURE_SECONDS) {
+                    return 'period_in_future';
                 }
 
                 $identity = ['machine_id' => $machine->id, 'rule_id' => $ruleId, 'boot_id' => $bootId, 'seq' => $seq];
@@ -126,6 +163,11 @@ class RelayTrafficService
                 $rejected++;
                 $rejectedBatches[] = [
                     'rule_code' => $ruleCode, 'boot_id' => $bootId, 'seq' => $seq, 'reason' => 'unknown_rule',
+                ];
+            } elseif ($booked === 'period_in_future') {
+                $rejected++;
+                $rejectedBatches[] = [
+                    'rule_code' => $ruleCode, 'boot_id' => $bootId, 'seq' => $seq, 'reason' => 'period_in_future',
                 ];
             } else {
                 $booked ? $accepted++ : $duplicates++;
@@ -212,14 +254,27 @@ class RelayTrafficService
         $bookedOut = 0;
         foreach ($segments as $i => [$dayStart, $segStart, $segEnd]) {
             $isLast = $i === count($segments) - 1;
-            $in = $isLast ? $bytesIn - $bookedIn : intdiv($bytesIn * ($segEnd - $segStart), $total);
-            $out = $isLast ? $bytesOut - $bookedOut : intdiv($bytesOut * ($segEnd - $segStart), $total);
+            $in = $isLast ? $bytesIn - $bookedIn : self::proRata($bytesIn, $segEnd - $segStart, $total);
+            $out = $isLast ? $bytesOut - $bookedOut : self::proRata($bytesOut, $segEnd - $segStart, $total);
             $bookedIn += $in;
             $bookedOut += $out;
             $monthStart = (int) strtotime(gmdate('Y-m-01 00:00:00', $dayStart) . ' UTC');
             $this->addStat($ruleId, 'd', $dayStart, $in, $out);
             $this->addStat($ruleId, 'm', $monthStart, $in, $out);
         }
+    }
+
+    /**
+     * F-P-29-20: floor(bytes * segLen / total) without ever forming the
+     * bytes * segLen product, which overflows int to float for extreme
+     * byte counts and silently corrupts the split. With bytes =
+     * q*total + r: floor = q*segLen + floor(r*segLen/total), where
+     * q*segLen <= bytes and r*segLen < total^2 (total is capped by
+     * MAX_PERIOD_SECONDS), so neither term can overflow.
+     */
+    private static function proRata(int $bytes, int $segLen, int $total): int
+    {
+        return intdiv($bytes, $total) * $segLen + intdiv(($bytes % $total) * $segLen, $total);
     }
 
     private function addStat(int $ruleId, string $type, int $recordAt, int $in, int $out): void

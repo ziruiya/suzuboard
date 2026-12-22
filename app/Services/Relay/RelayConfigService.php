@@ -481,18 +481,47 @@ class RelayConfigService
         if (!$outbox) {
             return false;
         }
+        // F-P-29-01: the two failure branches below used to run OUTSIDE
+        // the N01 monotonicity guard — no transaction, no machine row
+        // lock, no version comparison — so a late failure ACK for an old
+        // version overwrote relay_last_error and flipped that version's
+        // rules to STATUS_UNKNOWN even after a newer version had been
+        // applied, contradicting the stale-ack contract the applied
+        // branch documents. Both failure branches now run in a
+        // transaction under the machine row lock and apply the SAME
+        // staleness rule as the applied branch (version < the locked
+        // row's relay_applied_version): a stale failure ACK is
+        // audit-recorded but moves nothing — not last-error, not rules.
         if ($hash !== null && $hash !== $outbox->config_hash) {
-            $machine->forceFill(['relay_last_error' => 'ack hash mismatch for v' . $version])->save();
-            RelayAuditLog::record($machine->id, null, 'agent', null, 'config.ack_hash_mismatch', 'v' . $version);
-            return false;
+            return DB::transaction(function () use ($machine, $version) {
+                $locked = ServerMachine::where('id', $machine->id)->lockForUpdate()->first() ?? $machine;
+                $appliedVersion = (int) $locked->relay_applied_version;
+                if ($version < $appliedVersion) {
+                    RelayAuditLog::record($locked->id, null, 'agent', null, 'config.ack_hash_mismatch',
+                        'v' . $version . ' (stale ack; applied stays v' . $appliedVersion . ')');
+                    return false;
+                }
+                $locked->forceFill(['relay_last_error' => 'ack hash mismatch for v' . $version])->save();
+                RelayAuditLog::record($locked->id, null, 'agent', null, 'config.ack_hash_mismatch', 'v' . $version);
+                return false;
+            });
         }
         if (!$applied) {
-            $machine->forceFill(['relay_last_error' => $error ?? ('agent failed to apply v' . $version)])->save();
-            RelayRule::where('machine_id', $machine->id)
-                ->where('config_version', $version)
-                ->update(['status' => RelayRule::STATUS_UNKNOWN, 'last_error' => $error ?? 'agent apply failed']);
-            RelayAuditLog::record($machine->id, null, 'agent', null, 'config.ack_failed', 'v' . $version . ' ' . ($error ?? ''));
-            return true;
+            return DB::transaction(function () use ($machine, $version, $error) {
+                $locked = ServerMachine::where('id', $machine->id)->lockForUpdate()->first() ?? $machine;
+                $appliedVersion = (int) $locked->relay_applied_version;
+                if ($version < $appliedVersion) {
+                    RelayAuditLog::record($locked->id, null, 'agent', null, 'config.ack_failed',
+                        'v' . $version . ' (stale ack; applied stays v' . $appliedVersion . ') ' . ($error ?? ''));
+                    return true;
+                }
+                $locked->forceFill(['relay_last_error' => $error ?? ('agent failed to apply v' . $version)])->save();
+                RelayRule::where('machine_id', $locked->id)
+                    ->where('config_version', $version)
+                    ->update(['status' => RelayRule::STATUS_UNKNOWN, 'last_error' => $error ?? 'agent apply failed']);
+                RelayAuditLog::record($locked->id, null, 'agent', null, 'config.ack_failed', 'v' . $version . ' ' . ($error ?? ''));
+                return true;
+            });
         }
 
         $document = json_decode($outbox->payload, true);
