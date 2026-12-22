@@ -8,6 +8,7 @@ use App\Services\TelegramService;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Process;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -252,12 +253,20 @@ class Log3BrowsePurgeViewTest extends TestCase
     public function test_page_landing_renders_form_without_query(): void
     {
         $this->makeAdmin();
-        // DB-06: the release version truth is config('app.version')
-        // (docs/RELEASE-PROCESS; UpdateService falls back to it when no
-        // git stamp exists). Pin the page against the config value, not
-        // against the same UpdateService the page itself uses.
-        $expectedVersion = (string) config('app.version');
-        $this->assertNotSame('', $expectedVersion);
+        // DB-06 rework: the layout stamps the uifix stylesheet with
+        // UpdateService::getCurrentVersion(). That service prefers the
+        // git stamp of the checkout it runs in -- date('Ymd') plus the
+        // 7-char HEAD hash -- and only falls back to
+        // config('app.version') when no git stamp resolves (production
+        // images ship without .git). This worktree HAS .git, so the
+        // rendered stamp is the git form (measured: ?v=20261222-85141ba
+        // at candidate 85141ba, not ?v=1.5.26). Pin the page against the
+        // checkout's own ground truth read straight from git -- not via
+        // UpdateService (the very service the page uses, F-TP-08-03) and
+        // not via the config fallback that does not apply here.
+        $head = trim((string) Process::path(base_path())->run('git rev-parse HEAD')->output());
+        $this->assertNotSame('', $head);
+        $expectedVersion = date('Ymd') . '-' . substr($head, 0, 7);
         $this->get($this->pageUrl())
             ->assertOk()
             ->assertSee('浏览记录')

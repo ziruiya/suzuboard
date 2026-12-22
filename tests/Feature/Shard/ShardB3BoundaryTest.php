@@ -329,6 +329,11 @@ class ShardB3BoundaryTest extends TestCase
 
     private function shardRow(int $id, int $status): void
     {
+        // DB-06 rework: the B1 migration seeds shard id=1 (code g1,
+        // SERVING) itself, so a bare insert of id=1 violates the unique
+        // key. Clear any existing row first: seeding is idempotent and
+        // the file stays green on repeated runs.
+        DB::table('v2_server_shard')->where('id', $id)->delete();
         DB::table('v2_server_shard')->insert([
             'id' => $id, 'name' => '组别 ' . $id, 'code' => 'g' . $id,
             'status' => $status, 'capacity' => 100,

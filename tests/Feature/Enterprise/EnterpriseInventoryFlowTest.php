@@ -34,6 +34,28 @@ class EnterpriseInventoryFlowTest extends EnterpriseTestCase
         return $order->fresh();
     }
 
+    public function test_underpaid_or_wrong_currency_callback_is_rejected(): void
+    {
+        // F-TP-03-31 (DB-06 rework supplement): purchaseAndPay() derives
+        // the callback amount from the order itself in three
+        // near-identical copies (this file, EnterpriseErFixesTest,
+        // EntR4SnapshotTest). The sibling copies gained independent
+        // amount-check pins in DB-06 (EntR4SnapshotTest one-cent-short,
+        // MoneyQueueFixTest short/wrong-currency/over); this file's copy
+        // had none, so pin the check here too: one cent short and the
+        // full amount in the wrong currency must both be refused and
+        // the order must stay pending.
+        $user = $this->makeUser();
+        $order = OrderService::createFromRequest($user, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+        $full = (int) $order->total_amount + (int) ($order->handling_amount ?? 0);
+        $this->assertGreaterThan(1, $full);
+        $svc = new OrderService($order);
+        $this->assertFalse($svc->paid('CB-INV-UNDER-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => $full - 1, 'paid_currency' => 'CNY']));
+        $this->assertSame(Order::STATUS_PENDING, (int) $order->fresh()->status);
+        $this->assertFalse($svc->paid('CB-INV-FX-' . $order->trade_no, ['trade_no' => $order->trade_no, 'paid_amount_cents' => $full, 'paid_currency' => 'USD']));
+        $this->assertSame(Order::STATUS_PENDING, (int) $order->fresh()->status);
+    }
+
     private function kitNodeIds(EnterpriseInventoryKit $kit): array
     {
         return $kit->nodes()->pluck('server_id')->map(fn($id) => (int) $id)->all();

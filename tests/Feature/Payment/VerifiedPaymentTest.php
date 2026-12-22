@@ -251,7 +251,16 @@ class VerifiedPaymentTest extends VerificationCase
         $this->assertStringContainsString('[high]', end($this->alerts));
         $this->mock(\App\Services\TelegramService::class)->shouldReceive('sendMessageWithAdmin')
             ->once()->andThrow(new \RuntimeException('test delivery failure'));
-        $this->reply = [];
+        // DB-06 rework: pin the upstream query amount to the ORIGINAL
+        // attempt's 29.00. The scenario is a fallback match -- the
+        // gateway was paid on the first attempt (2900) while a newer
+        // 3100 attempt exists, so the matched attempt is not the latest
+        // and the verdict must be VERIFIED_FALLBACK_ATTEMPT. Since
+        // F-TP-14-30 the fake derives its amount from the latest attempt
+        // (3100), which silently turned this into a primary VERIFIED
+        // match; stating the upstream amount explicitly restores the
+        // scenario this test exists to pin.
+        $this->reply = ['money' => '29.00'];
         OrderPaymentAttempt::create(['order_id' => $this->order->id, 'payment_id' => $this->payment->id,
             'payable_cents' => 3100]);
         $this->notifyGateway()->assertOk();

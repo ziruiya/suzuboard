@@ -156,13 +156,15 @@ class PlanPeriodEntitlementTest extends TestCase
         $this->createAndOpen($quarterlyUser, $plan, Plan::PERIOD_QUARTERLY);
         // DB-06: pin WHICH servers each tier sees by name identity, not
         // just counts that restate the seeding loops (22 seeded dual-group
-        // + 22 seeded group-2-only).
-        $quarterlyIds = collect(ServerService::getAvailableServers($quarterlyUser->fresh()))->map(fn ($s) => (int) $s->id)->sort()->values()->all();
+        // + 22 seeded group-2-only). DB-06 rework: getAvailableServers
+        // returns plain arrays ($server->toArray() + password), so the id
+        // is read as $s['id'] -- object access was a fixture-side error.
+        $quarterlyIds = collect(ServerService::getAvailableServers($quarterlyUser->fresh()))->map(fn ($s) => (int) $s['id'])->sort()->values()->all();
         $this->assertSame($this->dualGroupIds, $quarterlyIds);
 
         $halfYearlyUser = $this->makeUser();
         $this->createAndOpen($halfYearlyUser, $plan, Plan::PERIOD_HALF_YEARLY);
-        $halfYearlyIds = collect(ServerService::getAvailableServers($halfYearlyUser->fresh()))->map(fn ($s) => (int) $s->id)->sort()->values()->all();
+        $halfYearlyIds = collect(ServerService::getAvailableServers($halfYearlyUser->fresh()))->map(fn ($s) => (int) $s['id'])->sort()->values()->all();
         $expectedAll = array_merge($this->dualGroupIds, $this->group2OnlyIds);
         sort($expectedAll);
         $this->assertSame($expectedAll, $halfYearlyIds);

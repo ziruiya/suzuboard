@@ -240,10 +240,17 @@ class Ss2022LegacySwitchTest extends TestCase
     {
         // DB-06 golden vectors (computed independently of Helper and of
         // the resolver's normalization code, frozen as literals):
-        // legacy key for the fixture creation timestamp
-        // '2026-01-02 03:04:05' is base64(md5(ts)[0..32)).
+        // DB-06 rework: production legacyKey feeds Helper::getServerKey
+        // the Server model's created_at, and the model casts created_at
+        // to a Unix timestamp int (Server $casts 'created_at' =>
+        // 'timestamp') -- the derivation input is the int, NOT the
+        // 'Y-m-d H:i:s' string. For the fixture TS the int is 1767294245
+        // (app tz Asia/Shanghai) and md5('1767294245') =
+        // 153b40df6e9ab77446e50f47f44906c7 (verified with two independent
+        // tools), so the frozen legacy key is base64 of that hex prefix.
         $node = $this->makeSsNode();
-        $this->assertSame('YTM5N2M0MjJkMzMwMmY0Y2MxM2Y1NzE5ZDdmZWM4MmU=', $this->legacyKey($node));
+        $this->assertSame(1767294245, $node->created_at);
+        $this->assertSame('MTUzYjQwZGY2ZTlhYjc3NDQ2ZTUwZjQ3ZjQ0OTA2Yzc=', $this->legacyKey($node));
         // Stored-key normalization: a 48-byte stored key truncates to its
         // first 32 bytes, re-encoded.
         $node->forceFill(['ss2022_key' => 'AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4v'])->saveQuietly();
