@@ -8,6 +8,7 @@ use App\Models\MachineFulfillmentLog;
 use App\Services\Machine\MachineFulfillmentService;
 use App\Services\Machine\MachineNodeProvisioner;
 use Illuminate\Http\Request;
+use Illuminate\Validation\Rule;
 
 /**
  * Business plans batch 3: the admin 「待处理订单」 surface for the
@@ -79,17 +80,29 @@ class MachineFulfillmentController extends Controller
 
     public function markBlocked(Request $request, int $id)
     {
-        return $this->mutate($request, $id, fn(MachineFulfillmentService $s, MachineFulfillment $f) => $s->markBlocked($f, $request->input('note'), $this->adminId($request)));
+        // F-P-06-29: every write entry validates its input at this gate;
+        // format defence is not delegated to the service layer alone.
+        $validated = $request->validate([
+            'note' => ['nullable', 'string', 'max:2000'],
+        ]);
+        return $this->mutate($request, $id, fn(MachineFulfillmentService $s, MachineFulfillment $f) => $s->markBlocked($f, $validated['note'] ?? null, $this->adminId($request)));
     }
 
     public function backfillIp(Request $request, int $id)
     {
+        $validated = $request->validate([
+            'public_ip' => ['required', 'ip'],
+            'vendor_instance_id' => ['nullable', 'string', 'max:128'],
+            'vendor_name' => ['nullable', 'string', 'max:128'],
+            'purchase_note' => ['nullable', 'string', 'max:2000'],
+            'resource_expires_at' => ['nullable', 'date'],
+        ]);
         return $this->mutate($request, $id, fn(MachineFulfillmentService $s, MachineFulfillment $f) => $s->backfillIp($f, [
-            'public_ip' => $request->input('public_ip'),
-            'vendor_instance_id' => $request->input('vendor_instance_id'),
-            'vendor_name' => $request->input('vendor_name'),
-            'purchase_note' => $request->input('purchase_note'),
-            'resource_expires_at' => $request->input('resource_expires_at'),
+            'public_ip' => $validated['public_ip'],
+            'vendor_instance_id' => $validated['vendor_instance_id'] ?? null,
+            'vendor_name' => $validated['vendor_name'] ?? null,
+            'purchase_note' => $validated['purchase_note'] ?? null,
+            'resource_expires_at' => $validated['resource_expires_at'] ?? null,
         ], $this->adminId($request)));
     }
 
@@ -110,31 +123,35 @@ class MachineFulfillmentController extends Controller
 
     public function reclaimStep(Request $request, int $id)
     {
-        $evidence = $request->only([
-            'vendor_name',
-            'vendor_instance_id',
-            'disposal_action',
-            'disposal_confirmed_at',
-            'fee_action',
-            'fee_note',
-            'disposal_evidence_ref',
+        $validated = $request->validate([
+            'step' => ['required', 'string', Rule::in(MachineFulfillment::RECLAIM_STEPS)],
+            'note' => ['nullable', 'string', 'max:2000'],
+            'vendor_name' => ['nullable', 'string', 'max:255'],
+            'vendor_instance_id' => ['nullable', 'string', 'max:255'],
+            'disposal_action' => ['nullable', 'string', 'max:255'],
+            'disposal_confirmed_at' => ['nullable', 'date'],
+            'fee_action' => ['nullable', 'string', 'max:255'],
+            'fee_note' => ['nullable', 'string', 'max:2000'],
+            'disposal_evidence_ref' => ['nullable', 'string', 'max:255'],
         ]);
+        $evidence = collect($validated)->except(['step', 'note'])->all();
         return $this->mutate($request, $id, fn(MachineFulfillmentService $s, MachineFulfillment $f) => $s->reclaimStep(
             $f,
-            (string) $request->input('step'),
+            (string) $validated['step'],
             $this->adminId($request),
-            $request->input('note'),
+            $validated['note'] ?? null,
             $evidence
         ));
     }
 
     public function recordLegacyAccessVerification(Request $request, int $id)
     {
-        $verification = $request->only([
-            'checked_at',
-            'method',
-            'access_evidence_ref',
-            'results',
+        $verification = $request->validate([
+            'checked_at' => ['required', 'date'],
+            'method' => ['required', 'string', 'max:64'],
+            'access_evidence_ref' => ['required', 'string', 'max:255'],
+            'results' => ['required', 'array'],
+            'results.*' => ['required', 'string', 'max:32'],
         ]);
         return $this->mutate($request, $id, fn(MachineFulfillmentService $s, MachineFulfillment $f) => $s->recordLegacyAccessVerification(
             $f,
@@ -145,13 +162,13 @@ class MachineFulfillmentController extends Controller
 
     public function confirmRegionRetirement(Request $request, int $id)
     {
-        $evidence = $request->only([
-            'vendor_name',
-            'vendor_instance_id',
-            'disposal_action',
-            'disposal_confirmed_at',
-            'fee_action',
-            'disposal_evidence_ref',
+        $evidence = $request->validate([
+            'vendor_name' => ['nullable', 'string', 'max:255'],
+            'vendor_instance_id' => ['nullable', 'string', 'max:255'],
+            'disposal_action' => ['nullable', 'string', 'max:255'],
+            'disposal_confirmed_at' => ['nullable', 'date'],
+            'fee_action' => ['nullable', 'string', 'max:255'],
+            'disposal_evidence_ref' => ['nullable', 'string', 'max:255'],
         ]);
         return $this->mutate($request, $id, fn(MachineFulfillmentService $s, MachineFulfillment $f) => $s->confirmRegionRetirement(
             $f,

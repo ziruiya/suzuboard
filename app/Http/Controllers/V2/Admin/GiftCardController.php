@@ -233,6 +233,9 @@ class GiftCardController extends Controller
         ]);
 
         $template = GiftCardTemplate::find($request->input('template_id'));
+        if (!$template) {
+            return $this->fail([404, '模板不存在']);
+        }
         if (!$template->isAvailable()) {
             return $this->fail([400, '模板已被禁用']);
         }
@@ -552,7 +555,7 @@ class GiftCardController extends Controller
     {
         $validatedData = $request->validate([
             'id' => 'required|integer|exists:v2_gift_card_code,id',
-            'expires_at' => 'sometimes|nullable|integer',
+            'expires_at' => 'sometimes|nullable|integer|min:0|max:4102444800',
             'max_usage' => 'sometimes|integer|min:1|max:1000',
             'status' => 'sometimes|integer|in:0,1,2,3',
         ]);
@@ -560,6 +563,18 @@ class GiftCardController extends Controller
         $code = GiftCardCode::find($validatedData['id']);
         if (!$code) {
             return $this->fail([404, '礼品卡不存在']);
+        }
+
+        // F-P-06-02: status changes must not bypass the toggleCode state
+        // machine. The only transition updateCode may perform is the same
+        // one toggleCode allows (DISABLED -> UNUSED); every other status
+        // change (notably USED -> UNUSED, which would re-enter the
+        // redemption path) is rejected. Same-status writes are no-ops.
+        if (array_key_exists('status', $validatedData)
+            && (int) $validatedData['status'] !== (int) $code->status
+            && !((int) $code->status === GiftCardCode::STATUS_DISABLED
+                && (int) $validatedData['status'] === GiftCardCode::STATUS_UNUSED)) {
+            return $this->fail([400, '不允许在此直接变更兑换码状态，请使用启用/禁用操作']);
         }
 
         try {

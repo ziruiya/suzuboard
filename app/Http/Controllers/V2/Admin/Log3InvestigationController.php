@@ -15,10 +15,16 @@ use Illuminate\Validation\ValidationException;
 
 class Log3InvestigationController extends Controller
 {
-    public function mappings(): JsonResponse
+    public function mappings(Request $request): JsonResponse
     {
+        $mappings = DB::table('log3_entry_mappings')->orderBy('id')->get();
+        // F-P-06-18: every endpoint on this controller writes to
+        // log3_access_audit, including the mapping registry reads.
+        $this->audit('admin', $this->adminActorId(), 'view', 'entry_mapping', '*',
+            ['count' => $mappings->count()], $this->auditReason($request));
+
         return response()->json([
-            'data' => DB::table('log3_entry_mappings')->orderBy('id')->get(),
+            'data' => $mappings,
         ]);
     }
 
@@ -40,12 +46,19 @@ class Log3InvestigationController extends Controller
             $this->assertUtcTimestamp($validated['effective_to'], 'effective_to');
         }
 
-        return response()->json(['data' => $mappings->register($validated)], 201);
+        $mapping = $mappings->register($validated);
+        $this->audit('admin', $this->adminActorId(), 'create', 'entry_mapping', (string) $mapping->id,
+            ['mapping_version' => $validated['mapping_version'], 'entry_kind' => $validated['entry_kind']],
+            $this->auditReason($request));
+
+        return response()->json(['data' => $mapping], 201);
     }
 
-    public function retireMapping(int $id, EntryMappingResolver $mappings): JsonResponse
+    public function retireMapping(Request $request, int $id, EntryMappingResolver $mappings): JsonResponse
     {
         abort_unless($mappings->retire($id), 404);
+        $this->audit('admin', $this->adminActorId(), 'retire', 'entry_mapping', (string) $id,
+            ['status' => 'retired'], $this->auditReason($request));
 
         return response()->json(['data' => ['id' => $id, 'status' => 'retired']]);
     }
@@ -54,16 +67,24 @@ class Log3InvestigationController extends Controller
     {
         $this->requireMapping($mappingId);
         [$from, $to] = $this->window($request);
+        $data = $queries->l1($mappingId, $from, $to);
+        $this->audit('admin', $this->adminActorId(), 'view', 'investigation-l1', (string) $mappingId,
+            ['window_start_utc' => $from->toDateTimeString(), 'window_end_utc' => $to->toDateTimeString()],
+            $this->auditReason($request));
 
-        return response()->json(['data' => $queries->l1($mappingId, $from, $to)]);
+        return response()->json(['data' => $data]);
     }
 
     public function l2(int $mappingId, Request $request, InvestigationQuery $queries): JsonResponse
     {
         $this->requireMapping($mappingId);
         [$from, $to] = $this->window($request);
+        $data = $queries->l2($mappingId, $from, $to);
+        $this->audit('admin', $this->adminActorId(), 'view', 'investigation-l2', (string) $mappingId,
+            ['window_start_utc' => $from->toDateTimeString(), 'window_end_utc' => $to->toDateTimeString()],
+            $this->auditReason($request));
 
-        return response()->json(['data' => $queries->l2($mappingId, $from, $to)]);
+        return response()->json(['data' => $data]);
     }
 
     public function correlate(Request $request, SignalCorrelator $correlator): JsonResponse
@@ -72,8 +93,13 @@ class Log3InvestigationController extends Controller
         $this->requireMapping((int) $validated['mapping_id']);
         [$from, $to] = $this->window($request);
 
+        $data = $correlator->correlate((int) $validated['mapping_id'], $from, $to);
+        $this->audit('admin', $this->adminActorId(), 'view', 'signal-correlation', (string) $validated['mapping_id'],
+            ['window_start_utc' => $from->toDateTimeString(), 'window_end_utc' => $to->toDateTimeString()],
+            $this->auditReason($request));
+
         return response()->json([
-            'data' => $correlator->correlate((int) $validated['mapping_id'], $from, $to),
+            'data' => $data,
         ]);
     }
 
@@ -212,6 +238,16 @@ class Log3InvestigationController extends Controller
         });
 
         return response()->json(['data' => ['id' => $id, 'deleted' => true]]);
+    }
+
+    private function auditReason(Request $request): string
+    {
+        $reason = $request->attributes->get('log3_access_reason');
+        if (is_string($reason) && trim($reason) !== '') {
+            return trim($reason);
+        }
+
+        return $this->accessReason($request);
     }
 
     private function adminActorId(): string
