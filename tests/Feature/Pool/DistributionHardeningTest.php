@@ -67,13 +67,14 @@ class DistributionHardeningTest extends TestCase
         ], $extra));
     }
 
-    private function callApi(?string $vid = null, ?string $host = null)
+    private function callApi(?string $vid = null, ?string $host = null, ?string $ip = null)
     {
         $cookies = $vid === null ? [] : ['vid' => $vid];
         // Host is carried by the absolute request URI: Laravel's call()
         // derives HTTP_HOST from the URI, not from a Host header.
         $uri = $host === null ? '/api/current-name' : 'http://' . $host . '/api/current-name';
-        return $this->call('GET', $uri, [], $cookies);
+        $server = $ip === null ? [] : ['REMOTE_ADDR' => $ip];
+        return $this->call('GET', $uri, [], $cookies, [], $server);
     }
 
     private function adminUrl(): string
@@ -321,10 +322,19 @@ class DistributionHardeningTest extends TestCase
     public function test_current_name_is_rate_limited_per_ip(): void
     {
         $this->makeLabel($this->domainA);
+        // Exhaust the budget from one source IP (F-TP-15-04: the source
+        // IP and the vid are now varied independently, so a limiter keyed
+        // by vid, by cookie or globally cannot pass this test).
         for ($i = 0; $i < 60; $i++) {
-            $this->callApi('visitor-rl')->assertOk();
+            $this->callApi('visitor-rl', null, '10.10.0.11')->assertOk();
         }
-        $this->callApi('visitor-rl')->assertStatus(429);
+        $this->callApi('visitor-rl', null, '10.10.0.11')->assertStatus(429);
+        // Same IP, different vid: still limited - the key is the IP,
+        // not the vid/cookie.
+        $this->callApi('visitor-other', null, '10.10.0.11')->assertStatus(429);
+        // Different IP, same vid: not affected by the first IP's usage -
+        // the limiter is not global either.
+        $this->callApi('visitor-rl', null, '10.10.0.12')->assertOk();
     }
 
     // ---- G-6 cookie flags ----

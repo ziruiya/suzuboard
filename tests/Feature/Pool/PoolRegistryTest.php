@@ -179,7 +179,10 @@ class PoolRegistryTest extends TestCase
         for ($c = 0; $c < 8; $c++) {
             $this->cohorts->createCohort(range(3000 + $c * 100, 3000 + $c * 100 + 12));
         }
-        foreach (array_slice($this->domains, 0, 3) as $domain) {
+        // F-TP-15-27: every seeded domain is checked, including the
+        // 4th (HOT_SPARE) domain - slicing off the tail would let an
+        // over-cap assignment hide on the unchecked domain.
+        foreach ($this->domains as $domain) {
             $this->assertLessThanOrEqual(0.40 + 1e-9, $this->cohorts->domainUserShare($domain->id),
                 "domain {$domain->domain} exceeds the 40% user-share cap");
         }
@@ -190,6 +193,10 @@ class PoolRegistryTest extends TestCase
         $this->mintStock();
         $cohort = $this->cohorts->createCohort(range(4001, 4013), CarbonImmutable::parse('2026-12-19 11:00:00'));
         $primary = $cohort->activeLabels()->where('slot_role', PoolLabel::SLOT_PRIMARY)->first();
+        // Domains this cohort already uses (PRIMARY + both BACKUPs),
+        // captured before retirement (F-TP-15-28).
+        $usedDomainIds = $cohort->activeLabels()->pluck('parent_domain_id')->all();
+        $this->assertCount(3, array_unique($usedDomainIds));
         $t0 = CarbonImmutable::parse('2026-12-20 00:00:00');
 
         $r1 = $this->ingestor->ingest(new SentinelSignal($primary->fqdn, SentinelSignal::VERDICT_CONFIRMED, 'round-1', $t0));
@@ -213,7 +220,15 @@ class PoolRegistryTest extends TestCase
         $this->assertNotNull($replacement);
         $this->assertNotSame($primary->id, $replacement->id);
         $this->assertNotSame($primary->parent_domain_id, $replacement->parent_domain_id);
+        // F-TP-15-28: the replacement must sit on a domain the cohort
+        // did not use at all - reusing a BACKUP domain would break the
+        // three-distinct-domains invariant while still differing from
+        // the retired PRIMARY's domain.
+        $this->assertNotContains($replacement->parent_domain_id, $usedDomainIds,
+            'replacement must be on a domain the cohort did not use');
         $this->assertCount(3, $cohort->activeLabels()->get());
+        $this->assertCount(3, $cohort->activeLabels()->pluck('parent_domain_id')->unique(),
+            'cohort active labels must span three distinct domains');
     }
 
     public function test_healthy_round_breaks_confirmation_streak(): void

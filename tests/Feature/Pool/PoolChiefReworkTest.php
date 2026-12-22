@@ -118,10 +118,38 @@ class PoolChiefReworkTest extends TestCase
         foreach ($this->domains as $domain) {
             $this->assertLessThanOrEqual(
                 0.40 + 1e-9,
-                $this->cohorts->domainUserShare($domain->id),
+                $this->independentDomainUserShare($domain->id),
                 "domain {$domain->domain} exceeds the 40% user-share cap"
             );
         }
+    }
+
+    /**
+     * Independent oracle for the 40% cap (F-TP-15-17): recomputes the
+     * per-domain user share directly from the raw pool_labels /
+     * pool_cohort_members rows instead of calling the service under
+     * test (CohortAssignmentService::domainUserShare), so a systematic
+     * error in that calculation cannot make assignment and assertion
+     * wrong in the same way. Definition, restated independently: of all
+     * current cohort members, the fraction whose cohort's ACTIVE
+     * PRIMARY label sits on this domain.
+     */
+    private function independentDomainUserShare(int $domainId): float
+    {
+        $total = DB::table('pool_cohort_members')->whereNull('left_at')->count();
+        if ($total === 0) {
+            return 0.0;
+        }
+        $primaryCohortIds = DB::table('pool_labels')
+            ->where('state', PoolLabel::STATE_ACTIVE)
+            ->where('slot_role', PoolLabel::SLOT_PRIMARY)
+            ->where('parent_domain_id', $domainId)
+            ->pluck('cohort_id');
+        $carried = DB::table('pool_cohort_members')
+            ->whereNull('left_at')
+            ->whereIn('cohort_id', $primaryCohortIds)
+            ->count();
+        return $carried / $total;
     }
 
     // ---- F-1: cap accounting on rotation and PRIMARY backfill ----

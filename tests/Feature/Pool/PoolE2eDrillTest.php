@@ -18,7 +18,7 @@ use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
-/** End-to-end drills over the S2 registry: issuance, 2-round retirement with issuance cutoff, B3 breaker freeze + manual release + recovery, replenishment trigger. Mirrors the live drills run via the pool:* artisan commands. */
+/** End-to-end drills over the S2 registry (all parent domains fictional .example names - F-TP-15-22: no production pool root domain may appear in this file): issuance, 2-round retirement with issuance cutoff, B3 breaker freeze + manual release + recovery, replenishment trigger. Mirrors the live drills run via the pool:* artisan commands. */
 class PoolE2eDrillTest extends TestCase
 {
     use RefreshDatabase;
@@ -41,7 +41,7 @@ class PoolE2eDrillTest extends TestCase
         $retirement = new RetirementService($sm, $this->breakers, $this->cohorts);
         $this->ingestor = new SentinelSignalIngestor($retirement);
         $this->guard = new PoolIssuanceGuard();
-        foreach (['ziruiceshi.xyz', 'pooltest-b.example', 'pooltest-c.example'] as $name) {
+        foreach (['pooltest-a.example', 'pooltest-b.example', 'pooltest-c.example'] as $name) {
             $this->domains[$name] = PoolParentDomain::create([
                 'domain' => $name, 'tld' => substr($name, strpos($name, '.') + 1),
                 'registrar' => 'e2e-test', 'dns_provider' => 'cloudflare',
