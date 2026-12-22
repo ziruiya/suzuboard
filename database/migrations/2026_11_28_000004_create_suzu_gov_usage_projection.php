@@ -2,6 +2,7 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
@@ -52,6 +53,25 @@ return new class extends Migration
 
     public function down(): void
     {
+        // F-D-03-15: gate the drop. suzu_gov_usage_events is the raw
+        // governance usage ledger and suzu_gov_applied_batches carries
+        // the applied deltas the projection is rebuilt from; dropping
+        // either with rows present destroys the billing record.
+        $counts = [];
+        foreach (['suzu_gov_usage_events', 'suzu_gov_applied_batches'] as $table) {
+            if (Schema::hasTable($table)) {
+                $count = DB::table($table)->count();
+                if ($count > 0) {
+                    $counts[] = "{$table}={$count}";
+                }
+            }
+        }
+        if ($counts !== []) {
+            throw new \RuntimeException(
+                'F-D-03-15 rollback aborted: governance usage tables still hold rows (' . implode(', ', $counts)
+                . '); export or retire the usage ledger before rolling back.'
+            );
+        }
         // migration-guard: exempt - down() rollback drops table 'suzu_gov_projection_state' created by up(); its rows are discarded on rollback by design | approval: PENDING-OWNER (stock registration, J2 2026-12-10)
         Schema::dropIfExists('suzu_gov_projection_state');
         // migration-guard: exempt - down() rollback drops table 'suzu_gov_projected_batches' created by up(); its rows are discarded on rollback by design | approval: PENDING-OWNER (stock registration, J2 2026-12-10)

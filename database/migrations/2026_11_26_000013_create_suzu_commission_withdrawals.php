@@ -29,11 +29,38 @@ return new class extends Migration {
         if (Schema::hasTable('suzu_commission_withdrawals')) {
             return;
         }
+        // F-D-03-03: a withdrawal amount must be strictly positive.
+        // unsigned removes the negative range at the type level and the
+        // CHECK pins amount_cents > 0 (enforced by SQLite and MySQL
+        // 8.0.16+; MySQL 5.7 parses but does not enforce CHECK, where
+        // the unsigned type still blocks negative amounts). SQLite
+        // cannot add a CHECK by ALTER, so its CREATE carries the
+        // constraint inline (same pattern as the LOG-3 workbench
+        // migration's SQLite rebuilds).
+        if (DB::getDriverName() === 'sqlite') {
+            DB::statement('CREATE TABLE suzu_commission_withdrawals (
+                id integer primary key autoincrement not null,
+                user_id integer not null,
+                reference varchar not null,
+                amount_cents integer not null,
+                method varchar not null,
+                account varchar not null,
+                ticket_id integer,
+                status varchar not null default \'pending\',
+                created_at integer,
+                updated_at integer,
+                CHECK (amount_cents > 0)
+            )');
+            DB::statement('CREATE UNIQUE INDEX suzu_commission_withdrawals_reference_unique ON suzu_commission_withdrawals (reference)');
+            DB::statement('CREATE INDEX suzu_commission_withdrawals_user_id_index ON suzu_commission_withdrawals (user_id)');
+            DB::statement('CREATE INDEX suzu_commission_withdrawals_status_index ON suzu_commission_withdrawals (status)');
+            return;
+        }
         Schema::create('suzu_commission_withdrawals', function (Blueprint $table) {
             $table->bigIncrements('id');
             $table->unsignedBigInteger('user_id')->index();
             $table->string('reference', 64)->unique();
-            $table->bigInteger('amount_cents');
+            $table->unsignedBigInteger('amount_cents');
             $table->string('method', 64);
             $table->string('account', 255);
             $table->unsignedBigInteger('ticket_id')->nullable();
@@ -41,6 +68,9 @@ return new class extends Migration {
             $table->bigInteger('created_at')->nullable();
             $table->bigInteger('updated_at')->nullable();
         });
+        if (DB::getDriverName() === 'mysql') {
+            DB::statement('ALTER TABLE suzu_commission_withdrawals ADD CONSTRAINT suzu_commission_withdrawals_amount_positive CHECK (amount_cents > 0)');
+        }
     }
 
     public function down(): void

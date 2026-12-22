@@ -39,6 +39,12 @@ return new class extends Migration
             $table->string('to_status', 16)->nullable();
             $table->unsignedBigInteger('observed_24h_bytes')->nullable();
             $table->unsignedBigInteger('generation')->nullable();
+            // F-D-03-26: attribute every enforcement event to its actor
+            // so the audit trail is answerable. All current writers are
+            // the automated enforcement loop, hence the 'system' default;
+            // a future admin-driven action records ('admin', <id>).
+            $table->string('actor_type', 16)->default('system');
+            $table->unsignedBigInteger('actor_id')->nullable();
             $table->text('detail')->nullable();
             $table->integer('created_at');
             $table->index(['user_id', 'created_at'], 'suzu_gov_audit_user_idx');

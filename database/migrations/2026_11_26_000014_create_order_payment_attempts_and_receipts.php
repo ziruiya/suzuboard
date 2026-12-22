@@ -40,7 +40,11 @@ return new class extends Migration {
                 $table->unsignedBigInteger('payment_id')->nullable();
                 $table->bigInteger('handling_amount')->default(0);
                 $table->bigInteger('payable_cents');
-                $table->string('callback_no', 191)->nullable();
+                // F-D-03-05: a gateway transaction number binds exactly
+                // one attempt, mirroring the receipts table below. NULL
+                // stays repeatable (attempts that never got a callback),
+                // matching MySQL/SQLite unique-index semantics.
+                $table->string('callback_no', 191)->nullable()->unique('suzu_attempts_callback_no_unique');
                 $table->bigInteger('created_at')->nullable();
                 $table->bigInteger('updated_at')->nullable();
             });

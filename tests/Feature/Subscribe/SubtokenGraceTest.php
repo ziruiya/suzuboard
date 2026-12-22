@@ -93,7 +93,7 @@ class SubtokenGraceTest extends TestCase
         // fail these even though it differs from the old value.
         $this->assertMatchesRegularExpression('/^[0-9a-f]{32}$/', $fresh->token);
         $this->assertMatchesRegularExpression('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $fresh->uuid);
-        $this->assertNull($fresh->prev_token);
+        $this->assertNull($fresh->prev_token_hash);
         $this->assertNull($fresh->prev_token_expires_at);
 
         $this->subscribeWith($this->tokenA)->assertStatus(403);
@@ -111,7 +111,7 @@ class SubtokenGraceTest extends TestCase
         $this->postJson('/api/v1/user/resetSecurity?mode=grace', ['password' => 'password'])->assertOk();
 
         $fresh = $this->user->fresh();
-        $this->assertSame($this->tokenA, $fresh->prev_token);
+        $this->assertSame(hash('sha256', $this->tokenA), $fresh->prev_token_hash);
         // DB-06 golden: the frozen spec is seven days (604800s); pin the
         // literal instead of the service's own GRACE_SECONDS constant.
         $this->assertGreaterThan(time() + 604800 - 120, $fresh->prev_token_expires_at);
@@ -145,7 +145,7 @@ class SubtokenGraceTest extends TestCase
         $tokenB = $first->token;
         $second = $this->service()->resetForUser($first, 'grace');
 
-        $this->assertSame($tokenB, $second->prev_token);
+        $this->assertSame(hash('sha256', $tokenB), $second->prev_token_hash);
         // Generation A died the instant B->C happened (R-09).
         $this->subscribeWith($this->tokenA)->assertStatus(403);
         $this->subscribeWith($tokenB)->assertOk();
@@ -158,7 +158,7 @@ class SubtokenGraceTest extends TestCase
         $this->service()->resetForUser($first, 'secure');
 
         $fresh = $this->user->fresh();
-        $this->assertNull($fresh->prev_token);
+        $this->assertNull($fresh->prev_token_hash);
         $this->subscribeWith($this->tokenA)->assertStatus(403);
     }
 
@@ -204,18 +204,18 @@ class SubtokenGraceTest extends TestCase
     public function test_admin_and_bulk_resets_grant_zero_grace(): void
     {
         $first = $this->service()->resetForUser($this->user, 'grace');
-        $this->assertNotNull($first->prev_token);
+        $this->assertNotNull($first->prev_token_hash);
 
         $admin = $this->service()->resetForAdmin($first, 1);
-        $this->assertNull($admin->prev_token);
+        $this->assertNull($admin->prev_token_hash);
         $this->subscribeWith($this->tokenA)->assertStatus(403);
         $this->assertSame('reset_admin', TokenSecurityEvent::where('user_id', $this->user->id)
             ->latest('id')->first()->event_type);
 
         $graceAgain = $this->service()->resetForUser($admin, 'grace');
-        $prevOfBulk = $graceAgain->prev_token;
+        $prevOfBulk = $graceAgain->prev_token_hash;
         $this->service()->resetForBulk($graceAgain);
-        $this->assertNull($this->user->fresh()->prev_token);
+        $this->assertNull($this->user->fresh()->prev_token_hash);
         $this->subscribeWith($prevOfBulk)->assertStatus(403);
         $this->assertSame('reset_bulk', TokenSecurityEvent::where('user_id', $this->user->id)
             ->latest('id')->first()->event_type);
@@ -301,7 +301,7 @@ class SubtokenGraceTest extends TestCase
             // (Narrowed per GPT R3 note: a broad Throwable catch could
             // swallow PHPUnit's own failure signal from fail() above.)
         }
-        $this->assertSame($this->tokenA, $this->user->fresh()->prev_token);
+        $this->assertSame(hash('sha256', $this->tokenA), $this->user->fresh()->prev_token_hash);
     }
 
     public function test_rotation_guard_and_initial_assignment(): void
@@ -313,9 +313,9 @@ class SubtokenGraceTest extends TestCase
 
         $this->service()->resetForUser($this->user, 'grace'); // user now holds a live prev_token
         $taken = \App\Models\User::query()
-            ->select(['token', 'prev_token'])
+            ->select(['token', 'prev_token_hash'])
             ->get()
-            ->flatMap(fn ($u) => [$u->token, $u->prev_token])
+            ->flatMap(fn ($u) => [$u->token, $u->prev_token_hash])
             ->filter()
             ->all();
 
@@ -338,10 +338,13 @@ class SubtokenGraceTest extends TestCase
         // user's live prev_token; creation must skip it inside the same
         // guard transaction and persist the row with the next candidate.
         $this->service()->resetForUser($this->user, 'grace');
-        $livePrev = $this->user->fresh()->prev_token;
-        $this->assertSame($this->tokenA, $livePrev);
+        // F-D-03-25: the slot now stores only the token's SHA-256
+        // digest; the colliding candidate is the plaintext token whose
+        // digest is stored.
+        $livePrevHash = $this->user->fresh()->prev_token_hash;
+        $this->assertSame(hash('sha256', $this->tokenA), $livePrevHash);
 
-        $candidates = [$livePrev, 'deterministic-fresh-token-0001'];
+        $candidates = [$this->tokenA, 'deterministic-fresh-token-0001'];
         $calls = 0;
         $generator = function () use (&$candidates, &$calls) {
             $calls++;
@@ -399,7 +402,7 @@ class SubtokenGraceTest extends TestCase
         $this->assertSame(1, $summary['expired_cleared']);
         $this->assertSame(1, $summary['events_deleted']);
         $this->assertSame(1, $summary['stats_deleted']);
-        $this->assertNull($this->user->fresh()->prev_token);
+        $this->assertNull($this->user->fresh()->prev_token_hash);
         $this->assertSame('prev_expired', TokenSecurityEvent::where('user_id', $this->user->id)
             ->latest('id')->first()->event_type);
     }

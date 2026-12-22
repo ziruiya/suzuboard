@@ -86,10 +86,10 @@ class SubscriptionTokenService
         $cleared = false;
         DB::transaction(function () use ($user, $actorType, $actorId, $requestId, &$cleared) {
             $locked = User::lockForUpdate()->find($user->id);
-            if (!$locked || $locked->prev_token === null) {
+            if (!$locked || $locked->prev_token_hash === null) {
                 return;
             }
-            $locked->prev_token = null;
+            $locked->prev_token_hash = null;
             $locked->prev_token_expires_at = null;
             $locked->save();
             $cleared = true;
@@ -101,14 +101,14 @@ class SubscriptionTokenService
 
     /**
      * C-1 only (R-05): resolve a prev token to its user when it is still
-     * inside its grace window. R-19: valid iff prev_token non-empty AND
+     * inside its grace window. R-19: valid iff prev_token_hash non-empty AND
      * prev_token_expires_at non-empty AND now < expires_at (exclusive bound,
      * zero tolerance). Account availability (ban/expiry/traffic) is enforced
      * downstream exactly as for the current token (R-08).
      */
     public function resolvePrevUser(string $token): ?User
     {
-        return User::where('prev_token', $token)
+        return User::where('prev_token_hash', self::hashPrevToken($token))
             ->whereNotNull('prev_token_expires_at')
             ->where('prev_token_expires_at', '>', time())
             ->first();
@@ -194,7 +194,7 @@ class SubscriptionTokenService
     {
         $now = time();
         $cleared = 0;
-        User::whereNotNull('prev_token')
+        User::whereNotNull('prev_token_hash')
             ->whereNotNull('prev_token_expires_at')
             ->where('prev_token_expires_at', '<=', $now)
             ->select(['id', 'prev_token_expires_at'])
@@ -208,7 +208,7 @@ class SubscriptionTokenService
                         $affected = User::where('id', $user->id)
                             ->where('prev_token_expires_at', $user->prev_token_expires_at)
                             ->where('prev_token_expires_at', '<=', time())
-                            ->update(['prev_token' => null, 'prev_token_expires_at' => null]);
+                            ->update(['prev_token_hash' => null, 'prev_token_expires_at' => null]);
                         if ($affected !== 1) {
                             return false;
                         }
@@ -306,11 +306,11 @@ class SubscriptionTokenService
             if ($mode === self::MODE_GRACE && $oldToken !== null && $oldToken !== '') {
                 // Second migration overwrites the slot: the older generation
                 // dies at this instant (R-09). Secure mode clears it (R-08).
-                $user->prev_token = $oldToken;
+                $user->prev_token_hash = self::hashPrevToken($oldToken);
                 $prevExpiresAt = time() + self::GRACE_SECONDS;
                 $user->prev_token_expires_at = $prevExpiresAt;
             } else {
-                $user->prev_token = null;
+                $user->prev_token_hash = null;
                 $user->prev_token_expires_at = null;
             }
             // 2026-12-05 migration-card fix: EVERY rotation through this
@@ -327,13 +327,23 @@ class SubscriptionTokenService
         });
     }
 
+    /**
+     * F-D-03-25: the prev slot stores only the SHA-256 digest of the
+     * previous token. The digest is compared, never the plaintext, so a
+     * database or backup leak exposes no usable credential.
+     */
+    private static function hashPrevToken(string $token): string
+    {
+        return hash('sha256', $token);
+    }
+
     /** R-04: a fresh token must collide with no live current or prev token. */
     private function generateUniqueToken(?callable $generator = null): string
     {
         $generator ??= fn () => Helper::guid();
         do {
             $token = $generator();
-            $exists = User::where('token', $token)->orWhere('prev_token', $token)->exists();
+            $exists = User::where('token', $token)->orWhere('prev_token_hash', self::hashPrevToken($token))->exists();
         } while ($exists);
         return $token;
     }

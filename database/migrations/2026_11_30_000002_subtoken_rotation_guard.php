@@ -18,14 +18,38 @@ return new class extends Migration
 {
     public function up(): void
     {
-        Schema::table('v2_user', function (Blueprint $table) {
-            $table->unique('token', 'v2_user_token_unique');
-        });
+        // F-D-03-27: precheck BEFORE any DDL, and make every stage
+        // re-entrant. The old code added the unique key blind: existing
+        // duplicate tokens made it fail midway with the guard table
+        // never created and the migration unrecorded, and a re-run hit
+        // the same wall (or, if the guard table had been created, a
+        // primary-key conflict on the singleton insert).
+        $duplicates = DB::table('v2_user')
+            ->whereNotNull('token')
+            ->groupBy('token')
+            ->havingRaw('COUNT(*) > 1')
+            ->pluck('token');
+        if ($duplicates->isNotEmpty()) {
+            throw new \RuntimeException(
+                'SG-04 token-uniqueness aborted: duplicate v2_user.token values exist ('
+                . $duplicates->take(10)->implode(', ')
+                . '); dedupe manually before adding the unique index. No DDL has been executed.'
+            );
+        }
 
-        Schema::create('suzu_token_rotation_guard', function (Blueprint $table) {
-            $table->unsignedTinyInteger('id')->primary();
-        });
-        DB::table('suzu_token_rotation_guard')->insert(['id' => 1]);
+        if (!collect(Schema::getIndexes('v2_user'))
+            ->contains(fn ($index) => ($index['name'] ?? null) === 'v2_user_token_unique')) {
+            Schema::table('v2_user', function (Blueprint $table) {
+                $table->unique('token', 'v2_user_token_unique');
+            });
+        }
+
+        if (!Schema::hasTable('suzu_token_rotation_guard')) {
+            Schema::create('suzu_token_rotation_guard', function (Blueprint $table) {
+                $table->unsignedTinyInteger('id')->primary();
+            });
+        }
+        DB::table('suzu_token_rotation_guard')->insertOrIgnore(['id' => 1]);
     }
 
     public function down(): void

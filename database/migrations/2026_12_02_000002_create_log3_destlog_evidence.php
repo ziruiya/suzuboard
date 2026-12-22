@@ -69,7 +69,14 @@ return new class extends Migration {
             $table->boolean('overflow')->default(false);
             $table->unsignedBigInteger('omitted_count')->default(0);
             $table->string('category', 64)->default('');
+            // F-D-03-30: rows carry the owning slice's expiry,
+            // denormalised at ingest. Previously only slices had
+            // expires_at, so once a slice expired or was soft-deleted
+            // its per-user destination rows had no retention handle of
+            // their own and could outlive the slice indefinitely.
+            $table->dateTime('expires_at')->nullable();
             $table->index(['slice_id', 'window_start_utc', 'node_id', 'user_id'], 'log3_evidence_row_lookup_idx');
+            $table->index('expires_at', 'log3_evidence_row_expiry_idx');
         });
 
         Schema::create('log3_access_audit', function (Blueprint $table) {

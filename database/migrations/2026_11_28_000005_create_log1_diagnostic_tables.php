@@ -1,6 +1,5 @@
 <?php
 
-use App\Services\Log1\Retention;
 use App\Services\Log1\Schema as Log1;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
@@ -145,7 +144,64 @@ return new class extends Migration {
             $table->index(['mark_pending', 'window_start_utc']);
         });
 
-        Retention::provision();
+        // F-D-03-17: was App\Services\Log1\Retention::provision().
+        // At this point of the chain the LOG-2 tables do not exist yet,
+        // so the service's hasTable-filtered registry reduced to exactly
+        // the LOG-1 set snapshotted here.
+        $this->provisionPartitions([
+            'log_user_node_activity_5m' => ['window_start_utc', 7],
+            'log_node_auth_5m' => ['window_start_utc', 7],
+            'log_entry_activity_5m' => ['window_start_utc', 7],
+            'log_entry_category_5m' => ['window_start_utc', 7],
+            'log_user_node_hourly' => ['hour_start_utc', 30],
+            'log_entry_category_hourly' => ['hour_start_utc', 30],
+            'log_anomaly_marks' => ['window_start_utc', 30],
+        ]);
+    }
+
+    /**
+     * F-D-03-17 / F-D-03-28: partition provisioning frozen into the
+     * migration. This is a verbatim snapshot of the provisioning step
+     * App\Services\Log1\Retention::provision() performed at this point
+     * of the migration chain (MySQL only, skip already-partitioned
+     * tables, daily partitions from the retention cutoff through
+     * today + 3 days, plus the p_future catch-all), with the partition
+     * registry written out literally. A historical migration must not
+     * depend on the current implementation of an application service:
+     * if the service is ever changed, re-running this migration in a
+     * fresh environment must still produce the schema it produced when
+     * it was written.
+     *
+     * @param array<string, array{0: string, 1: int}> $registry table => [partition column, retention days]
+     */
+    private function provisionPartitions(array $registry): void
+    {
+        if (DB::getDriverName() !== 'mysql') {
+            return;
+        }
+
+        $now = \Carbon\CarbonImmutable::now('UTC');
+        foreach ($registry as $table => [$column, $days]) {
+            if (!Schema::hasTable($table)) {
+                continue;
+            }
+            $alreadyPartitioned = DB::table('information_schema.PARTITIONS')
+                ->whereRaw('TABLE_SCHEMA = DATABASE()')->where('TABLE_NAME', $table)
+                ->whereNotNull('PARTITION_NAME')->exists();
+            if ($alreadyPartitioned) {
+                continue;
+            }
+            $first = $now->startOfDay()->subDays($days);
+            $last = $now->startOfDay()->addDays(3);
+            $definitions = [];
+            for ($day = $first; $day->lte($last); $day = $day->addDay()) {
+                $name = $day->format('\\pYmd');
+                $upper = $day->addDay()->toDateTimeString();
+                $definitions[] = "PARTITION $name VALUES LESS THAN ('$upper')";
+            }
+            $daily = implode(', ', $definitions);
+            DB::statement("ALTER TABLE `$table` PARTITION BY RANGE COLUMNS (`$column`) ($daily, PARTITION p_future VALUES LESS THAN (MAXVALUE))");
+        }
     }
 
     private function userMetrics(Blueprint $table, bool $hourly): void

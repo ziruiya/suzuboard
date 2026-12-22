@@ -20,7 +20,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property string|null $password_algo 加密方式
  * @property string|null $password_salt 加密盐
  * @property string $token 邀请码
- * @property string|null $prev_token 上一代订阅 token（宽限中，凭据，永不外泄）
+ * @property string|null $prev_token_hash 上一代订阅 token 的 SHA-256 摘要（宽限中；原文永不落库）
  * @property int|null $prev_token_expires_at 上一代 token 宽限截止（unix 秒）
  * @property int|null $token_migrated_at token migrated at (unix seconds, via SubscriptionTokenService)
  * @property string $uuid
@@ -100,7 +100,7 @@ class User extends Authenticatable
         'prev_token_expires_at' => 'integer',
         'token_migrated_at' => 'integer',
     ];
-    // prev_token (subtoken-grace) is a live credential: it must never leak
+    // prev_token_hash (subtoken-grace) is the digest of a live credential: it must never leak
     // into any serialized user payload (user API, admin fetch, exports).
     // D-P1-21: the current subscription token and the node credential uuid
     // are live credentials too, and password_salt/password_algo are password
@@ -108,7 +108,7 @@ class User extends Authenticatable
     // (including nested relations such as invite_user). Owner-only endpoints
     // that legitimately show a user their own token/uuid must opt in
     // explicitly via makeVisible() (see V1 UserController::info/getSubscribe).
-    protected $hidden = ['password', 'prev_token', 'token', 'uuid', 'password_salt', 'password_algo'];
+    protected $hidden = ['password', 'prev_token_hash', 'token', 'uuid', 'password_salt', 'password_algo'];
 
     public const COMMISSION_TYPE_SYSTEM = 0;
     public const COMMISSION_TYPE_PERIOD = 1;

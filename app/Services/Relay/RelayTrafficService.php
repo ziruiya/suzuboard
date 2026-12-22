@@ -78,8 +78,12 @@ class RelayTrafficService
                 if ($rule) {
                     $ruleId = (int) $rule->id;
                 } else {
+                    // F-D-03-10: several tombstones can now exist per
+                    // (machine_id, rule_code) — one per deleted rule_id —
+                    // so read the most recent deletion first.
                     $tombstone = DB::table('suzu_relay_rule_tombstones')
                         ->where('machine_id', $machine->id)->where('rule_code', $ruleCode)
+                        ->orderByDesc('deleted_at')->orderByDesc('rule_id')
                         ->where('deleted_at', '>=', now()->timestamp - self::DELETED_RULE_GRACE_SECONDS)
                         ->lockForUpdate()->first();
                     if (!$tombstone) {

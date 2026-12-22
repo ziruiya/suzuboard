@@ -40,6 +40,31 @@ return new class extends Migration {
 
     public function down(): void
     {
+        // F-D-03-13: precheck BEFORE any DDL. up() legalised multiple
+        // mappings per (entry_id, valid_from) distinguished by
+        // provenance; if any such group exists, the old
+        // unique(entry_id, valid_from) cannot be rebuilt and the old
+        // code died halfway through the rollback (new columns on the
+        // other two tables never dropped). Abort here, before a single
+        // statement has run.
+        if (Schema::hasTable('log_entry_mappings')) {
+            $duplicates = DB::table('log_entry_mappings')
+                ->selectRaw('entry_id, valid_from, COUNT(*) as dup_count')
+                ->groupBy('entry_id', 'valid_from')
+                ->havingRaw('COUNT(*) > 1')
+                ->limit(10)
+                ->get();
+            if ($duplicates->isNotEmpty()) {
+                $summary = $duplicates
+                    ->map(fn ($row) => $row->entry_id . '@' . $row->valid_from . ' x' . $row->dup_count)
+                    ->implode(', ');
+                throw new \RuntimeException(
+                    'F-D-03-13 rollback aborted: duplicate (entry_id, valid_from) mapping groups exist (' . $summary
+                    . ') and the legacy unique(entry_id, valid_from) cannot be rebuilt over them. '
+                    . 'No DDL has been executed; resolve the multi-provenance mappings first.'
+                );
+            }
+        }
         Schema::table('log_entry_mappings', function (Blueprint $table) {
             $table->unique(['entry_id', 'valid_from']);
             $table->dropUnique('log_mapping_entry_time_provenance_unique');

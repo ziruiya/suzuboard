@@ -10,9 +10,17 @@ return new class extends Migration {
         Schema::create('log3_entry_mappings', function (Blueprint $table) {
             $table->bigIncrements('id');
             $table->string('mapping_version', 96);
-            $table->enum('entry_kind', config('log3.entry_kinds'));
+            // F-D-03-29: enum values are frozen schema literals, NOT
+            // runtime config. Reading config('log3.*') made the created
+            // schema depend on the environment at migration time (empty
+            // config => unbuildable table; changed config => a different
+            // schema per environment). The literals below are the values
+            // config/log3.php carried when this migration was written
+            // (entry_kinds / group_keys); config must mirror the schema,
+            // never the other way round.
+            $table->enum('entry_kind', ['relay_machine', 'seller_entry', 'vx_provider']);
             $table->integer('machine_id')->nullable();
-            $table->enum('group_key', config('log3.group_keys'));
+            $table->enum('group_key', ['A', 'B', 'C', 'VIP']);
             $table->json('alias_set');
             $table->dateTime('effective_from');
             $table->dateTime('effective_to')->nullable();

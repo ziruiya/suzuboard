@@ -2,6 +2,7 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration {
@@ -105,6 +106,26 @@ return new class extends Migration {
 
     public function down(): void
     {
+        // F-D-03-11: gate the drop. These tables hold the LOG-0 forensic
+        // record (events, hypotheses, attributions, probe history);
+        // rolling back with any rows present would destroy it
+        // irrecoverably, so refuse until the record is exported/retired.
+        $counts = [];
+        foreach (['log_entries', 'log_entry_dns_history', 'log_entry_mappings', 'log_probe_results',
+            'log_entry_events', 'log_entry_daily'] as $table) {
+            if (Schema::hasTable($table)) {
+                $count = DB::table($table)->count();
+                if ($count > 0) {
+                    $counts[] = "{$table}={$count}";
+                }
+            }
+        }
+        if ($counts !== []) {
+            throw new \RuntimeException(
+                'F-D-03-11 rollback aborted: LOG-0 diagnostic tables still hold rows (' . implode(', ', $counts)
+                . '); export or retire the diagnostic record before rolling back.'
+            );
+        }
         foreach (['log_entry_daily', 'log_entry_events', 'log_probe_results', 'log_entry_mappings',
             'log_entry_dns_history', 'log_entries'] as $table) {
             // migration-guard: exempt - down() rollback drops table '?' created by up(); its rows are discarded on rollback by design | approval: PENDING-OWNER (stock registration, J2 2026-12-10)

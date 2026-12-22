@@ -141,6 +141,8 @@ class Log3DestlogController extends Controller
             if (!hash_equals(strtolower((string) $body['sha256']), $computed)) {
                 return ['slice_id' => null, 'hash_ok' => false, 'existing_slice' => false];
             }
+            // F-D-03-30: one expiry value for the slice and its rows.
+            $evidenceExpiresAt = $received->addHours((int) config('log3.evidence_ttl_hours', 24))->toDateTimeString();
             $sliceId = DB::table('log3_evidence_slices')->insertGetId([
                 'command_id' => $command->id,
                 'machine_id' => $machine->id,
@@ -155,7 +157,7 @@ class Log3DestlogController extends Controller
                 'freeze_reason' => $command->reason,
                 'operator' => $command->issued_by,
                 'received_at' => $received->toDateTimeString(),
-                'expires_at' => $received->addHours((int) config('log3.evidence_ttl_hours', 24))->toDateTimeString(),
+                'expires_at' => $evidenceExpiresAt,
                 'extended_reason' => null,
                 'deleted_at' => null,
             ]);
@@ -179,6 +181,7 @@ class Log3DestlogController extends Controller
                     'overflow' => $row['overflow'],
                     'omitted_count' => $row['omitted_count'],
                     'category' => $row['category'],
+                    'expires_at' => $evidenceExpiresAt,
                 ]);
             }
             $this->audit('agent', (string) $machine->id, 'ingest', 'slice', (string) $sliceId,

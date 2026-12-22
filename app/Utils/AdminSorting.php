@@ -20,7 +20,7 @@ final class AdminSorting
     // column fails exactly like an unknown one: ApiException('排序参数有误').
     private const DENIED_COLUMNS = [
         'password', 'password_algo', 'password_salt', 'token',
-        'prev_token', 'uuid', 'remember_token',
+        'prev_token_hash', 'uuid', 'remember_token',
     ];
 
     private static function isDenied(mixed $field): bool

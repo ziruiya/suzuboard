@@ -1,6 +1,5 @@
 <?php
 
-use App\Services\Autoheal\ShadowAudit;
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
@@ -26,10 +25,22 @@ return new class extends Migration
 
     public function down(): void
     {
-        // Preserve corrected rows when reverting to the older status vocabulary.
-        foreach (['autoheal_root_events' => 'RESOLVED', 'autoheal_sim_transactions' => 'CANCELLED'] as $table => $status) {
-            foreach (DB::table($table)->where('status', 'CORRECTED')->pluck('id') as $id) {
-                ShadowAudit::update($table, (int) $id, ['status' => $status], 'migration');
+        // F-D-03-37: never rewrite CORRECTED rows into ordinary terminal
+        // states on rollback — that would erase the fact a correction
+        // ever happened and falsify the audit history. If any corrected
+        // rows exist, refuse the rollback; the status vocabulary stays
+        // widened until the corrected history is dispositioned by a
+        // forward migration instead.
+        foreach (['autoheal_root_events', 'autoheal_sim_transactions'] as $table) {
+            if (Schema::hasTable($table)) {
+                $corrected = DB::table($table)->where('status', 'CORRECTED')->count();
+                if ($corrected > 0) {
+                    throw new \RuntimeException(
+                        "F-D-03-37 rollback aborted: {$corrected} row(s) in {$table} carry status CORRECTED; "
+                        . 'rolling back must not rewrite correction history into RESOLVED/CANCELLED. '
+                        . 'Disposition the corrected rows with a forward migration first.'
+                    );
+                }
             }
         }
         $this->changeStatuses(false);

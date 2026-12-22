@@ -7,8 +7,15 @@ use Illuminate\Support\Facades\Schema;
 /**
  * 订阅链接迁移宽限 (subtoken-grace V1.0, R-02/R-16/R-17/R-18).
  *
- * - v2_user gains a single previous-generation token slot (prev_token +
- *   prev_token_expires_at, unix seconds UTC). No history pool (R-03/R-09).
+ * - v2_user gains a single previous-generation token slot
+ *   (prev_token_hash + prev_token_expires_at, unix seconds UTC). No
+ *   history pool (R-03/R-09).
+ * - F-D-03-25: the slot stores only the SHA-256 hex digest of the
+ *   previous token, never the token itself. The previous token is a
+ *   live credential until its grace expiry; storing it in plaintext
+ *   meant one database/backup leak exposed two generations of valid
+ *   subscribe credentials at once. Resolution hashes the presented
+ *   token and compares digests (SubscriptionTokenService).
  * - suzu_token_security_events: reset/revoke/expire audit trail, 180d
  *   retention (R-18). NEVER stores plaintext tokens or subscribe URLs (R-17).
  * - suzu_prev_token_pull_stats: per-user per-day aggregate pull counts for
@@ -19,9 +26,9 @@ return new class extends Migration
     public function up(): void
     {
         Schema::table('v2_user', function (Blueprint $table) {
-            $table->string('prev_token', 64)->nullable()->after('token');
-            $table->unsignedInteger('prev_token_expires_at')->nullable()->after('prev_token');
-            $table->index('prev_token', 'v2_user_prev_token_idx');
+            $table->char('prev_token_hash', 64)->nullable()->after('token');
+            $table->unsignedInteger('prev_token_expires_at')->nullable()->after('prev_token_hash');
+            $table->index('prev_token_hash', 'v2_user_prev_token_hash_idx');
         });
 
         Schema::create('suzu_token_security_events', function (Blueprint $table) {
@@ -58,9 +65,9 @@ return new class extends Migration
         // migration-guard: exempt - down() rollback drops table 'suzu_token_security_events' created by up(); its rows are discarded on rollback by design | approval: PENDING-OWNER (stock registration, J2 2026-12-10)
         Schema::dropIfExists('suzu_token_security_events');
         Schema::table('v2_user', function (Blueprint $table) {
-            $table->dropIndex('v2_user_prev_token_idx');
-            // migration-guard: exempt - down() rollback drops column(s) added by up() (prev_token); values are discarded on rollback by design | approval: PENDING-OWNER (stock registration, J2 2026-12-10)
-            $table->dropColumn(['prev_token', 'prev_token_expires_at']);
+            $table->dropIndex('v2_user_prev_token_hash_idx');
+            // migration-guard: exempt - down() rollback drops column(s) added by up() (prev_token_hash); values are discarded on rollback by design | approval: PENDING-OWNER (stock registration, J2 2026-12-10)
+            $table->dropColumn(['prev_token_hash', 'prev_token_expires_at']);
         });
     }
 };

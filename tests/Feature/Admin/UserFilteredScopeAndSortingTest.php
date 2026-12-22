@@ -135,7 +135,7 @@ class UserFilteredScopeAndSortingTest extends TestCase
             'uuid' => [['sort' => [['id' => 'uuid', 'desc' => false]]]],
             'password_salt' => [['sort' => [['id' => 'password_salt', 'desc' => false]]]],
             'password_algo' => [['sort' => [['id' => 'password_algo', 'desc' => false]]]],
-            'prev_token' => [['sort' => [['id' => 'prev_token', 'desc' => false]]]],
+            'prev_token_hash' => [['sort' => [['id' => 'prev_token_hash', 'desc' => false]]]],
             'remember_token' => [['sort' => [['id' => 'remember_token', 'desc' => false]]]],
             'qualified password' => [['sort' => [['id' => 'v2_user.password', 'desc' => false]]]],
             'credential after legal column' => [['sort' => [['id' => 'email', 'desc' => false], ['id' => 'token', 'desc' => true]]]],

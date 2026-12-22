@@ -46,7 +46,16 @@ return new class extends Migration {
     public function up(): void
     {
         if (!Schema::hasTable('v2_commission_log')) {
-            return;
+            // F-D-03-01: never skip silently. A silent return would still
+            // record this migration as applied, and the level column plus
+            // the payout uniqueness index would never be created if the
+            // table appears later. Fail loudly so the migration stays
+            // unrecorded and re-runs once the table exists.
+            throw new \RuntimeException(
+                'SB-MONEY-005 index hardening aborted: table v2_commission_log does not exist; '
+                . 'refusing to record this migration as applied without creating the level column '
+                . 'and the UNIQUE(trade_no, level) index.'
+            );
         }
 
         // Stage 1: the level column.
@@ -109,32 +118,52 @@ return new class extends Migration {
      */
     private function backfillLevels(): void
     {
-        $rows = DB::table('v2_commission_log')
+        // F-D-03-02: stream the table trade_no by trade_no instead of
+        // loading every row into memory at once. The loud precheck in
+        // up() has already bounded each trade_no to at most 3 rows, so
+        // the per-order working set is tiny and total memory stays
+        // bounded no matter how large the table grows. Semantics are
+        // unchanged: recorded levels are validated first (never
+        // overwritten), then unlevelled rows take the lowest free level
+        // in id order.
+        DB::table('v2_commission_log')
+            ->select('trade_no')
+            ->distinct()
             ->orderBy('trade_no')
+            ->chunk(200, function ($tradeNos) {
+                foreach ($tradeNos as $tradeRow) {
+                    $this->backfillTradeNo((string) $tradeRow->trade_no);
+                }
+            });
+    }
+
+    private function backfillTradeNo(string $tradeNo): void
+    {
+        $rows = DB::table('v2_commission_log')
+            ->where('trade_no', $tradeNo)
             ->orderBy('id')
             ->get(['id', 'trade_no', 'level']);
 
-        $takenByTradeNo = [];
+        $taken = [];
         foreach ($rows as $row) {
             if ($row->level === null) {
                 continue;
             }
             $level = (int) $row->level;
-            if ($level < 0 || $level > 2 || isset($takenByTradeNo[$row->trade_no][$level])) {
+            if ($level < 0 || $level > 2 || isset($taken[$level])) {
                 throw new \RuntimeException(
                     'SB-MONEY-005 index hardening aborted: recorded commission level for trade_no '
                     . $row->trade_no . ' is out of range or duplicated'
                     . ' — audit the recorded levels before backfilling.'
                 );
             }
-            $takenByTradeNo[$row->trade_no][$level] = true;
+            $taken[$level] = true;
         }
 
         foreach ($rows as $row) {
             if ($row->level !== null) {
                 continue;
             }
-            $taken = $takenByTradeNo[$row->trade_no] ?? [];
             $level = null;
             foreach ([0, 1, 2] as $candidate) {
                 if (!isset($taken[$candidate])) {
@@ -151,7 +180,7 @@ return new class extends Migration {
             DB::table('v2_commission_log')
                 ->where('id', $row->id)
                 ->update(['level' => $level]);
-            $takenByTradeNo[$row->trade_no][$level] = true;
+            $taken[$level] = true;
         }
     }
 

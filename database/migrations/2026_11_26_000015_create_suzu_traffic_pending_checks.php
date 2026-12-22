@@ -2,6 +2,7 @@
 
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
@@ -65,6 +66,18 @@ return new class extends Migration {
 
     public function down(): void
     {
+        // F-D-03-06: gate the drop. These rows are unconsumed over-quota
+        // check events; dropping the table with rows still pending would
+        // silently lose exactly the signals this table exists to keep.
+        if (Schema::hasTable('suzu_traffic_pending_checks')) {
+            $pending = DB::table('suzu_traffic_pending_checks')->count();
+            if ($pending > 0) {
+                throw new \RuntimeException(
+                    "F-D-03-06 rollback aborted: {$pending} unconsumed row(s) remain in suzu_traffic_pending_checks; "
+                    . 'let the consumer drain them (or export them) before rolling back.'
+                );
+            }
+        }
         // migration-guard: exempt - down() rollback drops table 'suzu_traffic_pending_checks' created by up(); its rows are discarded on rollback by design | approval: PENDING-OWNER (stock registration, J2 2026-12-10)
         Schema::dropIfExists('suzu_traffic_pending_checks');
     }

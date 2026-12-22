@@ -61,7 +61,7 @@ class UserSerializationP1FixTest extends EnterpriseTestCase
         $user = $this->makeCredentialUser();
 
         $array = $user->toArray();
-        foreach (['token', 'uuid', 'password_salt', 'password_algo', 'password', 'prev_token'] as $key) {
+        foreach (['token', 'uuid', 'password_salt', 'password_algo', 'password', 'prev_token_hash'] as $key) {
             $this->assertArrayNotHasKey($key, $array, "serialized user must not contain {$key}");
         }
 
@@ -84,7 +84,7 @@ class UserSerializationP1FixTest extends EnterpriseTestCase
         $array = $invitee->load('invite_user')->toArray();
 
         $this->assertArrayHasKey('invite_user', $array);
-        foreach (['token', 'uuid', 'password_salt', 'password_algo', 'password', 'prev_token'] as $key) {
+        foreach (['token', 'uuid', 'password_salt', 'password_algo', 'password', 'prev_token_hash'] as $key) {
             $this->assertArrayNotHasKey($key, $array['invite_user'], "nested invite_user must not contain {$key}");
         }
         $json = json_encode($array);

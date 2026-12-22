@@ -12,7 +12,13 @@ return new class extends Migration {
             $table->string('rule_code', 32);
             $table->unsignedBigInteger('rule_id');
             $table->unsignedInteger('deleted_at');
-            $table->primary(['machine_id', 'rule_code']);
+            // F-D-03-10: the tombstone identity is the deleted rule
+            // itself. Keying only on (machine_id, rule_code) made a
+            // second deleted rule under the same code unrecordable
+            // (primary-key conflict), silently losing its revocation
+            // tombstone; rule_id is part of the key so every deletion
+            // event is recorded.
+            $table->primary(['machine_id', 'rule_code', 'rule_id']);
         });
         Schema::table('suzu_relay_traffic_batches', function (Blueprint $table) {
             $table->unsignedInteger('rule_deleted_at')->nullable();

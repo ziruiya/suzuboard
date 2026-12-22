@@ -14,11 +14,18 @@ return new class extends Migration {
         }
         if ($driver === 'sqlite') {
             DB::statement('ALTER TABLE log3_access_audit RENAME TO log3_access_audit_3b');
+            // F-D-03-32: the SQLite rebuild must preserve the original
+            // table's enum semantics as CHECK constraints (down()'s
+            // rebuild already did; up()'s did not, so on SQLite the
+            // rebuilt audit table accepted any actor_type / action).
+            // The actor set is the original enum plus 'operator', which
+            // the later Log3BrowseRepairHour command legitimately
+            // writes; a check without it would reject real audit rows.
             DB::statement("CREATE TABLE log3_access_audit (
                 id integer primary key autoincrement not null,
-                actor_type varchar not null,
+                actor_type varchar check(actor_type in ('admin','agent','system','operator')) not null,
                 actor_id varchar,
-                action varchar not null,
+                action varchar check(action in ('issue','view','extend','delete','ingest','ack','cleanup','adjudicate','rule-write','audit-read')) not null,
                 target_type varchar not null,
                 target_id varchar not null,
                 scope text,
@@ -96,7 +103,7 @@ return new class extends Migration {
             DB::statement('ALTER TABLE log3_access_audit RENAME TO log3_access_audit_3c');
             DB::statement("CREATE TABLE log3_access_audit (
                 id integer primary key autoincrement not null,
-                actor_type varchar check(actor_type in ('admin','agent','system')) not null,
+                actor_type varchar check(actor_type in ('admin','agent','system','operator')) not null,
                 actor_id varchar,
                 action varchar check(action in ('issue','view','extend','delete','ingest','ack','cleanup')) not null,
                 target_type varchar not null,
