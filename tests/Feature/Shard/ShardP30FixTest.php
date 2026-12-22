@@ -12,9 +12,11 @@ use App\Models\User;
 use App\Services\ServerService;
 use App\Services\Shard\ShardAdminService;
 use App\Services\Shard\ShardAttributionService;
+use App\Http\Controllers\V2\Admin\ShardController;
 use App\Services\Shard\ShardDeliveryGuard;
 use App\Services\Shard\ShardException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -271,5 +273,61 @@ class ShardP30FixTest extends TestCase
         $out = ShardDeliveryGuard::constrain(['id' => 999999, 'shard_id' => 2], $foreignSet);
         $this->assertSame([], $out);
         unset($foreign);
+    }
+
+    // ---------------------------------------------------------------
+    // F-P-30-13 R-1: the production entry point (ShardController)
+    // must forward the acting admin into every ShardAdminService
+    // write, so the audit row carries 'admin:{id}' — not 'unknown'.
+    // Exercises all six controller call sites, incl. createServer's
+    // closure-captured assign.
+    // ---------------------------------------------------------------
+
+    private function adminRequest(array $params, User $admin): Request
+    {
+        $request = Request::create('/', 'POST', $params);
+        $request->setUserResolver(fn () => $admin);
+        return $request;
+    }
+
+    public function test_controller_writes_record_real_admin_actor_in_audit_log(): void
+    {
+        $admin = $this->userRow(['id' => 4242]);
+        $this->shardRow(1, ServerShard::STATUS_SERVING, 10);
+        $this->serverRow(7701, null, [1]);
+        ServerMachine::forceCreate([
+            'id' => 7502, 'name' => 'p30-m-7502', 'role' => 'landing',
+            'is_active' => 1, 'shard_id' => null, 'carries_enterprise' => 0,
+            'token' => Str::random(32),
+        ]);
+        $ctl = app(ShardController::class);
+
+        $ctl->create($this->adminRequest(['name' => '控制器建片'], $admin));
+        $shard = ServerShard::where('name', '控制器建片')->firstOrFail();
+        $ctl->update($this->adminRequest(['name' => '控制器改名'], $admin), $shard->id);
+        $ctl->assignServer($this->adminRequest(['shard_id' => 1], $admin), 7701);
+        $ctl->assignMachine($this->adminRequest(['shard_id' => 1], $admin), 7502);
+        $ctl->machineCarries($this->adminRequest(['value' => true], $admin), 7502);
+        $resp = $ctl->createServer($this->adminRequest([
+            'shard_id' => 1,
+            'type' => 'vless', 'name' => 'p30-cs-1', 'group_ids' => [1],
+            'host' => 'cs1.example.invalid', 'port' => '443', 'server_port' => 443,
+            'rate' => 1, 'protocol_settings' => ['tls' => 0, 'network' => 'tcp'],
+        ], $admin));
+        $body = method_exists($resp, 'getData') ? $resp->getData(true) : null;
+        $this->assertSame('success', $body['status'] ?? null,
+            'createServer must succeed so its in-closure assign runs: ' . json_encode($body));
+
+        $rows = AdminAuditLog::query()->orderBy('id')->get();
+        $this->assertCount(6, $rows, 'one audit row per controller write (createServer assign included)');
+        foreach ($rows as $row) {
+            $data = json_decode((string) $row->request_data, true);
+            $this->assertSame('admin:4242', $data['actor'] ?? null,
+                "controller path must forward the real actor ({$row->action})");
+            $this->assertSame(0, (int) $row->admin_id,
+                "'admin:{id}' is a non-numeric label: admin_id stays 0, label preserved verbatim");
+        }
+        $this->assertSame(2, $rows->where('action', 'shard.assign_server_shard')->count(),
+            'assignServer endpoint + createServer closure both audited');
     }
 }

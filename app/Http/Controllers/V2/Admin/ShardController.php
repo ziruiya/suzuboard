@@ -158,7 +158,7 @@ class ShardController extends Controller
     {
         $data = $request->validate(['name' => 'required|string|max:128']);
         try {
-            $shard = $this->admin->createShard($data['name']);
+            $shard = $this->admin->createShard($data['name'], $this->actor($request));
         } catch (\DomainException $e) {
             return $this->fail([422, $e->getMessage()]);
         }
@@ -172,7 +172,7 @@ class ShardController extends Controller
             'subscribe_hosts' => 'sometimes|nullable',
         ]);
         try {
-            $shard = $this->admin->updateShardFields((int) $id, $data);
+            $shard = $this->admin->updateShardFields((int) $id, $data, $this->actor($request));
         } catch (\DomainException $e) {
             return $this->fail([422, $e->getMessage()]);
         }
@@ -245,7 +245,7 @@ class ShardController extends Controller
     {
         $data = $request->validate(['shard_id' => 'present|nullable|integer']);
         try {
-            $server = $this->admin->assignServerShard((int) $serverId, $data['shard_id']);
+            $server = $this->admin->assignServerShard((int) $serverId, $data['shard_id'], $this->actor($request));
         } catch (EnterpriseDependencyException $e) {
             return $this->fail([422, $e->getMessage()], ['dependencies' => $e->dependencies]);
         } catch (\DomainException $e) {
@@ -258,7 +258,7 @@ class ShardController extends Controller
     {
         $data = $request->validate(['shard_id' => 'present|nullable|integer']);
         try {
-            $machine = $this->admin->assignMachineShard((int) $machineId, $data['shard_id']);
+            $machine = $this->admin->assignMachineShard((int) $machineId, $data['shard_id'], $this->actor($request));
         } catch (EnterpriseDependencyException $e) {
             return $this->fail([422, $e->getMessage()], ['dependencies' => $e->dependencies]);
         } catch (\DomainException $e) {
@@ -271,7 +271,7 @@ class ShardController extends Controller
     {
         $data = $request->validate(['value' => 'required|boolean']);
         try {
-            $machine = $this->admin->setMachineCarriesEnterprise((int) $machineId, (bool) $data['value']);
+            $machine = $this->admin->setMachineCarriesEnterprise((int) $machineId, (bool) $data['value'], $this->actor($request));
         } catch (EnterpriseDependencyException $e) {
             return $this->fail([422, $e->getMessage()], ['dependencies' => $e->dependencies]);
         } catch (\DomainException $e) {
@@ -322,7 +322,8 @@ class ShardController extends Controller
         // assignment left an unassigned node behind; now the whole
         // creation rolls back and the admin can simply retry.
         try {
-            return \Illuminate\Support\Facades\DB::transaction(function () use ($form, $marker, $prevMax, $originalCode, $shardId) {
+            $actor = $this->actor($request);
+            return \Illuminate\Support\Facades\DB::transaction(function () use ($form, $marker, $prevMax, $originalCode, $shardId, $actor) {
                 $response = app(\App\Http\Controllers\V2\Admin\Server\ManageController::class)->save($form);
                 $body = method_exists($response, 'getData') ? $response->getData(true) : null;
                 if (!is_array($body) || ($body['status'] ?? null) !== 'success') {
@@ -335,7 +336,7 @@ class ShardController extends Controller
                 }
                 $server->code = $originalCode;
                 $server->save();
-                $this->admin->assignServerShard((int) $server->id, $shardId);
+                $this->admin->assignServerShard((int) $server->id, $shardId, $actor);
                 return $this->success(['server' => $this->serverPayload($server->refresh())]);
             });
         } catch (\Throwable $e) {
