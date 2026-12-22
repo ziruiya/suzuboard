@@ -8,6 +8,7 @@ use App\Http\Requests\Guest\GuestSupportCreate;
 use App\Models\User;
 use App\Services\AppRateLimitService;
 use App\Services\GuestSupportService;
+use App\Support\AuthCookie;
 use Illuminate\Http\Request;
 
 /**
@@ -34,7 +35,7 @@ class SupportController extends Controller
         [$user] = $service->submit($email, (string) $request->input('message'));
         $service->consumeEmailCode($email);
 
-        return $this->success($service->issueAuth($user));
+        return $this->successWithAuthCookie($request, $service->issueAuth($user));
     }
 
     public function access(GuestSupportAccess $request, GuestSupportService $service)
@@ -48,7 +49,18 @@ class SupportController extends Controller
         $user = $service->access($email);
         $service->consumeEmailCode($email);
 
-        return $this->success($service->issueAuth($user));
+        return $this->successWithAuthCookie($request, $service->issueAuth($user));
+    }
+
+    /**
+     * DB-02 R-2 (round2 rework): issueAuth() returns the same auth_data
+     * as login, so this response follows the same rule as every other
+     * auth_data issuance - attach the httpOnly token cookie plus the
+     * JS-readable presence fingerprint via AuthCookie::attach().
+     */
+    private function successWithAuthCookie(Request $request, array $data)
+    {
+        return AuthCookie::attach($this->success($data), $request, $data);
     }
 
     private function withinIpBudget(Request $request): bool

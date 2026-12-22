@@ -10,6 +10,7 @@ use App\Models\Ticket;
 use App\Models\TicketMessage;
 use App\Models\User;
 use App\Services\TicketService;
+use App\Support\AuthCookie;
 use App\Support\Setting;
 use App\Utils\CacheKey;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -104,6 +105,50 @@ class GuestSupportTest extends TestCase
 
         // The code was consumed.
         $this->assertNull(Cache::get(CacheKey::get('EMAIL_VERIFY_CODE', $this->guestEmail)));
+    }
+
+    // ---------- DB-02 R-2: guest issuance also attaches AuthCookie ----------
+
+    public function test_guest_create_and_access_attach_auth_cookies(): void
+    {
+        $cookieValue = function ($response, string $name) {
+            foreach ($response->headers->getCookies() as $cookie) {
+                if ($cookie->getName() === $name) {
+                    return $cookie->getValue();
+                }
+            }
+            return null;
+        };
+
+        $this->seedCode($this->guestEmail);
+        $create = $this->guestCreate($this->guestEmail, '需要帮助');
+        $create->assertJsonPath('status', 'success');
+        $raw = AuthCookie::rawTokenFromAuthData($create->json('data'));
+        $this->assertNotEmpty($raw);
+        $this->assertSame($raw, $cookieValue($create, AuthCookie::TOKEN_COOKIE));
+        $this->assertSame(
+            AuthCookie::sessionFingerprint($raw),
+            $cookieValue($create, AuthCookie::SESSION_COOKIE)
+        );
+        foreach ($create->headers->getCookies() as $cookie) {
+            if ($cookie->getName() === AuthCookie::TOKEN_COOKIE) {
+                $this->assertTrue($cookie->isHttpOnly(), 'guest token cookie must be httpOnly');
+            }
+        }
+
+        $this->seedCode($this->guestEmail);
+        $access = $this->postJson('/api/v1/guest/support/access', [
+            'email' => $this->guestEmail,
+            'email_code' => $this->code,
+        ]);
+        $access->assertJsonPath('status', 'success');
+        $raw2 = AuthCookie::rawTokenFromAuthData($access->json('data'));
+        $this->assertNotEmpty($raw2);
+        $this->assertSame($raw2, $cookieValue($access, AuthCookie::TOKEN_COOKIE));
+        $this->assertSame(
+            AuthCookie::sessionFingerprint($raw2),
+            $cookieValue($access, AuthCookie::SESSION_COOKIE)
+        );
     }
 
     public function test_guest_create_with_wrong_code_fails_and_burns_after_five_attempts(): void
