@@ -142,7 +142,41 @@ class Server extends Model
 
     protected $table = 'v2_server';
 
-    protected $guarded = ['id'];
+    // F-P-14-01: mass assignment is an allow-list of operator-editable
+    // node fields only, matching the D-P1-18/19/20 standard already
+    // applied to User, Order, Setting and SubscribeTemplate. Credential
+    // and runtime fields (password, ss2022_key, ss2022_key_stage,
+    // node_token_hash, node_token_prev_hash, u, d, transfer counters,
+    // last_check_at, last_push_at) are NOT fillable: privileged
+    // services must write them via forceFill() or explicit property
+    // assignment so a request payload can never reach them.
+    protected $fillable = [
+        'type',
+        'code',
+        'name',
+        'host',
+        'port',
+        'server_port',
+        'direct_port',
+        'parent_id',
+        'machine_id',
+        'group_ids',
+        'route_ids',
+        'tags',
+        'excludes',
+        'ips',
+        'rate',
+        'rate_time_enable',
+        'rate_time_ranges',
+        'protocol_settings',
+        'custom_outbounds',
+        'custom_routes',
+        'cert_config',
+        'show',
+        'enabled',
+        'sort',
+        'transfer_enable',
+    ];
     public const PRIVATE_PROTOCOL_FIELDS = [
         'reality_settings.private_key',
         'encryption.decryption',
