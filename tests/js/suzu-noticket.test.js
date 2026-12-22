@@ -27,9 +27,9 @@ assert.strictEqual(isTicketPath(null), false);
 // ticketPathOf: relative and absolute hrefs
 assert.strictEqual(ticketPathOf('/ticket'), '/ticket');
 assert.strictEqual(ticketPathOf('/ticket/46'), '/ticket/46');
-assert.strictEqual(ticketPathOf('https://www.nopei.com/ticket'), '/ticket');
-assert.strictEqual(ticketPathOf('https://www.nopei.com/ticket/46?from=home'), '/ticket/46');
-assert.strictEqual(ticketPathOf('https://www.nopei.com/dashboard'), null);
+assert.strictEqual(ticketPathOf('https://www.example.com/ticket'), '/ticket');
+assert.strictEqual(ticketPathOf('https://www.example.com/ticket/46?from=home'), '/ticket/46');
+assert.strictEqual(ticketPathOf('https://www.example.com/dashboard'), null);
 assert.strictEqual(ticketPathOf('/dashboard'), null);
 assert.strictEqual(ticketPathOf('#/user/ticket'), null);
 assert.strictEqual(ticketPathOf(''), null);
