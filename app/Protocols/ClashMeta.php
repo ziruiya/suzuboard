@@ -15,8 +15,6 @@ class ClashMeta extends AbstractProtocol
     protected const HYSTERIA2_OBFUSCATION = ['salamander'];
 
     public $flags = ['meta', 'verge', 'flclash', 'nekobox', 'clashmetaforandroid'];
-    const CUSTOM_TEMPLATE_FILE = 'resources/rules/custom.clashmeta.yaml';
-    const CUSTOM_CLASH_TEMPLATE_FILE = 'resources/rules/custom.clash.yaml';
     const DEFAULT_TEMPLATE_FILE = 'resources/rules/default.clash.yaml';
     public $allowedProtocols = [
         Server::TYPE_SHADOWSOCKS,
@@ -213,17 +211,19 @@ class ClashMeta extends AbstractProtocol
                 $config['proxy-groups'][$k]['proxies'] = [];
             $isFilter = false;
             foreach ($config['proxy-groups'][$k]['proxies'] as $src) {
+                // F-F-01-07: classify each template entry once per group instead
+                // of once per (src x dst) pair; isRegex() runs a trial preg_match,
+                // so the old triple loop repeated it O(groups x entries x proxies)
+                // times and widened the ReDoS surface of template-supplied patterns.
+                if (!$this->isRegexMemoized($src))
+                    continue;
+                $isFilter = true;
+                $config['proxy-groups'][$k]['proxies'] = array_values(array_diff($config['proxy-groups'][$k]['proxies'], [$src]));
                 foreach ($proxies as $dst) {
-                    if (!$this->isRegex($src))
-                        continue;
-                    $isFilter = true;
-                    $config['proxy-groups'][$k]['proxies'] = array_values(array_diff($config['proxy-groups'][$k]['proxies'], [$src]));
                     if ($this->isMatch($src, $dst)) {
                         array_push($config['proxy-groups'][$k]['proxies'], $dst);
                     }
                 }
-                if ($isFilter)
-                    continue;
             }
             if ($isFilter)
                 continue;
@@ -281,14 +281,6 @@ class ClashMeta extends AbstractProtocol
         if ($subsDomain) {
             array_unshift($config['rules'], "DOMAIN,{$subsDomain},DIRECT");
         }
-        // // Force the nodes ip to be a direct rule
-        // collect($this->servers)->pluck('host')->map(function ($host) {
-        //     $host = trim($host);
-        //     return filter_var($host, FILTER_VALIDATE_IP) ? [$host] : Helper::getIpByDomainName($host);
-        // })->flatten()->unique()->each(function ($nodeIP) use (&$config) {
-        //     array_unshift($config['rules'], "IP-CIDR,{$nodeIP}/32,DIRECT,no-resolve");
-        // });
-
         return $config;
     }
 
@@ -353,7 +345,7 @@ class ClashMeta extends AbstractProtocol
                     $array['plugin'] = 'obfs';
                     $array['plugin-opts'] = array_filter([
                         'mode' => $parsedOpts['obfs'] ?? ($parsedOpts['mode'] ?? 'http'),
-                        'host' => $parsedOpts['obfs-host'] ?? ($parsedOpts['host'] ?? 'www.bing.com'),
+                        'host' => $parsedOpts['obfs-host'] ?? ($parsedOpts['host'] ?? ''), // F-F-01-08: no hard-coded third-party default (was www.bing.com); empty is dropped by array_filter
                     ]);
                     break;
 
@@ -380,7 +372,7 @@ class ClashMeta extends AbstractProtocol
                     $array['plugin-opts'] = array_filter([
                         'host' => $parsedOpts['host'] ?? null,
                         'password' => $parsedOpts['password'] ?? null,
-                        'restls-script' => $parsedOpts['restls-script'] ?? '123'
+                        'restls-script' => $parsedOpts['restls-script'] ?? null // F-F-01-08: no placeholder default (was '123'); null is dropped by the array_filter below
                     ], fn($v) => $v !== null);
                     break;
 
@@ -815,7 +807,7 @@ class ClashMeta extends AbstractProtocol
 
     private function isMatch($exp, $str)
     {
-        if (!$this->isRegex($exp)) {
+        if (!$this->isRegexMemoized($exp)) {
             return false;
         }
         try {
@@ -825,9 +817,22 @@ class ClashMeta extends AbstractProtocol
         }
     }
 
+    private array $regexVerdicts = [];
+
+    private function isRegexMemoized($exp)
+    {
+        $key = is_string($exp) ? $exp : gettype($exp);
+        return $this->regexVerdicts[$key] ??= $this->isRegex($exp);
+    }
+
     private function isRegex($exp)
     {
         if (empty($exp) || !is_string($exp)) {
+            return false;
+        }
+        // F-F-01-07: cap pattern size; oversized template patterns are treated
+        // as plain names so a pathological pattern cannot stall preg_match.
+        if (strlen($exp) > 256) {
             return false;
         }
         // Only a properly delimited pattern can be a regex for preg_match.
@@ -872,8 +877,6 @@ class ClashMeta extends AbstractProtocol
                     'enabled' => true,
                     'protocol' => data_get($multiplex, 'protocol', 'yamux'),
                     'max-connections' => data_get($multiplex, 'max_connections'),
-                    // 'min-streams' => data_get($multiplex, 'min_streams'),
-                    // 'max-streams' => data_get($multiplex, 'max_streams'),
                     'padding' => data_get($multiplex, 'padding') ? true : null,
                 ]);
 

@@ -353,7 +353,7 @@ class General extends AbstractProtocol
         $name = rawurlencode($server['name']);
         $addr = Helper::wrapIPv6($server['host']);
 
-        if ($version === 2) {
+        if ((int) $version === 2) { // F-F-01-12: protocol_settings may carry version as string; normalize before comparing
             if (data_get($protocol_settings, 'obfs.open')) {
                 $params['obfs'] = 'salamander';
                 $params['obfs-password'] = data_get($protocol_settings, 'obfs.password');

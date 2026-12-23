@@ -13,7 +13,6 @@ class Clash extends AbstractProtocol
     use LoadsSubscriptionTemplates;
 
     public $flags = ['clash'];
-    const CUSTOM_TEMPLATE_FILE = 'resources/rules/custom.clash.yaml';
     const DEFAULT_TEMPLATE_FILE = 'resources/rules/default.clash.yaml';
 
     public $allowedProtocols = [
@@ -86,17 +85,19 @@ class Clash extends AbstractProtocol
                 $config['proxy-groups'][$k]['proxies'] = [];
             $isFilter = false;
             foreach ($config['proxy-groups'][$k]['proxies'] as $src) {
+                // F-F-01-03: classify each template entry once per group instead
+                // of once per (src x dst) pair; isRegex() runs a trial preg_match,
+                // so the old triple loop repeated it O(groups x entries x proxies)
+                // times and widened the ReDoS surface of template-supplied patterns.
+                if (!$this->isRegexMemoized($src))
+                    continue;
+                $isFilter = true;
+                $config['proxy-groups'][$k]['proxies'] = array_values(array_diff($config['proxy-groups'][$k]['proxies'], [$src]));
                 foreach ($proxies as $dst) {
-                    if (!$this->isRegex($src))
-                        continue;
-                    $isFilter = true;
-                    $config['proxy-groups'][$k]['proxies'] = array_values(array_diff($config['proxy-groups'][$k]['proxies'], [$src]));
                     if ($this->isMatch($src, $dst)) {
                         array_push($config['proxy-groups'][$k]['proxies'], $dst);
                     }
                 }
-                if ($isFilter)
-                    continue;
             }
             if ($isFilter)
                 continue;
@@ -471,7 +472,7 @@ class Clash extends AbstractProtocol
 
     private function isMatch($exp, $str)
     {
-        if (!$this->isRegex($exp)) {
+        if (!$this->isRegexMemoized($exp)) {
             return false;
         }
         try {
@@ -481,9 +482,22 @@ class Clash extends AbstractProtocol
         }
     }
 
+    private array $regexVerdicts = [];
+
+    private function isRegexMemoized($exp)
+    {
+        $key = is_string($exp) ? $exp : gettype($exp);
+        return $this->regexVerdicts[$key] ??= $this->isRegex($exp);
+    }
+
     private function isRegex($exp)
     {
         if (empty($exp) || !is_string($exp)) {
+            return false;
+        }
+        // F-F-01-03: cap pattern size; oversized template patterns are treated
+        // as plain names so a pathological pattern cannot stall preg_match.
+        if (strlen($exp) > 256) {
             return false;
         }
         // Only a properly delimited pattern can be a regex for preg_match.
