@@ -77,6 +77,69 @@ class SpaIntegrationTest extends RelayTestCase
             ->assertSee('version: "9.9.9-spa-test"', false);
     }
 
+    /**
+     * F-TP-17-08: the four custom admin pages must have a tested access
+     * boundary. The boundary this codebase enforces for page shells is
+     * the secret secure_path — the same model as the SPA shell route
+     * itself and the M-04 rename case below: page shells carry no
+     * business data (every datum is fetched from the admin-gated V2
+     * APIs), and identity is enforced on those APIs. So: after a
+     * secure_path rename the pages stop being served under the old
+     * path for EVERY identity (anonymous, non-admin, even admin), they
+     * are never served at a public root path, and each page's data API
+     * rejects anonymous and non-admin callers. If a page route were
+     * ever registered outside the secure_path prefix (i.e. public),
+     * this test fails.
+     */
+    public function test_custom_admin_pages_boundary_outside_secure_path_and_data_apis(): void
+    {
+        $this->makeHealthTables();
+        $old = (string) admin_setting('secure_path');
+        admin_setting(['secure_path' => 'spa-renamed-admin']);
+        Route::setRoutes(new RouteCollection());
+        (new RouteServiceProvider($this->app))->map();
+        Route::getRoutes()->refreshNameLookups();
+
+        $pages = ['suzu-relay', 'suzu-enterprise', 'suzu-machine-orders', 'suzu-health'];
+        $dataApis = [
+            route('suzu.relay.machines', absolute: false),
+            route('suzu.enterprise.purposes', absolute: false),
+            route('suzu.machine-fulfillment.queue', absolute: false),
+            route('suzu.health.activity', absolute: false),
+        ];
+
+        // Anonymous: no page under the pre-rename path or a public root
+        // path, and every data API refuses without an identity.
+        foreach ($pages as $page) {
+            $this->get("/{$old}/{$page}")->assertNotFound();
+            $this->get("/{$page}")->assertNotFound();
+        }
+        foreach ($dataApis as $api) {
+            $this->getJson($api)->assertForbidden();
+        }
+
+        // Non-admin: same path boundary, and the data APIs refuse an
+        // authenticated non-admin identity.
+        Sanctum::actingAs($this->makeUser(['is_admin' => 0]));
+        foreach ($pages as $page) {
+            $this->get("/{$old}/{$page}")->assertNotFound();
+            $this->get("/{$page}")->assertNotFound();
+        }
+        foreach ($dataApis as $api) {
+            $this->getJson($api)->assertForbidden();
+        }
+
+        // Admin control: the boundary is the path, not a blanket
+        // outage — pages render and the health data API serves under
+        // the current secure_path, while the old path stays closed.
+        Sanctum::actingAs($this->makeUser(['is_admin' => 1]));
+        foreach ($pages as $page) {
+            $this->get("/spa-renamed-admin/{$page}")->assertOk();
+            $this->get("/{$old}/{$page}")->assertNotFound();
+        }
+        $this->getJson(route('suzu.health.activity', absolute: false))->assertOk();
+    }
+
     public function test_health_activity_endpoint_returns_counters_and_log0(): void
     {
         $this->makeHealthTables();

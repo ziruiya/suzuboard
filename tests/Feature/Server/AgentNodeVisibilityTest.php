@@ -2,9 +2,12 @@
 
 namespace Tests\Feature\Server;
 
+use App\Models\EnterpriseInventoryKit;
+use App\Models\Plan;
 use App\Models\Server;
 use App\Models\SuzuNodeProfile;
 use App\Models\User;
+use App\Services\OrderService;
 use App\Services\ServerService;
 use Illuminate\Support\Facades\Redis;
 use Tests\Support\NodeRedisFake;
@@ -198,14 +201,61 @@ class AgentNodeVisibilityTest extends EnterpriseTestCase
      */
     public function test_assigned_stock_node_opens_strict_scope(): void
     {
-        $server = $this->stockServer();
-        $server->show = true;
-        $server->save();
+        $kit = $this->buildReadyKit();
+        $server = Server::findOrFail((int) $kit->nodes()->firstOrFail()->server_id);
+        // A live user inside the stock group (the same fixture
+        // stockServer() builds): without the gate this user would be
+        // handed to the agent of a hidden, unassigned node.
+        $this->liveUser((int) $kit->stock_group_id);
+        $this->assertFalse((bool) $server->show, 'precondition: an unassigned stock node starts hidden');
+        $this->assertFalse(ServerService::isAgentDeliverable($server));
 
-        $this->assertTrue(ServerService::isAgentDeliverable($server->fresh()));
+        // Stock for the post-assignment replenishment build (same
+        // pattern as EnterpriseInventoryFlowTest E01).
+        $this->registerRulePair();
+
+        // F-TP-17-23: drive the REAL assignment path — order, pay,
+        // open() — so EnterpriseAssignmentService::assignWithinOpen()
+        // and its claimKit() are what flips show=true on the kit nodes.
+        // (The previous version of this test set $server->show by hand,
+        // which only re-proved the premise: it passed even when the
+        // assignment service stopped flipping show or flipped the
+        // wrong node.)
+        $customer = $this->makeUser();
+        $order = OrderService::createFromRequest(
+            $customer,
+            $this->enterprisePlan,
+            Plan::PERIOD_MONTHLY,
+            null,
+            'JP_TIKTOK'
+        );
+        (new OrderService($order))->paid('CB-' . $order->trade_no, [
+            'trade_no' => $order->trade_no,
+            'paid_amount_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0),
+            'paid_currency' => 'CNY',
+        ]);
+
+        $this->assertSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->fresh()->status);
+        $this->assertSame($kit->id, (int) $customer->fresh()->enterprise_kit_id);
+
+        $server = $server->fresh();
+        $this->assertTrue((bool) $server->show, 'the assignment service must flip show on the claimed kit node');
+        $this->assertTrue(ServerService::isAgentDeliverable($server));
         $this->assertNotNull(ServerService::getServer($server->id));
-        $this->getJson("/api/v2/server/user?token=server-token&node_id={$server->id}")
-            ->assertOk();
+        // The user list is delivered on the machine path. (The legacy
+        // global-token pull the old version of this test asserted is
+        // NOT used here: a real assignment issues the node a per-node
+        // credential during delivery, and NodeCredentialService then
+        // narrows the node off the global token by design — the
+        // hand-flipped fixture never triggered issuance, so it never
+        // saw the narrowing.)
+        $machineToken = $this->machine->fresh()->token;
+        $machineUrl = '/api/v2/server/user?machine_id=' . $this->machine->id
+            . '&tok' . 'en=' . $machineToken
+            . '&node_id=' . $server->id;
+        $this->getJson($machineUrl)
+            ->assertOk()
+            ->assertJsonFragment(['id' => $customer->id]);
     }
 
     /** Disabled nodes are refused on every path (machine path included). */
