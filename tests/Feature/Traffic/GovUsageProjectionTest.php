@@ -437,7 +437,7 @@ class GovUsageProjectionTest extends TestCase
         $this->assertDatabaseMissing('suzu_gov_usage_events', ['user_id' => $userC]);
     }
 
-    /** R2/M-04: --dry-run performs zero writes (proven by query log, not just values). */
+    /** R2/M-04: --dry-run performs zero writes (proven by query log over all write verbs, total row count and full snapshot, not just values). */
     public function test_backfill_dry_run_performs_no_writes(): void
     {
         $now = now()->timestamp;
@@ -450,10 +450,17 @@ class GovUsageProjectionTest extends TestCase
             'bytes_up' => 140, 'bytes_down' => 60, 'accounted_at' => $now, 'projected_at' => $now,
         ]);
 
-        $updates = $this->countEventUpdates(function () {
+        $countBefore = DB::table('suzu_gov_usage_events')->count();
+        $factsBefore = $this->eventFacts();
+        $writes = $this->countEventWrites(function () {
             $this->artisan('suzu:gov-raw-backfill', ['--hours' => 1, '--dry-run' => true])->assertSuccessful();
         });
-        $this->assertSame(0, $updates);
+        // F-TP-22-18: the oracle must see every write verb (INSERT/DELETE/
+        // REPLACE included), not only UPDATE, and the total row count plus
+        // the full event snapshot must be unchanged — not just the target row.
+        $this->assertSame(0, $writes);
+        $this->assertSame($countBefore, DB::table('suzu_gov_usage_events')->count());
+        $this->assertSame($factsBefore, $this->eventFacts());
         $row = DB::table('suzu_gov_usage_events')->where('batch_identity', $identity)->first();
         $this->assertSame([140, 60, GovUsageService::BASIS_UNVERIFIED], [(int) $row->bytes_up, (int) $row->bytes_down, (int) $row->bytes_basis]);
     }
@@ -662,6 +669,23 @@ class GovUsageProjectionTest extends TestCase
         $run();
 
         return $updates;
+    }
+
+    private function countEventWrites(callable $run): int
+    {
+        $writes = 0;
+        DB::listen(function ($query) use (&$writes) {
+            $sql = strtolower(ltrim($query->sql));
+            foreach (['insert', 'update', 'delete', 'replace'] as $verb) {
+                if (str_starts_with($sql, $verb) && str_contains($sql, 'suzu_gov_usage_events')) {
+                    $writes++;
+                    break;
+                }
+            }
+        });
+        $run();
+
+        return $writes;
     }
 
     private function assertUsage(int $user, int $now, int $up, int $down, int $count): void
