@@ -80,7 +80,13 @@ class GlobalTicketTest extends TestCase
                 'ok' => true,
                 'ticket' => 'TICKET-abc_123',
                 'expires_in' => 60,
-                'target_origin' => self::GLOBAL_ORIGIN,
+                // F-TP-21-01: the fake browser-api response deliberately
+                // carries an attacker origin. The relay must ignore the
+                // response-side origin entirely and build redirect_url
+                // from the server-side constant only; if the implementation
+                // ever trusted the response value, the assertion below
+                // (redirect_url == GLOBAL_ORIGIN + ticket) would fail.
+                'target_origin' => 'https://evil.example',
             ], 200),
         ]);
         $user = $this->makeUser();

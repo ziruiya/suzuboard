@@ -26,6 +26,14 @@ class SubscribeFreshnessHeadersTest extends TestCase
     {
         parent::setUp();
 
+        // Enabling change only (same pattern as TicketSurfaceRemovalTest):
+        // Setting::flush() hard-codes the redis cache store, which does
+        // not exist in this environment (no ext-redis); swap it for the
+        // array driver so the suite can run at all. No assertion depends
+        // on this.
+        config(['cache.stores.redis' => ['driver' => 'array']]);
+        Cache::forgetDriver('redis');
+
         SubscribeUpdateIntervalService::resetLastValid();
         try {
             Cache::store('redis')->forget('admin_settings');
@@ -65,6 +73,20 @@ class SubscribeFreshnessHeadersTest extends TestCase
     public function test_quantumultx_and_general_responses_carry_interval_and_no_store(): void
     {
         foreach (['quantumultx', 'general'] as $flag) {
+            $response = $this->get($this->subscribeUrl($flag));
+            $response->assertOk();
+            $this->assertSame('1', $response->headers->get('profile-update-interval'), $flag);
+            $this->assertStringContainsString('no-store', $response->headers->get('Cache-Control'), $flag);
+        }
+    }
+
+    public function test_loon_surge_surfboard_responses_carry_interval_and_no_store(): void
+    {
+        // F-TP-21-16: the header comment names Loon, Surge and Surfboard
+        // among the formats whose protocol class does not set the
+        // freshness headers itself; the central layer must cover them
+        // exactly like Shadowrocket / QuantumultX / General.
+        foreach (['loon', 'surge', 'surfboard'] as $flag) {
             $response = $this->get($this->subscribeUrl($flag));
             $response->assertOk();
             $this->assertSame('1', $response->headers->get('profile-update-interval'), $flag);

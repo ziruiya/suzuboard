@@ -112,17 +112,17 @@ class TicketSurfaceRemovalTest extends TestCase
 
         $this->postJson("/api/v2/{$this->sp}/config/save", [
             'support_bridge_bot_token' => '123456:TEST-TOKEN',
-            'support_bridge_chat_id' => 920975214,
+            'support_bridge_chat_id' => 111222333,
         ])->assertOk()->assertJsonPath('status', 'success');
 
         $this->assertSame('123456:TEST-TOKEN', admin_setting('support_bridge_bot_token'));
-        $this->assertEquals(920975214, admin_setting('support_bridge_chat_id'));
+        $this->assertEquals(111222333, admin_setting('support_bridge_chat_id'));
 
         $after = $this->getJson("/api/v2/{$this->sp}/config/fetch?key=support_bridge")
             ->assertOk()
             ->json('data.support_bridge');
         $this->assertSame('123456:TEST-TOKEN', $after['support_bridge_bot_token']);
-        $this->assertEquals(920975214, $after['support_bridge_chat_id']);
+        $this->assertEquals(111222333, $after['support_bridge_chat_id']);
     }
 
     public function test_support_bridge_config_rejects_non_integer_chat_id(): void

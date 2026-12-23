@@ -214,7 +214,14 @@ class Helper
         $subscribeUrlList = $urlString ? explode(',', $urlString) : [];
         
         if (empty($subscribeUrlList)) {
-            return HookManager::filter('subscribe.url', url($path));
+            // F-TP-21-05: url($path) follows the current request root,
+            // whose host an attacker controls via the Host header - the
+            // token-bearing subscribe link must never be built from it
+            // (same red line as FIX-P11). Fall back to the server-side
+            // configured app.url instead; with no request present this
+            // matches the previous url() result for the canonical host.
+            $base = rtrim((string) config('app.url', ''), '/');
+            return HookManager::filter('subscribe.url', $base . $path);
         }
         
         $selectedUrl = self::replaceByPattern(Arr::random($subscribeUrlList));
