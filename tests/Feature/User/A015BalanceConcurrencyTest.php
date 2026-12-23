@@ -40,12 +40,12 @@ class A015BalanceConcurrencyTest extends TestCase
         parent::tearDown();
     }
 
-    public function test_dual_process_concurrent_add_balance_is_atomic_and_chain_consistent(): void
+    private function makeRaceUser(array $overrides = []): User
     {
         // DB-09 gate: explicit skip locally, hard failure in CI / dedicated runs.
         DatabaseIsolation::requirePcntl('A015BalanceConcurrencyTest');
 
-        $user = User::forceCreate([
+        return User::forceCreate(array_merge([
             'email' => 'race-bal-' . Str::random(8) . '@example.test',
             'password' => 'password',
             'uuid' => (string) Str::uuid(),
@@ -63,8 +63,20 @@ class A015BalanceConcurrencyTest extends TestCase
             'remind_traffic' => 1,
             'created_at' => time(),
             'updated_at' => time(),
-        ]);
+        ], $overrides));
+    }
 
+    /**
+     * Run $operation in two OS processes (this process and a forked
+     * child) against the shared file database, on separate
+     * connections. Each side's first transaction is held at a
+     * filesystem barrier until both sides have arrived, so the two
+     * operations genuinely overlap instead of merely interleaving.
+     * $operation receives $isParent and returns a result string.
+     * Returns [parentResult, childResult].
+     */
+    private function runDualProcess(callable $operation): array
+    {
         DB::purge('sqlite');
         $pid = pcntl_fork();
         $this->assertNotSame(-1, $pid);
@@ -88,10 +100,7 @@ class A015BalanceConcurrencyTest extends TestCase
                 }
             });
 
-            $delta = $pid ? 350 : 150;
-            $key = $pid ? 'concurrent-parent-1' : 'concurrent-child-1';
-            $ok = (new UserService())->addBalance($user->id, $delta, 'concurrent_test', $key, $key);
-            $result = $ok ? 'ok' : 'fail';
+            $result = $operation((bool) $pid);
         } catch (\Throwable $e) {
             $result = 'err:' . $e->getMessage();
         }
@@ -109,8 +118,27 @@ class A015BalanceConcurrencyTest extends TestCase
         $this->assertTrue(pcntl_wifexited($status) && pcntl_wexitstatus($status) === 0);
         $this->assertTrue($ready);
         $this->assertTrue((bool) ($childPayload['ready'] ?? false));
-        $this->assertSame('ok', $result);
-        $this->assertSame('ok', $childPayload['result'] ?? null);
+
+        return [$result, $childPayload['result'] ?? null];
+    }
+
+    public function test_dual_process_concurrent_add_balance_is_atomic_and_chain_consistent(): void
+    {
+        if (!function_exists('pcntl_fork')) {
+            $this->markTestSkipped('Requires pcntl');
+        }
+
+        $user = $this->makeRaceUser(['balance' => 100]);
+
+        [$parentResult, $childResult] = $this->runDualProcess(function (bool $isParent) use ($user): string {
+            $delta = $isParent ? 350 : 150;
+            $key = $isParent ? 'concurrent-parent-1' : 'concurrent-child-1';
+            $ok = (new UserService())->addBalance($user->id, $delta, 'concurrent_test', $key, $key);
+            return $ok ? 'ok' : 'fail';
+        });
+
+        $this->assertSame('ok', $parentResult);
+        $this->assertSame('ok', $childResult);
 
         $user->refresh();
         $this->assertSame(600, (int) $user->balance);
@@ -121,5 +149,69 @@ class A015BalanceConcurrencyTest extends TestCase
         $this->assertSame(100 + (int) $logs[0]->delta, (int) $logs[0]->balance_after);
         $this->assertSame((int) $logs[0]->balance_after + (int) $logs[1]->delta, (int) $logs[1]->balance_after);
         $this->assertSame(600, (int) $logs[1]->balance_after);
+    }
+
+    public function test_dual_process_concurrent_deduct_cannot_overdraw(): void
+    {
+        if (!function_exists('pcntl_fork')) {
+            $this->markTestSkipped('Requires pcntl');
+        }
+
+        // F-TP-24-11: the overdraw race. Balance 100, two processes
+        // each try to deduct 80 with DISTINCT idempotency keys.
+        // Sequentially each deduction looks affordable; under real
+        // concurrency exactly one may land — the loser must observe
+        // the winner's committed balance and refuse, leaving
+        // balance 20 and exactly one ledger row. (The sequential
+        // insufficient-balance case in A015BalanceLedgerTest cannot
+        // prove the lock/chain holds here.)
+        $user = $this->makeRaceUser(['balance' => 100]);
+
+        [$parentResult, $childResult] = $this->runDualProcess(function (bool $isParent) use ($user): string {
+            $key = $isParent ? 'deduct-parent-1' : 'deduct-child-1';
+            $ok = (new UserService())->addBalance($user->id, -80, 'concurrent_test', $key, $key);
+            return $ok ? 'ok' : 'fail';
+        });
+
+        $this->assertEqualsCanonicalizing(['ok', 'fail'], [$parentResult, $childResult]);
+
+        $user->refresh();
+        $this->assertSame(20, (int) $user->balance);
+
+        $logs = BalanceLog::where('user_id', $user->id)->orderBy('id')->get();
+        $this->assertCount(1, $logs);
+        $this->assertSame(-80, (int) $logs[0]->delta);
+        $this->assertSame(20, (int) $logs[0]->balance_after);
+    }
+
+    public function test_dual_process_same_idempotency_key_replay_credits_once(): void
+    {
+        if (!function_exists('pcntl_fork')) {
+            $this->markTestSkipped('Requires pcntl');
+        }
+
+        // F-TP-24-11: the same-key replay race. Two processes submit
+        // the SAME idempotency key and delta at the same time (a
+        // retried payment callback racing itself). Both callers may
+        // be told "ok" (replay semantics), but the credit must land
+        // exactly once: one ledger row, balance 100 + 100 = 200.
+        $user = $this->makeRaceUser(['balance' => 100]);
+
+        [$parentResult, $childResult] = $this->runDualProcess(function (bool $isParent) use ($user): string {
+            $ok = (new UserService())->addBalance($user->id, 100, 'concurrent_test', 'replay-race-1', 'replay-race-1');
+            return $ok ? 'ok' : 'fail';
+        });
+
+        $this->assertSame('ok', $parentResult);
+        $this->assertSame('ok', $childResult);
+
+        $user->refresh();
+        $this->assertSame(200, (int) $user->balance);
+
+        $logs = BalanceLog::where('user_id', $user->id)->orderBy('id')->get();
+        $this->assertCount(1, $logs);
+        $this->assertSame(100, (int) $logs[0]->delta);
+        $this->assertSame(200, (int) $logs[0]->balance_after);
+        $this->assertSame('replay-race-1', $logs[0]->idempotency_key);
     }
 }

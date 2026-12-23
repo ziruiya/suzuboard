@@ -73,6 +73,28 @@ class A015BalanceLedgerTest extends TestCase
         $this->assertSame(100, (int) $user->fresh()->balance);
         $this->assertSame(1, BalanceLog::where('user_id', $user->id)->count());
 
+        // F-TP-24-15: pin the ACTUAL stored value after truncation,
+        // not just the row count. addBalance truncates the key to
+        // 191 chars, so the stored key is exactly the first 191
+        // chars of the submitted 220-char key.
+        $storedKey = BalanceLog::where('user_id', $user->id)->sole()->idempotency_key;
+        $this->assertSame(str_repeat('k', 191), $storedKey);
+
+        // Two distinct long keys that differ only AFTER the
+        // truncation point collapse onto the same stored key. The
+        // second credit is then replay-shaped: with a mismatched
+        // delta it is rejected, with a matching delta it reports
+        // success but credits nothing. Either way no second row
+        // lands and the balance does not move — the collision
+        // semantics are pinned here so a change to the truncation
+        // length or the replay check fails this test.
+        $collidingKey = str_repeat('k', 191) . str_repeat('x', 29);
+        $this->assertSame(220, strlen($collidingKey));
+        $this->assertFalse($service->addBalance($user->id, 777, 'explicit_test', 'ref-collision', $collidingKey));
+        $this->assertTrue($service->addBalance($user->id, 100, 'explicit_test', 'ref-collision', $collidingKey));
+        $this->assertSame(100, (int) $user->fresh()->balance);
+        $this->assertSame(1, BalanceLog::where('user_id', $user->id)->count());
+
         // Explicit source_type without idempotency_key allows multiple nullable-key entries.
         $this->assertTrue($service->addBalance($user->id, 50, 'explicit_test', 'ref-2', null));
         $this->assertTrue($service->addBalance($user->id, 25, 'explicit_test', 'ref-3', null));

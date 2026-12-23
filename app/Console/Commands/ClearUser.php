@@ -42,12 +42,19 @@ class ClearUser extends Command
             ->where('transfer_enable', 0)
             ->where('expired_at', 0)
             ->where('last_login_at', NULL)
+            // F-TP-24-21: staff accounts are never disposable
+            // empty accounts, whatever their fund columns say.
+            ->where('is_admin', 0)
+            ->where('is_staff', 0)
             ->where(function ($query) {
-                $query->where('balance', '<=', 0)
+                // Only an exactly-zero (or unset) balance is "no
+                // funds": a negative balance is money the user
+                // OWES, not an empty account.
+                $query->where('balance', 0)
                     ->orWhereNull('balance');
             })
             ->where(function ($query) {
-                $query->where('commission_balance', '<=', 0)
+                $query->where('commission_balance', 0)
                     ->orWhereNull('commission_balance');
             });
         $count = $builder->count();

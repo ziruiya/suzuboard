@@ -37,12 +37,13 @@ use Tests\TestCase;
  *    claim's settle-only branch to the grant-time reconciliation
  *    inside grantPaidTopup().
  *
- * T-03 note: the suite runs on a single sqlite connection, so a
- * true two-connection race cannot be expressed. The test drives
- * order creation from two independently fetched, mutually stale
- * user instances — the same interleaving shape as AUD-023 — which
- * exercises the row lock + incomplete-order guard that serializes
- * real races.
+ * T-03 note (F-TP-24-06): most of this suite runs on a single
+ * sqlite connection. The stale-instance interleaving is kept as
+ * T-03 (renamed to say exactly what it is), and the true
+ * two-connection race is covered separately by
+ * test_t03_real_dual_process_concurrent_purchase_admits_one_order,
+ * which forks two processes against a shared file database with
+ * barrier-synchronised first transactions (the A015 pattern).
  */
 class TrafficTopupTest extends TestCase
 {
@@ -340,7 +341,7 @@ class TrafficTopupTest extends TestCase
         $this->assertSame($base, (int) $this->freshUser($user)->transfer_enable);
         $this->assertSame(0, TrafficTopup::where('user_id', $user->id)->count());
     }
-    public function test_t03_concurrent_purchase_attempts_grant_once_per_order(): void
+    public function test_t03_stale_instance_purchase_attempts_grant_once_per_order(): void
     {
         $user = $this->makeBuyer();
         $base = 200 * self::GB;
@@ -348,11 +349,16 @@ class TrafficTopupTest extends TestCase
         $first = User::findOrFail($user->id);
         $second = User::findOrFail($user->id);
 
-        // Two mutually stale instances race to create an order: the
+        // F-TP-24-06: this is a SEQUENTIAL stale-instance
+        // interleaving on one connection (the first call has fully
+        // returned before the second starts) — it is not a true
+        // concurrency test and no longer claims to be. Two mutually
+        // stale instances attempt to create an order in turn: the
         // incomplete-order guard admits exactly one (the paid-era
         // serialization point — the free claim's applied-status
         // recheck moved to grantPaidTopup's order_id lookup, which
-        // T-02 exercises directly).
+        // T-02 exercises directly). The genuine two-process race
+        // lives in the next test.
         $order = OrderService::createTopupOrder($first, 1);
         try {
             OrderService::createTopupOrder($second, 1);
@@ -368,6 +374,113 @@ class TrafficTopupTest extends TestCase
         $this->assertSame(1, TrafficTopup::where('user_id', $user->id)
             ->where('status', TrafficTopup::STATUS_APPLIED)->count());
     }
+    public function test_t03_real_dual_process_concurrent_purchase_admits_one_order(): void
+    {
+        // F-TP-24-06: a TRUE two-process race for topup order
+        // creation. Two OS processes on separate connections to a
+        // shared file database, first transactions held at a
+        // filesystem barrier until both have arrived (the
+        // A015BalanceConcurrencyTest pattern), then both call
+        // createTopupOrder for the same user at the same time.
+        // The user row lock + incomplete-order guard must admit
+        // exactly one order; the loser is refused.
+        if (!function_exists('pcntl_fork')) {
+            $this->markTestSkipped('Requires pcntl');
+        }
+
+        $file = sys_get_temp_dir() . '/panel_test_' . bin2hex(random_bytes(12)) . '.sqlite';
+        fclose(fopen($file, 'x'));
+        $sideParent = $file . '.parent';
+        $sideChild = $file . '.child';
+
+        try {
+            // Close the RefreshDatabase wrapping transaction before
+            // re-pointing the connection at the file database;
+            // leaving it open across the purge would leak its
+            // transaction level into the next test's refresh.
+            while (DB::transactionLevel() > 0) {
+                DB::rollBack();
+            }
+            config([
+                'database.connections.sqlite.database' => $file,
+                'database.connections.sqlite.transaction_mode' => 'IMMEDIATE',
+                'database.connections.sqlite.busy_timeout' => 5000,
+                'cache.stores.redis' => ['driver' => 'array'],
+            ]);
+            DB::purge('sqlite');
+            \Tests\DatabaseIsolation::verify(DB::connection());
+            $this->artisan('migrate')->assertSuccessful();
+
+            $user = $this->makeBuyer();
+
+            DB::purge('sqlite');
+            $pid = pcntl_fork();
+            $this->assertNotSame(-1, $pid);
+
+            $mine = $pid ? $sideParent : $sideChild;
+            $peer = $pid ? $sideChild : $sideParent;
+            $ready = false;
+
+            try {
+                DB::connection()->beforeStartingTransaction(function () use ($mine, $peer, &$ready): void {
+                    if (!$ready) {
+                        touch($mine);
+                        $deadline = microtime(true) + 10;
+                        while (!is_file($peer) && microtime(true) < $deadline) {
+                            usleep(1000);
+                        }
+                        if (!is_file($peer)) {
+                            throw new \RuntimeException('Barrier failed');
+                        }
+                        $ready = true;
+                    }
+                });
+
+                $created = OrderService::createTopupOrder(User::findOrFail($user->id), 1);
+                $result = 'created:' . $created->id;
+            } catch (\App\Exceptions\ApiException $e) {
+                $result = 'refused:' . $e->getMessage();
+            } catch (\Throwable $e) {
+                $result = 'err:' . $e->getMessage();
+            }
+
+            if (!$pid) {
+                file_put_contents($mine, json_encode(['ready' => $ready, 'result' => $result]));
+                exit(0);
+            }
+
+            pcntl_waitpid($pid, $status);
+            $childPayload = json_decode((string) file_get_contents($peer), true);
+
+            $this->assertTrue(pcntl_wifexited($status) && pcntl_wexitstatus($status) === 0);
+            $this->assertTrue($ready);
+            $this->assertTrue((bool) ($childPayload['ready'] ?? false));
+
+            $results = [$result, $childPayload['result'] ?? ''];
+            $created = array_values(array_filter($results, fn ($r) => str_starts_with($r, 'created:')));
+            $refused = array_values(array_filter($results, fn ($r) => str_starts_with($r, 'refused:')));
+            $this->assertCount(1, $created, 'exactly one process may create the topup order: ' . json_encode($results));
+            $this->assertCount(1, $refused, 'the losing process must be refused: ' . json_encode($results));
+            $this->assertStringContainsString('未付款或开通中的订单', $refused[0]);
+            $this->assertSame(
+                1,
+                Order::where('user_id', $user->id)->where('type', Order::TYPE_TRAFFIC_TOPUP)->count()
+            );
+        } finally {
+            while (DB::transactionLevel() > 0) {
+                DB::rollBack();
+            }
+            DB::purge('sqlite');
+            config(['database.connections.sqlite.database' => ':memory:']);
+            DB::purge('sqlite');
+            @unlink($sideParent);
+            @unlink($sideChild);
+            @unlink($file);
+            @unlink($file . '-wal');
+            @unlink($file . '-shm');
+        }
+    }
+
     public function test_t04_cron_reset_deducts_topup(): void
     {
         $plan = $this->makePlan();
@@ -761,24 +874,71 @@ class TrafficTopupTest extends TestCase
         $user = $this->makeBuyer($plan);
         // Give the buyer a completed period order inside the current
         // segment so the time-based branch computes a real value.
-        $this->makeOrder($user, $plan, [
+        // (10 days old, not 30: its paid month must still cover the
+        // buyer's own completed order, so both orders sit in one
+        // segment and the independent expectation below is exact.)
+        $segmentOrder = $this->makeOrder($user, $plan, [
             'status' => Order::STATUS_COMPLETED,
-            'created_at' => time() - 30 * 86400,
-            'updated_at' => time() - 30 * 86400,
+            'created_at' => time() - 10 * 86400,
+            'updated_at' => time() - 10 * 86400,
         ]);
+        $buyerOrderId = (int) Order::where('user_id', $user->id)
+            ->where('status', Order::STATUS_COMPLETED)
+            ->where('period', Plan::PERIOD_MONTHLY)
+            ->where('id', '!=', $segmentOrder->id)
+            ->value('id');
+        $this->assertGreaterThan(0, $buyerOrderId);
 
-        // TOPUP-PAID: purchase first (an open order would block
-        // topup order creation); branch B reads plan TE and u/d,
-        // never the grant, so both invocations stay comparable.
+        // F-TP-24-05: pin the valuation ABSOLUTELY, before and after
+        // the topup — the old shape only compared two post-purchase
+        // invocations with each other, which stays green even if
+        // the topup inflates both. Branch B prorates the segment's
+        // completed-order sum over the subscription window; the
+        // expectation is recomputed here from the raw rows (two
+        // monthly orders of 2900 in one segment, u/d = 0):
+        //   expected = sum x (expired_at - now) / (expired_at - first_order_at)
+        // Subject orders are COMPLETED one-time orders: branch B
+        // excludes that period from its base, so a subject never
+        // pollutes the valuation it measures, and being completed
+        // it does not block the purchase either.
+        $subject = function () use ($user, $plan) {
+            return $this->makeOrder($this->freshUser($user), $plan, [
+                'period' => Plan::PERIOD_ONETIME,
+                'status' => Order::STATUS_COMPLETED,
+            ]);
+        };
+        $expectedOf = function () use ($user): float {
+            $fresh = $this->freshUser($user);
+            $base = Order::where('user_id', $user->id)
+                ->where('status', Order::STATUS_COMPLETED)
+                ->whereNotIn('period', [Plan::PERIOD_RESET_TRAFFIC, Plan::PERIOD_ONETIME, Plan::PERIOD_TRAFFIC_TOPUP]);
+            $sum = (float) $base->get()->sum(fn ($o) => (int) $o->total_amount + (int) $o->balance_amount + (int) $o->surplus_amount - (int) $o->surplus_credit);
+            $firstAt = (int) $base->min('created_at');
+            $expiredAt = (int) $fresh->expired_at;
+            return $sum * max(0, $expiredAt - time()) / max(1, $expiredAt - $firstAt);
+        };
+
+        $preOrder = $subject();
+        $this->invokeSurplusValue($this->freshUser($user), $preOrder);
+        $preAmount = (int) $preOrder->surplus_amount;
+        $this->assertGreaterThan(0, $preAmount);
+        $this->assertEqualsWithDelta($expectedOf(), $preAmount, 2.0);
+        $preIds = array_map('intval', $preOrder->surplus_order_ids ?? []);
+        $this->assertEqualsCanonicalizing([$segmentOrder->id, $buyerOrderId], $preIds);
+
         $this->buyTopup($user);
+        $topupOrderId = (int) Order::where('user_id', $user->id)
+            ->where('type', Order::TYPE_TRAFFIC_TOPUP)->value('id');
+        $this->assertGreaterThan(0, $topupOrderId);
 
-        $orderA = $this->makeOrder($this->freshUser($user), $plan);
-        $this->invokeSurplusValue($this->freshUser($user), $orderA);
-
-        $orderB = $this->makeOrder($this->freshUser($user), $plan);
-        $this->invokeSurplusValue($this->freshUser($user), $orderB);
-
-        $this->assertSame((int) $orderA->surplus_amount, (int) $orderB->surplus_amount);
+        $postOrder = $subject();
+        $this->invokeSurplusValue($this->freshUser($user), $postOrder);
+        $postAmount = (int) $postOrder->surplus_amount;
+        $this->assertEqualsWithDelta($expectedOf(), $postAmount, 2.0);
+        $this->assertEqualsWithDelta($preAmount, $postAmount, 2.0);
+        $postIds = array_map('intval', $postOrder->surplus_order_ids ?? []);
+        $this->assertSame($preIds, $postIds);
+        $this->assertNotContains($topupOrderId, $postIds);
     }
 
     // ---------------- T-09: stale-record reconciliation on claim ----------------

@@ -521,6 +521,88 @@ class TrafficTopupPurchaseTest extends TestCase
         $this->assertSame(1, TrafficTopup::where('user_id', $user->id)->count());
     }
 
+    public function test_purchase_allowed_at_exactly_24h_remaining_end_to_end(): void
+    {
+        // F-TP-24-01: the exact 24h boundary on the REAL eligibility
+        // path — purchaseEligibilityReason() and createTopupOrder()
+        // themselves, not only the extracted predicate. The service
+        // reads time() itself, so the anchor is pinned relative to
+        // a sampled second. Certification argument: the judgement
+        // instant t satisfies t >= $now (monotonic clock) while the
+        // anchor is $now + 86400, so the remaining time at judgement
+        // is at most 86400; a refusal can therefore only be the
+        // guard misfiring if it happens while the clock still reads
+        // $now, and a success can only have been judged at exactly
+        // 86400 remaining (any later judgement would have refused).
+        $user = $this->makeBuyer();
+        $service = app(TrafficTopupService::class);
+        $guard = TrafficTopupService::CYCLE_END_PURCHASE_GUARD_SECONDS;
+
+        $order = null;
+        for ($attempt = 0; $attempt < 100 && $order === null; $attempt++) {
+            $now = time();
+            DB::table('v2_user')->where('id', $user->id)
+                ->update(['next_reset_at' => $now + $guard]);
+            if (time() !== $now) {
+                continue; // ticked during setup: remaining is no longer exact
+            }
+            $reason = $service->purchaseEligibilityReason($this->freshUser($user), 1);
+            if ($reason !== null) {
+                if (time() === $now) {
+                    $this->fail('exactly 24h remaining must stay purchasable on the real eligibility path, got: ' . $reason);
+                }
+                continue; // ticked mid-judgement: legitimately inside the window now
+            }
+            try {
+                $order = OrderService::createTopupOrder($this->freshUser($user), 1);
+            } catch (ApiException $e) {
+                if (time() === $now) {
+                    $this->fail('createTopupOrder refused at exactly 24h remaining: ' . $e->getMessage());
+                }
+                // Ticked before judgement: the refusal is the
+                // correct 23:59:59.x verdict, not evidence about
+                // the exact point. No order exists; retry.
+            }
+        }
+
+        $this->assertNotNull($order, 'no exact-24h attempt landed within 100 tries');
+        $this->assertSame(Order::TYPE_TRAFFIC_TOPUP, (int) $order->type);
+        $this->assertSame(1, (int) $order->topup_portions);
+        $this->assertSame(
+            1,
+            Order::where('user_id', $user->id)->where('type', Order::TYPE_TRAFFIC_TOPUP)->count()
+        );
+    }
+
+    public function test_purchase_refused_at_24h_minus_one_second_end_to_end(): void
+    {
+        // F-TP-24-01, the other side of the exact boundary on the
+        // real path: 24h minus one second remaining. Judgement can
+        // only happen at or after the sampled second, so the
+        // remaining time at judgement is at most 86399 — the
+        // refusal is deterministic, no tick lottery involved.
+        $user = $this->makeBuyer();
+        $service = app(TrafficTopupService::class);
+        $guard = TrafficTopupService::CYCLE_END_PURCHASE_GUARD_SECONDS;
+        DB::table('v2_user')->where('id', $user->id)
+            ->update(['next_reset_at' => time() + $guard - 1]);
+
+        $this->assertSame(
+            'cycle_ending',
+            $service->purchaseEligibilityReason($this->freshUser($user), 1)
+        );
+        try {
+            OrderService::createTopupOrder($this->freshUser($user), 1);
+            $this->fail('purchase at 24h minus one second should have been refused');
+        } catch (ApiException $e) {
+            $this->assertStringContainsString('即将结束', $e->getMessage());
+        }
+        $this->assertSame(
+            0,
+            Order::where('user_id', $user->id)->where('type', Order::TYPE_TRAFFIC_TOPUP)->count()
+        );
+    }
+
     public function test_cycle_guard_lifts_after_reset_reanchors(): void
     {
         $user = $this->makeBuyer();

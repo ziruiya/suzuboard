@@ -75,4 +75,45 @@ class A015ClearUserFundGateTest extends TestCase
 
         $this->assertNotNull(User::find($bothZero->id), '--dry-run must delete nothing even when --force is given');
     }
+
+    public function test_clear_user_retains_subscribed_admin_staff_and_negative_balance_accounts(): void
+    {
+        // F-TP-24-21: the fund gate is not the only retention axis
+        // of this destructive command. Every account below is
+        // zero-fund on the original fixture axes (plan-less shape
+        // aside), so each one isolates a single additional axis:
+        // an active subscription, an admin/staff role, and a
+        // negative (owed) balance must each independently keep the
+        // account out of the sweep.
+        $plan = \App\Models\Plan::create([
+            'group_id' => null,
+            'name' => 'ClearGate Plan',
+            'transfer_enable' => 200,
+            'show' => 1,
+            'sort' => 1,
+            'renew' => 1,
+            'prices' => ['monthly' => 1000],
+            'content' => null,
+            'created_at' => time(),
+            'updated_at' => time(),
+        ]);
+        $withPlan = $this->makeUnsubscribedUser([
+            'plan_id' => $plan->id,
+            'expired_at' => time() + 30 * 86400,
+        ]);
+        $admin = $this->makeUnsubscribedUser(['is_admin' => 1]);
+        $staff = $this->makeUnsubscribedUser(['is_staff' => 1]);
+        $negativeBalance = $this->makeUnsubscribedUser(['balance' => -100]);
+        $negativeCommission = $this->makeUnsubscribedUser(['commission_balance' => -50]);
+        $bothZero = $this->makeUnsubscribedUser([]);
+
+        $this->artisan('clear:user', ['--force' => true])->assertSuccessful();
+
+        $this->assertNotNull(User::find($withPlan->id), 'User with an active plan must be retained');
+        $this->assertNotNull(User::find($admin->id), 'Admin account must be retained');
+        $this->assertNotNull(User::find($staff->id), 'Staff account must be retained');
+        $this->assertNotNull(User::find($negativeBalance->id), 'User with a negative (owed) balance must be retained');
+        $this->assertNotNull(User::find($negativeCommission->id), 'User with a negative commission balance must be retained');
+        $this->assertNull(User::find($bothZero->id), 'Plain zero-fund unsubscribed user must still be deleted');
+    }
 }
