@@ -84,7 +84,14 @@ class ShardBackfillClassifierTest extends TestCase
         $this->assertSame('enterprise_exclusive', C::classifyServer(70, ['8'], $ent, $entNodes, $lines)['category']);
         $this->assertSame('enterprise_exclusive', C::classifyServer(61, ['99'], $ent, $entNodes, $lines)['category']);
         $this->assertNull(C::classifyServer(70, ['8'], $ent, $entNodes, $lines)['shard_id']);
-        foreach ([52, 53, 54, 55] as $id) { // DB-06 golden: AGENT_INFRA_SERVER_IDS frozen literal
+        // F-TP-26-27: the foreach below iterates the implementation's own
+        // constant, so it would execute zero assertions if the list were
+        // emptied and would silently follow any wrong edit of the list.
+        // Pin the plugin-node roster against an independent literal
+        // expectation first (the four agent/infrastructure server ids).
+        $this->assertSame([52, 53, 54, 55], C::AGENT_INFRA_SERVER_IDS, 'agent infra roster must stay exactly the four known plugin nodes');
+        $this->assertCount(4, C::AGENT_INFRA_SERVER_IDS);
+        foreach (C::AGENT_INFRA_SERVER_IDS as $id) {
             $c = C::classifyServer($id, ['2'], $ent, $entNodes, $lines);
             $this->assertSame('agent_infrastructure', $c['category'], 'plugin nodes are not enterprise (修-6)');
             $this->assertNull($c['shard_id']);

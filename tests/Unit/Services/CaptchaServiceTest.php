@@ -6,6 +6,7 @@ use App\Services\CaptchaService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
 use Tests\TestCase;
 
 class CaptchaServiceTest extends TestCase
@@ -33,11 +34,11 @@ class CaptchaServiceTest extends TestCase
         $this->service = app(CaptchaService::class);
     }
 
-    private function makeRequest(bool $withAppHeader): Request
+    private function makeRequest(bool $withAppHeader, array $params = []): Request
     {
-        $request = Request::create('/api/v1/passport/comm/sendEmailVerify', 'POST', [
+        $request = Request::create('/api/v1/passport/comm/sendEmailVerify', 'POST', array_merge([
             'email' => 'user@example.com',
-        ]);
+        ], $params));
         if ($withAppHeader) {
             $request->headers->set('X-Suzu-App', '1');
         }
@@ -95,6 +96,44 @@ class CaptchaServiceTest extends TestCase
         $this->assertSame('local', CaptchaService::appCaptchaMode());
 
         [$valid, $error] = $this->service->verify($this->makeRequest(true));
+
+        $this->assertFalse($valid);
+        $this->assertSame(400, $error[0]);
+    }
+
+    // F-TP-26-10: positive control. Every case above only proves that
+    // tokenless requests are rejected; without this pair, verify() could
+    // be broken into an unconditional reject-everything and the whole
+    // file would still pass. A faked siteverify success must let a
+    // request carrying a token through, and a faked failure must not.
+    public function test_turnstile_valid_token_is_accepted(): void
+    {
+        admin_setting(['app_captcha_mode' => 'turnstile', 'turnstile_secret_key' => 'test-secret']);
+        Http::fake([
+            'https://challenges.cloudflare.com/*' => Http::response(['success' => true], 200),
+        ]);
+
+        [$valid, $error] = $this->service->verify($this->makeRequest(true, [
+            'turnstile_token' => 'valid-token',
+        ]));
+
+        $this->assertTrue($valid);
+        $this->assertNull($error);
+        Http::assertSent(fn ($request) => str_contains($request->url(), 'challenges.cloudflare.com/turnstile/v0/siteverify')
+            && $request['response'] === 'valid-token'
+            && $request['secret'] === 'test-secret');
+    }
+
+    public function test_turnstile_rejected_token_stays_rejected(): void
+    {
+        admin_setting(['app_captcha_mode' => 'turnstile', 'turnstile_secret_key' => 'test-secret']);
+        Http::fake([
+            'https://challenges.cloudflare.com/*' => Http::response(['success' => false], 200),
+        ]);
+
+        [$valid, $error] = $this->service->verify($this->makeRequest(true, [
+            'turnstile_token' => 'rejected-token',
+        ]));
 
         $this->assertFalse($valid);
         $this->assertSame(400, $error[0]);

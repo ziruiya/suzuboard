@@ -94,31 +94,118 @@ class RegisterServiceTest extends TestCase
 
     public function test_register_handles_a_concurrent_duplicate_email_insert(): void
     {
+        // F-TP-26-08: the previous version of this test pre-committed the
+        // competing user sequentially BEFORE calling register(), so
+        // validateRegister() rejected the request on its existence check
+        // and the insert-time unique-conflict path was never exercised
+        // (it stayed green even with the UniqueConstraintViolationException
+        // catch in register() disabled). This version reproduces the real
+        // race interleaving deterministically: a competing registration
+        // commits through an INDEPENDENT second connection at the
+        // production 'user.register.before' hook seam — i.e. after this
+        // request has passed validation but before its INSERT runs — so
+        // the guarded creation genuinely hits the email unique index
+        // mid-flight and register() must surface the duplicate-email
+        // outcome (400201), not an exception / 500. (A two-process fork
+        // race was tried first; on SQLite the loser dies with
+        // SQLITE_BUSY_SNAPSHOT before reaching the unique index, an
+        // artifact InnoDB does not have, so the interleaving is pinned
+        // at the hook seam instead.)
         $email = 'race@example.com';
-        Cache::put(CacheKey::get('EMAIL_VERIFY_CODE', $email), 123456, 300);
+        // Tests\DatabaseIsolation only permits scratch SQLite files
+        // named panel_test_*.sqlite directly in the temp directory.
+        $tag = 'reg_race_' . uniqid();
+        $dbFile = sys_get_temp_dir() . '/panel_test_' . $tag . '.sqlite';
+        touch($dbFile);
+        // The shared file database lives on its OWN named connections
+        // and becomes the default only for the duration of this test:
+        // the RefreshDatabase-managed in-memory connection (and its
+        // process-static PDO / wrapping transaction) is never purged or
+        // repointed, so neighbouring tests are unaffected.
+        try {
+            config()->set('database.connections.sqlite_file', [
+                'driver' => 'sqlite',
+                'database' => $dbFile,
+                'prefix' => '',
+                'foreign_key_constraints' => true,
+                'busy_timeout' => 30000,
+                'journal_mode' => 'wal',
+                'synchronous' => 'normal',
+            ]);
+            config()->set('database.default', 'sqlite_file');
+            \Illuminate\Support\Facades\Artisan::call('migrate:fresh', ['--force' => true]);
 
-        // SG-04-R2-R1-R1 re-seam: creation now persists inside
-        // UserService::createUserPersisted(), so the race is simulated
-        // by committing the competing registration first; the guarded
-        // creation then hits the email unique index at INSERT and the
-        // service must surface the duplicate-email outcome, not a 500.
-        User::forceCreate([
-            'email' => $email,
-            'password' => password_hash('password123', PASSWORD_DEFAULT),
-            'uuid' => Helper::guid(true),
-            'token' => Helper::guid(true),
-            'created_at' => time(),
-            'updated_at' => time(),
-        ]);
+            // Rebuild the setUp fixtures on the file-backed database
+            // (Setting keeps its state in the settings table + redis
+            // store, both reset by the reconnect / fresh migration).
+            config()->set('cache.stores.redis', ['driver' => 'array']);
+            Cache::forgetDriver('redis');
+            app()->forgetInstance(Setting::class);
+            admin_setting([
+                'email_verify' => 1,
+                'email_whitelist_enable' => 0,
+                'email_gmail_limit_enable' => 0,
+                'stop_register' => 0,
+                'invite_force' => 0,
+                'captcha_enable' => 0,
+                'register_limit_by_ip_enable' => 0,
+            ]);
+            Cache::put(CacheKey::get('EMAIL_VERIFY_CODE', $email), 123456, 300);
 
-        [$success, $result] = $this->service->register($this->makeRequest([
-            'email' => $email,
-            'email_code' => '123456',
-        ]));
+            config()->set('database.connections.sqlite_race', [
+                'driver' => 'sqlite',
+                'database' => $dbFile,
+                'prefix' => '',
+                'foreign_key_constraints' => true,
+                'busy_timeout' => 30000,
+                'journal_mode' => 'wal',
+                'synchronous' => 'normal',
+            ]);
 
-        $this->assertFalse($success);
-        $this->assertSame(400201, $result[0]);
-        $this->assertSame(1, User::byEmail($email)->count());
+            $hookFired = false;
+            $existedAtHook = null;
+            \App\Services\Plugin\HookManager::register('user.register.before', function ($request) use ($email, &$hookFired, &$existedAtHook) {
+                $hookFired = true;
+                // Validation has already passed at this point; the
+                // competing row must not exist yet on this connection.
+                $existedAtHook = User::byEmail($email)->exists();
+                $competitor = new User;
+                $competitor->setConnection('sqlite_race');
+                $competitor->forceFill([
+                    'email' => $email,
+                    'password' => password_hash('password123', PASSWORD_DEFAULT),
+                    'uuid' => Helper::guid(true),
+                    'token' => Helper::guid(true),
+                    'created_at' => time(),
+                    'updated_at' => time(),
+                ]);
+                $competitor->save();
+            });
+
+            try {
+                [$success, $result] = $this->service->register($this->makeRequest([
+                    'email' => $email,
+                    'email_code' => '123456',
+                ]));
+            } finally {
+                \App\Services\Plugin\HookManager::remove('user.register.before');
+            }
+
+            $this->assertTrue($hookFired, 'the competing commit must land inside register()');
+            $this->assertFalse($existedAtHook, 'validation passed before the competing commit existed');
+            $this->assertFalse($success);
+            $this->assertSame(400201, $result[0]);
+            $this->assertSame(1, User::byEmail($email)->count());
+        } finally {
+            config()->set('database.default', 'sqlite');
+            \Illuminate\Support\Facades\DB::disconnect('sqlite_file');
+            \Illuminate\Support\Facades\DB::purge('sqlite_file');
+            \Illuminate\Support\Facades\DB::disconnect('sqlite_race');
+            \Illuminate\Support\Facades\DB::purge('sqlite_race');
+            @unlink($dbFile);
+            @unlink($dbFile . '-wal');
+            @unlink($dbFile . '-shm');
+        }
     }
 
 
