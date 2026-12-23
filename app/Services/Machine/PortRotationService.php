@@ -140,6 +140,8 @@ class PortRotationService
             }
             PortRotationLog::create([
                 'user_id' => $user->id,
+                'actor_type' => 'user',
+                'actor_id' => $user->id,
                 'assignment_type' => $type,
                 'assignment_id' => $assignmentId,
                 'detail' => json_encode($summary),

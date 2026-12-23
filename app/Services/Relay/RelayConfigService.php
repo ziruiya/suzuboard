@@ -173,6 +173,7 @@ class RelayConfigService
                 'payload' => $payload,
                 'status' => RelayConfigOutbox::STATUS_PENDING,
                 'created_by' => $actorId,
+                'actor_type' => $actorType,
                 'created_at' => now(),
             ]);
 
@@ -396,6 +397,7 @@ class RelayConfigService
                 'payload' => $payload,
                 'status' => RelayConfigOutbox::STATUS_PENDING,
                 'created_by' => $actorId,
+                'actor_type' => $actorType,
                 'created_at' => now(),
             ]);
             $machine->forceFill([
