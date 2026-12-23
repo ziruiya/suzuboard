@@ -7,8 +7,8 @@
 -- autoheal-h1-preplan-freeze-20261130), section 2 DB_IDENTITY:
 -- four identities (runtime / maintenance / migration / executor),
 -- per-category grant matrix, GRANT-01..GRANT-10 evidence set.
--- Full text: UMIDORI /root/gpt-preplan/h1-reply.txt section 2.
--- Local pointer: ~/release-1129/STATUS.md (2026-11-30 freeze entry).
+-- Full text: deployment-side AUTOHEAL H1 preplan record, section 2
+-- (held by the deploy coordinator; not stored in this repository).
 --
 -- THIS SCRIPT IS APPLIED AT DEPLOY TIME ONLY (by the coordinator).
 -- It contains NO plaintext password: the deploy step substitutes the
@@ -31,7 +31,15 @@
 --                       runtime identity is host-scoped on purpose:
 --                       credential use from any other host is refused.
 --
--- Idempotency: CREATE USER IF NOT EXISTS + GRANT are idempotent.
+-- Idempotency & rotation: CREATE USER IF NOT EXISTS + GRANT are
+-- idempotent, but CREATE USER IF NOT EXISTS alone does NOT rotate
+-- an existing account's password or host. Each CREATE below is
+-- therefore paired with an ALTER USER ... IDENTIFIED BY using the
+-- same substituted token: re-running this script DOES apply the
+-- currently substituted password to existing accounts (that is the
+-- rotation path), while a changed __APP_HOST__ still requires
+-- creating the new host-scoped account (the CREATE statements do
+-- that; retire the old host entry operationally).
 -- Re-running does NOT remove extra privileges granted out of band;
 -- the REVOKE block at the end re-asserts the frozen negative space
 -- (no DELETE for runtime anywhere, no writes outside autoheal_*,
@@ -92,6 +100,11 @@ DROP PROCEDURE IF EXISTS `autoheal_assert_placeholders_substituted`;
 --      DDL / GRANT OPTION        : NOWHERE
 -- ---------------------------------------------------------------------
 CREATE USER IF NOT EXISTS 'autoheal_runtime'@'__APP_HOST__'
+    IDENTIFIED BY '__AUTOHEAL_RUNTIME_PASSWORD__';
+-- Rotation on re-run: CREATE USER IF NOT EXISTS leaves an existing
+-- account's password untouched, so apply the substituted token
+-- explicitly (F-D-01-04).
+ALTER USER 'autoheal_runtime'@'__APP_HOST__'
     IDENTIFIED BY '__AUTOHEAL_RUNTIME_PASSWORD__';
 
 -- 1a. Registry & dependency edges (资产注册、依赖关系): S/I/U
@@ -268,6 +281,10 @@ REVOKE DELETE ON `__PANEL_DB__`.`autoheal_corrections` FROM 'autoheal_runtime'@'
 --    operation per frozen matrix section 2.3).
 -- ---------------------------------------------------------------------
 CREATE USER IF NOT EXISTS 'autoheal_maintenance'@'__APP_HOST__'
+    IDENTIFIED BY '__AUTOHEAL_MAINTENANCE_PASSWORD__';
+-- Rotation on re-run: same ALTER USER pairing as the runtime
+-- identity above (F-D-01-04).
+ALTER USER 'autoheal_maintenance'@'__APP_HOST__'
     IDENTIFIED BY '__AUTOHEAL_MAINTENANCE_PASSWORD__';
 GRANT SELECT, DELETE ON `__PANEL_DB__`.`autoheal_observations`
     TO 'autoheal_maintenance'@'__APP_HOST__';
