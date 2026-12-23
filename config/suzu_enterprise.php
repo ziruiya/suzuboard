@@ -43,18 +43,18 @@ return [
      * answer; a single immediate probe misjudges that lag as failure.
      * Default total window ≈ 210 s of sleeps plus probe time.
      */
-    'delivery_verify_backoff_seconds' => array_map('intval', explode(',', (string) env('SUZU_ENT_DELIVERY_VERIFY_BACKOFF', '20,40,60,90'))),
+    'delivery_verify_backoff_seconds' => array_values(array_filter(array_map('intval', explode(',', (string) env('SUZU_ENT_DELIVERY_VERIFY_BACKOFF', '20,40,60,90'))), fn (int $v): bool => $v > 0)) ?: [20, 40, 60, 90],
     // R4-M02: independent endpoint for probe-contention deferrals of the
     // delivery verification job (never counted as health failures).
-    'delivery_verify_max_deferrals' => (int) env('SUZU_ENT_DELIVERY_VERIFY_MAX_DEFERRALS', 20),
-    'delivery_verify_defer_deadline_seconds' => (int) env('SUZU_ENT_DELIVERY_VERIFY_DEFER_DEADLINE', 3600),
+    'delivery_verify_max_deferrals' => max(0, min(1000, (int) env('SUZU_ENT_DELIVERY_VERIFY_MAX_DEFERRALS', 20))),
+    'delivery_verify_defer_deadline_seconds' => max(60, min(604800, (int) env('SUZU_ENT_DELIVERY_VERIFY_DEFER_DEADLINE', 3600))),
 
     /*
      * Same doctrine for the kit builder's post-materialize verification:
      * sleeps happen only after a FAILED attempt (the agent-sync-lag
      * signal), never between passing attempts.
      */
-    'build_verify_backoff_seconds' => array_map('intval', explode(',', (string) env('SUZU_ENT_BUILD_VERIFY_BACKOFF', '15,30,45,60'))),
+    'build_verify_backoff_seconds' => array_values(array_filter(array_map('intval', explode(',', (string) env('SUZU_ENT_BUILD_VERIFY_BACKOFF', '15,30,45,60'))), fn (int $v): bool => $v > 0)) ?: [15, 30, 45, 60],
 
     /*
      * Same doctrine for kit health verification (verifyKit full mode):
@@ -66,7 +66,7 @@ return [
      * health result. Default total window ≈ 210 s of sleeps plus
      * probe time, comfortably covering the pull cycle.
      */
-    'health_verify_backoff_seconds' => array_map('intval', explode(',', (string) env('SUZU_ENT_HEALTH_VERIFY_BACKOFF', '20,40,60,90'))),
+    'health_verify_backoff_seconds' => array_values(array_filter(array_map('intval', explode(',', (string) env('SUZU_ENT_HEALTH_VERIFY_BACKOFF', '20,40,60,90'))), fn (int $v): bool => $v > 0)) ?: [20, 40, 60, 90],
 
     /*
      * F-P-19-02: probe identity (EnterpriseInventoryHealthService::probeUser)

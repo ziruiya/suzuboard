@@ -15,9 +15,11 @@
 return [
     'cloudflare' => [
         // Token with Zone.DNS Edit on the panel zones.
-        // Set SUZU_CF_API_TOKEN in the panel .env. Falls back to the
-        // generic CLOUDFLARE_API_TOKEN if present.
-        'api_token' => env('SUZU_CF_API_TOKEN', env('CLOUDFLARE_API_TOKEN')),
+        // Set SUZU_CF_API_TOKEN in the panel .env. There is deliberately
+        // no fallback to the generic CLOUDFLARE_API_TOKEN: <redacted>
+        // a separate, broader credential and must not silently widen its
+        // usage surface into the endpoint/DNS-cutover features here.
+        'api_token' => env('SUZU_CF_API_TOKEN'),
         // DA-19: the two enterprise DNS services
         // (CloudflareEnterpriseDnsService, EnterpriseRelayDnsService)
         // read the token / zone id through these config keys, never
@@ -121,7 +123,7 @@ return [
         'io_timeout' => (int) env('SUZU_ENDPOINT_IO_TIMEOUT', 8),
         'singbox_timeout' => (int) env('SUZU_ENDPOINT_SINGBOX_TIMEOUT', 30),
         // Reachability + exit-IP checks performed through the probed node.
-        'http_check_url' => env('SUZU_ENDPOINT_HTTP_CHECK_URL', 'http://www.gstatic.com/generate_204'),
+        'http_check_url' => env('SUZU_ENDPOINT_HTTP_CHECK_URL', 'https://www.gstatic.com/generate_204'),
         'ip_echo_url' => env('SUZU_ENDPOINT_IP_ECHO_URL', 'https://api.ipify.org'),
     ],
 ];

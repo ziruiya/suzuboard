@@ -22,9 +22,14 @@ use Illuminate\Support\Facades\File;
 Route::get('/', function (Request $request) {
     if (admin_setting('app_url') && admin_setting('safe_mode_enable', 0)) {
         $requestHost = $request->getHost();
-        $configHost = parse_url(admin_setting('app_url'), PHP_URL_HOST);
+        $configHost = parse_url((string) admin_setting('app_url'), PHP_URL_HOST);
         
-        if ($requestHost !== $configHost) {
+        if (!is_string($configHost) || $configHost === '') {
+            // app_url is set but has no parseable host: comparing
+            // against null would 403 every homepage request. Degrade
+            // to a logged skip instead of locking the site.
+            Log::warning('safe_mode host check skipped: app_url has no parseable host', ['app_url' => admin_setting('app_url')]);
+        } elseif ($requestHost !== $configHost) {
             abort(403);
         }
     }
@@ -85,14 +90,16 @@ Route::get('/', function (Request $request) {
         $renderParams = [
             'title' => admin_setting('app_name', 'Suzu'),
             'theme' => $theme,
-            'version' => app(UpdateService::class)->getCurrentVersion(),
+            // The public homepage must not leak the exact application
+            // version to unauthenticated visitors (passive fingerprint).
+            'version' => '',
             'description' => admin_setting('app_description', ''),
             'logo' => $opsLogo,
             'ops_registry_version' => $opsVersion,
             'theme_config' => $themeService->getConfig($theme)
         ];
         return view('theme::' . $theme . '.dashboard', $renderParams);
-    } catch (Exception $e) {
+    } catch (\Throwable $e) {
         Log::error('Theme rendering failed', [
             'theme' => $theme,
             'error' => $e->getMessage()
@@ -101,7 +108,9 @@ Route::get('/', function (Request $request) {
     }
 });
 
-//TODO:: 兼容
+// Legacy admin entry route: the secure_path segment predates the
+// current admin routing and is kept so existing admin bookmarks and
+// menu links keep working.
 Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())), function () {
     return view('admin', [
         'title' => admin_setting('app_name', 'Suzu'),
