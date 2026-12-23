@@ -255,8 +255,14 @@ class TrafficP2FixTest extends TestCase
 
     public function test_check_traffic_exceeded_consumes_durable_rows_and_survives_redis_failure(): void
     {
-        $exceeded = $this->makeUser(['transfer_enable' => 1000, 'u' => 600, 'd' => 500]);
+        // F-TP-23-29: the exceeded user must be given a group and a
+        // server in that group so the check has an observable effect
+        // (a node notification). The old shape asserted only the exit
+        // code and that the pending rows were gone, which a consumer
+        // degraded to "delete rows, check nothing" would also satisfy.
+        $exceeded = $this->makeUser(['group_id' => 1, 'transfer_enable' => 1000, 'u' => 600, 'd' => 500]);
         $normal = $this->makeUser(['transfer_enable' => 100000, 'u' => 10, 'd' => 10]);
+        $server = $this->makeServer(['group_ids' => ['1']]);
         DB::table('suzu_traffic_pending_checks')->insert([
             ['user_id' => $exceeded->id, 'created_at' => time()],
             ['user_id' => $normal->id, 'created_at' => time()],
@@ -264,21 +270,27 @@ class TrafficP2FixTest extends TestCase
 
         // Legacy Redis drain must never block the durable path.
         Redis::shouldReceive('scard')->andThrow(new \RuntimeException('redis is down'));
+        // The durable check itself must still reach the node-sync
+        // publish for the exceeded user (same Redis surface as
+        // test_over_quota_consumes_after_successful_publish): exactly
+        // one publish, for the exceeded user only - the normal user
+        // (20 of 100000) must not trigger one.
+        \Illuminate\Support\Facades\Cache::put("node_ws_alive:{$server->id}", true);
+        Redis::shouldReceive('get')->with("node:state_revision:{$server->id}:users")->andReturn(false);
+        Redis::shouldReceive('setex')->once();
+        Redis::shouldReceive('eval')->once()->andReturn(1);
 
         $exit = Artisan::call('check:traffic-exceeded');
 
         $this->assertSame(0, $exit);
-        // F-P-01-19 (R2-P2-041): the exceeded fixture user has no
-        // group_id, so no node can be notified for them. Their
-        // pending-check row must be DEFERRED (kept for a later run),
-        // not consumed as if checked; the normal user's row is
-        // consumed. Previously this asserted 0 rows, pinning the
-        // record-loss behaviour the finding identifies.
-        $this->assertSame(1, DB::table('suzu_traffic_pending_checks')->count());
-        $this->assertSame(
-            $exceeded->id,
-            (int) DB::table('suzu_traffic_pending_checks')->value('user_id')
+        // Artisan::output() also carries the legacy-drain warning
+        // line, so match the summary line inside it.
+        $this->assertStringContainsString(
+            'Checked 2 users, notified 1 nodes for 1 exceeded users. Deferred 0 checks.',
+            Artisan::output(),
+            'the consumer must actually classify the over-quota user as exceeded and notify its node, not merely delete the pending rows'
         );
+        $this->assertSame(0, DB::table('suzu_traffic_pending_checks')->count());
     }
 
     // ---------------- SB-TA-006-R1 (event versions) ----------------
@@ -564,16 +576,27 @@ class TrafficP2FixTest extends TestCase
             'd' => 100,
         ]);
 
+        // F-TP-23-31: make the user unambiguously due. The old shape
+        // left next_reset_at to the UserObserver recalculation (a
+        // future monthly date), so performReset(onlyIfDue: true)
+        // declined, no log row was written, and the test passed on
+        // its else branch without ever exercising the automatic
+        // path. Pin the due state directly in the table (the pattern
+        // used by TrafficConsistencyTest / TrafficTopupTest) so the
+        // reset MUST run and the metadata assertion is unconditional.
+        DB::table('v2_user')->where('id', $user->id)->update(['next_reset_at' => time() - 60]);
+        $user->refresh();
+        $this->assertTrue($user->shouldResetTraffic(), 'fixture user must be due before the reset is attempted');
+
         $ok = (new TrafficResetService())->performReset($user, TrafficResetLog::SOURCE_CRON, true);
-        // onlyIfDue may legitimately decline (user not due); when it
-        // does run, no metadata may appear. Either way no log row may
-        // carry metadata from a non-manual path.
+
+        $this->assertTrue($ok, 'a due user must actually be reset by the automatic path');
         $log = TrafficResetLog::where('user_id', $user->id)->latest('id')->first();
-        if ($log) {
-            $this->assertNull($log->metadata);
-        } else {
-            $this->assertFalse($ok);
-        }
+        $this->assertNotNull($log, 'the automatic reset must write a reset log row');
+        $this->assertSame(TrafficResetLog::SOURCE_CRON, $log->trigger_source);
+        $this->assertNull($log->metadata, 'the automatic (non-manual) path must not write log metadata');
+        $this->assertSame(0, (int) $user->fresh()->u);
+        $this->assertSame(0, (int) $user->fresh()->d);
     }
 
     // ---------------- INBOX-PLUCK (ResetLog prune) ----------------
