@@ -269,14 +269,16 @@
       purchase_note: document.getElementById('f-note').value
     });
   });
-  document.getElementById('btn-purchase').addEventListener('click', function () { act('/start-purchase'); });
+  document.getElementById('btn-purchase').addEventListener('click', function () { if (!confirm('确认开始采购？将推进该订单进入采购流程。')) return; act('/start-purchase'); });
   document.getElementById('btn-blocked').addEventListener('click', function () {
-    var note = prompt('受阻原因（可空）') || '';
+    if (!confirm('确认标记采购受阻？')) return;
+    var note = prompt('受阻原因（可空）');
+    if (note === null) return;
     act('/mark-blocked', { note: note });
   });
-  document.getElementById('btn-verify').addEventListener('click', function () { act('/retry-verify'); });
-  document.getElementById('btn-suspend').addEventListener('click', function () { act('/suspend'); });
-  document.getElementById('btn-resume').addEventListener('click', function () { act('/resume'); });
+  document.getElementById('btn-verify').addEventListener('click', function () { if (!confirm('确认重新验收该订单？')) return; act('/retry-verify'); });
+  document.getElementById('btn-suspend').addEventListener('click', function () { if (!confirm('确认暂停权益？该用户将立即失去独享整机权益。')) return; act('/suspend'); });
+  document.getElementById('btn-resume').addEventListener('click', function () { if (!confirm('确认恢复权益？')) return; act('/resume'); });
 
   loadQueue();
 })();

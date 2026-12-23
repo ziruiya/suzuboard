@@ -130,14 +130,14 @@
         ' · 未分配 ' + (c.unassigned != null ? c.unassigned : 0) + (q.length ? ' · 当前筛选 ' + lines.length + ' 条' : '');
       if (!lines.length) { tb.innerHTML = '<tr><td colspan="9" class="muted">暂无符合条件的线路</td></tr>'; return; }
       tb.innerHTML = lines.map(function (l) {
-        return '<tr><td>' + esc(l.name || ('#' + l.server_id)) + '<br><span class="muted">#' + l.server_id + ' · ' + esc(l.type || '') + '</span></td>' +
-          '<td>套件 #' + l.kit_id + '<br><span class="muted">' + esc(l.purpose_name || '') + '</span></td>' +
+        return '<tr><td>' + esc(l.name || ('#' + l.server_id)) + '<br><span class="muted">#' + esc(l.server_id) + ' · ' + esc(l.type || '') + '</span></td>' +
+          '<td>套件 #' + esc(l.kit_id) + '<br><span class="muted">' + esc(l.purpose_name || '') + '</span></td>' +
           '<td>' + (l.role === 'primary' ? '主线' : '备线') + '</td>' +
           '<td>' + esc(l.dns_alias || '-') + '<br><span class="muted">入口 ' + esc(l.port != null ? l.port : '-') + '</span></td>' +
           '<td>' + esc(l.landing_port != null ? l.landing_port : '-') + '</td>' +
           '<td><span class="badge ' + esc(String(l.kit_status).toLowerCase()) + '">' + esc(l.kit_status) + '</span></td>' +
-          '<td>' + (l.buyer ? (esc(l.buyer.email || ('用户 ' + l.buyer.id)) + '<br><span class="muted">用户 ' + l.buyer.id + '</span>') : '<span class="muted">未分配</span>') + '</td>' +
-          '<td>' + (l.order_id || '<span class="muted">-</span>') + '</td>' +
+          '<td>' + (l.buyer ? (esc(l.buyer.email || ('用户 ' + l.buyer.id)) + '<br><span class="muted">用户 ' + esc(l.buyer.id) + '</span>') : '<span class="muted">未分配</span>') + '</td>' +
+          '<td>' + (l.order_id ? esc(l.order_id) : '<span class="muted">-</span>') + '</td>' +
           '<td>' + esc(l.assigned_at || '-') + '</td></tr>';
       }).join('');
     });
@@ -155,15 +155,15 @@
       tb.innerHTML = list.map(function (k) {
         var byRole = {}; (k.nodes || []).forEach(function (n) { byRole[n.role] = n; });
         var acts = '';
-        if (k.status === 'QUARANTINED') acts += '<button data-act="rebuild" data-id="' + k.id + '">重建</button> ';
-        if (k.status === 'ASSIGNED' || k.status === 'ASSIGNED_LEGACY') acts += '<button data-act="revoke" data-id="' + k.id + '">撤销分配</button> ';
-        acts += '<button data-act="verify" data-id="' + k.id + '">全量验收</button>';
-        return '<tr><td>' + esc(k.purpose_name) + '</td><td>#' + k.id + '<br><span class="muted">' + esc(k.group_name || '') + '</span></td>' +
+        if (k.status === 'QUARANTINED') acts += '<button data-act="rebuild" data-id="' + esc(k.id) + '">重建</button> ';
+        if (k.status === 'ASSIGNED' || k.status === 'ASSIGNED_LEGACY') acts += '<button data-act="revoke" data-id="' + esc(k.id) + '">撤销分配</button> ';
+        acts += '<button data-act="verify" data-id="' + esc(k.id) + '">全量验收</button>';
+        return '<tr><td>' + esc(k.purpose_name) + '</td><td>#' + esc(k.id) + '<br><span class="muted">' + esc(k.group_name || '') + '</span></td>' +
           '<td><span class="badge ' + esc(String(k.status).toLowerCase()) + '">' + esc(k.status) + '</span></td>' +
           '<td>主：' + nodeText(byRole.primary) + '<br>备：' + nodeText(byRole.backup) + '</td>' +
           '<td>' + esc(k.dns_alias || '-') + '</td>' +
-          '<td>' + (k.current_user_id ? ('用户 ' + k.current_user_id + '<br>订单 ' + (k.current_order_id || '-')) : '<span class="muted">-</span>') + '</td>' +
-          '<td>' + esc(k.last_probe_at || '-') + '</td><td>' + k.health_fail_count + '</td><td>' + esc(k.created_at || '-') + '</td>' +
+          '<td>' + (k.current_user_id ? ('用户 ' + esc(k.current_user_id) + '<br>订单 ' + esc(k.current_order_id || '-')) : '<span class="muted">-</span>') + '</td>' +
+          '<td>' + esc(k.last_probe_at || '-') + '</td><td>' + esc(k.health_fail_count) + '</td><td>' + esc(k.created_at || '-') + '</td>' +
           '<td>' + acts + '</td></tr>';
       }).join('');
     });
@@ -175,7 +175,7 @@
       if (!list || !list.length) { tb.innerHTML = '<tr><td colspan="7" class="muted">无待处理告警</td></tr>'; return; }
       tb.innerHTML = list.map(function (a) {
         return '<tr><td>' + esc(a.created_at) + '</td><td>' + esc(a.alert_type) + '</td><td>' + esc(a.purpose_id || '-') + '</td><td>' + esc(a.kit_id || '-') + '</td><td>' + esc(a.message) + '</td><td>' + esc(a.status) + '</td>' +
-          '<td><button data-act="ack" data-id="' + a.id + '">确认</button> <button data-act="resolve" data-id="' + a.id + '">已处理</button></td></tr>';
+          '<td><button data-act="ack" data-id="' + esc(a.id) + '">确认</button> <button data-act="resolve" data-id="' + esc(a.id) + '">已处理</button></td></tr>';
       }).join('');
     });
   }

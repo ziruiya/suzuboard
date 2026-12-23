@@ -111,14 +111,14 @@
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function msg(t, isErr) { var el = document.getElementById('msg'); el.textContent = t || ''; el.className = isErr ? 'err' : 'muted'; }
   function depsText(deps) {
-    return (deps || []).map(function (d) { return d.type + '#' + d.id + ' ' + d.label + '（' + d.detail + '）'; }).join('；');
+    return (deps || []).map(function (d) { return esc(d.type) + '#' + esc(d.id) + ' ' + esc(d.label) + '（' + esc(d.detail) + '）'; }).join('；');
   }
   function fmtTs(ts) { return ts ? new Date(ts * 1000).toLocaleString('zh-CN', { hour12: false }) : '—'; }
 
   function renderPreflight(checks) {
     var body = document.getElementById('preflight-body');
     body.innerHTML = (checks || []).map(function (c) {
-      return '<tr><td>' + esc(c.label) + '</td><td>' + (c.count === null ? '—' : c.count) + '</td>' +
+      return '<tr><td>' + esc(c.label) + '</td><td>' + (c.count === null ? '—' : esc(c.count)) + '</td>' +
         '<td>' + (c.ok ? '<span class="badge">通过</span>' : '<span class="badge sla_overdue">未过</span>') + '</td>' +
         '<td class="muted">' + esc(c.detail) + '</td></tr>';
     }).join('');
@@ -129,13 +129,13 @@
   function serverRow(s, inShard) {
     var ops = '';
     if (s.carries_enterprise) {
-      ops = '<span class="muted">企业节点：归属锁定（' + esc(depsText(s.enterprise_dependencies)) + '）</span>';
+      ops = '<span class="muted">企业节点：归属锁定（' + depsText(s.enterprise_dependencies) + '）</span>';
     } else if (inShard) {
-      ops = '<button data-unassign-server="' + s.id + '">移出本组</button>';
+      ops = '<button data-unassign-server="' + esc(s.id) + '">移出本组</button>';
     } else {
-      ops = '<button data-assign-server="' + s.id + '">归入本组</button>';
+      ops = '<button data-assign-server="' + esc(s.id) + '">归入本组</button>';
     }
-    return '<tr><td>' + s.id + '</td><td>' + esc(s.name) + '</td><td>' + esc(s.type) + '</td>' +
+    return '<tr><td>' + esc(s.id) + '</td><td>' + esc(s.name) + '</td><td>' + esc(s.type) + '</td>' +
       '<td>' + esc(s.host) + ':' + esc(s.port) + '</td>' +
       (inShard ? '<td>' + (s.enabled ? '是' : '否') + '</td>' : '') +
       '<td>' + (s.carries_enterprise ? '<span class="badge sla_overdue">企业</span>' : '—') + '</td>' +
@@ -145,21 +145,21 @@
   function machineRow(m, inShard) {
     var ops = '';
     if (m.carries_enterprise) {
-      ops = '<span class="muted">企业承载：归属锁定（' + esc(depsText(m.enterprise_dependencies)) + '）</span>' +
+      ops = '<span class="muted">企业承载：归属锁定（' + depsText(m.enterprise_dependencies) + '）</span>' +
         (inShard ? '' : '');
     } else if (inShard) {
-      ops = '<button data-unassign-machine="' + m.id + '">移出本组</button>';
+      ops = '<button data-unassign-machine="' + esc(m.id) + '">移出本组</button>';
     } else {
-      ops = '<button data-assign-machine="' + m.id + '">归入本组</button>';
+      ops = '<button data-assign-machine="' + esc(m.id) + '">归入本组</button>';
     }
     if (inShard) {
-      ops += ' <button data-carries="' + m.id + '" data-value="' + (m.carries_enterprise_flag ? '0' : '1') + '">' +
+      ops += ' <button data-carries="' + esc(m.id) + '" data-value="' + (m.carries_enterprise_flag ? '0' : '1') + '">' +
         (m.carries_enterprise_flag ? '解除承载标记' : '标记企业承载') + '</button>';
     }
-    return '<tr><td>' + m.id + '</td><td>' + esc(m.name) + '</td><td>' + esc(m.role) + '</td>' +
+    return '<tr><td>' + esc(m.id) + '</td><td>' + esc(m.name) + '</td><td>' + esc(m.role) + '</td>' +
       (inShard ? '<td>' + (m.is_active ? '是' : '否') + '</td>' : '') +
       '<td>' + (m.carries_enterprise ? '<span class="badge sla_overdue">企业</span>' : '—') + '</td>' +
-      (inShard ? '<td>' + m.server_count + '</td>' : '') +
+      (inShard ? '<td>' + esc(m.server_count) + '</td>' : '') +
       '<td>' + ops + '</td></tr>';
   }
 
@@ -169,9 +169,9 @@
       var s = data.shard;
       document.getElementById('shard-title').textContent = '组别 #' + s.id + ' ' + s.name;
       document.getElementById('shard-summary').innerHTML =
-        '状态 <b>' + esc(STATUS[s.status] || s.status) + '</b> · 容量 ' + (s.capacity === null ? '未标定' : s.capacity) +
-        ' · 有效付费 ' + s.effective_paid + ' · 占用 ' + s.occupancy +
-        ' · 归属用户 ' + s.attributed_users + ' · 未决异常 ' + s.open_exceptions;
+        '状态 <b>' + esc(STATUS[s.status] || s.status) + '</b> · 容量 ' + (s.capacity === null ? '未标定' : esc(s.capacity)) +
+        ' · 有效付费 ' + esc(s.effective_paid) + ' · 占用 ' + esc(s.occupancy) +
+        ' · 归属用户 ' + esc(s.attributed_users) + ' · 未决异常 ' + esc(s.open_exceptions);
       document.getElementById('f-name').value = s.name || '';
       document.getElementById('f-hosts').value = (s.subscribe_hosts || []).join(', ');
       document.getElementById('f-capacity').value = s.capacity === null ? '' : s.capacity;
@@ -195,9 +195,9 @@
       body.innerHTML = data.items.length ? data.items.map(function (log) {
         return '<tr><td>' + fmtTs(log.created_at) + '</td>' +
           '<td>' + esc(log.user_email || ('#' + log.user_id)) + '</td>' +
-          '<td>' + (log.from_shard_id === null ? '—' : '#' + log.from_shard_id) + '/' + (KIND[log.from_kind] || log.from_kind) +
-          ' → ' + (log.to_shard_id === null ? '—' : '#' + log.to_shard_id) + '/' + (KIND[log.to_kind] || log.to_kind) + '</td>' +
-          '<td>' + esc(log.reason) + '</td><td>' + (log.order_id || '—') + '</td><td>' + esc(log.actor) + '</td></tr>';
+          '<td>' + (log.from_shard_id === null ? '—' : '#' + esc(log.from_shard_id)) + '/' + esc(KIND[log.from_kind] || log.from_kind) +
+          ' → ' + (log.to_shard_id === null ? '—' : '#' + esc(log.to_shard_id)) + '/' + esc(KIND[log.to_kind] || log.to_kind) + '</td>' +
+          '<td>' + esc(log.reason) + '</td><td>' + esc(log.order_id || '—') + '</td><td>' + esc(log.actor) + '</td></tr>';
       }).join('') : '<tr><td colspan="6" class="muted">暂无审计记录</td></tr>';
     }).catch(function (e) { msg(e.message, true); });
   }
