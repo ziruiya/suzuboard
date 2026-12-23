@@ -26,6 +26,8 @@ class AutohealSc05ReplayTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // F-C-01-04: patrol id is deployment-injected in production; fixture here.
+        config(['autoheal.patrol_user_id' => 429]);
         $this->now = CarbonImmutable::parse('2026-12-06 12:00:00', 'UTC');
         $this->travelTo($this->now);
         DB::table('v2_user')->insert([

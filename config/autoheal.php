@@ -35,12 +35,14 @@ return [
     // Probe self-health: stale beyond N cycles freezes PATH auto-judgement.
     'probe_stale_cycles' => 3,
 
-    // Patrol account (M-04-R3 / V05): the panel v2_user the probes use
+    // Patrol account (M-04-R3 / V05): deployment-injected via
+    // AUTOHEAL_PATROL_USER_ID (no roster id is kept in this repository);
+    // the panel v2_user the probes use
     // for handshake checks. Its validity is verified panel-side and
     // independently of any probe evidence; only a POSITIVELY confirmed
     // invalid account (missing / banned / expired) taints handshake
     // evidence. Unset or unverifiable never grants an exemption.
-    'patrol_user_id' => 429,
+    'patrol_user_id' => ($patrolUserId = env('AUTOHEAL_PATROL_USER_ID')) !== null && $patrolUserId !== '' ? (int) $patrolUserId : null,
 
     // Impact (M1) freshness: older than this marks impact UNKNOWN (V10).
     'm1_fresh_seconds' => 900,

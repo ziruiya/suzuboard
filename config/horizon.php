@@ -1,10 +1,6 @@
 <?php
 
 use Illuminate\Support\Str;
-use Linfo\Linfo;
-
-// $lInfo = new Linfo();
-// $parser = $lInfo->getParser();
 
 return [
 
@@ -212,7 +208,7 @@ return [
             ],
         ],
         'local' => [
-            'Xboard' => [
+            'supervisor-local' => [
                 'connection' => 'redis',
                 'queue' => [
                     'default',

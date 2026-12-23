@@ -17,13 +17,17 @@ return [
 
     'paths' => ['api/*'],
 
-    'allowed_methods' => ['*'],
+    // F-C-01-06: explicit method set, no wildcard.
+    'allowed_methods' => ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
 
-    'allowed_origins' => ['*'],
+    // F-C-01-06: no wildcard origin. Browser cross-origin access is
+    // granted only to origins listed in CORS_ALLOWED_ORIGINS
+    // (comma-separated, deployment-supplied); empty = none.
+    'allowed_origins' => array_values(array_filter(array_map('trim', explode(',', (string) env('CORS_ALLOWED_ORIGINS', ''))))),
 
     'allowed_origins_patterns' => [],
 
-    'allowed_headers' => ['*'],
+    'allowed_headers' => ['Accept', 'Authorization', 'Content-Type', 'X-Requested-With'],
 
     'exposed_headers' => [],
 

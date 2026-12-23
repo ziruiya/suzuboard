@@ -86,7 +86,14 @@ foreach (['v1' => '/api/v1/server/UniProxy', 'v2' => '/api/v2/server'] as $v => 
     $scope = 'deliverable node; machine credentials restricted to owned nodes';
     $read = [200, 304, 400, 401, 403, 404, 422];
     $add("$prefix.config", 'GET', "$base/config", $subject, $scope . '; cert_config.key_content only for node-bound credentials (per-node credential or owning machine), withheld from the legacy global server token', $read, 'conditional snapshot read',
-        explode(' ', 'ETag state_revision base_config base_config.push_interval base_config.pull_interval protocol listen_ip server_port network networkSettings host cipher server_key server_keys plugin plugin_opts tls tls_settings flow decryption version up_mbps down_mbps obfs obfs-password congestion_control auth_timeout heartbeat zero_rtt_handshake server_name padding_scheme multiplex transport traffic_pattern routes custom_outbounds custom_routes cert_config cert_config.cert_mode cert_config.cert_content cert_config.key_content'), $v);
+        explode(' ', 'ETag state_revision base_config base_config.push_interval base_config.pull_interval protocol listen_ip server_port network networkSettings host cipher server_key server_keys plugin plugin_opts tls tls_settings flow decryption version up_mbps down_mbps obfs obfs-password congestion_control auth_timeout heartbeat zero_rtt_handshake server_name padding_scheme multiplex transport traffic_pattern routes custom_outbounds custom_routes cert_config cert_config.cert_mode cert_config.cert_content'), $v);
+    // F-C-01-01: cert_config.key_content (TLS private key material) is not a
+    // plain response field. It is registered as a conditional field so the
+    // contract itself records that only node-bound credentials receive it;
+    // the runtime gate is NodeCredentialService::mayReceiveKeyContent().
+    $entries["$prefix.config"]['conditional_fields'] = [
+        ['field' => 'cert_config.key_content', 'condition' => 'node-bound credentials only (per-node credential or owning machine); withheld from the legacy global server token and from unclassified callers'],
+    ];
     $add("$prefix.user", 'GET', "$base/user", $subject, $scope, $read, 'read and touch node',
         ['ETag', 'state_revision', 'users', ...$nested('users[].', 'id uuid speed_limit device_limit speed_limit_bps')], $v);
     $add("$prefix.push", 'POST', "$base/push", $subject, $scope, [200, 400, 401, 403, 409, 422, 500],

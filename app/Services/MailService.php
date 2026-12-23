@@ -264,6 +264,15 @@ class MailService
             Config::set('mail.password', admin_setting('email_password', config('mail.password')));
             Config::set('mail.from.address', admin_setting('email_from_address', config('mail.from.address')));
             Config::set('mail.from.name', admin_setting('app_name', 'Suzu'));
+            // F-C-01-13: the framework mailer resolves mail.mailers.smtp.*,
+            // so the same admin overrides are mirrored there; the legacy
+            // keys above alone no longer configure the transport.
+            Config::set('mail.default', 'smtp');
+            Config::set('mail.mailers.smtp.host', config('mail.host'));
+            Config::set('mail.mailers.smtp.port', (int) config('mail.port'));
+            Config::set('mail.mailers.smtp.encryption', config('mail.encryption'));
+            Config::set('mail.mailers.smtp.username', config('mail.username'));
+            Config::set('mail.mailers.smtp.password', config('mail.password'));
         }
         $email = $params['email'];
         $subject = $params['subject'] ?? '';
