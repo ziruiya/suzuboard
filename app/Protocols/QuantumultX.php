@@ -263,12 +263,11 @@ class QuantumultX extends AbstractProtocol
             "over-tls=true",
         ];
 
-        // allow_insecure=false => tls-verification=true；
-        // allow_insecure=true 时不写，沿用 QX 默认 false
+        // Always emit tls-verification explicitly: relying on the QX
+        // client default (currently false) would silently invert the
+        // admin's allow_insecure=true intent if that default changes.
         $allowInsecure = (bool) data_get($protocol_settings, 'tls.allow_insecure', false);
-        if (!$allowInsecure) {
-            $config[] = 'tls-verification=true';
-        }
+        $config[] = 'tls-verification=' . ($allowInsecure ? 'false' : 'true');
 
         if ($serverName = data_get($protocol_settings, 'tls.server_name')) {
             $config[] = "tls-host=" . self::qx($serverName);

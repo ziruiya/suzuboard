@@ -57,10 +57,7 @@ class Stash extends AbstractProtocol
                 'protocol_settings.version' => [
                     '1' => '2.0.0', // Hysteria 1
                     '2' => '2.5.0'  // Hysteria 2，2.5.0 版本开始支持（2023年11月8日）
-                ],
-                // 'protocol_settings.ports' => [
-                //     'true' => '2.6.4' // Hysteria 2 端口跳转功能于2.6.4版本支持（2024年8月4日）
-                // ]
+                ]
             ],
             'tuic' => [
                 'base_version' => '2.3.0' // TUIC 协议自身需要 2.3.0+
@@ -86,8 +83,6 @@ class Stash extends AbstractProtocol
         ]
     ];
 
-    const CUSTOM_TEMPLATE_FILE = 'resources/rules/custom.stash.yaml';
-    const CUSTOM_CLASH_TEMPLATE_FILE = 'resources/rules/custom.clash.yaml';
     const DEFAULT_TEMPLATE_FILE = 'resources/rules/default.clash.yaml';
 
     public function handle()
@@ -361,7 +356,7 @@ class Stash extends AbstractProtocol
         switch (data_get($protocol_settings, 'tls')) {
             case 1:
                 $array['tls'] = true;
-                $array['skip-cert-verify'] = data_get($protocol_settings, 'tls_settings.allow_insecure');
+                $array['skip-cert-verify'] = (bool) data_get($protocol_settings, 'tls_settings.allow_insecure', false);
                 if ($serverName = data_get($protocol_settings, 'tls_settings.server_name')) {
                     $array['servername'] = $serverName;
                 }
@@ -432,26 +427,14 @@ class Stash extends AbstractProtocol
             'udp' => data_get($server, 'suzu_udp_enabled', true),
         ];
 
-        $tlsMode = (int) data_get($protocol_settings, 'tls', 1);
-        switch ($tlsMode) {
-            case 2: // Reality
-                $array['tls'] = true;
-                $array['skip-cert-verify'] = (bool) data_get($protocol_settings, 'reality_settings.allow_insecure', false);
-                if ($serverName = data_get($protocol_settings, 'reality_settings.server_name')) {
-                    $array['sni'] = $serverName;
-                }
-                $array['reality-opts'] = [
-                    'public-key' => data_get($protocol_settings, 'reality_settings.public_key'),
-                    'short-id' => data_get($protocol_settings, 'reality_settings.short_id'),
-                ];
-                break;
-            default: // Standard TLS
-                if ($serverName = data_get($protocol_settings, 'tls_settings.server_name')) {
-                    $array['sni'] = $serverName;
-                }
-                $array['skip-cert-verify'] = (bool) data_get($protocol_settings, 'tls_settings.allow_insecure', false);
-                break;
+        // Trojan Reality (tls=2) is globally banned for Stash in
+        // protocolRequirements ('*' => trojan tls '2' => '9999.0.0'),
+        // so such servers are filtered out before handle(); only the
+        // standard TLS shape can reach this builder.
+        if ($serverName = data_get($protocol_settings, 'tls_settings.server_name')) {
+            $array['sni'] = $serverName;
         }
+        $array['skip-cert-verify'] = (bool) data_get($protocol_settings, 'tls_settings.allow_insecure', false);
 
         switch (data_get($protocol_settings, 'network')) {
             case 'tcp':

@@ -29,7 +29,6 @@ class SingBox extends AbstractProtocol
 
     /** @var array<int, string> Clean-exit node tags for the AI split group. */
     private array $aiSplitTags = [];
-    const CUSTOM_TEMPLATE_FILE = 'resources/rules/custom.sing-box.json';
     const DEFAULT_TEMPLATE_FILE = 'resources/rules/default.sing-box.json';
 
     /**
@@ -95,15 +94,6 @@ class SingBox extends AbstractProtocol
                     1 => '1.5.0'
                 ]
             ],
-            'ssh' => [
-                'base_version' => '1.8.0'
-            ],
-            'juicity' => [
-                'base_version' => '1.7.0'
-            ],
-            'wireguard' => [
-                'base_version' => '1.5.0'
-            ],
             'anytls' => [
                 'base_version' => '1.12.0',
                 'protocol_settings.tls.ech.enabled' => [
@@ -111,11 +101,6 @@ class SingBox extends AbstractProtocol
                 ]
             ],
             'socks' => [
-                'protocol_settings.tls_settings.ech.enabled' => [
-                    1 => '1.5.0'
-                ]
-            ],
-            'naive' => [
                 'protocol_settings.tls_settings.ech.enabled' => [
                     1 => '1.5.0'
                 ]
@@ -158,13 +143,13 @@ class SingBox extends AbstractProtocol
         }
 
         // A saved null explicitly selects the built-in template.
-        $decoded = json_decode($content ?? file_get_contents(resource_path('rules/default.sing-box.json')), true);
+        $decoded = json_decode($content ?? file_get_contents(base_path(self::DEFAULT_TEMPLATE_FILE)), true);
         // F-F-02-31: never propagate a null/invalid template into
         // buildOutbounds; fall back to the built-in default, then to an
         // empty-outbounds skeleton.
         if (!is_array($decoded) || !isset($decoded['outbounds']) || !is_array($decoded['outbounds'])) {
             Log::warning('SingBox template decoded without outbounds; falling back to built-in default');
-            $decoded = json_decode((string) @file_get_contents(resource_path('rules/default.sing-box.json')), true);
+            $decoded = json_decode((string) @file_get_contents(base_path(self::DEFAULT_TEMPLATE_FILE)), true);
             if (!is_array($decoded) || !isset($decoded['outbounds']) || !is_array($decoded['outbounds'])) {
                 $decoded = is_array($decoded) ? $decoded : [];
                 $decoded['outbounds'] = [];
@@ -497,7 +482,9 @@ class SingBox extends AbstractProtocol
     }
 
     /**
-     * sing-box >= 1.13.0: block/dns 出站升级为 action
+     * sing-box >= 1.12.0: block/dns 出站升级为 action
+     * (1.12 起默认拒绝 legacy special outbounds, 1.13 正式移除,
+     * 故自 1.12.0 起即执行升级, 与调用处阶梯一致)
      */
     private function upgradeSpecialOutboundsToActions(): void
     {
@@ -1032,7 +1019,6 @@ class SingBox extends AbstractProtocol
                 'path' => data_get($protocol_settings, 'network_settings.path'),
                 'headers' => ($host = data_get($protocol_settings, 'network_settings.headers.Host')) ? ['Host' => $host] : null,
                 'max_early_data' => 0,
-                // 'early_data_header_name' => 'Sec-WebSocket-Protocol'
             ],
             'grpc' => [
                 'type' => 'grpc',

@@ -70,7 +70,8 @@ class Shadowrocket extends AbstractProtocol
             }
         }
         return response(base64_encode($uri))
-            ->header('content-type', 'text/plain');
+            ->header('content-type', 'text/plain')
+            ->header('subscription-userinfo', "upload={$user['u']}; download={$user['d']}; total={$user['transfer_enable']}; expire={$user['expired_at']}");
     }
 
 
@@ -140,7 +141,9 @@ class Shadowrocket extends AbstractProtocol
                 if (data_get($protocol_settings, 'network_settings.header.type', 'none') !== 'none') {
                     $config['obfs'] = data_get($protocol_settings, 'network_settings.header.type');
                     $config['path'] = \Illuminate\Support\Arr::random(data_get($protocol_settings, 'network_settings.header.request.path', ['/']));
-                    $config['obfsParam'] = \Illuminate\Support\Arr::random(data_get($protocol_settings, 'network_settings.header.request.headers.Host', ['www.example.com']));
+                    if ($httpHost = data_get($protocol_settings, 'network_settings.header.request.headers.Host')) {
+                        $config['obfsParam'] = \Illuminate\Support\Arr::random(is_array($httpHost) ? $httpHost : [$httpHost]);
+                    }
                 }
                 break;
             case 'ws':
@@ -247,7 +250,9 @@ class Shadowrocket extends AbstractProtocol
                 if (data_get($protocol_settings, 'network_settings.header.type', 'none') !== 'none') {
                     $config['obfs'] = data_get($protocol_settings, 'network_settings.header.type');
                     $config['path'] = \Illuminate\Support\Arr::random(data_get($protocol_settings, 'network_settings.header.request.path', ['/']));
-                    $config['obfsParam'] = \Illuminate\Support\Arr::random(data_get($protocol_settings, 'network_settings.header.request.headers.Host', ['www.example.com']));
+                    if ($httpHost = data_get($protocol_settings, 'network_settings.header.request.headers.Host')) {
+                        $config['obfsParam'] = \Illuminate\Support\Arr::random(is_array($httpHost) ? $httpHost : [$httpHost]);
+                    }
                 }
                 break;
             case 'ws':

@@ -21,11 +21,9 @@ class Shadowsocks extends AbstractProtocol
         $configs = [];
         $subs = [];
         $subs['servers'] = [];
-        $subs['bytes_used'] = '';
-        $subs['bytes_remaining'] = '';
 
         $bytesUsed = $user['u'] + $user['d'];
-        $bytesRemaining = $user['transfer_enable'] - $bytesUsed;
+        $bytesRemaining = max(0, $user['transfer_enable'] - $bytesUsed);
 
         foreach ($servers as $item) {
             if (
@@ -44,7 +42,8 @@ class Shadowsocks extends AbstractProtocol
         $subs['servers'] = array_merge($subs['servers'], $configs);
 
         return response()->json($subs)
-            ->header('content-type', 'application/json');
+            ->header('content-type', 'application/json')
+            ->header('subscription-userinfo', "upload={$user['u']}; download={$user['d']}; total={$user['transfer_enable']}; expire={$user['expired_at']}");
     }
 
     public static function SIP008($server, $user)
