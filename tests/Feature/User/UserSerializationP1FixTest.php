@@ -6,6 +6,7 @@ use App\Http\Controllers\V1\User\UserController as V1UserController;
 use App\Http\Controllers\V2\Admin\UserController as AdminUserController;
 use App\Jobs\NodeUserSyncJob;
 use App\Models\User;
+use App\Services\NodeStateSnapshot;
 use App\Services\NodeSyncService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Bus;
@@ -233,12 +234,67 @@ class UserSerializationP1FixTest extends EnterpriseTestCase
         $redis = new NodeRedisFake();
         Redis::swap($redis);
 
+        // Precondition (F-TP-25-15): user 999002 must actually be present
+        // in BOTH nodes' users snapshots before the job runs, otherwise a
+        // post-job "user is gone" assertion is vacuous. The user is seeded
+        // as an available user of the ordinary group first (materializing
+        // server A's snapshot), then moved to the VIP group (materializing
+        // server B's snapshot). A groupless deleted user's uuid may sit in
+        // any node group, so both snapshots legitimately held it.
+        $user = $this->makeCredentialUser([
+            'id' => 999002,
+            'group_id' => $this->ordinaryGroup->id,
+            'transfer_enable' => 100000000,
+            'expired_at' => time() + 86400,
+        ]);
+        $snapshotA = NodeSyncService::snapshot($serverA->id, 'sync.users');
+        $this->assertContains(999002, array_column($snapshotA['users'] ?? [], 'id'),
+            'precondition: server A snapshot must contain user 999002 before deletion');
+
+        DB::table('v2_user')->where('id', 999002)->update(['group_id' => $this->vipGroup->id]);
+        $snapshotB = NodeSyncService::snapshot($serverB->id, 'sync.users');
+        $this->assertContains(999002, array_column($snapshotB['users'] ?? [], 'id'),
+            'precondition: server B snapshot must contain user 999002 before deletion');
+
+        // The mirrored per-node users payloads (what nodes actually
+        // receive) at revision 1 likewise contain the user on both nodes.
+        foreach ([$serverA, $serverB] as $server) {
+            $mirroredBefore = $redis->values["node:users_snapshot:{$server->id}:1"] ?? null;
+            $this->assertNotNull($mirroredBefore, "precondition: node {$server->id} must have a revision-1 users mirror");
+            $this->assertContains(999002, array_column(json_decode($mirroredBefore, true)['users'] ?? [], 'id'),
+                "precondition: node {$server->id} revision-1 mirror must contain user 999002");
+        }
+
+        // The deletion itself: the row is gone by the time the job runs
+        // (removed via the query builder so no model observer re-dispatches).
+        DB::table('v2_user')->where('id', 999002)->delete();
+
         (new NodeUserSyncJob(999002, 'deleted', null))->handle();
 
-        // A removal notification must have been raised for the nodes of
-        // BOTH groups (revision bump = users snapshot changed), not just
-        // for one recorded group.
-        $this->assertSame(1, NodeSyncService::currentRevision($serverA->id, 'sync.users'));
-        $this->assertSame(1, NodeSyncService::currentRevision($serverB->id, 'sync.users'));
+        // Entity assertions on the artifacts the job itself produced.
+        // These read the Redis fake directly on purpose:
+        // NodeSyncService::snapshot()/currentRevision() recompute the
+        // snapshot from the DB and re-mirror it on every read, so going
+        // through them would mask an implementation that only bumps the
+        // revision without ever pushing a snapshot without the user.
+        foreach ([$serverA, $serverB] as $server) {
+            $revision = $redis->values[NodeStateSnapshot::key($server->id, 'users')] ?? null;
+            $this->assertEquals(2, $revision,
+                "node {$server->id} users revision must advance to 2 (precondition snapshot 1 + removal)");
+
+            $mirroredAfter = $redis->values["node:users_snapshot:{$server->id}:2"] ?? null;
+            $this->assertNotNull($mirroredAfter,
+                "node {$server->id} must have received a revision-2 users mirror from the job (a revision bump alone produces none)");
+            $this->assertNotContains(999002, array_column(json_decode($mirroredAfter, true)['users'] ?? [], 'id'),
+                "node {$server->id} revision-2 users mirror must no longer contain user 999002");
+            $this->assertStringNotContainsString($user->uuid, $mirroredAfter,
+                "node {$server->id} revision-2 users mirror must no longer contain user 999002's uuid");
+        }
+
+        // The revision-bump assertions of the original test, kept at the
+        // new expected value: the precondition snapshots consumed
+        // revision 1 on both nodes, so the removal lands at revision 2.
+        $this->assertSame(2, NodeSyncService::currentRevision($serverA->id, 'sync.users'));
+        $this->assertSame(2, NodeSyncService::currentRevision($serverB->id, 'sync.users'));
     }
 }
