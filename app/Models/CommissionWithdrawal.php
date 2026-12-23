@@ -18,7 +18,11 @@ class CommissionWithdrawal extends Model
     protected $guarded = ['id'];
     protected $casts = [
         'created_at' => 'timestamp',
-        'updated_at' => 'timestamp'
+        'updated_at' => 'timestamp',
+        // F-D-03-04 (R2-P3-006): the payout account identifier is
+        // stored encrypted at rest; see compensation migration
+        // 2026_12_23_000301. Reads decrypt transparently.
+        'account' => 'encrypted'
     ];
 
     const STATUS_PENDING = 'pending';

@@ -201,7 +201,9 @@ class RelayTrafficService
         }
 
         // Callers hold the receipt row lock, serializing conflict counts.
-        $identity = ['receipt_id' => $stored->id, 'conflicting_digest' => $digest];
+        // F-D-03-14 (R2-P3-006): first_digest is part of the conflict
+        // identity (unique widened by migration 2026_12_23_000303).
+        $identity = ['receipt_id' => $stored->id, 'first_digest' => $first, 'conflicting_digest' => $digest];
         $context = [
             'machine_id' => $stored->machine_id, 'rule_id' => $stored->rule_id,
             'batch_id' => $stored->batch_id, 'first_digest' => $first,

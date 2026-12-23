@@ -76,6 +76,10 @@ class Mappings
                         'provenance' => 'patrol-detection',
                         'mapping_confidence' => 'AMBIGUOUS',
                         'created_by' => 'patrol-detection',
+                        // F-D-03-12 (R2-P3-006): structured attribution;
+                        // the patrol path is a system actor with no
+                        // principal id. See migration 2026_12_23_000302.
+                        'actor_type' => 'system',
                         'created_at' => $now,
                     ])->save();
                     $candidateTime = $validFrom;

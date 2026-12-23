@@ -46,6 +46,10 @@ class Log0Controller extends Controller
         }
         $data['valid_from'] = $validFrom->toDateTimeString();
         $data['created_by'] = 'admin:' . Auth::guard('sanctum')->id();
+        // F-D-03-12 (R2-P3-006): structured attribution alongside the
+        // legacy composite label; see migration 2026_12_23_000302.
+        $data['actor_type'] = 'admin';
+        $data['actor_id'] = Auth::guard('sanctum')->id();
 
         return response()->json($mappings->append($entry->getKey(), $data), 201);
     }
