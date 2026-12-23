@@ -65,7 +65,8 @@ class Plugin extends AbstractPlugin
       "购买套餐：%s\n" .
       "用户编号：%s\n" .
       "用户账号：%s",
-      $order->total_amount / 100,
+      // F-G-01-49: fixed two-decimal rendering (10.50, not 10.5).
+      number_format($order->total_amount / 100, 2, '.', ''),
       Helper::escapeMarkdown($payment->payment),
       Helper::escapeMarkdown($payment->name),
       $order->trade_no,
@@ -162,7 +163,9 @@ class Plugin extends AbstractPlugin
         'reply_message' => $this->handleReplyMessage($msg),
         default => false
       };
-    } catch (\Exception $e) {
+    } catch (\Throwable $e) {
+      // F-G-01-46: \Error subclasses (e.g. TypeError from a malformed
+      // message object) previously escaped this fallback entirely.
       Log::error('Telegram 命令处理意外错误', [
         'command' => $msg->command ?? 'unknown',
         'chat_id' => $msg->chat_id ?? 'unknown',
@@ -313,18 +316,39 @@ class Plugin extends AbstractPlugin
   protected function extractTokenFromUrl(string $url): ?string
   {
     $parsedUrl = parse_url($url);
+    if ($parsedUrl === false) {
+      return null;
+    }
 
     if (isset($parsedUrl['query'])) {
       parse_str($parsedUrl['query'], $query);
-      if (isset($query['token'])) {
+      if (isset($query['token']) && is_string($query['token']) && $query['token'] !== '') {
         return $query['token'];
       }
     }
 
-    if (isset($parsedUrl['path'])) {
-      $pathParts = explode('/', trim($parsedUrl['path'], '/'));
-      $lastPart = end($pathParts);
-      return $lastPart ?: null;
+    $path = isset($parsedUrl['path']) ? trim($parsedUrl['path'], '/') : '';
+    if ($path === '') {
+      return null;
+    }
+    $pathParts = explode('/', $path);
+
+    // F-G-01-48: previously the last path segment of ANY pasted link
+    // was treated as a token and triggered a real account lookup and
+    // bind attempt. Only three shapes are accepted now: an explicit
+    // ?token= query (above), a bare token pasted on its own, and the
+    // subscribe route's own /{subscribe_path}/{token} shape. Token
+    // values themselves are NOT format-pinned here: live tokens come
+    // in several generations of formats, and rejecting a legitimate
+    // format would break binding for real users (the existing binding
+    // tests use non-hex fixture tokens for the same reason).
+    if (count($pathParts) === 1 && !isset($parsedUrl['scheme']) && !isset($parsedUrl['host'])) {
+      return $pathParts[0];
+    }
+
+    if (count($pathParts) === 2 && $pathParts[1] !== ''
+      && in_array($pathParts[0], [admin_setting('subscribe_path', 's'), 'subscribe'], true)) {
+      return $pathParts[1];
     }
 
     return null;

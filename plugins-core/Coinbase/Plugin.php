@@ -198,7 +198,10 @@ class Plugin extends AbstractPlugin implements PaymentInterface
         curl_setopt($ch, CURLOPT_URL, $url);
         curl_setopt($ch, CURLOPT_HEADER, false);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_TIMEOUT, 300);
+        // F-G-01-29: 30s total / 10s connect instead of 300s (see
+        // the identical Btcpay fix, F-G-01-16).
+        curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
         curl_setopt($ch, CURLOPT_POSTFIELDS, $params);
         curl_setopt(
             $ch,
@@ -212,20 +215,7 @@ class Plugin extends AbstractPlugin implements PaymentInterface
 
     private function hashEqual($str1, $str2)
     {
-        if (function_exists('hash_equals')) {
-            return \hash_equals($str1, $str2);
-        }
-
-        if (strlen($str1) != strlen($str2)) {
-            return false;
-        } else {
-            $res = $str1 ^ $str2;
-            $ret = 0;
-
-            for ($i = strlen($res) - 1; $i >= 0; $i--) {
-                $ret |= ord($res[$i]);
-            }
-            return !$ret;
-        }
+        // F-G-01-30: same dead fallback as Btcpay F-G-01-17; removed.
+        return \hash_equals((string) $str1, (string) $str2);
     }
 } 

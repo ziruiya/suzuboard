@@ -73,18 +73,25 @@ class Plugin extends AbstractPlugin implements PaymentInterface
         $params['sign'] = md5($str);
 
         $curl = new Curl();
-        $curl->setUserAgent('MGate');
+        // F-G-01-43: no product-identifying User-Agent literal.
+        // F-G-01-42: bound the gateway call (30s total / 5s connect)
+        // and close the handle before any branch can throw, so an
+        // error path can no longer leak it or hang indefinitely.
+        $curl->setTimeout(30);
+        $curl->setConnectTimeout(5);
         // SB-AUD-031: never disable TLS verification on a payment call.
         $curl->setOpt(CURLOPT_SSL_VERIFYPEER, true);
         $curl->setOpt(CURLOPT_SSL_VERIFYHOST, 2);
         $curl->post($this->getConfig('mgate_url') . '/v1/gateway/fetch', http_build_query($params));
         $result = $curl->response;
+        $curlError = $curl->error;
+        $curl->close();
 
         if (!$result) {
             throw new ApiException('网络异常');
         }
 
-        if ($curl->error) {
+        if ($curlError) {
             if (isset($result->errors)) {
                 $errors = (array) $result->errors;
                 throw new ApiException($errors[array_keys($errors)[0]][0]);
@@ -95,9 +102,12 @@ class Plugin extends AbstractPlugin implements PaymentInterface
             throw new ApiException('未知错误');
         }
 
-        $curl->close();
-
-        if (!isset($result->data->trade_no)) {
+        // F-G-01-41: pay_url is dereferenced below; require it (and
+        // trade_no) to be present and non-empty instead of returning
+        // a null redirect with an undefined-property warning.
+        if (!isset($result->data->trade_no)
+            || !isset($result->data->pay_url)
+            || !is_string($result->data->pay_url) || $result->data->pay_url === '') {
             throw new ApiException('接口请求失败');
         }
 

@@ -83,17 +83,28 @@ class Plugin extends AbstractPlugin implements PaymentInterface
                 'data' => $gateway->getQrCodeUrl()
             ];
         } catch (\Throwable $e) {
+            // F-G-01-05: gateway error text (sub_msg etc.) is internal
+            // detail; log it, but answer the caller with a generic
+            // failure instead of relaying the gateway's message.
             Log::error($e);
-            throw new ApiException($e->getMessage());
+            throw new ApiException('支付宝支付请求失败，请稍后重试');
         }
     }
 
     public function notify($params): array|bool
     {
+        // F-G-01-03: reject malformed callbacks before reading any key,
+        // so unsigned/garbage input cannot raise undefined-key warnings
+        // or steer the return path. No entitlement is granted here; the
+        // RSA verification below remains the only trust gate.
+        if (!is_array($params)
+            || !isset($params['trade_status']) || !is_string($params['trade_status'])) {
+            return false;
+        }
         // FIX-R2-P2-009 (F-G-01-02): TRADE_FINISHED is Alipay's other
         // successful final state for face-to-face payments; rejecting it
         // left genuinely paid orders uncompleted forever.
-        if (!in_array($params['trade_status'] ?? null, ['TRADE_SUCCESS', 'TRADE_FINISHED'], true))
+        if (!in_array($params['trade_status'], ['TRADE_SUCCESS', 'TRADE_FINISHED'], true))
             return false;
 
         $gateway = new AlipayF2F();
@@ -129,6 +140,11 @@ class Plugin extends AbstractPlugin implements PaymentInterface
                 // the caller can reconcile it against the order total; a
                 // verified callback without a well-formed amount fails
                 // closed.
+                // F-G-01-03: the order references are read only after
+                // verification, and only when present and non-empty.
+                if (empty($params['out_trade_no']) || empty($params['trade_no'])) {
+                    return false;
+                }
                 $paidAmountCents = MoneyAmount::majorToCents($params['total_amount'] ?? null);
                 if ($paidAmountCents === null) {
                     return false;

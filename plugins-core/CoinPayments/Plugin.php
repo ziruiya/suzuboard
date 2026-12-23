@@ -50,10 +50,6 @@ class Plugin extends AbstractPlugin implements PaymentInterface
 
     public function pay($order): array
     {
-        $parseUrl = parse_url($order['return_url']);
-        $port = isset($parseUrl['port']) ? ":{$parseUrl['port']}" : '';
-        $successUrl = "{$parseUrl['scheme']}://{$parseUrl['host']}{$port}";
-
         $params = [
             'cmd' => '_pay_simple',
             'reset' => 1,
@@ -63,7 +59,9 @@ class Plugin extends AbstractPlugin implements PaymentInterface
             'want_shipping' => 0,
             'currency' => $this->getConfig('coinpayments_currency'),
             'amountf' => sprintf('%.2f', $order['total_amount'] / 100),
-            'success_url' => $successUrl,
+            // F-G-01-24: return the payer to the order return page
+            // itself, not the site root (path and query were dropped).
+            'success_url' => $order['return_url'],
             'cancel_url' => $order['return_url'],
             'ipn_url' => $order['notify_url']
         ];
@@ -116,6 +114,12 @@ class Plugin extends AbstractPlugin implements PaymentInterface
             throw new ApiException('HMAC signature does not match', 400);
         }
 
+        // F-G-01-22: a status-less IPN is malformed, not "pending";
+        // acknowledging it as pending could stop the sender retrying
+        // the real notification.
+        if (!isset($params['status']) || !is_numeric($params['status'])) {
+            throw new ApiException('IPN status missing', 400);
+        }
         $status = $params['status'];
         if ($status >= 100 || $status == 2) {
             // SB-MONEY-003 (AUD-002/030 recurrence): a success IPN must
@@ -140,6 +144,12 @@ class Plugin extends AbstractPlugin implements PaymentInterface
             }
             if ($paidAmountCents === null) {
                 throw new ApiException('CoinPayments IPN amount cannot be reconciled to the configured currency');
+            }
+            // F-G-01-23: the success branch dereferences both order
+            // references; a signed IPN missing them fails closed here
+            // instead of entering completion with null identifiers.
+            if (empty($params['item_number']) || empty($params['txn_id'])) {
+                throw new ApiException('IPN order reference missing', 400);
             }
             return [
                 'trade_no' => $params['item_number'],

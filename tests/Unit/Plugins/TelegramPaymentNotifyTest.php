@@ -94,7 +94,7 @@ class TelegramPaymentNotifyTest extends TestCase
         $plugin->sendPaymentNotify($order);
 
         $this->assertNotNull($captured);
-        $this->assertStringContainsString('💰成功收款29元', $captured);
+        $this->assertStringContainsString('💰成功收款29.00元', $captured);
         $this->assertStringContainsString('支付接口：EPay', $captured);
         $this->assertStringContainsString('支付渠道：微信支付', $captured);
         $this->assertStringContainsString('本站订单：`2026112411112628789914318`', $captured);

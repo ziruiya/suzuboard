@@ -126,7 +126,10 @@ class Plugin extends AbstractPlugin implements PaymentInterface
     public function pay($order): array
     {
         $params = [
-            'money' => $order['total_amount'] / 100,
+            // F-G-01-36: two-decimal string, matching the other
+            // plugins; the raw float division could serialize with
+            // more than two decimals and be rejected by the gateway.
+            'money' => sprintf('%.2f', $order['total_amount'] / 100),
             'name' => $order['trade_no'],
             'notify_url' => $order['notify_url'],
             'return_url' => $order['return_url'],

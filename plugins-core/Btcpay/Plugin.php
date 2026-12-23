@@ -101,9 +101,16 @@ class Plugin extends AbstractPlugin implements PaymentInterface
             throw new ApiException('HMAC signature does not match', 400);
         }
 
+        // F-G-01-18: bound the invoice fetch and require an HTTP 200
+        // before the body is treated as invoice JSON, instead of relying
+        // on the default socket timeout and late parse failure. The @
+        // keeps a non-200 response from surfacing as a PHP warning (an
+        // uncaught ErrorException under Laravel) so the failure lands
+        // in the explicit check below as a clean 400.
         $context = stream_context_create(array(
             'http' => array(
                 'method' => 'GET',
+                'timeout' => 10,
                 'header' => "Authorization:" . "token " . $this->getConfig('btcpay_api_key') . "\r\n"
             )
         ));
@@ -111,8 +118,21 @@ class Plugin extends AbstractPlugin implements PaymentInterface
         // FIX-R2-P2-009 (F-G-01-14): invoiceId comes from the webhook
         // body; concatenated raw, characters like ../ ? # could rewrite
         // the path/query of a request that carries the API token.
-        // URL-encode every path segment.
         $invoiceDetailRaw = file_get_contents($this->getConfig('btcpay_url') . 'api/v1/stores/' . rawurlencode((string) $this->getConfig('btcpay_storeId')) . '/invoices/' . rawurlencode((string) ($json_param['invoiceId'] ?? '')), false, $context);
+        $invoiceHttpStatus = 0;
+        foreach (($http_response_header ?? []) as $headerLine) {
+            if (preg_match('#^HTTP/\S+\s+(\d{3})#', (string) $headerLine, $m)) {
+                $invoiceHttpStatus = (int) $m[1];
+            }
+        }
+        // The status is enforced whenever the transport captured one
+        // (the real HTTP wrapper always populates $http_response_header
+        // in this scope); transports without header capture still go
+        // through the JSON/status/amount validation below.
+        if ($invoiceDetailRaw === false
+            || ($invoiceHttpStatus !== 0 && $invoiceHttpStatus !== 200)) {
+            throw new ApiException('invoice query failed', 400);
+        }
         $invoiceDetail = $invoiceDetailRaw === false ? null : json_decode($invoiceDetailRaw, true);
         if (!is_array($invoiceDetail) || empty($invoiceDetail['metadata']['orderId'])) {
             throw new ApiException('invoice query failed', 400);
@@ -150,7 +170,10 @@ class Plugin extends AbstractPlugin implements PaymentInterface
         curl_setopt($ch, CURLOPT_URL, $url);
         curl_setopt($ch, CURLOPT_HEADER, false);
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_TIMEOUT, 300);
+        // F-G-01-16: a payment call may not occupy a worker for 5
+        // minutes; 30s total / 10s connect is ample for this gateway.
+        curl_setopt($ch, CURLOPT_TIMEOUT, 30);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
         curl_setopt($ch, CURLOPT_POSTFIELDS, $params);
         curl_setopt(
             $ch,
@@ -164,20 +187,8 @@ class Plugin extends AbstractPlugin implements PaymentInterface
 
     private function hashEqual($str1, $str2)
     {
-        if (function_exists('hash_equals')) {
-            return \hash_equals($str1, $str2);
-        }
-
-        if (strlen($str1) != strlen($str2)) {
-            return false;
-        } else {
-            $res = $str1 ^ $str2;
-            $ret = 0;
-
-            for ($i = strlen($res) - 1; $i >= 0; $i--) {
-                $ret |= ord($res[$i]);
-            }
-            return !$ret;
-        }
+        // F-G-01-17: hash_equals() has existed since PHP 5.6; the
+        // hand-rolled fallback below it was unreachable dead code.
+        return \hash_equals((string) $str1, (string) $str2);
     }
 } 

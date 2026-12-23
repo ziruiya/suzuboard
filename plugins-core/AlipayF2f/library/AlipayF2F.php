@@ -14,37 +14,36 @@ class AlipayF2F
     public $notifyUrl;
     public $response;
 
-    public function __construct()
-    {
-    }
-
     public function verify($data): bool
     {
         if (is_string($data)) {
             parse_str($data, $data);
         }
-        $sign = $data['sign'];
+        // F-G-01-06: a callback without a usable signature fails closed
+        // instead of raising an undefined-key warning.
+        $sign = $data['sign'] ?? null;
+        if (!is_string($sign) || $sign === '') {
+            return false;
+        }
         unset($data['sign']);
         unset($data['sign_type']);
-        ksort($data);
+        // F-G-01-12: buildQuery() performs the canonical sort itself.
         $data = $this->buildQuery($data);
         $res = "-----BEGIN PUBLIC KEY-----\n" .
             wordwrap($this->alipayPublicKey, 64, "\n", true) .
             "\n-----END PUBLIC KEY-----";
-        // FIX-R2-P2-009 (F-G-01-07): an empty/malformed configured public
-        // key makes openssl_get_publickey() return false; feeding that to
-        // openssl_free_key() throws a TypeError under PHP 8 that escaped
-        // notify()'s \Exception catch as a 500. Fail closed instead.
+        // F-G-01-07/11: signType is fixed to RSA2, so the SHA1 branch was
+        // unreachable dead code; verify with SHA256 only. The configured
+        // key is parsed first and an unusable key fails closed -- the
+        // previous openssl_free_key(openssl_get_publickey(...)) threw a
+        // TypeError on an invalid key, escaping notify()'s failure path.
         $publicKey = openssl_get_publickey($res);
         if ($publicKey === false) {
             return false;
         }
-        if ("RSA2" == $this->signType) {
-            $result = (openssl_verify($data, base64_decode($sign), $publicKey, OPENSSL_ALGO_SHA256) === 1);
-        } else {
-            $result = (openssl_verify($data, base64_decode($sign), $publicKey) === 1);
-        }
-        return $result;
+        $verified = (openssl_verify($data, base64_decode($sign), $publicKey, OPENSSL_ALGO_SHA256) === 1);
+        openssl_free_key($publicKey);
+        return $verified;
     }
 
     public function setBizContent($bizContent = [])
@@ -79,7 +78,11 @@ class AlipayF2F
 
     public function send()
     {
-        $raw = Http::get('https://openapi.alipay.com/gateway.do', $this->buildParam())->body();
+        // F-G-01-08: bounded wait, and the signed parameters travel in
+        // the POST form body (the official SDK transport) instead of a
+        // GET query string that proxies and access logs would record.
+        $raw = Http::connectTimeout(5)->timeout(15)->asForm()
+            ->post('https://openapi.alipay.com/gateway.do', $this->buildParam())->body();
         $response = json_decode($raw, true);
         $resKey = str_replace('.', '_', $this->method) . '_response';
         if (!isset($response[$resKey]))
@@ -103,8 +106,10 @@ class AlipayF2F
             }
         }
         $response = $response[$resKey];
-        if ($response['msg'] !== 'Success')
-            throw new \Exception($response['sub_msg']);
+        // F-G-01-09: tolerate an incomplete gateway payload without
+        // undefined-key warnings or an empty exception message.
+        if (($response['msg'] ?? null) !== 'Success')
+            throw new \Exception($response['sub_msg'] ?? $response['msg'] ?? '从支付宝请求失败');
         $this->response = $response;
     }
 
@@ -159,8 +164,8 @@ class AlipayF2F
         if ($key === false) {
             return false;
         }
-        $algo = "RSA2" == $this->signType ? OPENSSL_ALGO_SHA256 : OPENSSL_ALGO_SHA1;
-        return openssl_verify($nodeJson, base64_decode($sign), $key, $algo) === 1;
+        // F-G-01-11: RSA2 only (see verify()); the SHA1 arm was dead.
+        return openssl_verify($nodeJson, base64_decode($sign), $key, OPENSSL_ALGO_SHA256) === 1;
     }
 
     public function getQrCodeUrl()
@@ -206,6 +211,13 @@ class AlipayF2F
         //重新组装参数
         $params = array();
         foreach ($query as $key => $value) {
+            // F-G-01-12: Alipay's canonical signing string excludes
+            // empty-valued parameters; keeping them made legitimate
+            // callbacks carrying empty optional fields fail verification
+            // (fail-closed, but a false rejection of real payments).
+            if ($value === null || $value === '') {
+                continue;
+            }
             $params[] = $key . '=' . $value;
         }
         $data = implode('&', $params);
@@ -232,25 +244,17 @@ class AlipayF2F
 
         //私钥
         $privateId = openssl_pkey_get_private($privateKey, '');
-
-        // FIX-R2-P2-009 (F-G-01-10): an empty/malformed private key makes
-        // openssl_pkey_get_private() return false and openssl_sign(false)
-        // throws a TypeError under PHP 8. Throw a plain \Exception so
-        // pay() can fail cleanly instead of surfacing an unhandled 500.
         if ($privateId === false) {
-            throw new \Exception('支付宝私钥无效');
+            // Fail as a clean exception instead of letting openssl_sign()
+            // raise a TypeError on a false key handle.
+            throw new \Exception('支付宝私钥配置无效');
         }
 
-        // 签名
+        // 签名 (F-G-01-11: RSA2 only; the SHA1 arm was unreachable dead code)
         $signature = '';
+        openssl_sign($signData, $signature, $privateId, OPENSSL_ALGO_SHA256);
 
-        if ("RSA2" == $this->signType) {
-
-            openssl_sign($signData, $signature, $privateId, OPENSSL_ALGO_SHA256);
-        } else {
-
-            openssl_sign($signData, $signature, $privateId, OPENSSL_ALGO_SHA1);
-        }
+        openssl_free_key($privateId);
 
         //加密后的内容通常含有特殊字符，需要编码转换下
         $signature = base64_encode($signature);
