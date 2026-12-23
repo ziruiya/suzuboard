@@ -12,6 +12,7 @@ class DatabaseSeeder extends Seeder
      */
     public function run()
     {
-        // $this->call(UsersTableSeeder::class)
+        // Intentionally empty: this application seeds through
+        // dedicated, explicitly invoked seeders only.
     }
 }

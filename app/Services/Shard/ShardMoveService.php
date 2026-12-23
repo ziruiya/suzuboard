@@ -83,6 +83,7 @@ final class ShardMoveService
             $move->to_shard_id = $toShardId;
             $move->state = ShardMove::STATE_PREPARED;
             $move->prepared_at = time();
+            $move->created_at = time();
             $move->actor = $actor;
             $move->save();
             return $move;
