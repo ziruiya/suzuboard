@@ -47,13 +47,19 @@
     msg('');
     return api('/fetch?key=support_bridge').then(function (data) {
       var cfg = (data && data.support_bridge) || {};
-      var token = cfg.support_bridge_bot_token || '';
-      var chat = cfg.support_bridge_chat_id || '';
-      document.getElementById('sb-token').value = token;
-      document.getElementById('sb-chat').value = chat === '' ? '' : String(chat);
-      document.getElementById('sb-state').textContent =
-        '当前状态：Token ' + (token ? '已在本页配置（长度 ' + token.length + '）' : '未配置，桥沿用本机 .env') +
-        '；Chat ID ' + (chat !== '' && chat != null ? '已在本页配置' : '未配置，桥沿用绑定结果') + '。';
+      // F-V-02-04: token is write-only. fetch() returns only a set-marker
+      // and an 8-char fingerprint, never plaintext; the input is never
+      // populated from the server and empty on save means "unchanged".
+      var tokenSet = !!cfg.support_bridge_bot_token_set;
+      var tokenFp = cfg.support_bridge_bot_token_fingerprint || "";
+      var chat = cfg.support_bridge_chat_id || "";
+      var tokenInput = document.getElementById("sb-token");
+      tokenInput.value = "";
+      tokenInput.placeholder = tokenSet ? "已配置（留空＝不修改，输入新 Token 才替换）" : "未配置（沿用桥本机 .env）";
+      document.getElementById("sb-chat").value = chat === "" ? "" : String(chat);
+      document.getElementById("sb-state").textContent =
+        "当前状态：Token " + (tokenSet ? "已在本页配置（指纹 " + tokenFp + "，明文不回读）" : "未配置，桥沿用本机 .env") +
+        "；Chat ID " + (chat !== "" && chat != null ? "已在本页配置" : "未配置，桥沿用绑定结果") + "。";
     }).catch(function (e) {
       document.getElementById('sb-state').textContent = '读取失败：' + e.message;
     });

@@ -107,7 +107,10 @@ class TicketSurfaceRemovalTest extends TestCase
         $before = $this->getJson("/api/v2/{$this->sp}/config/fetch?key=support_bridge")
             ->assertOk()
             ->json('data.support_bridge');
-        $this->assertSame('', $before['support_bridge_bot_token']);
+        // F-V-02-04: fetch must never return the plaintext token key.
+        $this->assertArrayNotHasKey('support_bridge_bot_token', $before);
+        $this->assertFalse($before['support_bridge_bot_token_set']);
+        $this->assertNull($before['support_bridge_bot_token_fingerprint']);
         $this->assertSame('', $before['support_bridge_chat_id']);
 
         $this->postJson("/api/v2/{$this->sp}/config/save", [
@@ -121,7 +124,10 @@ class TicketSurfaceRemovalTest extends TestCase
         $after = $this->getJson("/api/v2/{$this->sp}/config/fetch?key=support_bridge")
             ->assertOk()
             ->json('data.support_bridge');
-        $this->assertSame('123456:TEST-TOKEN', $after['support_bridge_bot_token']);
+        // F-V-02-04: only set-marker + 8-char sha256 fingerprint are exposed.
+        $this->assertArrayNotHasKey('support_bridge_bot_token', $after);
+        $this->assertTrue($after['support_bridge_bot_token_set']);
+        $this->assertSame(substr(hash('sha256', '123456:TEST-TOKEN'), 0, 8), $after['support_bridge_bot_token_fingerprint']);
         $this->assertEquals(111222333, $after['support_bridge_chat_id']);
     }
 
@@ -131,6 +137,32 @@ class TicketSurfaceRemovalTest extends TestCase
         $this->postJson("/api/v2/{$this->sp}/config/save", [
             'support_bridge_chat_id' => 'not-a-number',
         ])->assertStatus(422);
+    }
+
+    public function test_support_bridge_token_is_write_only_on_save(): void
+    {
+        Sanctum::actingAs($this->makeUser(['is_admin' => 1]));
+        admin_setting(['support_bridge_bot_token' => '123456:TEST-TOKEN']);
+
+        // Saving the fingerprint placeholder (what a re-submitted form
+        // could carry) must not overwrite the stored token.
+        $fp = substr(hash('sha256', '123456:TEST-TOKEN'), 0, 8);
+        $this->postJson("/api/v2/{$this->sp}/config/save", [
+            'support_bridge_bot_token' => $fp,
+        ])->assertOk();
+        $this->assertSame('123456:TEST-TOKEN', admin_setting('support_bridge_bot_token'));
+
+        // Saving an empty value must not clear the stored token either.
+        $this->postJson("/api/v2/{$this->sp}/config/save", [
+            'support_bridge_bot_token' => '',
+        ])->assertOk();
+        $this->assertSame('123456:TEST-TOKEN', admin_setting('support_bridge_bot_token'));
+
+        // A genuinely new token still replaces the stored one.
+        $this->postJson("/api/v2/{$this->sp}/config/save", [
+            'support_bridge_bot_token' => '654321:NEW-TOKEN',
+        ])->assertOk();
+        $this->assertSame('654321:NEW-TOKEN', admin_setting('support_bridge_bot_token'));
     }
 
     public function test_support_bridge_page_renders_with_live_config_api_url(): void

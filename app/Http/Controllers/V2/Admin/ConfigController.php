@@ -105,6 +105,9 @@ class ConfigController extends Controller
         // and save() must treat their fingerprint as "unchanged".
         'server_token',
         'telegram_bot_token',
+        // F-V-02-04: support-bridge Telegram bot token is a full bot credential;
+        // fetch() must expose only set-marker + fingerprint, save() treats
+        // empty/fingerprint as unchanged (existing SECRET handling above).
         'support_bridge_bot_token',
     ];
 
