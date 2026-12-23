@@ -26,6 +26,12 @@ class Surge extends AbstractProtocol
     ];
     protected $protocolRequirements = [
         '*.hysteria.protocol_settings.version' => ['whitelist' => [2], 'strict' => true],
+        // Surge versions itself by build number, not semver: 2398 is
+        // the client build that introduced Hysteria 2 support, so
+        // hysteria nodes are only offered to clients at or above it.
+        // Re-check against the Surge release notes when this gate is
+        // next touched (Shadowrocket's '2592' gate follows the same
+        // build-number convention).
         'surge.hysteria.base_version' => '2398',
     ];
 
@@ -78,7 +84,7 @@ class Surge extends AbstractProtocol
                     'chacha20-ietf-poly1305',
                     '2022-blake3-aes-128-gcm',
                     '2022-blake3-aes-256-gcm'
-                ])
+                ], true)
             ) {
                 $line = self::buildShadowsocks($item['password'], $item);
             }
@@ -108,14 +114,13 @@ class Surge extends AbstractProtocol
 
         $config = $this->loadTextTemplate('surge');
 
-        // Subscription link
-        // FIX-P11 (F-F-03-53): never build the token-bearing subscribe
+        // Subscription link: never build the token-bearing subscribe
         // URL from the request Host header - passing an attacker-chosen
         // Host as the base puts the user's token path on the attacker's
         // domain. The link always comes from the configured/registry
-        // subscribe base (the same call Surfboard makes). The Host is
-        // only reused, strictly validated, for the DOMAIN direct rule;
-        // anything malformed falls back to the trusted link's host.
+        // subscribe base. The Host is only reused, strictly validated,
+        // for the DOMAIN direct rule; anything malformed falls back to
+        // the trusted link's host.
         $subsURL = Helper::getSubscribeUrl($user['token']);
         $subsDomain = request()->header('Host');
         if (!is_string($subsDomain) || !preg_match('/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?$/D', $subsDomain)) {
@@ -136,7 +141,7 @@ class Surge extends AbstractProtocol
         $download = round($user['d'] / (1024 * 1024 * 1024), 2);
         $useTraffic = $upload + $download;
         $totalTraffic = round($user['transfer_enable'] / (1024 * 1024 * 1024), 2);
-        $unusedTraffic = $totalTraffic - $useTraffic;
+        $unusedTraffic = max(0, $totalTraffic - $useTraffic);
         $expireDate = $user['expired_at'] === NULL ? '长期有效' : date('Y-m-d H:i:s', $user['expired_at']);
         $subscribeInfo = "title=" . self::sanitizeField($appName) . "订阅信息, content=上传流量：{$upload}GB\\n下载流量：{$download}GB\\n剩余流量：{$unusedTraffic}GB\\n套餐流量：{$totalTraffic}GB\\n到期时间：{$expireDate}";
         $config = str_replace('$subscribe_info', $subscribeInfo, $config);
@@ -156,9 +161,18 @@ class Surge extends AbstractProtocol
     public static function buildShadowsocks($password, $server)
     {
         $protocol_settings = $server['protocol_settings'];
+        // Surge's SS policy only carries the built-in obfs plugin
+        // (see the Surge manual's Shadowsocks policy page); a node
+        // whose server-side plugin is anything else cannot be
+        // expressed in this format, so it is omitted instead of being
+        // emitted without its transport plugin.
+        $plugin = data_get($protocol_settings, 'plugin');
+        if ($plugin && !in_array($plugin, ['obfs', 'obfs-local'], true)) {
+            return '';
+        }
         $config = [
             "{$server['name']} = ss",
-            "{$server['host']}",
+            Helper::wrapIPv6($server['host']),
             "{$server['port']}",
             "encrypt-method={$protocol_settings['cipher']}",
             "password={$password}",
@@ -168,7 +182,7 @@ class Surge extends AbstractProtocol
         if (data_get($protocol_settings, 'plugin') && data_get($protocol_settings, 'plugin_opts')) {
             $plugin = data_get($protocol_settings, 'plugin');
             $pluginOpts = data_get($protocol_settings, 'plugin_opts', '');
-            // 解析插件选项
+            // Parse plugin options
             $parsedOpts = collect(explode(';', $pluginOpts))
                 ->filter()
                 ->mapWithKeys(function ($pair) {
@@ -181,6 +195,7 @@ class Surge extends AbstractProtocol
                 ->all();
             switch ($plugin) {
                 case 'obfs':
+                case 'obfs-local':
                     if (isset($parsedOpts['obfs'])) {
                         $config[] = "obfs={$parsedOpts['obfs']}";
                     }
@@ -193,7 +208,7 @@ class Surge extends AbstractProtocol
                     break;
             }
         }
-        $config = array_filter(self::sanitizeFields($config));
+        $config = array_filter(self::sanitizeFields($config), fn ($value) => $value !== '' && $value !== null);
         $uri = implode(',', $config);
         $uri .= "\r\n";
         return $uri;
@@ -207,7 +222,7 @@ class Surge extends AbstractProtocol
         }
         $config = [
             "{$server['name']} = vmess",
-            "{$server['host']}",
+            Helper::wrapIPv6($server['host']),
             "{$server['port']}",
             "username={$uuid}",
             "vmess-aead=true",
@@ -249,7 +264,7 @@ class Surge extends AbstractProtocol
         }
         $config = [
             "{$server['name']} = trojan",
-            "{$server['host']}",
+            Helper::wrapIPv6($server['host']),
             "{$server['port']}",
             "password={$password}",
             data_get($protocol_settings, 'tls_settings.server_name') ? "sni=" . data_get($protocol_settings, 'tls_settings.server_name') : "",
@@ -259,7 +274,7 @@ class Surge extends AbstractProtocol
         if (data_get($protocol_settings, 'tls_settings.allow_insecure', false)) {
             $config[] = 'skip-cert-verify=true';
         }
-        $config = array_filter(self::sanitizeFields($config));
+        $config = array_filter(self::sanitizeFields($config), fn ($value) => $value !== '' && $value !== null);
         $uri = implode(',', $config);
         $uri .= "\r\n";
         return $uri;
@@ -271,9 +286,15 @@ class Surge extends AbstractProtocol
         $protocol_settings = data_get($server, 'protocol_settings', []);
         $config = [
             "{$server['name']} = anytls",
-            "{$server['host']}",
+            Helper::wrapIPv6($server['host']),
             "{$server['port']}",
             "password={$password}",
+            // tfo is a Surge common policy parameter and matches the
+            // Surfboard renderer's output for the same node. No
+            // udp-relay parameter exists for Surge AnyTLS policies:
+            // the manual states UDP relay is always supported with no
+            // extra parameter, so none is emitted here.
+            'tfo=true',
         ];
         if ($serverName = data_get($protocol_settings, 'tls.server_name')) {
             $config[] = "sni={$serverName}";
@@ -281,7 +302,7 @@ class Surge extends AbstractProtocol
         if (data_get($protocol_settings, 'tls.allow_insecure')) {
             $config[] = 'skip-cert-verify=true';
         }
-        $config = array_filter(self::sanitizeFields($config));
+        $config = array_filter(self::sanitizeFields($config), fn ($value) => $value !== '' && $value !== null);
         $uri = implode(',', $config);
         $uri .= "\r\n";
         return $uri;
@@ -296,11 +317,10 @@ class Surge extends AbstractProtocol
         }
         $config = [
             "{$server['name']} = hysteria2",
-            "{$server['host']}",
+            Helper::wrapIPv6($server['host']),
             "{$server['port']}",
             "password={$password}",
             data_get($protocol_settings, 'tls.server_name') ? "sni=" . data_get($protocol_settings, 'tls.server_name') : "",
-            // 'tfo=true', 
             'udp-relay=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false')
         ];
         if (data_get($protocol_settings, 'bandwidth.up')) {
@@ -312,7 +332,7 @@ class Surge extends AbstractProtocol
         if (data_get($protocol_settings, 'tls.allow_insecure')) {
             $config[] = 'skip-cert-verify=true';
         }
-        $config = array_filter(self::sanitizeFields($config));
+        $config = array_filter(self::sanitizeFields($config), fn ($value) => $value !== '' && $value !== null);
         $uri = implode(',', $config);
         $uri .= "\r\n";
         return $uri;
@@ -325,7 +345,7 @@ class Surge extends AbstractProtocol
         $type = data_get($protocol_settings, 'tls') ? 'socks5-tls' : 'socks5';
         $config = [
             "{$server['name']} = {$type}",
-            "{$server['host']}",
+            Helper::wrapIPv6($server['host']),
             "{$server['port']}",
             "{$password}",
             "{$password}",
@@ -357,7 +377,7 @@ class Surge extends AbstractProtocol
         $type = data_get($protocol_settings, 'tls') ? 'https' : 'http';
         $config = [
             "{$server['name']} = {$type}",
-            "{$server['host']}",
+            Helper::wrapIPv6($server['host']),
             "{$server['port']}",
             "{$password}",
             "{$password}",

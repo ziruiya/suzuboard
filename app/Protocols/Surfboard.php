@@ -71,8 +71,8 @@ class Surfboard extends AbstractProtocol
                     'chacha20-ietf-poly1305',
                     '2022-blake3-aes-128-gcm',
                     '2022-blake3-aes-256-gcm',
-                    '2022-blake3-chacha20-poly1305'      
-                ])
+                    '2022-blake3-chacha20-poly1305'
+                ], true)
             ) {
                 $line = self::buildShadowsocks($item['password'], $item);
             }
@@ -113,7 +113,7 @@ class Surfboard extends AbstractProtocol
         $download = round($user['d'] / (1024 * 1024 * 1024), 2);
         $useTraffic = $upload + $download;
         $totalTraffic = round($user['transfer_enable'] / (1024 * 1024 * 1024), 2);
-        $unusedTraffic = $totalTraffic - $useTraffic;
+        $unusedTraffic = max(0, $totalTraffic - $useTraffic);
         $expireDate = $user['expired_at'] === NULL ? '长期有效' : date('Y-m-d H:i:s', $user['expired_at']);
         $subscribeInfo = "title=" . self::sanitizeField($appName) . "订阅信息, content=上传流量：{$upload}GB\\n下载流量：{$download}GB\\n剩余流量：{$unusedTraffic}GB\\n套餐流量：{$totalTraffic}GB\\n到期时间：{$expireDate}";
         $config = str_replace('$subscribe_info', $subscribeInfo, $config);
@@ -125,6 +125,7 @@ class Surfboard extends AbstractProtocol
         $config = AiDomainSplit::injectTextConfig($config, $proxyGroup);
 
         return response($config, 200)
+            ->header('content-type', 'application/octet-stream')
             ->header('content-disposition', "attachment;filename*=UTF-8''" . rawurlencode($appName) . ".conf");
     }
 
@@ -132,9 +133,18 @@ class Surfboard extends AbstractProtocol
     public static function buildShadowsocks($password, $server)
     {
         $protocol_settings = $server['protocol_settings'];
+        // Surfboard's SS policy only carries the built-in obfs plugin
+        // (see the Surfboard profile syntax reference); a node whose
+        // server-side plugin is anything else cannot be expressed in
+        // this format, so it is omitted instead of being emitted
+        // without its transport plugin.
+        $plugin = data_get($protocol_settings, 'plugin');
+        if ($plugin && !in_array($plugin, ['obfs', 'obfs-local'], true)) {
+            return '';
+        }
         $config = [
             "{$server['name']}=ss",
-            "{$server['host']}",
+            Helper::wrapIPv6($server['host']),
             "{$server['port']}",
             "encrypt-method=" . data_get($protocol_settings, 'cipher'),
             "password={$password}",
@@ -146,7 +156,7 @@ class Surfboard extends AbstractProtocol
         if (data_get($protocol_settings, 'plugin') && data_get($protocol_settings, 'plugin_opts')) {
             $plugin = data_get($protocol_settings, 'plugin');
             $pluginOpts = data_get($protocol_settings, 'plugin_opts', '');
-            // 解析插件选项
+            // Parse plugin options
             $parsedOpts = collect(explode(';', $pluginOpts))
                 ->filter()
                 ->mapWithKeys(function ($pair) {
@@ -159,6 +169,7 @@ class Surfboard extends AbstractProtocol
                 ->all();
             switch ($plugin) {
                 case 'obfs':
+                case 'obfs-local':
                     if (isset($parsedOpts['obfs'])) {
                         $config[] = "obfs={$parsedOpts['obfs']}";
                     }
@@ -172,7 +183,7 @@ class Surfboard extends AbstractProtocol
             }
         }
 
-        $config = array_filter(self::sanitizeFields($config));
+        $config = array_filter(self::sanitizeFields($config), fn ($value) => $value !== '' && $value !== null);
         $uri = implode(',', $config);
         $uri .= "\r\n";
         return $uri;
@@ -186,7 +197,7 @@ class Surfboard extends AbstractProtocol
         }
         $config = [
             "{$server['name']}=vmess",
-            "{$server['host']}",
+            Helper::wrapIPv6($server['host']),
             "{$server['port']}",
             "username={$uuid}",
             "vmess-aead=true",
@@ -230,7 +241,7 @@ class Surfboard extends AbstractProtocol
         }
         $config = [
             "{$server['name']}=trojan",
-            "{$server['host']}",
+            Helper::wrapIPv6($server['host']),
             "{$server['port']}",
             "password={$password}",
             data_get($protocol_settings, 'tls_settings.server_name') ? "sni=" . data_get($protocol_settings, 'tls_settings.server_name') : "",
@@ -240,7 +251,7 @@ class Surfboard extends AbstractProtocol
         if (data_get($protocol_settings, 'tls_settings.allow_insecure', false)) {
             $config[] = 'skip-cert-verify=true';
         }
-        $config = array_filter(self::sanitizeFields($config));
+        $config = array_filter(self::sanitizeFields($config), fn ($value) => $value !== '' && $value !== null);
         $uri = implode(',', $config);
         $uri .= "\r\n";
         return $uri;
@@ -252,7 +263,7 @@ class Surfboard extends AbstractProtocol
     
         $config = [
             "{$server['name']}=anytls",
-            "{$server['host']}",
+            Helper::wrapIPv6($server['host']),
             "{$server['port']}",
             "password={$password}",
             "tfo=true",
@@ -269,8 +280,7 @@ class Surfboard extends AbstractProtocol
             $config[] = "skip-cert-verify=true";
         }
     
-        $config = array_filter(self::sanitizeFields($config));
-    
+        $config = array_filter(self::sanitizeFields($config), fn ($value) => $value !== '' && $value !== null);
         return implode(',', $config) . "\r\n";
     }
 }
