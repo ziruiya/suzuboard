@@ -27,10 +27,12 @@ class PaymentGovernanceTest extends VerificationCase
         // DB-08: payment admin endpoints via the real admin route +
         // 'admin' middleware with a Sanctum administrator (created by
         // actingAdmin() below); direct controller calls are gone.
+        // R2-P3-050 (F-P-07-16) contract sync: show now requires
+        // confirm=true like every other admin write; opt in below.
         $this->actingAdmin();
-        $this->assertSame(400, $this->postJson($this->adminPath('/payment/show'), ['id' => $this->payment->id])->getStatusCode());
+        $this->assertSame(400, $this->postJson($this->adminPath('/payment/show'), ['id' => $this->payment->id, 'confirm' => true])->getStatusCode());
         $this->payment->forceFill(['config' => ['verification_review_ref' => 'review-1']])->save();
-        $this->assertSame(200, $this->postJson($this->adminPath('/payment/show'), ['id' => $this->payment->id])->getStatusCode());
+        $this->assertSame(200, $this->postJson($this->adminPath('/payment/show'), ['id' => $this->payment->id, 'confirm' => true])->getStatusCode());
         $this->notifyGateway()->assertStatus(400);
         Http::assertNothingSent();
         $this->assertSame(Order::STATUS_PENDING, $this->order->fresh()->status);
