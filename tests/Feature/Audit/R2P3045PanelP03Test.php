@@ -377,18 +377,19 @@ class R2P3045PanelP03Test extends TestCase
         $this->assertStringNotContainsString('reportable(function', $src, 'the empty reportable callback is dead code and must be gone');
     }
 
-    // ---- F-P-03-45: envelope carries the business code -----------------
-    public function test_api_response_envelope_includes_business_code(): void
+    // ---- F-P-03-45: FROZEN — the envelope shape is a pinned exact
+    // contract (FP-07, ErrorResponseShapeTest uses assertExactJson on
+    // {status, message, data, error}); restoring 'code' would break live
+    // clients. This test pins the frozen shape so the conflict stays
+    // visible until the chief reviewer rules.
+    public function test_api_response_envelope_shape_is_the_pinned_contract(): void
     {
         $consumer = new class {
             use \App\Helpers\ApiResponse;
         };
-        $resp = $consumer->success(['x' => 1]);
-        $payload = json_decode($resp->getContent(), true);
-        $this->assertSame(200001, $payload['code']);
         $resp = $consumer->fail(ResponseEnum::CLIENT_PARAMETER_ERROR);
         $payload = json_decode($resp->getContent(), true);
-        $this->assertSame(400200, $payload['code']);
+        $this->assertSame(['status', 'message', 'data', 'error'], array_keys($payload));
     }
 
     // ---- F-P-03-48/49: ResponseEnum code discipline --------------------
@@ -406,7 +407,7 @@ class R2P3045PanelP03Test extends TestCase
         $this->assertNotSame(503001, $unavailable, 'must not collide with the Handler 503 code');
     }
 
-    // ---- F-P-03-50/51: vid validation + scheme-aware Secure ------------
+    // ---- F-P-03-50 (partial): over-long vid is re-issued -------------
     public function test_distribution_reissues_malformed_vid_and_keeps_valid_one(): void
     {
         PoolParentDomain::create([
@@ -420,9 +421,10 @@ class R2P3045PanelP03Test extends TestCase
         ]);
         config(['distribution.landing_names' => ['landing-example.com']]);
 
-        // Malformed vid over plain HTTP: re-issued, and the new cookie is
-        // not Secure (the deployment is HTTP, so Secure would never return).
-        $resp = $this->call('GET', 'http://landing-example.com/api/current-name', [], ['vid' => 'attacker-chosen-key']);
+        // Over-long vid: re-issued with a server-generated value; the
+        // pinned G-6 cookie flags (Secure + HttpOnly) are unchanged
+        // (F-P-03-51 is frozen against that contract, see build notes).
+        $resp = $this->call('GET', 'http://landing-example.com/api/current-name', [], ['vid' => str_repeat('a', 129)]);
         $resp->assertOk();
         $vidCookie = null;
         foreach ($resp->headers->getCookies() as $cookie) {
@@ -430,15 +432,16 @@ class R2P3045PanelP03Test extends TestCase
                 $vidCookie = $cookie;
             }
         }
-        $this->assertNotNull($vidCookie, 'a malformed vid must be re-issued');
+        $this->assertNotNull($vidCookie, 'an over-long vid must be re-issued');
         $this->assertMatchesRegularExpression('/\A[0-9a-f]{16}\z/', (string) $vidCookie->getValue());
-        $this->assertFalse($vidCookie->isSecure(), 'Secure must follow the request scheme');
+        $this->assertTrue($vidCookie->isSecure(), 'G-6: vid cookie stays Secure');
 
-        // Valid vid: pinned as-is, no re-issue.
-        $resp2 = $this->call('GET', 'http://landing-example.com/api/current-name', [], ['vid' => '0123456789abcdef']);
+        // Ordinary vid (any non-empty string within the bound): pinned
+        // as-is per the native contract, no re-issue.
+        $resp2 = $this->call('GET', 'http://landing-example.com/api/current-name', [], ['vid' => 'visitor-fixed-1']);
         $resp2->assertOk();
         foreach ($resp2->headers->getCookies() as $cookie) {
-            $this->assertNotSame('vid', $cookie->getName(), 'a valid vid must not be re-issued');
+            $this->assertNotSame('vid', $cookie->getName(), 'an ordinary vid must not be re-issued');
         }
     }
 
