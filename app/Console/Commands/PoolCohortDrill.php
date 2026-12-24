@@ -27,6 +27,12 @@ class PoolCohortDrill extends Command
             }
         }
         $size = (int) $this->option('size'); $base = (int) $this->option('base');
+        // F-P-02-18: range() with size<=0 produces a descending pair of
+        // ids, silently creating a 2-member "cohort"; refuse instead.
+        if ($size < 1) {
+            $this->error("pool:cohort: --size must be >= 1 (got {$size})");
+            return self::FAILURE;
+        }
         $cohort = $cohorts->createCohort(range($base, $base + $size - 1));
         foreach ($guard->issuableNamesForCohort($cohort) as $i => $fqdn) { $this->line("issuable[{$i}]={$fqdn}"); }
         $primary = $guard->primaryNameForCohort($cohort);

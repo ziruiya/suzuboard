@@ -12,7 +12,6 @@ use Illuminate\Support\Facades\Schema;
 
 class ResetLog extends Command
 {
-    protected $builder;
     /**
      * The name and signature of the console command.
      *
@@ -107,32 +106,42 @@ class ResetLog extends Command
         // 000010 not applied) there is no inbox and therefore no
         // unprocessed family, so the original unconditional age prune
         // below applies unchanged.
-        if (\Illuminate\Support\Facades\Schema::hasTable('suzu_traffic_batches')) {
-            $prune = \Illuminate\Support\Facades\DB::table('suzu_traffic_batches')
+        if (Schema::hasTable('suzu_traffic_batches')) {
+            $prune = DB::table('suzu_traffic_batches')
                 ->where('created_at', '<', time() - 172800);
-            if (\Illuminate\Support\Facades\Schema::hasColumn('suzu_traffic_batches', 'status')) {
+            if (Schema::hasColumn('suzu_traffic_batches', 'status')) {
                 $prune->whereNotIn('batch_hash', function ($query) {
                     $query->select('batch_hash')->fromSub(function ($sub) {
                         $sub->from('suzu_traffic_batches')
                             ->select('batch_hash')
-                            ->where('processor', \App\Services\TrafficBatchGuard::PROCESSOR_INBOX)
+                            ->where('processor', TrafficBatchGuard::PROCESSOR_INBOX)
                             ->where(function ($inner) {
                                 $inner->whereNull('status')
-                                    ->orWhere('status', '<>', \App\Services\TrafficBatchGuard::STATUS_PROCESSED);
+                                    ->orWhere('status', '<>', TrafficBatchGuard::STATUS_PROCESSED);
                             });
                     }, 'protected_families');
                 });
             }
-            if (\Illuminate\Support\Facades\Schema::hasColumn('suzu_traffic_batches', 'receipt_hash')) {
+            if (Schema::hasColumn('suzu_traffic_batches', 'receipt_hash')) {
                 // Retain the full batch receipt while any of its chunks
                 // still needs recovery or manual inspection.
+                //
+                // F-P-02-25 (verified against TrafficBatchGuard): the
+                // batch_hash / receipt_hash cross-column comparison is
+                // intentional, not a column mix-up. Receipt rows are
+                // stored with processor = 'batch_receipt' and their
+                // receipt hash in the batch_hash column
+                // (TrafficBatchGuard::reserveReceipt), so the set of
+                // receipt_hash values of unprocessed inbox rows is
+                // exactly the set of batch_hash keys of the receipt
+                // rows that must be retained.
                 $prune->whereNotIn('batch_hash', function ($query) {
                     $query->select('receipt_hash')->fromSub(function ($sub) {
                         $sub->from('suzu_traffic_batches')
                             ->select('receipt_hash')
                             ->whereNotNull('receipt_hash')
-                            ->where('processor', \App\Services\TrafficBatchGuard::PROCESSOR_INBOX)
-                            ->where('status', '<>', \App\Services\TrafficBatchGuard::STATUS_PROCESSED);
+                            ->where('processor', TrafficBatchGuard::PROCESSOR_INBOX)
+                            ->where('status', '<>', TrafficBatchGuard::STATUS_PROCESSED);
                     }, 'protected_receipts');
                 });
             }

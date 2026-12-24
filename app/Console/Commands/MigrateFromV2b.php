@@ -6,6 +6,7 @@ use App\Models\Setting;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class MigrateFromV2b extends Command
 {
@@ -151,11 +152,21 @@ class MigrateFromV2b extends Command
             // failure instead of claiming a rollback that does not exist,
             // and surface the failure through the exit code.
             $applied = [];
+            $skipped = [];
             try {
                 foreach ($sqlCommands[$version] as $sqlCommand) {
-                    // Execute SQL command
-                    DB::statement($sqlCommand);
-                    $applied[] = $sqlCommand;
+                    // F-P-02-02: apply idempotently. DDL cannot roll back,
+                    // so a re-run after a partial success must skip the
+                    // statements whose effect is already present instead
+                    // of dying on the first already-applied statement.
+                    if ($this->applyIdempotent($sqlCommand)) {
+                        $applied[] = $sqlCommand;
+                    } else {
+                        $skipped[] = $sqlCommand;
+                    }
+                }
+                foreach ($skipped as $sqlCommand) {
+                    $this->warn('  [skipped - already applied] ' . $sqlCommand);
                 }
 
                 $this->info('1️⃣、数据库差异矫正成功');
@@ -189,6 +200,114 @@ class MigrateFromV2b extends Command
         }
     }
 
+    /**
+     * F-P-02-02: execute one DDL statement idempotently.
+     *
+     * Returns true when a statement was executed, false when every
+     * effect it describes was already present (statement skipped).
+     * Only the statement shapes used by the version maps above are
+     * decomposed (CREATE TABLE / RENAME TO / ADD|DROP|CHANGE COLUMN);
+     * anything else is executed verbatim.
+     */
+    private function applyIdempotent(string $sql): bool
+    {
+        $trimmed = trim($sql);
+
+        if (preg_match('/^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`?(\w+)`?/i', $trimmed, $m)) {
+            if (Schema::hasTable($m[1])) {
+                return false;
+            }
+            $idempotent = preg_replace('/^CREATE\s+TABLE\s+(?!IF\s+NOT\s+EXISTS)/i', 'CREATE TABLE IF NOT EXISTS ', $trimmed, 1);
+            DB::statement($idempotent);
+            return true;
+        }
+
+        if (preg_match('/^ALTER\s+TABLE\s+`?(\w+)`?\s+RENAME\s+TO\s+`?(\w+)`?/i', $trimmed, $m)) {
+            if (!Schema::hasTable($m[1]) && Schema::hasTable($m[2])) {
+                return false;
+            }
+            DB::statement($trimmed);
+            return true;
+        }
+
+        if (preg_match('/^ALTER\s+TABLE\s+(`?\w+`?)\s+(.+)$/is', $trimmed, $m)) {
+            $tableToken = $m[1];
+            $table = trim($tableToken, '`');
+            $kept = [];
+            foreach ($this->splitTopLevelClauses($m[2]) as $clause) {
+                $clause = trim($clause);
+                if (preg_match('/^ADD\s+COLUMN\s+`?(\w+)`?/i', $clause, $cm)) {
+                    if (!Schema::hasColumn($table, $cm[1])) {
+                        $kept[] = $clause;
+                    }
+                    continue;
+                }
+                if (preg_match('/^DROP\s+COLUMN\s+`?(\w+)`?/i', $clause, $cm)) {
+                    if (Schema::hasColumn($table, $cm[1])) {
+                        $kept[] = $clause;
+                    }
+                    continue;
+                }
+                if (preg_match('/^CHANGE\s+COLUMN\s+`?(\w+)`?\s+`?(\w+)`?/i', $clause, $cm)) {
+                    if (!Schema::hasColumn($table, $cm[1]) && Schema::hasColumn($table, $cm[2])) {
+                        continue;
+                    }
+                    $kept[] = $clause;
+                    continue;
+                }
+                $kept[] = $clause;
+            }
+            if ($kept === []) {
+                return false;
+            }
+            DB::statement('ALTER TABLE ' . $tableToken . ' ' . implode(', ', $kept));
+            return true;
+        }
+
+        DB::statement($trimmed);
+        return true;
+    }
+
+    /** Split an ALTER clause list on commas that sit outside parentheses/quotes. */
+    private function splitTopLevelClauses(string $body): array
+    {
+        $parts = [];
+        $depth = 0;
+        $quote = null;
+        $current = '';
+        $len = strlen($body);
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $body[$i];
+            if ($quote !== null) {
+                $current .= $ch;
+                if ($ch === $quote) {
+                    $quote = null;
+                }
+                continue;
+            }
+            if ($ch === "'" || $ch === '"' || $ch === '`') {
+                $quote = $ch;
+                $current .= $ch;
+                continue;
+            }
+            if ($ch === '(') {
+                $depth++;
+            } elseif ($ch === ')') {
+                $depth--;
+            }
+            if ($ch === ',' && $depth === 0) {
+                $parts[] = $current;
+                $current = '';
+                continue;
+            }
+            $current .= $ch;
+        }
+        if (trim($current) !== '') {
+            $parts[] = $current;
+        }
+        return $parts;
+    }
+
     public function MigrateV2ConfigToV2Settings()
     {
         Artisan::call('config:clear');
@@ -197,8 +316,8 @@ class MigrateFromV2b extends Command
         foreach ($configValue as $k => $v) {
             // 检查记录是否已存在
             $existingSetting = Setting::where('name', $k)->first();
-            
-            // 如果记录不存在，则插入
+
+            // 记录已存在则跳过；不存在才插入
             if ($existingSetting) {
                 $this->warn("配置 {$k} 在数据库已经存在， 忽略");
                 continue;

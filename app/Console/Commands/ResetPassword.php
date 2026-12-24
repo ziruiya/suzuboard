@@ -9,7 +9,6 @@ use App\Models\User;
 
 class ResetPassword extends Command
 {
-    protected $builder;
     /**
      * The name and signature of the console command.
      *
@@ -39,11 +38,17 @@ class ResetPassword extends Command
      *
      * @return mixed
      */
-    public function handle()
+    public function handle(): int
     {
         $password = $this->argument('password') ;
         $user = User::byEmail($this->argument('email'))->first();
-        if (!$user) abort(500, '邮箱不存在');
+        // F-P-02-28: console failures are command failures, not HTTP
+        // 500s; scripted callers must be able to tell "no such user"
+        // and "save failed" apart from a crash via the exit code.
+        if (!$user) {
+            $this->error('邮箱不存在');
+            return self::FAILURE;
+        }
         // F-P-02-27: the new password is never echoed back to the
         // terminal (terminal logs / scrollback / shoulder-surfing would
         // hand out a live credential). An operator-supplied password is
@@ -60,7 +65,10 @@ class ResetPassword extends Command
                 'password_salt' => null,
             ])->save()
         );
-        if (!$saved) abort(500, '重置失败');
+        if (!$saved) {
+            $this->error('重置失败');
+            return self::FAILURE;
+        }
         $this->info("!!!重置成功!!!");
         if ($provided) {
             $this->info('密码已按命令行参数设置（终端不回显明文）。');

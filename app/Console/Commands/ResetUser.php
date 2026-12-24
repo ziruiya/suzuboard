@@ -2,11 +2,8 @@
 
 namespace App\Console\Commands;
 
-use App\Models\Plan;
-use App\Utils\Helper;
 use Illuminate\Console\Command;
 use App\Models\User;
-use Illuminate\Support\Facades\DB;
 
 class ResetUser extends Command
 {
@@ -45,12 +42,15 @@ class ResetUser extends Command
         if (!$this->confirm("确定要重置所有用户安全信息吗？")) {
             return;
         }
-        ini_set('memory_limit', -1);
+        // F-P-02-32: do not lift the memory ceiling and do not load
+        // the whole user table at once; stream by id like the other
+        // bulk commands. Full email addresses are not written to the
+        // command log either - the masked form plus the user id is
+        // enough to identify a row.
         // subtoken-grace V1.0 (R-01): the ops bulk reset is always secure
         // mode — every user's grace prev is cleared in the same transaction,
         // zero grace, one audit event per user, no notification mail.
         $service = app(\App\Services\SubscriptionTokenService::class);
-        $users = User::all();
         // F-P-02-31: one user's failure must not abort the whole bulk
         // reset mid-way with no record of where it stopped. Isolate
         // each user, keep going, and finish with an explicit
@@ -58,12 +58,12 @@ class ResetUser extends Command
         // FAILURE exit code when anything failed.
         $succeeded = 0;
         $failed = [];
-        foreach ($users as $user)
+        foreach (User::query()->lazyById(500) as $user)
         {
             try {
                 $service->resetForBulk($user);
                 $succeeded++;
-                $this->info("已重置用户{$user->email}的安全信息");
+                $this->info("已重置用户{$this->maskEmail((string) $user->email)}（id={$user->id}）的安全信息");
             } catch (\Throwable $e) {
                 $failed[] = $user->email;
                 $this->error("重置用户{$user->email}失败: " . $e->getMessage());
@@ -75,5 +75,14 @@ class ResetUser extends Command
             return self::FAILURE;
         }
         return self::SUCCESS;
+    }
+
+    private function maskEmail(string $email): string
+    {
+        $at = strpos($email, '@');
+        if ($at === false || $at === 0) {
+            return '***';
+        }
+        return $email[0] . '***' . substr($email, $at);
     }
 }

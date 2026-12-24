@@ -16,7 +16,7 @@ use Illuminate\Support\Facades\Log;
  */
 class OpsPublish extends Command
 {
-    protected $signature = 'ops:publish {--from= : candidate file (PHP array or JSON)} {--force : explicit force channel (required to change callback hosts; audit logged)}';
+    protected $signature = 'ops:publish {--from= : candidate JSON file} {--force : explicit force channel (required to change callback hosts; audit logged)}';
     protected $description = 'Validate and publish the ops registry, generating runtime-config.js and the autoheal domain list';
 
     public function handle(OpsRegistryService $service): int
@@ -48,6 +48,26 @@ class OpsPublish extends Command
         } catch (OpsRegistryException $e) {
             $this->error('artifact generation failed: ' . $e->getMessage());
             Log::error('[ops-registry] artifact generation failed after snapshot', ['version' => $version, 'error' => $e->getMessage()]);
+            // F-P-02-08: the snapshot above is immutable and the publish
+            // state stays at GENERATED (never VERIFIED), so consumers
+            // keep serving the last verified snapshot. Restore the two
+            // artifact files from that verified snapshot so the files
+            // on disk cannot drift away from the version consumers
+            // actually serve, and leave the publish retryable: a
+            // same-version re-run is an idempotent re-publish.
+            $previous = $service->latestVerifiedSnapshot();
+            if ($previous !== null) {
+                try {
+                    $service->generateArtifacts([
+                        'runtime' => public_path('runtime-config.js'),
+                        'autoheal' => config_path('autoheal_subscription_domains.generated.php'),
+                    ], $previous);
+                    $this->warn('artifacts restored from the last verified snapshot v' . ($previous['version'] ?? '?') . '; publish state remains GENERATED and can be retried.');
+                } catch (\Throwable $restoreError) {
+                    Log::error('[ops-registry] artifact restore after failed generation also failed', ['version' => $version, 'error' => $restoreError->getMessage()]);
+                    $this->error('artifact restore from the last verified snapshot also failed: ' . $restoreError->getMessage());
+                }
+            }
             return self::FAILURE;
         }
 
@@ -101,11 +121,14 @@ class OpsPublish extends Command
             if (!is_file($from)) {
                 throw new OpsRegistryException("candidate file not found: {$from}");
             }
-            if (str_ends_with($from, '.json')) {
-                $data = json_decode((string) file_get_contents($from), true);
-            } else {
-                $data = include $from;
+            // F-P-02-09: only JSON candidates are accepted. The former
+            // include path executed any non-.json file as PHP with the
+            // panel process's privileges; that code-execution surface is
+            // removed rather than allow-listed.
+            if (!str_ends_with($from, '.json')) {
+                throw new OpsRegistryException('candidate file must be a .json file (PHP candidate files are no longer executed)');
             }
+            $data = json_decode((string) file_get_contents($from), true);
             if (!is_array($data)) {
                 throw new OpsRegistryException('candidate file did not produce an array');
             }

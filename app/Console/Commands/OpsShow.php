@@ -18,7 +18,10 @@ class OpsShow extends Command
     public function handle(OpsRegistryService $service): int
     {
         $effective = $service->resolveEffectiveConfig();
-        $this->line(json_encode($effective, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+        // F-P-02-10: the effective config can carry credential-bearing
+        // keys; never print those values to a terminal (scrollback and
+        // captured logs are outside the registry's access control).
+        $this->line(json_encode($this->redactSecrets($effective), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
         $this->line('Source layers:');
         foreach ($service->sources() as $key => $layer) {
             $this->line("  {$key} <= {$layer}");
@@ -28,5 +31,18 @@ class OpsShow extends Command
         $this->line('Derived views: portal=' . implode(',', $service->portalHosts())
             . ' issuance=' . implode(',', $service->issuanceHosts()));
         return self::SUCCESS;
+    }
+
+    /** Replace values of credential-shaped keys with a fixed marker, recursively. */
+    private function redactSecrets(array $config): array
+    {
+        foreach ($config as $key => $value) {
+            if (is_string($key) && preg_match('/secret|token|password|passwd|credential|private[_-]?key|api[_-]?key|access[_-]?key/i', $key)) {
+                $config[$key] = '***redacted***';
+            } elseif (is_array($value)) {
+                $config[$key] = $this->redactSecrets($value);
+            }
+        }
+        return $config;
     }
 }

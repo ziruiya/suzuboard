@@ -37,6 +37,17 @@ use Illuminate\Support\Facades\Schema;
  */
 class ShardBackfill extends Command
 {
+    // F-P-02-37: the deployment-specific plan-id sets used by this
+    // command live in exactly one named place here instead of being
+    // scattered as literals through the classification/report code.
+    // The classification rules themselves (which plan maps to which
+    // category/kind) are owned by ShardBackfillClassifier; these sets
+    // must be kept in step with it. No individual production server
+    // id is named in this command: the retired-line set is
+    // ShardBackfillClassifier::LINE_RETIRED_SERVER_IDS.
+    private const ENTERPRISE_PLAN_IDS = [6, 7];
+    private const KNOWN_NON_ENTERPRISE_PLAN_IDS = [1, 3, 4, 5];
+
     protected $signature = 'shard:backfill
         {--dry-run : Read-only: print the full classification report, write nothing}
         {--line-ids-file= : File with the v2_server ids of the in-service lines (the 429 HTTP pull set taken before migration)}
@@ -143,7 +154,7 @@ class ShardBackfill extends Command
     /** @return int[] */
     private function enterpriseGroups(): array
     {
-        $fromPlans = DB::table('v2_plan')->whereIn('id', [6, 7])->whereNotNull('group_id')
+        $fromPlans = DB::table('v2_plan')->whereIn('id', self::ENTERPRISE_PLAN_IDS)->whereNotNull('group_id')
             ->pluck('group_id')->map(fn ($v) => (int) $v)->all();
         $fromKits = Schema::hasTable('suzu_enterprise_inventory_kits')
             ? DB::table('suzu_enterprise_inventory_kits')->whereNotNull('stock_group_id')
@@ -163,7 +174,7 @@ class ShardBackfill extends Command
 
         $this->p('');
         $this->p('== 企业组集合（结构化来源）');
-        $this->p('plan 6/7 的 group_id: [' . implode(',', $fromPlans) . ']');
+        $this->p('plan ' . implode('/', self::ENTERPRISE_PLAN_IDS) . ' 的 group_id: [' . implode(',', $fromPlans) . ']');
         $this->p('suzu_enterprise_inventory_kits.stock_group_id: ' . count($fromKits) . ' 个 [' . implode(',', $fromKits) . ']');
         $this->p('suzu_machine_fulfillments.group_id: [' . implode(',', $fromFulfil) . ']');
         $this->p('合并企业组集合: ' . count($set) . ' 个 [' . implode(',', $set) . ']');
@@ -176,9 +187,13 @@ class ShardBackfill extends Command
     private function planUsers(array $entGroups): array
     {
         $now = time();
+        // F-P-02-39: stream the user table in chunks instead of
+        // hydrating every row before classification starts.
         $rows = DB::table('v2_user')->orderBy('id')
-            ->get(['id', 'plan_id', 'group_id', 'expired_at', 'shard_id', 'shard_kind']);
+            ->select(['id', 'plan_id', 'group_id', 'expired_at', 'shard_id', 'shard_kind'])
+            ->lazy(500);
 
+        $total = 0;
         $plan = [];
         $byPlan = [];
         $byCategory = [];
@@ -190,6 +205,7 @@ class ShardBackfill extends Command
         $trialExpired = 0;
 
         foreach ($rows as $r) {
+            $total++;
             $planId = $r->plan_id === null ? null : (int) $r->plan_id;
             $groupId = $r->group_id === null ? null : (int) $r->group_id;
             $curShard = $r->shard_id === null ? null : (int) $r->shard_id;
@@ -215,9 +231,9 @@ class ShardBackfill extends Command
                 $special1[] = "user {$r->id} plan_id={$pk} group_id={$groupId} 所赋={$target} 动作={$action} 依据: plan 决定身份分支(设计§5.1/§3.2); {$c['basis']}; 不改 group_id";
             }
             if (C::isGroupEmpty($groupId)) {
-                $note = in_array($planId, [1, 3, 4, 5], true)
+                $note = in_array($planId, self::KNOWN_NON_ENTERPRISE_PLAN_IDS, true)
                     ? '其档位谓词因 group_id 为空仍为空集，与现行行为一致，属设计 §1.2 fail-closed 的真实对象，登记待后续处置'
-                    : (in_array($planId, [6, 7], true) ? '企业行不动' : '按 plan 口径不回填');
+                    : (in_array($planId, self::ENTERPRISE_PLAN_IDS, true) ? '企业行不动' : '按 plan 口径不回填');
                 $special2[] = "user {$r->id} plan_id={$pk} group_id=" . ($groupId ?? 'NULL') . " 所赋={$target} 动作={$action} 依据: {$c['basis']}; {$note}; 不改 group_id、不落异常队列";
             }
             if ($action === 'assign') {
@@ -225,7 +241,6 @@ class ShardBackfill extends Command
             }
         }
 
-        $total = $rows->count();
         $this->p('');
         $this->p('== 用户');
         $this->p("users 总数={$total}");
@@ -310,9 +325,10 @@ class ShardBackfill extends Command
             // F-B3-01 annotation (B5): a NO here is EXPECTED once the
             // adjudicated non-serving line nodes are classified into
             // shard 1 - the target set is the pull set plus those
-            // nodes (B3 adjudication: server 15, a disabled line node
-            // on a retired machine, is S_LINE/shard 1 but can never
-            // appear in a live pull). Print the difference WITH the
+            // nodes (B3 adjudication: a disabled line node on a
+            // retired machine - the LINE_RETIRED_SERVER_IDS set in
+            // the classifier - is S_LINE/shard 1 but can never appear
+            // in a live pull). Print the difference WITH the
             // classifier category of each differing id, so a reader
             // can tell the adjudicated difference from a real one
             // instead of reading a bare NO as a failure.
@@ -320,7 +336,7 @@ class ShardBackfill extends Command
                 fn ($id) => $id . '(' . ($category[$id] ?? '?') . ')', $ids));
             $this->p('  差集注记(F-B3-01): 目标集多于拉取集=[' . $fmt(array_values(array_diff($target1, $lineIds)))
                 . ']; 拉取集多于目标集=[' . $fmt(array_values(array_diff($lineIds, $target1)))
-                . ']; 前者若仅含已裁定的非在役 line 节点(如 server 15)即为预期差异, 其余差异为真实不一致');
+                . ']; 前者若仅含已裁定的非在役 line 节点即为预期差异, 其余差异为真实不一致');
         }
         $unc = array_keys(array_filter($category, fn ($v) => $v === C::S_UNCLASSIFIED));
         $this->p('未分类待裁: ' . count($unc) . ' 行 [' . implode(',', $unc) . ']');
@@ -420,28 +436,38 @@ class ShardBackfill extends Command
 
     private function applyServers(array $ids): array
     {
+        // F-P-02-38: one transaction for the whole server set (the
+        // user path above already transacts per user); an interrupted
+        // run must not leave a half-applied server/machine state that
+        // the report counts cannot be reconciled against.
         $done = [];
-        foreach ($ids as $id) {
-            $n = DB::table('v2_server')->where('id', $id)->whereNull('shard_id')->update(['shard_id' => C::SHARD_ONE]);
-            if ($n === 1) {
-                $done[] = $id;
-                $this->p("server {$id}: shard_id NULL -> 1");
+        DB::transaction(function () use ($ids, &$done) {
+            foreach ($ids as $id) {
+                $n = DB::table('v2_server')->where('id', $id)->whereNull('shard_id')->update(['shard_id' => C::SHARD_ONE]);
+                if ($n === 1) {
+                    $done[] = $id;
+                    $this->p("server {$id}: shard_id NULL -> 1");
+                }
             }
-        }
+        });
         return ['changed' => count($done), 'ids' => $done];
     }
 
     private function applyMachines(array $plan): array
     {
+        // F-P-02-38: one transaction for the whole machine set, as
+        // with applyServers above.
         $done = [];
-        foreach ($plan as $p) {
-            $n = DB::table('v2_server_machine')->where('id', $p['id'])->whereNull('shard_id')
-                ->update(['shard_id' => C::SHARD_ONE, 'carries_enterprise' => $p['carries']]);
-            if ($n === 1) {
-                $done[] = $p['id'];
-                $this->p("machine {$p['id']}: shard_id NULL -> 1, carries_enterprise -> {$p['carries']}");
+        DB::transaction(function () use ($plan, &$done) {
+            foreach ($plan as $p) {
+                $n = DB::table('v2_server_machine')->where('id', $p['id'])->whereNull('shard_id')
+                    ->update(['shard_id' => C::SHARD_ONE, 'carries_enterprise' => $p['carries']]);
+                if ($n === 1) {
+                    $done[] = $p['id'];
+                    $this->p("machine {$p['id']}: shard_id NULL -> 1, carries_enterprise -> {$p['carries']}");
+                }
             }
-        }
+        });
         return ['changed' => count($done), 'ids' => $done];
     }
 

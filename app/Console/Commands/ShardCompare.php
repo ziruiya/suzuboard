@@ -72,7 +72,10 @@ class ShardCompare extends Command
     {
         $rows = [];
         $serversById = Server::query()->get(['id', 'group_ids'])->keyBy('id');
-        User::query()->orderBy('id')->get()->each(function (User $user) use (&$rows, $serversById) {
+        // F-P-02-42: stream users by id instead of hydrating the whole
+        // table at once; the snapshot array itself is the command's
+        // output and is built incrementally.
+        User::query()->orderBy('id')->lazyById(500)->each(function (User $user) use (&$rows, $serversById) {
             $servers = ServerService::getAvailableServers($user);
             $ids = [];
             $basis = [];

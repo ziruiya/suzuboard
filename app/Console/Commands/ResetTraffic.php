@@ -28,14 +28,21 @@ class ResetTraffic extends Command
 
     $this->info('🚀 开始执行流量重置任务...');
 
-    if ($fixNull) {
+    // F-P-02-29: --force means "recalculate everyone"; when both
+    // flags are given, force wins and --fix-null must not silently
+    // narrow the run to null users only. The warning text follows the
+    // effective scope.
+    $onlyNull = $fixNull && !$force;
+    if ($fixNull && $force) {
+      $this->warn('⚡ 强制模式 - 将重新计算所有用户的重置时间（--force 优先，--fix-null 不收窄范围）');
+    } elseif ($fixNull) {
       $this->warn('🔧 修正模式 - 将重新计算next_reset_at为null的用户');
     } elseif ($force) {
       $this->warn('⚡ 强制模式 - 将重新计算所有用户的重置时间');
     }
 
     try {
-      $result = $fixNull || $force ? $this->recalculate($fixNull) : $this->performReset();
+      $result = $fixNull || $force ? $this->recalculate($onlyNull) : $this->performReset();
       if ($fixNull || $force) {
         $remaining = 0;
         foreach ($this->recalculationQuery(true)->with('plan')->lazyById(500) as $user) {
@@ -125,9 +132,13 @@ class ResetTraffic extends Command
     $totalResetCount = 0;
     $errors = [];
 
-    $users = $this->getResetQuery()->get();
+    // F-P-02-30: stream the due-user set instead of loading it whole;
+    // the recalculation path above already uses lazyById(500). A
+    // separate count() keeps the headline number without hydrating
+    // every model up front.
+    $totalProcessed = $this->getResetQuery()->count();
 
-    if ($users->isEmpty()) {
+    if ($totalProcessed === 0) {
       $this->info("😴 当前没有需要重置的用户");
       return [
         'total_processed' => 0,
@@ -137,9 +148,9 @@ class ResetTraffic extends Command
       ];
     }
 
-    $this->info("找到 {$users->count()} 个需要重置的用户");
+    $this->info("找到 {$totalProcessed} 个需要重置的用户");
 
-    foreach ($users as $user) {
+    foreach ($this->getResetQuery()->lazyById(500) as $user) {
       try {
         $totalResetCount += (int) $this->trafficResetService->checkAndReset($user, TrafficResetLog::SOURCE_CRON);
       } catch (\Exception $e) {
@@ -156,7 +167,7 @@ class ResetTraffic extends Command
     }
 
     return [
-      'total_processed' => $users->count(),
+      'total_processed' => $totalProcessed,
       'total_reset' => $totalResetCount,
       'error_count' => count($errors),
       'duration' => round(microtime(true) - $startTime, 2),

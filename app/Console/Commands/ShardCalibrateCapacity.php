@@ -33,6 +33,15 @@ class ShardCalibrateCapacity extends Command
     {
         $shardId = (int) $this->argument('shard');
         $actor = (string) ($this->option('actor') ?: 'console');
+        // F-P-02-40: a capacity write is audited under the actor name,
+        // so --apply requires an explicit operator identity in a
+        // strict format (same standard as shard:activate). Report-only
+        // runs write nothing and keep the display default.
+        if ($this->option('apply')
+            && preg_match('/^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,63}$/', (string) ($this->option('actor') ?: '')) !== 1) {
+            $this->error('REFUSED: --apply requires --actor=<operator> matching [A-Za-z0-9][A-Za-z0-9_.:@-]{0,63} (no default).');
+            return self::FAILURE;
+        }
         $value = $this->option('value') !== null ? (int) $this->option('value') : null;
 
         try {

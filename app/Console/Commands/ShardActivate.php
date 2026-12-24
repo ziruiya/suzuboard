@@ -43,7 +43,16 @@ class ShardActivate extends Command
 
     public function handle(ShardActivationService $activation, ShardPhaseService $phase): int
     {
-        $actor = (string) ($this->option('actor') ?: 'console');
+        // F-P-02-34: the activation is one-way and its audit rows are
+        // only as trustworthy as the actor string. Require an explicit
+        // operator identity in a strict format instead of defaulting
+        // to 'console' or accepting arbitrary strings (same standard
+        // as pool:breaker-release's explicit --admin).
+        $actor = (string) ($this->option('actor') ?: '');
+        if (preg_match('/^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,63}$/', $actor) !== 1) {
+            $this->error('REFUSED: --actor=<operator> is required and must match [A-Za-z0-9][A-Za-z0-9_.:@-]{0,63} (no default, no free-form names).');
+            return self::FAILURE;
+        }
         if (!$this->option('confirm-writes-paused')) {
             $this->error('REFUSED: the INV-14 sequence starts from paused writes; re-run with --confirm-writes-paused once the window has paused new order acceptance.');
             return self::FAILURE;
@@ -86,12 +95,30 @@ class ShardActivate extends Command
         // one-way guard then refused to re-run; inside a transaction a
         // failed step 3 rolls back completely and the command stays
         // retryable.
-        \Illuminate\Support\Facades\DB::transaction(function () use ($activation, $phase, $actor) {
-            $activation->markActivated($actor);
-            $phase->setAutosignEnabled(true, $actor);
-            $phase->setBoundaryEnabled(true, $actor);
-            $phase->setMoveEnabled(true, $actor);
-        });
+        //
+        // F-P-02-35: the step-2 gate count and the step-3 writes are
+        // now one atomic unit: the gate is re-counted INSIDE the same
+        // transaction, immediately before the writes, and any illegal
+        // attribution aborts the transaction. An attribution created
+        // between the step-2 printout and the write can no longer slip
+        // past the gate into the activated state. (The step-1 catch-up
+        // stays outside: it is a separate idempotent command whose own
+        // writes are never-overwrite by design.)
+        try {
+            \Illuminate\Support\Facades\DB::transaction(function () use ($activation, $phase, $actor) {
+                $recount = $activation->illegalAttributionCounts();
+                if (array_sum($recount) !== 0) {
+                    throw new \RuntimeException('gate re-check found illegal attributions: ' . json_encode($recount));
+                }
+                $activation->markActivated($actor);
+                $phase->setAutosignEnabled(true, $actor);
+                $phase->setBoundaryEnabled(true, $actor);
+                $phase->setMoveEnabled(true, $actor);
+            });
+        } catch (\Throwable $e) {
+            $this->error('ABORT: activation write rolled back: ' . $e->getMessage());
+            return self::FAILURE;
+        }
 
         $this->info('== step 4: live read-back');
         $this->info('  shard_activation_state = ' . $phase->activationState());

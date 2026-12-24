@@ -30,11 +30,28 @@ class PaymentMonthlyReport extends Command
             ->whereBetween('o.paid_at', [$start->timestamp, $start->addMonth()->timestamp - 1])
             ->select('o.trade_no', 'o.callback_no', 'e.verdict', 'e.detail')->orderBy('o.id');
         foreach ($orders->cursor() as $order) {
-            $source = $order->verdict ?? ($order->callback_no === $order->trade_no ? 'E3' : 'UNKNOWN');
+            $source = $order->verdict;
+            if ($source === null) {
+                // F-P-02-12: E3 means "callback number equals trade
+                // number"; two NULLs are the absence of evidence, not
+                // an equality, and must not be classified as E3.
+                $source = ($order->callback_no !== null && $order->trade_no !== null
+                    && $order->callback_no === $order->trade_no) ? 'E3' : 'UNKNOWN';
+            }
+            // F-P-02-11: a verdict outside the five known buckets folds
+            // into UNKNOWN so the header/count rows can never drift
+            // out of alignment via a dynamically added key.
+            if (!array_key_exists($source, $totals)) {
+                $source = 'UNKNOWN';
+            }
             $totals[$source]++;
             if ($source === 'MANUAL_PAID') {
-                $detail = json_decode($order->detail, true);
-                $this->output->writeln(json_encode([$order->trade_no, $detail['note'], $detail['admin_id']],
+                // F-P-02-13: detail may be NULL or lack the keys; emit
+                // empty fields instead of array-access warnings.
+                $detail = json_decode((string) $order->detail, true);
+                $note = is_array($detail) ? ($detail['note'] ?? '') : '';
+                $adminId = is_array($detail) ? ($detail['admin_id'] ?? '') : '';
+                $this->output->writeln(json_encode([$order->trade_no, $note, $adminId],
                     JSON_UNESCAPED_UNICODE), \Symfony\Component\Console\Output\OutputInterface::OUTPUT_RAW);
             }
         }

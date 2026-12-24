@@ -1,6 +1,7 @@
 <?php
 namespace App\Console\Commands;
 use App\Models\PoolCircuitBreaker;
+use Illuminate\Database\Eloquent\ModelNotFoundException;
 use App\Services\Pool\CircuitBreakerService;
 use Illuminate\Console\Command;
 
@@ -19,7 +20,14 @@ class PoolBreakerRelease extends Command
             $this->error('pool:breaker-release requires an explicit --admin=<id> (no default).');
             return self::FAILURE;
         }
-        $b = PoolCircuitBreaker::findOrFail((int) $this->argument('id'));
+        // F-P-02-16: an unknown id is an operator error, not a crash;
+        // report it cleanly with a FAILURE exit code.
+        try {
+            $b = PoolCircuitBreaker::findOrFail((int) $this->argument('id'));
+        } catch (ModelNotFoundException) {
+            $this->error('pool:breaker-release: no circuit breaker with id=' . (int) $this->argument('id'));
+            return self::FAILURE;
+        }
         $breakers->release($b, (int) $admin);
         $this->info("breaker id={$b->id} released_at={$b->released_at} released_by={$b->released_by} frozen_now=" . ($breakers->isFrozen($b->scope_id) ? 'true' : 'false'));
         return self::SUCCESS;

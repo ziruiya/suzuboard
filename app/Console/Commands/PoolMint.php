@@ -40,7 +40,10 @@ class PoolMint extends Command
         }
         $domain = PoolParentDomain::firstOrCreate(['domain' => $name], [
             'tld' => substr($name, strpos($name, '.') + 1),
-            'registrar' => 'e2e-test', 'dns_provider' => 'cloudflare',
+            // F-P-02-24: the registrar column is production data, not a
+            // test marker; record the actual creation channel instead
+            // of the former 'e2e-test' fingerprint value.
+            'registrar' => 'console', 'dns_provider' => 'cloudflare',
             'role' => $this->option('role'), 'enabled' => true,
         ]);
         $count = (int) $this->option('count');
