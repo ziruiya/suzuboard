@@ -73,10 +73,9 @@ class SuzuDnsCutoverService
             return ['binding' => $binding, 'change' => null, 'idempotent' => true];
         }
 
-        $oldIp = $this->readRecordContent($binding);
-        if ($oldIp === null) {
-            throw new SuzuEndpointException('could not read current DNS record content; aborting cutover');
-        }
+        $recordInfo = $this->readRecordInfo($binding);
+        $this->assertIpMatchesRecordType($newIp, $recordInfo);
+        $oldIp = $recordInfo['content'];
 
         $change = SuzuEndpointChange::create([
             'contract_id' => $binding->contract_id,
@@ -103,7 +102,7 @@ class SuzuDnsCutoverService
         }
 
         try {
-            $binding = $this->commitBindingIp($binding, $newIp, $expectedRevision, $change);
+            $binding = $this->commitBindingIp($binding, $newIp, $expectedRevision);
         } catch (SuzuEndpointException $e) {
             // SB-ER-011: the commit conflict must leave durable audit
             // evidence. This save runs outside the rolled-back commit
@@ -188,6 +187,9 @@ class SuzuDnsCutoverService
         if ($newerCutover) {
             throw new SuzuEndpointException('rollback refused: a newer cutover exists for this binding; only the latest cutover can be rolled back');
         }
+        // F-P-31-34: the rollback target must also match the
+        // record's current type/family.
+        $this->assertIpMatchesRecordType($oldIp, $this->readRecordInfo($binding));
         if ($binding->revision !== $expectedRevision) {
             throw new SuzuEndpointException(
                 "revision conflict: binding is at {$binding->revision}, request presented {$expectedRevision}; reload and retry"
@@ -219,7 +221,7 @@ class SuzuDnsCutoverService
         }
 
         try {
-            $binding = $this->commitBindingIp($binding, (string) $oldIp, $expectedRevision, $change);
+            $binding = $this->commitBindingIp($binding, (string) $oldIp, $expectedRevision);
         } catch (SuzuEndpointException $e) {
             // SB-ER-011: durable failure audit, saved outside the
             // rolled-back commit transaction (see cutoverLocked).
@@ -283,12 +285,57 @@ class SuzuDnsCutoverService
     }
 
     /**
+     * F-P-31-34: read the record's type + content together so the
+     * cutover can refuse to write an IP into a record whose type
+     * or family does not match.
+     *
+     * @return array{type: string, content: string}|null
+     */
+    public function readRecordInfo(SuzuEndpointBinding $binding): ?array
+    {
+        $response = $this->request()->get($this->recordUrl($binding));
+        if (!$response->successful()) {
+            return null;
+        }
+        $type = $response->json('result.type');
+        $content = $response->json('result.content');
+        if ($content === null) {
+            return null;
+        }
+        // A missing type stays null (legacy/partial response shape);
+        // the real Cloudflare record response always carries it.
+        return ['type' => $type !== null ? (string) $type : null, 'content' => (string) $content];
+    }
+
+    /** F-P-31-34: target IP family must match the record type. */
+    private function assertIpMatchesRecordType(string $ip, ?array $recordInfo): void
+    {
+        if ($recordInfo === null) {
+            throw new SuzuEndpointException('could not read current DNS record type/content; aborting cutover');
+        }
+        if ($recordInfo['type'] === null) {
+            return;
+        }
+        $type = strtoupper($recordInfo['type']);
+        if (!in_array($type, ['A', 'AAAA'], true)) {
+            throw new SuzuEndpointException("DNS record type is {$type}; cutover only writes A/AAAA records");
+        }
+        $isV4 = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false;
+        $isV6 = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
+        if (($type === 'A' && !$isV4) || ($type === 'AAAA' && !$isV6)) {
+            throw new SuzuEndpointException("target ip {$ip} family does not match DNS record type {$type}");
+        }
+    }
+
+    /**
      * Commit a verified DNS value to the binding under a row lock,
      * re-checking the optimistic-lock revision.
+     * (F-P-31-35: the former $change parameter was never used —
+     * the change row is written by the callers, not here.)
      */
-    private function commitBindingIp(SuzuEndpointBinding $binding, string $ip, int $expectedRevision, SuzuEndpointChange $change): SuzuEndpointBinding
+    private function commitBindingIp(SuzuEndpointBinding $binding, string $ip, int $expectedRevision): SuzuEndpointBinding
     {
-        return DB::transaction(function () use ($binding, $ip, $expectedRevision, $change) {
+        return DB::transaction(function () use ($binding, $ip, $expectedRevision) {
             $locked = SuzuEndpointBinding::where('id', $binding->id)->lockForUpdate()->first();
             if (!$locked) {
                 throw new SuzuEndpointException('binding disappeared during cutover');

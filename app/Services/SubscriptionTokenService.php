@@ -126,12 +126,15 @@ class SubscriptionTokenService
     public function observePrevPull(int $userId): void
     {
         $key = 'subgrace_prev_min:' . $userId . ':' . intdiv(time(), 60);
+        // F-P-31-30: seed atomically with add() (120s window) and
+        // only then increment — the old increment-then-put pattern
+        // rewrote concurrent counts back to 1 on some stores, and
+        // the strict ===121 trigger could be jumped over. The
+        // trigger is now >= threshold+1, still audited at most
+        // once per day via the flag below.
+        Cache::add($key, 0, 120);
         $count = (int) Cache::increment($key);
-        if ($count === 1) {
-            Cache::put($key, 1, 120);
-            $count = 1;
-        }
-        if ($count !== self::PREV_PULL_LIMIT_PER_MINUTE + 1) {
+        if ($count < self::PREV_PULL_LIMIT_PER_MINUTE + 1) {
             return;
         }
         $flag = 'subgrace_prev_anomaly:' . $userId . ':' . gmdate('Y-m-d');
@@ -171,14 +174,23 @@ class SubscriptionTokenService
      */
     public function adminResetNotice(User $user): ?array
     {
+        // F-P-31-31: the candidate set now covers every reset-class
+        // event, so the notice reflects the most recent reset of
+        // ANY origin: an admin reset followed by a bulk security
+        // reset no longer still shows "admin reset", and a bulk
+        // reset itself produces its own visible notice.
         $latest = TokenSecurityEvent::where('user_id', $user->id)
-            ->whereIn('event_type', ['reset_admin', 'reset_grace', 'reset_secure'])
+            ->whereIn('event_type', ['reset_admin', 'reset_grace', 'reset_secure', 'reset_bulk', 'prev_revoked'])
             ->orderByDesc('id')
             ->first(['event_type', 'created_at']);
-        if ($latest && $latest->event_type === 'reset_admin') {
-            return ['type' => 'admin_reset', 'at' => (int) $latest->created_at];
+        if (!$latest) {
+            return null;
         }
-        return null;
+        return match ($latest->event_type) {
+            'reset_admin' => ['type' => 'admin_reset', 'at' => (int) $latest->created_at],
+            'reset_bulk' => ['type' => 'bulk_reset', 'at' => (int) $latest->created_at],
+            default => null,
+        };
     }
 
     /**

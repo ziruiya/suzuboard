@@ -38,8 +38,10 @@ use Illuminate\Support\Facades\DB;
  * the shard row lock. Items 2 and 5 are additionally re-verified by
  * the coordination service itself under the same lock, so the two
  * hard invariants hold even against a concurrent attribution/move
- * write; the remaining items are slow-moving operational facts
- * read at preflight time. All other transitions delegate straight
+ * write; the remaining items are read at preflight time inside
+ * the same transaction after locking the attributed-user and
+ * in-flight-move rows (F-P-31-09), so writers taking those row
+ * locks cannot interleave. All other transitions delegate straight
  * to the coordination service (its transition map and the
  * capacity-calibration rule for ->SERVING stay the single source).
  */
@@ -124,7 +126,19 @@ final class ShardLifecycleService
             'detail' => 'state∈{prepared, committed} 且迁出或迁入本组的单数; 协调服务在锁内复核同一口径',
         ];
 
-        $hosts = $shard->subscribe_hosts ?? [];
+        // F-P-31-08: normalize defensively — a JSON string coming
+        // back from a driver/cast-less path must be decoded, never
+        // fed to count()/implode() as a string.
+        $hostsRaw = $shard->subscribe_hosts ?? [];
+        if (is_string($hostsRaw)) {
+            $decoded = json_decode($hostsRaw, true);
+            $hosts = is_array($decoded) ? $decoded : ($hostsRaw === '' ? [] : [$hostsRaw]);
+        } elseif (is_array($hostsRaw)) {
+            $hosts = array_values($hostsRaw);
+        } else {
+            $hosts = [$hostsRaw];
+        }
+        $hosts = array_map(static fn ($h) => (string) $h, $hosts);
         $checks[] = [
             'key' => 'subscribe_hosts_detached',
             'label' => '订阅主机名在役引用已摘除',
@@ -153,12 +167,19 @@ final class ShardLifecycleService
         $auditRows = DB::table('v2_user_shard_log')
             ->where(fn ($q) => $q->where('from_shard_id', $shardId)->orWhere('to_shard_id', $shardId))
             ->count();
+        // F-P-31-07: this check used to be ok=true unconditionally,
+        // i.e. not a check at all. Its real判据 is that the retention
+        // target actually exists: if the audit table is missing the
+        // INV-07 retention plan cannot be honoured and disabling
+        // must be refused.
+        $auditTableExists = \Illuminate\Support\Facades\Schema::hasTable('v2_user_shard_log');
         $checks[] = [
             'key' => 'audit_retention_decided',
             'label' => '审计保留方案已定',
-            'ok' => true,
+            'ok' => $auditTableExists,
             'count' => $auditRows,
-            'detail' => '方案已定: v2_user_shard_log 原样保留、永不删除 (INV-07); 本组相关审计行 ' . $auditRows . ' 条随组别停用一并留存',
+            'detail' => '方案已定: v2_user_shard_log 原样保留、永不删除 (INV-07); 本组相关审计行 ' . $auditRows . ' 条随组别停用一并留存'
+                . ($auditTableExists ? '' : '; 但审计表 v2_user_shard_log 不存在, 保留方案无法执行'),
         ];
 
         return $checks;
@@ -193,6 +214,19 @@ final class ShardLifecycleService
 
         DB::transaction(function () use ($shardId, $to, $actor) {
             ServerShard::query()->lockForUpdate()->findOrFail($shardId);
+            // F-P-31-09 (TOCTOU narrowing): the preflight items that
+            // are not re-verified by the coordination service are
+            // driven by the attributed-user set and the move rows;
+            // lock those rows inside the same transaction before
+            // reading, so a concurrent attribution/move write that
+            // takes the same row locks cannot slip between the
+            // preflight and the status write. (Writers that do not
+            // take these locks remain an operational residual, now
+            // documented instead of silent.)
+            DB::table('v2_user')->where('shard_id', $shardId)->lockForUpdate()->pluck('id');
+            DB::table('v2_shard_move')
+                ->where(fn ($q) => $q->where('from_shard_id', $shardId)->orWhere('to_shard_id', $shardId))
+                ->lockForUpdate()->pluck('id');
             $checks = $this->disablePreflight($shardId);
             foreach ($checks as $check) {
                 if (!$check['ok']) {

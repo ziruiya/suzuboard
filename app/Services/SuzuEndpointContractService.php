@@ -79,8 +79,22 @@ class SuzuEndpointContractService
             'short_id' => is_array($reality) ? ($reality['short_id'] ?? null) : null,
             'grpc_service_name' => is_array($networkSettings) ? ($networkSettings['serviceName'] ?? null) : null,
             'ws_path' => is_array($networkSettings) ? ($networkSettings['path'] ?? null) : null,
-            'auth_namespace' => self::AUTH_NAMESPACES[$server->type] ?? 'user-uuid',
+            'auth_namespace' => $this->authNamespaceFor($server),
         ];
+    }
+
+    /**
+     * F-P-31-38: an unlisted node type must refuse the snapshot,
+     * not silently freeze a guessed auth namespace into the
+     * contract (fail-closed, like the rest of this service).
+     */
+    private function authNamespaceFor(Server $server): string
+    {
+        $ns = self::AUTH_NAMESPACES[$server->type] ?? null;
+        if ($ns === null) {
+            throw new \InvalidArgumentException("no auth namespace registered for server type '{$server->type}'; refusing to snapshot");
+        }
+        return $ns;
     }
 
     /** Canonical hash over the frozen fields (stable key order, no locale). */
@@ -97,7 +111,14 @@ class SuzuEndpointContractService
             $canonical['client_port_range'] = $range;
             $canonical['hash_version'] = 2;
         }
-        return hash('sha256', json_encode($canonical, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+        // F-P-31-39: invalid UTF-8 in a frozen field makes
+        // json_encode return false; surface that as an explicit
+        // error instead of a TypeError from hash(false).
+        $json = json_encode($canonical, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        if ($json === false) {
+            throw new \InvalidArgumentException('contract fields are not JSON-encodable: ' . json_last_error_msg());
+        }
+        return hash('sha256', $json);
     }
 
     /**
@@ -226,9 +247,12 @@ class SuzuEndpointContractService
             return SuzuEndpointBinding::ENTRY_DNS;
         }
 
-        if ($fields['server_port'] !== null && $fields['client_port'] !== $fields['server_port']) {
-            return SuzuEndpointBinding::ENTRY_VX;
-        }
+        // F-P-31-37: a client/server port mismatch does NOT prove
+        // relay fronting either (plain port forwarding/mapping has
+        // the same shape) — the principle stated for ranges above
+        // applies equally here. Without a verified relay binding
+        // the entry mode stays DNS; a later verified binding makes
+        // the next contract version VX.
         return SuzuEndpointBinding::ENTRY_DNS;
     }
 

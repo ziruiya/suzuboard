@@ -21,7 +21,7 @@ use Illuminate\Support\Facades\Schema;
  * The enterprise determination is the SAME one the B1 backfill and
  * the daily shard:inspect use, so the three surfaces can never
  * disagree about what "enterprise" means:
- *   - enterprise server groups = plan 6/7 group_id
+ *   - enterprise server groups = ENTERPRISE_PLAN_IDS group_id
  *       ∪ suzu_enterprise_inventory_kits.stock_group_id
  *       ∪ suzu_machine_fulfillments.group_id
  *     (ShardBackfill::enterpriseGroups, structured sources only);
@@ -46,6 +46,16 @@ final class ShardEnterpriseGuard
     public const OP_REASSIGN = 'reassign';
     public const OP_ROLE_CHANGE = 'role_change';
 
+    public const OPERATIONS = [self::OP_DISABLE, self::OP_DELETE, self::OP_RETIRE, self::OP_REASSIGN, self::OP_ROLE_CHANGE];
+
+    /**
+     * F-P-31-02: the plan ids designated as enterprise plans by
+     * deployment policy live in this single named constant instead
+     * of being scattered as literals through the queries below;
+     * a plan-system change updates exactly one place.
+     */
+    public const ENTERPRISE_PLAN_IDS = [6, 7];
+
     /**
      * R2-P2-069 / F-P-31-01 (fail-closed): a missing structured
      * enterprise source table must NEVER silently shrink the
@@ -69,6 +79,7 @@ final class ShardEnterpriseGuard
     {
         $this->requireEnterpriseSourceTables(['suzu_enterprise_inventory_kits', 'suzu_machine_fulfillments']);
         $fromPlans = DB::table('v2_plan')->whereIn('id', [6, 7])->whereNotNull('group_id')
+        $fromPlans = DB::table('v2_plan')->whereIn('id', self::ENTERPRISE_PLAN_IDS)->whereNotNull('group_id')
             ->pluck('group_id')->map(fn ($v) => (int) $v)->all();
         $fromKits = DB::table('suzu_enterprise_inventory_kits')->whereNotNull('stock_group_id')
             ->pluck('stock_group_id')->map(fn ($v) => (int) $v)->all();
@@ -105,9 +116,18 @@ final class ShardEnterpriseGuard
     /** @return Server[] enterprise servers currently hosted on the machine. */
     public function enterpriseServersOnMachine(ServerMachine $machine): array
     {
+        // F-P-31-03: the enterprise sets are loaded ONCE per call
+        // and each server is judged against them in memory, instead
+        // of re-running the full source queries for every server
+        // (O(N) query groups per machine). No cross-call caching:
+        // a guard instance must keep seeing later writes.
+        $groupIds = $this->enterpriseGroupIds();
+        $inventoryIds = $this->enterpriseInventoryServerIds();
         $out = [];
         foreach ($machine->servers()->get() as $server) {
-            if ($this->serverCarriesEnterprise($server)) {
+            $groups = array_map('intval', array_values($server->group_ids ?? []));
+            if (array_intersect($groups, $groupIds) !== []
+                || in_array((int) $server->id, $inventoryIds, true)) {
                 $out[] = $server;
             }
         }
@@ -222,6 +242,7 @@ final class ShardEnterpriseGuard
      */
     public function assertMachineOperationAllowed(ServerMachine $machine, string $operation): void
     {
+        $this->assertKnownOperation($operation);
         if (!$this->machineCarriesEnterprise($machine)) {
             return;
         }
@@ -234,9 +255,19 @@ final class ShardEnterpriseGuard
      */
     public function assertServerOperationAllowed(Server $server, string $operation): void
     {
+        $this->assertKnownOperation($operation);
         if (!$this->serverCarriesEnterprise($server)) {
             return;
         }
         throw new EnterpriseDependencyException($this->serverDependencies($server), $operation);
+    }
+
+    /** F-P-31-04: a misspelled operation must fail loudly at the
+     *  guard, not flow into the exception as a phantom category. */
+    private function assertKnownOperation(string $operation): void
+    {
+        if (!in_array($operation, self::OPERATIONS, true)) {
+            throw new \InvalidArgumentException("unknown shard enterprise operation: {$operation}");
+        }
     }
 }

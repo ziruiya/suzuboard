@@ -23,10 +23,39 @@ use RuntimeException;
  */
 final class ShardException extends RuntimeException
 {
+    /**
+     * F-P-31-05: the closed reason taxonomy (design §2.3 queue
+     * reasons plus the move/lifecycle reasons raised across the
+     * shard services). A typo'd reason is rejected here instead
+     * of silently minting a new queue category.
+     */
+    public const REASONS = [
+        'already_activated',
+        'attribution_missing',
+        'autosign_suspended',
+        'boundary_disable_barred',
+        'exception_not_open',
+        'group_unavailable',
+        'move_already_in_flight',
+        'move_disabled',
+        'move_not_committable',
+        'move_not_committed',
+        'move_not_failable',
+        'move_not_withdrawable',
+        'move_source_not_formal',
+        'move_target_not_serving',
+        'move_target_same',
+        'move_vanished',
+        'no_candidate',
+    ];
+
     public function __construct(
         public readonly string $reason,
         string $message = '',
     ) {
+        if (!in_array($reason, self::REASONS, true)) {
+            throw new \InvalidArgumentException("unknown shard exception reason: {$reason}");
+        }
         parent::__construct($message !== '' ? $message : "shard fulfilment failed: {$reason}");
     }
 }

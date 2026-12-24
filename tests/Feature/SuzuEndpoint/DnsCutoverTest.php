@@ -122,8 +122,8 @@ class DnsCutoverTest extends TestCase
 
     public function test_rollback_restores_old_ip_and_marks_original(): void
     {
-        // Cutover: GET old -> PATCH -> GET new. Rollback: PATCH -> GET old.
-        $this->fakeSequence([self::OLD_IP, self::NEW_IP, self::NEW_IP, self::OLD_IP, self::OLD_IP]);
+        // Cutover: GET old -> PATCH -> GET new. Rollback: GET check -> PATCH -> GET old.
+        $this->fakeSequence([self::OLD_IP, self::NEW_IP, self::NEW_IP, self::OLD_IP, self::OLD_IP, self::OLD_IP]);
 
         $cutover = $this->dns->cutover($this->binding, self::NEW_IP, 3, 1);
         $rolled = $this->dns->rollback($cutover['change'], 4, 1);

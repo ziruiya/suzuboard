@@ -90,12 +90,12 @@ class EndpointContractTest extends TestCase
         $this->assertSame(1, SuzuEndpointChange::where('contract_id', $contract->id)->where('action', 'snapshot')->count());
     }
 
-    public function test_snapshot_marks_vx_entry_mode_when_ports_differ(): void
+    public function test_snapshot_marks_dns_entry_mode_when_ports_differ_without_relay(): void
     {
         $server = $this->makeRealityNode(['port' => 2854, 'server_port' => 8443]);
         $result = $this->service->snapshotFromServer($server);
         $binding = SuzuEndpointBinding::where('contract_id', $result['contract']->id)->first();
-        $this->assertSame('vx', $binding->entry_mode);
+        $this->assertSame('dns', $binding->entry_mode);
     }
 
     public function test_snapshot_marks_direct_port_range_as_dns(): void

@@ -62,7 +62,7 @@ class SubscribeUpdateIntervalService
         if ($valid !== null) {
             self::$lastValid = $valid;
             try {
-                \Illuminate\Support\Facades\Cache::store('redis')
+                self::lastValidStore()
                     ->forever(self::LAST_VALID_CACHE_KEY, $valid);
             } catch (\Throwable) {
                 // Cache backend unavailable: the in-process value still
@@ -77,7 +77,7 @@ class SubscribeUpdateIntervalService
 
         try {
             $cached = self::normalize(
-                \Illuminate\Support\Facades\Cache::store('redis')->get(self::LAST_VALID_CACHE_KEY)
+                self::lastValidStore()->get(self::LAST_VALID_CACHE_KEY)
             );
             if ($cached !== null) {
                 self::$lastValid = $cached;
@@ -91,11 +91,33 @@ class SubscribeUpdateIntervalService
     }
 
     /**
-     * Forget the in-process last-valid value (tests / long-running workers
-     * that must observe a cold start).
+     * F-P-31-27: the last-valid store follows the application
+     * configuration (config subscribe_update_interval.cache_store,
+     * falling back to the default cache store) instead of being
+     * hardcoded to a 'redis' store that may not exist.
+     */
+    private static function lastValidStore(): \Illuminate\Contracts\Cache\Repository
+    {
+        // Default stays 'redis' (the historical store) unless the
+        // deployment configures another one.
+        $store = config('subscribe_update_interval.cache_store') ?: 'redis';
+        return \Illuminate\Support\Facades\Cache::store($store);
+    }
+
+    /**
+     * Forget the last-valid value (tests / long-running workers
+     * that must observe a cold start). F-P-31-26: this now also
+     * forgets the persisted copy — previously only the in-process
+     * static was cleared, so hours() immediately read the old
+     * value back from the cache and the "cold start" was fake.
      */
     public static function resetLastValid(): void
     {
         self::$lastValid = null;
+        try {
+            self::lastValidStore()->forget(self::LAST_VALID_CACHE_KEY);
+        } catch (\Throwable) {
+            // Cache backend unavailable: the in-process reset stands.
+        }
     }
 }

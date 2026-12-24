@@ -86,8 +86,12 @@ final class ShardMoveExecutor
             return DB::transaction(function () use ($moveId, $actor) {
                 $move = ShardMove::query()->where('id', $moveId)->lockForUpdate()->first();
                 if (!$move) {
-                    throw new \Illuminate\Database\Eloquent\ModelNotFoundException(
-                        'No query results for model [' . ShardMove::class . "] {$moveId}");
+                    // F-P-31-12 (merged form): the row vanished before
+                    // the commit lock was taken — fail with the typed
+                    // exception callers dispatch on (ShardController
+                    // maps ShardException to 422+reason), not a bare
+                    // ModelNotFoundException.
+                    throw new ShardException('move_vanished', "move {$moveId} was deleted during commit");
                 }
                 if ($move->state === ShardMove::STATE_COMMITTED) {
                     return $move;
@@ -201,20 +205,36 @@ final class ShardMoveExecutor
         $converged = false;
         if ($checks['db_attribution'] && $pullOk) {
             $hash = hash('sha256', implode(',', $pullIds));
-            if ($move->verify_first_at === null || $move->verify_set_hash !== $hash) {
-                $move->verify_first_at = $now;
-                $move->verify_set_hash = $hash;
-                $move->save();
-                $checks['refresh_cycle'] = 'first_match_recorded';
-            } elseif ($now - (int) $move->verify_first_at >= self::REFRESH_INTERVAL) {
-                $move->state = ShardMove::STATE_CONVERGED;
-                $move->converged_at = $now;
-                $move->save();
-                $converged = true;
-                $checks['refresh_cycle'] = 'elapsed_and_stable';
-            } else {
-                $checks['refresh_cycle'] = 'waiting';
-            }
+            // F-P-31-11: the verify bookkeeping writes run under a
+            // row lock in a transaction, re-reading the row, so
+            // concurrent verifies cannot overwrite each other's
+            // first-match stamp or race a timeout fail().
+            [$move, $converged, $cycle] = DB::transaction(function () use ($move, $hash, $now) {
+                $locked = ShardMove::query()->where('id', $move->id)->lockForUpdate()->first();
+                if ($locked === null) {
+                    throw new ShardException('move_vanished', "move {$move->id} was deleted during verify");
+                }
+                if ($locked->state === ShardMove::STATE_CONVERGED) {
+                    return [$locked, true, 'elapsed_and_stable'];
+                }
+                if ($locked->state !== ShardMove::STATE_COMMITTED) {
+                    return [$locked, false, 'state_changed'];
+                }
+                if ($locked->verify_first_at === null || $locked->verify_set_hash !== $hash) {
+                    $locked->verify_first_at = $now;
+                    $locked->verify_set_hash = $hash;
+                    $locked->save();
+                    return [$locked, false, 'first_match_recorded'];
+                }
+                if ($now - (int) $locked->verify_first_at >= self::REFRESH_INTERVAL) {
+                    $locked->state = ShardMove::STATE_CONVERGED;
+                    $locked->converged_at = $now;
+                    $locked->save();
+                    return [$locked, true, 'elapsed_and_stable'];
+                }
+                return [$locked, false, 'waiting'];
+            });
+            $checks['refresh_cycle'] = $cycle;
         }
 
         return ['move' => $move, 'converged' => $converged, 'checks' => $checks];
@@ -248,21 +268,28 @@ final class ShardMoveExecutor
                 "move {$moveId} is {$move->state}; only prepared/committed moves can fail");
         }
         if ($rollbackAttribution) {
-            $user = User::findOrFail((int) $move->user_id);
-            $this->attribution->switchFormalAttribution(
-                $user,
-                (int) $move->from_shard_id,
-                $actor,
-                [ServerShard::STATUS_SERVING, ServerShard::STATUS_EXIT_ONLY],
-                false
-            );
-            return $this->markFailed($move,
-                $reason . ' (committed: attribution rolled back to origin shard '
-                . (int) $move->from_shard_id . ')');
+            // F-P-31-13: rollback + failure record in ONE outer
+            // transaction (nested service transactions join it on
+            // the same connection), so the attribution can no
+            // longer be rolled back while the move record stays
+            // un-failed.
+            return DB::transaction(function () use ($move, $reason, $actor) {
+                $user = User::findOrFail((int) $move->user_id);
+                $this->attribution->switchFormalAttribution(
+                    $user,
+                    (int) $move->from_shard_id,
+                    $actor,
+                    [ServerShard::STATUS_SERVING, ServerShard::STATUS_EXIT_ONLY],
+                    false
+                );
+                return $this->markFailed($move,
+                    $reason . ' (committed: attribution rolled back to origin shard '
+                    . (int) $move->from_shard_id . ')');
+            });
         }
         return $this->markFailed($move,
             $reason . ' (committed: attribution remains at target shard '
-            . (int) $move->to_shard_id . ' pending manual disposition)');
+            . (int) $move->to_shard_id . ' pending manual disposition; actor: ' . $actor . ')');
     }
 
     /**
@@ -288,17 +315,26 @@ final class ShardMoveExecutor
             ->pluck('id')->all();
         $evaluated = [];
         foreach ($stale as $id) {
-            $move = ShardMove::find((int) $id);
-            if ($move && $move->verify_first_at !== null
-                && $now - (int) $move->verify_first_at >= self::REFRESH_INTERVAL) {
-                $result = $this->verifyConvergence((int) $id, $now);
-                if ($result['converged']) {
-                    $evaluated[] = (int) $id;
-                    continue;
+            // F-P-31-14: one bad move must not abort the whole
+            // sweep — isolate per move, keep the evaluated list
+            // for the moves that did complete, log the failure.
+            try {
+                $move = ShardMove::find((int) $id);
+                if ($move && $move->verify_first_at !== null
+                    && $now - (int) $move->verify_first_at >= self::REFRESH_INTERVAL) {
+                    $result = $this->verifyConvergence((int) $id, $now);
+                    if ($result['converged']) {
+                        $evaluated[] = (int) $id;
+                        continue;
+                    }
                 }
+                $this->fail((int) $id, 'convergence_timeout', $actor, false);
+                $evaluated[] = (int) $id;
+            } catch (\Throwable $e) {
+                \Illuminate\Support\Facades\Log::error('shard move timeout evaluation failed', [
+                    'move_id' => (int) $id, 'error' => $e->getMessage(),
+                ]);
             }
-            $this->fail((int) $id, 'convergence_timeout', $actor, false);
-            $evaluated[] = (int) $id;
         }
         return $evaluated;
     }
@@ -307,6 +343,9 @@ final class ShardMoveExecutor
     {
         return DB::transaction(function () use ($move, $reason) {
             $locked = ShardMove::query()->where('id', $move->id)->lockForUpdate()->first();
+            if ($locked === null) {
+                throw new ShardException('move_vanished', "move {$move->id} was deleted during fail");
+            }
             $locked->state = ShardMove::STATE_FAILED;
             $locked->failure_reason = $reason;
             $locked->save();

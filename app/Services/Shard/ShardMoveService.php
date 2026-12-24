@@ -10,16 +10,14 @@ use Illuminate\Support\Facades\DB;
 /**
  * Shard B4 (design §7 / §8.4): move INITIATION only.
  *
- * The B4 batch delivers the definition of the move switch
+ * The B4 batch delivered the definition of the move switch
  * (migration 2026_12_18_000007, initial value 0), the gate on the
  * initiation entry points, and the creation of the prepared move
- * row. The executor that advances prepared moves through
- * user-confirm / approve / execute / converge is B5 scope, and B4
- * ships no path that flips the switch — with the switch at its
- * factory 0, initiation is refused and the entry points render
- * closed. That is the intended state until B5 lands the executor:
- * an operator must never be able to open initiation into a system
- * that cannot execute.
+ * row. The executor that advances prepared moves (commit /
+ * verify / fail / timeouts) has since landed as ShardMoveExecutor
+ * (B5), and ShardPhaseService carries the switch write paths —
+ * initiation is live whenever the switch is on (F-P-31-16: this
+ * header previously described the pre-B5 state as current).
  *
  * Initiation preconditions (fail-closed, all inside the user-row
  * lock so they cannot race an order open):

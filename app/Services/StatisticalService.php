@@ -24,9 +24,27 @@ class StatisticalService
 
     public function __construct()
     {
-        ini_set('memory_limit', -1);
+        // F-P-31-20: previously this unconditionally removed the
+        // process memory limit (ini_set('memory_limit', -1)) for
+        // ANY request/job instantiating the service. The limit is
+        // no longer touched here; a genuinely bulk caller must opt
+        // in explicitly via raiseMemoryLimitForBulkJob().
         $this->redis = Redis::connection();
 
+    }
+
+    /** Explicit opt-in for bulk statistics jobs only. */
+    public static function raiseMemoryLimitForBulkJob(): void
+    {
+        ini_set('memory_limit', -1);
+    }
+
+    /** F-P-31-25: window keys exist only after setStartAt(). */
+    private function assertWindowInitialized(): void
+    {
+        if ($this->statServerKey === null || $this->statUserKey === null) {
+            throw new \LogicException('StatisticalService: setStartAt() must be called before stat reads/writes');
+        }
     }
 
     public function setStartAt($timestamp)
@@ -90,6 +108,7 @@ class StatisticalService
      */
     public function statServer($serverId, $serverType, $u, $d)
     {
+        $this->assertWindowInitialized();
         $u_menber = "{$serverType}_{$serverId}_u"; //储存上传流量的集合成员
         $d_menber = "{$serverType}_{$serverId}_d"; //储存下载流量的集合成员
         $this->redis->zincrby($this->statServerKey, $u, $u_menber);
@@ -101,6 +120,7 @@ class StatisticalService
      */
     public function statUser($rate, $userId, $u, $d)
     {
+        $this->assertWindowInitialized();
         $u_menber = "{$rate}_{$userId}_u"; //储存上传流量的集合成员
         $d_menber = "{$rate}_{$userId}_d"; //储存下载流量的集合成员
         $this->redis->zincrby($this->statUserKey, $u, $u_menber);
@@ -112,11 +132,21 @@ class StatisticalService
      */
     public function getStatUserByUserID(int|string $userId): array
     {
-
+        $this->assertWindowInitialized();
         $stats = [];
         $statsUser = $this->redis->zrange($this->statUserKey, 0, -1, true);
         foreach ($statsUser as $member => $value) {
-            list($rate, $uid, $type) = explode('_', $member);
+            // F-P-31-21: same member validation getStatServer()
+            // already had — segment count + u/d whitelist, so a
+            // malformed member cannot overwrite arbitrary fields.
+            $parts = explode('_', $member);
+            if (count($parts) !== 3) {
+                continue;
+            }
+            [$rate, $uid, $type] = $parts;
+            if (!in_array($type, ['u', 'd'], true)) {
+                continue;
+            }
             if (intval($uid) !== intval($userId))
                 continue;
             $key = "{$rate}_{$uid}";
@@ -137,10 +167,19 @@ class StatisticalService
      */
     public function getStatUser()
     {
+        $this->assertWindowInitialized();
         $stats = [];
         $statsUser = $this->redis->zrange($this->statUserKey, 0, -1, true);
         foreach ($statsUser as $member => $value) {
-            list($rate, $uid, $type) = explode('_', $member);
+            // F-P-31-21: see getStatUserByUserID().
+            $parts = explode('_', $member);
+            if (count($parts) !== 3) {
+                continue;
+            }
+            [$rate, $uid, $type] = $parts;
+            if (!in_array($type, ['u', 'd'], true)) {
+                continue;
+            }
             $key = "{$rate}_{$uid}";
             $stats[$key] = $stats[$key] ?? [
                 'record_at' => $this->startAt,
@@ -162,6 +201,7 @@ class StatisticalService
      */
     public function getStatServer(): array
     {
+        $this->assertWindowInitialized();
         /** @var array<string, array{server_id: int, server_type: string, u: float, d: float}> $stats */
         $stats = [];
         $statsServer = $this->redis->zrange($this->statServerKey, 0, -1, true);
@@ -197,6 +237,7 @@ class StatisticalService
      */
     public function clearStatUser()
     {
+        $this->assertWindowInitialized();
         $this->redis->del($this->statUserKey);
     }
 
@@ -205,6 +246,7 @@ class StatisticalService
      */
     public function clearStatServer()
     {
+        $this->assertWindowInitialized();
         $this->redis->del($this->statServerKey);
     }
 
@@ -237,6 +279,11 @@ class StatisticalService
                     ->orderBy('record_at', 'ASC')
                     ->get();
             }
+            default: {
+                // F-P-31-22: an unknown type is a caller bug, not
+                // "no data" — fail loudly instead of returning null.
+                throw new \InvalidArgumentException("unknown stat record type: {$type}");
+            }
         }
     }
 
@@ -252,12 +299,15 @@ class StatisticalService
             case 'invite_rank': {
                 return $this->buildInviteRank($limit);
             }
+            default: {
+                throw new \InvalidArgumentException("unknown ranking type: {$type}");
+            }
         }
     }
 
     /**
      * 获取指定日期范围内的节点流量排行
-     * @param mixed ...$times 可选值：'today', 'tomorrow', 'last_week'，或指定日期范围，格式：timestamp
+     * @param mixed ...$times 可选值：'today', 'yesterday', 'last_week'，或指定日期范围，格式：timestamp（起止须为数值且 start<=end）
      * @return array
      */
 
@@ -280,10 +330,25 @@ class StatisticalService
                     $startAt = Carbon::now()->subWeek()->startOfWeek()->timestamp;
                     $endAt = Carbon::now()->endOfDay()->timestamp;
                     break;
+                default: {
+                    // F-P-31-23: the docblock used to advertise a
+                    // 'tomorrow' value the switch never handled, and
+                    // any unknown value silently fell into the
+                    // default range. Both now fail loudly.
+                    throw new \InvalidArgumentException("unknown server rank period: {$times[0]}");
+                }
             }
         } else if (count($times) == 2) {
+            if (!is_numeric($times[0]) || !is_numeric($times[1])) {
+                throw new \InvalidArgumentException('server rank range bounds must be numeric timestamps');
+            }
             $startAt = $times[0];
             $endAt = $times[1];
+            if ($startAt > $endAt) {
+                throw new \InvalidArgumentException('server rank range start must not exceed end');
+            }
+        } else if (count($times) > 2) {
+            throw new \InvalidArgumentException('getServerRank accepts at most 2 arguments');
         }
 
         // SB-TA-009: the existence filter and the two aggregates must
@@ -334,11 +399,15 @@ class StatisticalService
 
         $users = User::whereIn('id', $stats->pluck('invite_user_id')->toArray())->get()->keyBy('id');
         foreach ($stats as $k => $v) {
-            if (!isset($users[$v['invite_user_id']]))
+            if (!isset($users[$v['invite_user_id']])) {
+                // F-P-31-24: a deleted user's row must leave the
+                // ranking, not stay as an email-less orphan row.
+                unset($stats[$k]);
                 continue;
+            }
             $stats[$k]['email'] = $users[$v['invite_user_id']]['email'];
         }
-        return $stats;
+        return $stats->values();
     }
 
     private function buildUserConsumptionRank($limit)
@@ -357,11 +426,14 @@ class StatisticalService
             ->get();
         $users = User::whereIn('id', $stats->pluck('user_id')->toArray())->get()->keyBy('id');
         foreach ($stats as $k => $v) {
-            if (!isset($users[$v['user_id']]))
+            if (!isset($users[$v['user_id']])) {
+                // F-P-31-24: see buildInviteRank().
+                unset($stats[$k]);
                 continue;
+            }
             $stats[$k]['email'] = $users[$v['user_id']]['email'];
         }
-        return $stats;
+        return $stats->values();
     }
 
     private function buildServerTrafficRank($limit)

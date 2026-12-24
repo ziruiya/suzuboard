@@ -19,7 +19,20 @@ final class ShardLifecycleException extends RuntimeException
     public function __construct(
         public readonly array $checks,
     ) {
+        // F-P-31-06: validate the checklist shape and the premise
+        // that at least one check actually failed; a malformed or
+        // all-ok checklist must not produce a misleading message.
+        foreach ($checks as $i => $c) {
+            foreach (['key', 'label', 'ok', 'count'] as $k) {
+                if (!is_array($c) || !array_key_exists($k, $c)) {
+                    throw new \InvalidArgumentException("shard lifecycle check #{$i} is missing key '{$k}'");
+                }
+            }
+        }
         $failed = array_values(array_filter($checks, fn (array $c) => !$c['ok']));
+        if ($failed === []) {
+            throw new \InvalidArgumentException('ShardLifecycleException requires at least one failed check');
+        }
         parent::__construct('shard disable preflight failed: '
             . implode('; ', array_map(
                 fn (array $c) => "{$c['key']}={$c['count']} ({$c['label']})",

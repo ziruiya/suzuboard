@@ -53,14 +53,6 @@ final class ShardPhaseService
     }
 
     /**
-     * shard_autosign_enabled (contract switch table: defined and wired
-     * in B2, initial value 0). Meaning depends on the phase: in the
-     * not-activated phase the whole attribution system is inert and
-     * orders follow the legacy flow regardless of this value; in the
-     * activated phase 0 means "stop auto-assignment, new purchases go
-     * to the fulfilment exception queue" (contract §5 case table).
-     */
-    /**
      * shard_boundary_enabled (contract switch table: defined and
      * wired in B3, initial value 0). Single meaning in every phase
      * (design §2.5): 0 = the service-scope predicate is
@@ -76,6 +68,16 @@ final class ShardPhaseService
         return $value === '1' || $value === 1 || $value === true;
     }
 
+    /**
+     * shard_autosign_enabled (contract switch table: defined and wired
+     * in B2, initial value 0). Meaning depends on the phase: in the
+     * not-activated phase the whole attribution system is inert and
+     * orders follow the legacy flow regardless of this value; in the
+     * activated phase 0 means "stop auto-assignment, new purchases go
+     * to the fulfilment exception queue" (contract §5 case table).
+     * (F-P-31-19: this docblock previously sat above boundaryEnabled
+     * while autosignEnabled itself had none.)
+     */
     public function autosignEnabled(): bool
     {
         $value = Setting::where('name', self::AUTOSIGN_KEY)->value('value');
@@ -88,9 +90,11 @@ final class ShardPhaseService
      * 0 = the initiation entry points (admin user page, shard admin
      * API) refuse to create a prepared move; moves already prepared
      * are unaffected (their execution is B5's executor, which reads
-     * its own gates). B4 ships no write path for this switch on
-     * purpose — flipping it belongs to the B5 go-live sequence,
-     * together with the executor that drains prepared moves.
+     * its own gates). The write path is setMoveEnabled() below,
+     * delivered with the B5 go-live batch together with the
+     * executor that drains prepared moves. (F-P-31-19: this block
+     * previously claimed B4 deliberately shipped no write path,
+     * contradicting setMoveEnabled in this same file.)
      */
     public function moveEnabled(): bool
     {
@@ -130,20 +134,26 @@ final class ShardPhaseService
      */
     public function setBoundaryEnabled(bool $on, string $actor): void
     {
-        // R2-P2-069 / F-P-31-17: guard checks and the switch write run
-        // in ONE transaction. The boundary settings row is locked
-        // first (the serialization point for boundary flips), then the
-        // shard and in-flight-move rows are read under lockForUpdate,
-        // so a shard turning serving or a move being prepared between
-        // check and write can no longer slip past the guard (TOCTOU,
-        // fail-open direction closed).
+        // R2-P2-069 / F-P-31-17 + R2-P3-075 / F-P-31-17/18 merged
+        // verdict (075 review S4, union): guard checks and the switch
+        // write run in ONE transaction for BOTH directions. The
+        // boundary settings row is locked first (069: the
+        // serialization point for boundary flips), then ALL shard
+        // rows and the in-flight move rows are locked (075), the
+        // guard counts are re-read under those locks, and the
+        // "home" shard is the lowest-id shard (075 / F-P-31-18),
+        // not a hardcoded id=1.
         DB::transaction(function () use ($on, $actor) {
             Setting::query()->where('name', self::BOUNDARY_KEY)->lockForUpdate()->first();
+            ServerShard::query()->lockForUpdate()->pluck('id');
+            ShardMove::query()
+                ->whereIn('state', [ShardMove::STATE_PREPARED, ShardMove::STATE_COMMITTED])
+                ->lockForUpdate()->pluck('id');
             if (!$on && $this->boundaryEnabled()) {
+                $homeShardId = ServerShard::query()->min('id');
                 $otherServing = ServerShard::query()
-                    ->where('id', '!=', 1)
+                    ->when($homeShardId !== null, fn ($q) => $q->where('id', '!=', (int) $homeShardId))
                     ->whereIn('status', [ServerShard::STATUS_SERVING, ServerShard::STATUS_EXIT_ONLY])
-                    ->lockForUpdate()
                     ->count();
                 if ($otherServing > 0) {
                     throw new ShardException('boundary_disable_barred',
@@ -151,7 +161,6 @@ final class ShardPhaseService
                 }
                 $inFlight = ShardMove::query()
                     ->whereIn('state', [ShardMove::STATE_PREPARED, ShardMove::STATE_COMMITTED])
-                    ->lockForUpdate()
                     ->count();
                 if ($inFlight > 0) {
                     throw new ShardException('boundary_disable_barred',
