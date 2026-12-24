@@ -3,11 +3,7 @@
 namespace App\Http\Controllers\V2\Client;
 
 use App\Http\Controllers\Controller;
-use App\Services\ServerService;
-use App\Services\UserService;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\File;
-use Symfony\Component\Yaml\Yaml;
 
 class AppController extends Controller
 {
@@ -17,8 +13,8 @@ class AppController extends Controller
             'app_info' => [
                 'app_name' => admin_setting('app_name', 'Suzu'), // 应用名称
                 'app_description' => admin_setting('app_description', '专业的网络加速服务'), // 应用描述
-                'app_url' => admin_setting('app_url', 'https://app.example.com'), // 应用官网 URL
-                'logo' => admin_setting('logo', 'https://example.com/logo.png'), // 应用 Logo URL
+                'app_url' => admin_setting('app_url', ''), // 应用官网 URL
+                'logo' => admin_setting('logo', ''), // 应用 Logo URL
                 'version' => admin_setting('app_version', '1.0.0'), // 应用版本号
             ],
             'features' => [
@@ -73,13 +69,13 @@ class AppController extends Controller
             'server_config' => [
                 'default_kernel' => admin_setting('app_default_kernel', 'clash'), // 默认内核 (clash/singbox)
                 'auto_select_fastest' => (bool) admin_setting('app_auto_select_fastest', true), // 是否自动选择最快服务器
-                'fallback_servers' => admin_setting('app_fallback_servers', ['server1', 'server2']), // 备用服务器列表
+                'fallback_servers' => admin_setting('app_fallback_servers', []), // 备用服务器列表
                 'enable_auto_switch' => (bool) admin_setting('app_enable_auto_switch', true), // 是否开启自动切换
                 'switch_threshold_ms' => (int) admin_setting('app_switch_threshold_ms', 1000), // 切换阈值(毫秒)
             ],
             'security_config' => [
-                'tos_url' => admin_setting('tos_url', 'https://example.com/tos'), // 服务条款 URL
-                'privacy_policy_url' => admin_setting('app_privacy_policy_url', 'https://example.com/privacy'), // 隐私政策 URL
+                'tos_url' => admin_setting('tos_url', ''), // 服务条款 URL
+                'privacy_policy_url' => admin_setting('app_privacy_policy_url', ''), // 隐私政策 URL
                 'is_email_verify' => (int) admin_setting('email_verify', 1), // 是否开启邮箱验证 (0/1)
                 'is_invite_force' => (int) admin_setting('invite_force', 0), // 是否强制邀请码 (0/1)
                 'email_whitelist_suffix' => (int) admin_setting('email_whitelist_suffix', 0), // 邮箱白名单后缀 (0/1)
@@ -87,7 +83,6 @@ class AppController extends Controller
                 'captcha_type' => admin_setting('captcha_type', 'recaptcha'), // 验证码类型 (recaptcha/turnstile)
                 'recaptcha_site_key' => admin_setting('recaptcha_site_key', ''), // reCAPTCHA 站点密钥
                 'recaptcha_v3_site_key' => admin_setting('recaptcha_v3_site_key', ''), // reCAPTCHA v3 站点密钥
-                'recaptcha_v3_score_threshold' => (float) admin_setting('recaptcha_v3_score_threshold', 0.5), // reCAPTCHA v3 分数阈值
                 'turnstile_site_key' => admin_setting('turnstile_site_key', ''), // Turnstile 站点密钥
             ],
             'payment_config' => [
@@ -117,17 +112,17 @@ class AppController extends Controller
         ];
         $config['config_hash'] = md5(json_encode($config)); // 配置哈希值(用于校验)
 
-        $config = $config ?? [];
         return response()->json(['data' => $config]);
     }
 
     public function getVersion(Request $request)
     {
+        $userAgent = (string) $request->header('user-agent', '');
         if (
-            strpos($request->header('user-agent'), 'tidalab/4.0.0') !== false
-            || strpos($request->header('user-agent'), 'tunnelab/4.0.0') !== false
+            strpos($userAgent, 'tidalab/4.0.0') !== false
+            || strpos($userAgent, 'tunnelab/4.0.0') !== false
         ) {
-            if (strpos($request->header('user-agent'), 'Win64') !== false) {
+            if (strpos($userAgent, 'Win64') !== false) {
                 $data = [
                     'version' => admin_setting('windows_version'),
                     'download_url' => admin_setting('windows_download_url')

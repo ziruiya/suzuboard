@@ -12,7 +12,6 @@ use App\Models\Plan;
 use App\Models\User;
 use App\Services\AuthService;
 use App\Services\GovSpeedEnforcementService;
-use App\Services\NodeSyncService;
 use App\Services\Plugin\HookManager;
 use App\Services\UserService;
 use App\Traits\AdminFilterWhitelist;
@@ -59,6 +58,7 @@ class UserController extends Controller
 
     public function resetSecret(Request $request)
     {
+        $request->validate(['id' => 'required|integer']);
         $user = User::find($request->input('id'));
         if (!$user)
             return $this->fail([400202, '用户不存在']);
@@ -69,7 +69,10 @@ class UserController extends Controller
                 ->resetForAdmin($user, (int) $request->user()->id);
             $result = true;
         } catch (\Exception $e) {
-            $result = false;
+            // F-P-09-11: a failed reset must not masquerade as HTTP
+            // success - surface it as a failure response.
+            Log::error($e);
+            return $this->fail([500, '重置失败']);
         }
 
         if ($result) {
@@ -141,7 +144,7 @@ class UserController extends Controller
                     $this->applyQueryCondition($q, $relationField, $operator, $filterValue);
                 } else {
                     $filterValue = $relationField === 'email' ? User::normalizeEmail((string) $value) : $value;
-                    $q->where($relationField, 'like', "%{$filterValue}%");
+                    $q->where($relationField, 'like', '%' . addcslashes((string) $filterValue, '%_\\') . '%');
                 }
             });
             return;
@@ -159,7 +162,7 @@ class UserController extends Controller
         // 处理基于运算符的过滤
         if (!is_string($value) || !str_contains($value, ':')) {
             $filterValue = $field === 'email' ? User::normalizeEmail((string) $value) : $value;
-            $query->where($field, 'like', "%{$filterValue}%");
+            $query->where($field, 'like', '%' . addcslashes((string) $filterValue, '%_\\') . '%');
             return;
         }
 
@@ -292,6 +295,10 @@ class UserController extends Controller
     // Fetch paginated user list (filters + sorting).
     public function fetch(Request $request)
     {
+        $request->validate([
+            'current' => 'nullable|integer|min:1',
+            'pageSize' => 'nullable|integer|min:1|max:100',
+        ]);
         $current = $request->input('current', 1);
         $pageSize = $request->input('pageSize', 10);
 
@@ -352,7 +359,13 @@ class UserController extends Controller
         ]);
         $parent = $data['invite_user_id'] ?? null;
         $visited = [(int) $data['id']];
+        $depth = 0;
         for ($cursor = $parent; $cursor; $cursor = User::find($cursor)?->invite_user_id) {
+            // F-P-09-15: bound the walk - a chain deeper than any
+            // legitimate invite tree is treated as corrupt data.
+            if (++$depth > 100) {
+                return $this->fail([422, '邀请链过深']);
+            }
             if (in_array((int) $cursor, $visited, true)) {
                 return $this->fail([422, '邀请关系不能形成循环']);
             }
@@ -549,7 +562,7 @@ class UserController extends Controller
     // Export users to CSV.
     public function dumpCSV(Request $request)
     {
-        ini_set('memory_limit', '-1');
+        ini_set('memory_limit', '512M');
         gc_enable(); // 启用垃圾回收
 
         $scopeInfo = $this->resolveScope($request);
@@ -570,6 +583,7 @@ class UserController extends Controller
             ->with('plan:id,name')
             ->orderBy('id', 'asc')
             ->select([
+                'id',
                 'email',
                 'balance',
                 'commission_balance',
@@ -588,6 +602,16 @@ class UserController extends Controller
         } // all: ignore filter/sort
 
         $filename = 'users_' . date('Y-m-d_His') . '.csv';
+
+        // F-P-09-19: the CSV carries every in-scope user's subscribe
+        // URL (a credential equivalent) - record who exported what
+        // scope, so a leaked file is attributable.
+        Log::info('admin.user.dump_csv', [
+            'actor_id' => (int) ($request->user()?->id ?? 0),
+            'scope' => $scope,
+            'user_ids_count' => count($userIds),
+            'filename' => $filename,
+        ]);
 
         return response()->streamDownload(function () use ($query) {
             // 打开输出流
@@ -609,7 +633,7 @@ class UserController extends Controller
             ]);
 
             // 分批处理数据以减少内存使用
-            $query->chunk(500, function ($users) use ($output) {
+            $query->chunkById(500, function ($users) use ($output) {
                 foreach ($users as $user) {
                     try {
                         $row = [
@@ -677,173 +701,147 @@ class UserController extends Controller
         if ($request->input('generate_count')) {
             return $this->multiGenerate($request);
         }
+
+        // F-P-09-20: neither branch matched - that is a parameter
+        // error, not an empty success.
+        return $this->fail([422, '参数不完整：email_prefix 与 generate_count 至少提供一项']);
+    }
+
+    // F-P-09-22: multiGenerate / multiGenerateWithPrefix share the
+    // creation transaction, CSV export and JSON assembly through the
+    // helpers below; they differ only in how emails are produced and
+    // pre-checked.
+    private function generatedUsersData(array $emails, Request $request): array
+    {
+        return array_map(fn ($email) => [
+            'email' => $email,
+            'password' => $request->input('password'),
+            'system_generated' => !$request->input('password'),
+            'plan_id' => $request->input('plan_id'),
+            'expired_at' => $request->input('expired_at'),
+        ], $emails);
+    }
+
+    private function persistGeneratedUsers(UserService $userService, array $usersData, Request $request): ?array
+    {
+        try {
+            DB::beginTransaction();
+            $users = [];
+            foreach ($usersData as $userData) {
+                $user = $userService->createUser($userData);
+                $user->save();
+                // Shard B2: batch-created users get their attribution
+                // through the same post-creation hook as single
+                // creation (UserService::createUserPersisted).
+                $userService->applyAttributionAfterCreation($user, 'admin:' . $request->user()->id);
+                $users[] = $user;
+            }
+            DB::commit();
+            return $users;
+        } catch (\Exception $e) {
+            DB::rollBack();
+            return null;
+        }
+    }
+
+    private function generatedUsersResponse(array $users, Request $request)
+    {
+        // 判断是否导出 CSV
+        if ($request->input('download_csv')) {
+            $headers = [
+                'Content-Type' => 'text/csv',
+                'Content-Disposition' => 'attachment; filename="users.csv"',
+            ];
+            $callback = function () use ($users, $request) {
+                $handle = fopen('php://output', 'w');
+                fputcsv($handle, ['账号', '密码', '过期时间', 'UUID', '创建时间', '订阅地址']);
+                foreach ($users as $user) {
+                    $user = $user->refresh();
+                    $expireDate = $user['expired_at'] === NULL ? '长期有效' : date('Y-m-d H:i:s', $user['expired_at']);
+                    $createDate = date('Y-m-d H:i:s', $user['created_at']);
+                    $password = $request->input('password') ?? 'SYSTEM_GENERATED_RESET_REQUIRED';
+                    $subscribeUrl = Helper::getSubscribeUrl($user['token']);
+                    fputcsv($handle, [$user['email'], $password, $expireDate, $user['uuid'], $createDate, $subscribeUrl]);
+                }
+                fclose($handle);
+            };
+            return response()->streamDownload($callback, 'users.csv', $headers);
+        }
+
+        // 默认返回 JSON
+        $data = collect($users)->map(function ($user) use ($request) {
+            return [
+                'email' => $user['email'],
+                'password' => $request->input('password') ?? 'SYSTEM_GENERATED_RESET_REQUIRED',
+                'expired_at' => $user['expired_at'] === NULL ? '长期有效' : date('Y-m-d H:i:s', $user['expired_at']),
+                'uuid' => $user['uuid'],
+                'created_at' => date('Y-m-d H:i:s', $user['created_at']),
+                'subscribe_url' => Helper::getSubscribeUrl($user['token']),
+            ];
+        });
+        return response()->json([
+            'code' => 0,
+            'message' => '批量生成成功',
+            'data' => $data,
+        ]);
     }
 
     private function multiGenerate(Request $request)
     {
         $userService = app(UserService::class);
-        $usersData = [];
+        $count = (int) $request->input('generate_count');
 
-        for ($i = 0; $i < $request->input('generate_count'); $i++) {
+        // F-P-09-21: pre-check each random email against the database
+        // and the batch itself, retrying collisions instead of
+        // failing the whole batch transaction on a duplicate.
+        $emails = [];
+        $guard = 0;
+        while (count($emails) < $count) {
+            if (++$guard > $count * 20) {
+                return $this->fail([500, '生成失败']);
+            }
             $email = User::normalizeEmail(Helper::randomChar(6) . '@' . $request->input('email_suffix'));
-            $usersData[] = [
-                'email' => $email,
-                'password' => $request->input('password'),
-                    'system_generated' => !$request->input('password'),
-                'plan_id' => $request->input('plan_id'),
-                'expired_at' => $request->input('expired_at'),
-            ];
+            if (in_array($email, $emails, true) || User::byEmail($email)->exists()) {
+                continue;
+            }
+            $emails[] = $email;
         }
 
-
-
-        try {
-            DB::beginTransaction();
-            $users = [];
-            foreach ($usersData as $userData) {
-                $user = $userService->createUser($userData);
-                $user->save();
-                // Shard B2: batch-created users get their attribution
-                // through the same post-creation hook as single
-                // creation (UserService::createUserPersisted).
-                $userService->applyAttributionAfterCreation($user, 'admin:' . $request->user()->id);
-                $users[] = $user;
-            }
-            DB::commit();
-        } catch (\Exception $e) {
-            DB::rollBack();
+        $users = $this->persistGeneratedUsers($userService, $this->generatedUsersData($emails, $request), $request);
+        if ($users === null) {
             return $this->fail([500, '生成失败']);
         }
-
-        // 判断是否导出 CSV
-        if ($request->input('download_csv')) {
-            $headers = [
-                'Content-Type' => 'text/csv',
-                'Content-Disposition' => 'attachment; filename="users.csv"',
-            ];
-            $callback = function () use ($users, $request) {
-                $handle = fopen('php://output', 'w');
-                fputcsv($handle, ['账号', '密码', '过期时间', 'UUID', '创建时间', '订阅地址']);
-                foreach ($users as $user) {
-                    $user = $user->refresh();
-                    $expireDate = $user['expired_at'] === NULL ? '长期有效' : date('Y-m-d H:i:s', $user['expired_at']);
-                    $createDate = date('Y-m-d H:i:s', $user['created_at']);
-                    $password = $request->input('password') ?? 'SYSTEM_GENERATED_RESET_REQUIRED';
-                    $subscribeUrl = Helper::getSubscribeUrl($user['token']);
-                    fputcsv($handle, [$user['email'], $password, $expireDate, $user['uuid'], $createDate, $subscribeUrl]);
-                }
-                fclose($handle);
-            };
-            return response()->streamDownload($callback, 'users.csv', $headers);
-        }
-
-        // 默认返回 JSON
-        $data = collect($users)->map(function ($user) use ($request) {
-            return [
-                'email' => $user['email'],
-                'password' => $request->input('password') ?? 'SYSTEM_GENERATED_RESET_REQUIRED',
-                'expired_at' => $user['expired_at'] === NULL ? '长期有效' : date('Y-m-d H:i:s', $user['expired_at']),
-                'uuid' => $user['uuid'],
-                'created_at' => date('Y-m-d H:i:s', $user['created_at']),
-                'subscribe_url' => Helper::getSubscribeUrl($user['token']),
-            ];
-        });
-        return response()->json([
-            'code' => 0,
-            'message' => '批量生成成功',
-            'data' => $data,
-        ]);
+        return $this->generatedUsersResponse($users, $request);
     }
 
     private function multiGenerateWithPrefix(Request $request)
     {
         $userService = app(UserService::class);
-        $usersData = [];
         $emailPrefix = $request->input('email_prefix');
         $emailSuffix = $request->input('email_suffix');
-        $generateCount = $request->input('generate_count');
+        $generateCount = (int) $request->input('generate_count');
 
-        // Check if any of the emails with prefix already exist
+        $emails = [];
         for ($i = 1; $i <= $generateCount; $i++) {
-            $email = User::normalizeEmail($emailPrefix . '_' . $i . '@' . $emailSuffix);
+            $emails[] = User::normalizeEmail($emailPrefix . '_' . $i . '@' . $emailSuffix);
+        }
+        // Check if any of the emails with prefix already exist
+        foreach ($emails as $email) {
             if (User::byEmail($email)->exists()) {
                 return $this->fail([400201, '邮箱 ' . $email . ' 已存在于系统中']);
             }
         }
 
-        // Generate user data for batch creation
-        for ($i = 1; $i <= $generateCount; $i++) {
-            $email = User::normalizeEmail($emailPrefix . '_' . $i . '@' . $emailSuffix);
-            $usersData[] = [
-                'email' => $email,
-                'password' => $request->input('password'),
-                    'system_generated' => !$request->input('password'),
-                'plan_id' => $request->input('plan_id'),
-                'expired_at' => $request->input('expired_at'),
-            ];
-        }
-
-        try {
-            DB::beginTransaction();
-            $users = [];
-            foreach ($usersData as $userData) {
-                $user = $userService->createUser($userData);
-                $user->save();
-                // Shard B2: batch-created users get their attribution
-                // through the same post-creation hook as single
-                // creation (UserService::createUserPersisted).
-                $userService->applyAttributionAfterCreation($user, 'admin:' . $request->user()->id);
-                $users[] = $user;
-            }
-            DB::commit();
-        } catch (\Exception $e) {
-            DB::rollBack();
+        $users = $this->persistGeneratedUsers($userService, $this->generatedUsersData($emails, $request), $request);
+        if ($users === null) {
             return $this->fail([500, '生成失败']);
         }
-
-        // 判断是否导出 CSV
-        if ($request->input('download_csv')) {
-            $headers = [
-                'Content-Type' => 'text/csv',
-                'Content-Disposition' => 'attachment; filename="users.csv"',
-            ];
-            $callback = function () use ($users, $request) {
-                $handle = fopen('php://output', 'w');
-                fputcsv($handle, ['账号', '密码', '过期时间', 'UUID', '创建时间', '订阅地址']);
-                foreach ($users as $user) {
-                    $user = $user->refresh();
-                    $expireDate = $user['expired_at'] === NULL ? '长期有效' : date('Y-m-d H:i:s', $user['expired_at']);
-                    $createDate = date('Y-m-d H:i:s', $user['created_at']);
-                    $password = $request->input('password') ?? 'SYSTEM_GENERATED_RESET_REQUIRED';
-                    $subscribeUrl = Helper::getSubscribeUrl($user['token']);
-                    fputcsv($handle, [$user['email'], $password, $expireDate, $user['uuid'], $createDate, $subscribeUrl]);
-                }
-                fclose($handle);
-            };
-            return response()->streamDownload($callback, 'users.csv', $headers);
-        }
-
-        // 默认返回 JSON
-        $data = collect($users)->map(function ($user) use ($request) {
-            return [
-                'email' => $user['email'],
-                'password' => $request->input('password') ?? 'SYSTEM_GENERATED_RESET_REQUIRED',
-                'expired_at' => $user['expired_at'] === NULL ? '长期有效' : date('Y-m-d H:i:s', $user['expired_at']),
-                'uuid' => $user['uuid'],
-                'created_at' => date('Y-m-d H:i:s', $user['created_at']),
-                'subscribe_url' => Helper::getSubscribeUrl($user['token']),
-            ];
-        });
-        return response()->json([
-            'code' => 0,
-            'message' => '批量生成成功',
-            'data' => $data,
-        ]);
+        return $this->generatedUsersResponse($users, $request);
     }
 
     public function sendMail(UserSendMail $request)
     {
-        ini_set('memory_limit', '-1');
+        ini_set('memory_limit', '512M');
         $scopeInfo = $this->resolveScope($request);
         if ($guard = $this->scopeGuard($scopeInfo, $request, 'created_at')) {
             return $guard;
@@ -1026,7 +1024,12 @@ class UserController extends Controller
         if ((int) ($user->commission_balance ?? 0) !== 0) {
             $reasons[] = '佣金余额非零（commission_balance=' . (int) $user->commission_balance . '）';
         }
-        if (DB::table('suzu_commission_withdrawals')
+        // F-P-09-24: this pending check is outcome-subsumed by the
+        // any-withdrawal check below, but it is NOT message-redundant:
+        // A018UserDestroyFundGateTest pins that a pending withdrawal
+        // surfaces the status=pending reason (and a settled-only
+        // record must not). Kept deliberately; see build note.
+        if (Schema::hasTable('suzu_commission_withdrawals') && DB::table('suzu_commission_withdrawals')
             ->where('user_id', $userId)
             ->where('status', 'pending')
             ->exists()) {
@@ -1037,7 +1040,7 @@ class UserController extends Controller
             ->exists()) {
             $reasons[] = '存在未终态订单（PENDING/PROCESSING）';
         }
-        if (DB::table('v2_commission_log')
+        if (Schema::hasTable('v2_commission_log') && DB::table('v2_commission_log')
             ->where(function ($query) use ($userId): void {
                 $query->where('user_id', $userId)
                     ->orWhere('invite_user_id', $userId);
@@ -1045,19 +1048,19 @@ class UserController extends Controller
             ->exists()) {
             $reasons[] = '存在佣金流水记录（v2_commission_log）';
         }
-        if (DB::table('suzu_commission_withdrawals')
+        if (Schema::hasTable('suzu_commission_withdrawals') && DB::table('suzu_commission_withdrawals')
             ->where('user_id', $userId)
             ->exists()) {
             $reasons[] = '存在佣金提现记录（suzu_commission_withdrawals）';
         }
-        if (DB::table('suzu_order_payment_attempts')
+        if (Schema::hasTable('suzu_order_payment_attempts') && DB::table('suzu_order_payment_attempts')
             ->whereIn('order_id', function ($query) use ($userId): void {
                 $query->select('id')->from('v2_order')->where('user_id', $userId);
             })
             ->exists()) {
             $reasons[] = '存在订单支付尝试记录（suzu_order_payment_attempts）';
         }
-        if (DB::table('suzu_order_receipts')
+        if (Schema::hasTable('suzu_order_receipts') && DB::table('suzu_order_receipts')
             ->whereIn('order_id', function ($query) use ($userId): void {
                 $query->select('id')->from('v2_order')->where('user_id', $userId);
             })

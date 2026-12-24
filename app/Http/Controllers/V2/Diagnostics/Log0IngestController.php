@@ -78,14 +78,24 @@ class Log0IngestController extends Controller
                 $this->bridgeAutoheal($result, $point, $checked);
             }
 
-            $counters = Cache::build(['driver' => 'file', 'path' => config('log0.counter_path')]);
-            $counters->lock('drop-counters:' . $point, 5)->block(2, function () use ($counters, $point, $data) {
-                $key = 'dropped:' . $point;
-                if ($data['dropped_total'] > $counters->get($key, 0) &&
-                    !$counters->forever($key, (int) $data['dropped_total'])) {
-                    throw new \RuntimeException('Diagnostic counter write failed');
-                }
-            });
+            // F-P-09-33: the sample is already stored at this point.
+            // A drop-counter lock timeout must not turn a stored
+            // sample into a 503 (ack would contradict the stored
+            // fact and force a re-report); log and continue.
+            try {
+                $counters = Cache::build(['driver' => 'file', 'path' => config('log0.counter_path')]);
+                $counters->lock('drop-counters:' . $point, 5)->block(2, function () use ($counters, $point, $data) {
+                    $key = 'dropped:' . $point;
+                    if ($data['dropped_total'] > $counters->get($key, 0) &&
+                        !$counters->forever($key, (int) $data['dropped_total'])) {
+                        throw new \RuntimeException('Diagnostic counter write failed');
+                    }
+                });
+            } catch (Throwable $counterError) {
+                \Illuminate\Support\Facades\Log::warning('log0 drop counter update failed after store', [
+                    'point' => $point, 'error' => $counterError->getMessage(),
+                ]);
+            }
         } catch (ValidationException $exception) {
             throw $exception;
         } catch (Throwable) {
@@ -247,11 +257,12 @@ class Log0IngestController extends Controller
                 return false;
             }
 
+            // F-P-09-34: first/last_seen merge via bound conditional
+            // updates only - no interpolated values in raw SQL.
             $seen = $result['checked_at'];
-            $quoted = DB::getPdo()->quote($seen);
             foreach ($observations as $observation) {
                 $ip = $observation['resolved_ip'];
-                LogEntryDnsHistory::query()->upsert([[
+                LogEntryDnsHistory::query()->insertOrIgnore([[
                     'entry_id' => $result['entry_id'],
                     'resolved_ip' => $ip,
                     'ip_family' => str_contains($ip, ':') ? 'v6' : 'v4',
@@ -259,10 +270,15 @@ class Log0IngestController extends Controller
                     'first_seen_at' => $seen,
                     'last_seen_at' => $seen,
                     'source' => 'probe',
-                ]], ['entry_id', 'resolved_ip', 'resolver'], [
-                    'first_seen_at' => DB::raw("CASE WHEN first_seen_at > $quoted THEN $quoted ELSE first_seen_at END"),
-                    'last_seen_at' => DB::raw("CASE WHEN last_seen_at < $quoted THEN $quoted ELSE last_seen_at END"),
-                ]);
+                ]]);
+                LogEntryDnsHistory::query()
+                    ->where('entry_id', $result['entry_id'])->where('resolved_ip', $ip)
+                    ->where('resolver', $observation['resolver'])->where('first_seen_at', '>', $seen)
+                    ->update(['first_seen_at' => $seen]);
+                LogEntryDnsHistory::query()
+                    ->where('entry_id', $result['entry_id'])->where('resolved_ip', $ip)
+                    ->where('resolver', $observation['resolver'])->where('last_seen_at', '<', $seen)
+                    ->update(['last_seen_at' => $seen]);
             }
 
             return true;

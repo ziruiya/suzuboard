@@ -80,7 +80,7 @@ class ThemeController extends Controller
                 'error' => $e->getMessage(),
                 'file' => $request->file('file')?->getClientOriginalName()
             ]);
-            throw new ApiException('主题上传失败：' . $e->getMessage());
+            throw new ApiException('主题上传失败，请稍后重试');
         }
     }
 
@@ -90,7 +90,7 @@ class ThemeController extends Controller
     public function delete(Request $request)
     {
         $payload = $request->validate([
-            'name' => 'required'
+            'name' => ['required', 'string', 'max:64', 'regex:/\A[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)*\z/']
         ]);
         $this->themeService->delete($payload['name']);
         return $this->success(true);
@@ -105,7 +105,7 @@ class ThemeController extends Controller
     {
         $data = [
             'themes' => $this->themeService->getList(),
-            'active' => admin_setting('frontend_theme', 'suzu')
+            'active' => admin_setting('frontend_theme')
         ];
         return $this->success($data);
     }
@@ -116,7 +116,7 @@ class ThemeController extends Controller
     public function switchTheme(Request $request)
     {
         $payload = $request->validate([
-            'name' => 'required'
+            'name' => ['required', 'string', 'max:64', 'regex:/\A[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)*\z/']
         ]);
         $this->themeService->switch($payload['name']);
         return $this->success(true);
@@ -128,7 +128,7 @@ class ThemeController extends Controller
     public function getThemeConfig(Request $request)
     {
         $payload = $request->validate([
-            'name' => 'required'
+            'name' => ['required', 'string', 'max:64', 'regex:/\A[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)*\z/']
         ]);
         $data = $this->themeService->getConfig($payload['name']);
         return $this->success($data);
@@ -140,7 +140,7 @@ class ThemeController extends Controller
     public function saveThemeConfig(Request $request)
     {
         $payload = $request->validate([
-            'name' => 'required',
+            'name' => ['required', 'string', 'max:64', 'regex:/\A[a-zA-Z0-9_-]+(\.[a-zA-Z0-9_-]+)*\z/'],
             'config' => 'required'
         ]);
         $this->themeService->updateConfig($payload['name'], $payload['config']);

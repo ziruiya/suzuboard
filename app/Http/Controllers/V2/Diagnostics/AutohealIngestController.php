@@ -23,7 +23,13 @@ class AutohealIngestController extends Controller
             return response()->json(['ack' => false, 'code' => 'JSON_BODY_REQUIRED'], 415);
         }
         $body = $request->getContent();
-        if (strlen($body) > (int) config('autoheal.ingest_max_body_bytes')) {
+        $maxBody = (int) config('autoheal.ingest_max_body_bytes', 262144);
+        if ($maxBody <= 0) {
+            // F-P-09-32: a missing/invalid config must fail as an
+            // explicit default, never as a silent reject-everything 0.
+            $maxBody = 262144;
+        }
+        if (strlen($body) > $maxBody) {
             return response()->json(['ack' => false, 'code' => 'REPORT_TOO_LARGE'], 413);
         }
         $payload = json_decode($body, true);
@@ -37,6 +43,16 @@ class AutohealIngestController extends Controller
         if (!$machine->is_active) {
             return response()->json(['ack' => false, 'code' => 'MACHINE_DISABLED'], 403);
         }
+        // F-P-09-31 (mitigation): per-machine ingest rate cap. Full
+        // replay proofing needs a protocol field (timestamp/nonce)
+        // the current machine protocol does not carry; the cap bounds
+        // replay volume with a leaked token. Residual logged in build.
+        $rateKey = 'autoheal_ingest:' . $machine->id;
+        $hits = (int) \Illuminate\Support\Facades\Cache::get($rateKey, 0);
+        if ($hits >= 120) {
+            return response()->json(['ack' => false, 'code' => 'RATE_LIMITED'], 429);
+        }
+        \Illuminate\Support\Facades\Cache::put($rateKey, $hits + 1, now()->addMinute());
         $ingest = new HealthIngest(JudgementEngine::fromConfig());
         $count = $ingest->receive($payload, CarbonImmutable::now('UTC'));
         return response()->json(['ack' => true, 'code' => 'RECORDED', 'observations' => $count], 202);

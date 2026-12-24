@@ -20,7 +20,17 @@ class Log3BrowseController extends Controller
     public function ingest(Request $request, BrowseLogIngest $ingest): JsonResponse
     {
         $machine = $request->attributes->get('machine_info');
+        if (!$machine) {
+            // F-P-09-36: auth middleware missing/drifted - refuse
+            // explicitly instead of dereferencing null into a 500.
+            return response()->json(['status' => 'rejected', 'reason' => 'machine_auth_missing'], 401);
+        }
         $payload = $request->all();
+        // F-P-09-37: rows cap applies to every payload shape,
+        // including repair-report-only payloads without hour fields.
+        if (isset($payload['rows']) && (!is_array($payload['rows']) || count($payload['rows']) > 1000)) {
+            return response()->json(['status' => 'rejected', 'reason' => 'rows_limit_exceeded'], 422);
+        }
 
         if (!isset($payload['machine_id']) || (int) $payload['machine_id'] !== (int) $machine->id
             || !isset($payload['node_id']) || !is_int($payload['node_id'])) {

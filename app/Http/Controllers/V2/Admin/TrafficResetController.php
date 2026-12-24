@@ -33,7 +33,7 @@ class TrafficResetController extends Controller
       'trigger_source' => 'nullable|string|in:' . implode(',', array_keys(TrafficResetLog::getSourceNames())),
       'start_date' => 'nullable|date',
       'end_date' => 'nullable|date|after_or_equal:start_date',
-      'per_page' => 'nullable|integer|min:1|max:10000',
+      'per_page' => 'nullable|integer|min:1|max:100',
       'page' => 'nullable|integer|min:1',
     ]);
 
@@ -48,7 +48,7 @@ class TrafficResetController extends Controller
     if ($request->filled('user_email')) {
       $email = User::normalizeEmail($request->user_email);
       $query->whereHas('user', function ($query) use ($email) {
-        $query->where('email', 'like', '%' . $email . '%');
+        $query->where('email', 'like', '%' . addcslashes($email, '%_\\') . '%');
       });
     }
 
@@ -152,11 +152,11 @@ class TrafficResetController extends Controller
 
     $user = User::find($request->user_id);
 
-            if (!$this->trafficResetService->canReset($user)) {
-            return response()->json([
-                'message' => __('traffic_reset.user_cannot_reset')
-            ], 400);
-        }
+    if (!$this->trafficResetService->canReset($user)) {
+      return response()->json([
+        'message' => __('traffic_reset.user_cannot_reset')
+      ], 400);
+    }
 
     $metadata = ['admin_id' => auth()->user()?->id];
     if ($request->filled('reason')) {
@@ -165,14 +165,14 @@ class TrafficResetController extends Controller
 
     $success = $this->trafficResetService->manualReset($user, $metadata);
 
-            if (!$success) {
-            return response()->json([
-                'message' => __('traffic_reset.reset_failed')
-            ], 500);
-        }
+    if (!$success) {
+      return response()->json([
+        'message' => __('traffic_reset.reset_failed')
+      ], 500);
+    }
 
-        return response()->json([
-            'message' => __('traffic_reset.reset_success'),
+    return response()->json([
+      'message' => __('traffic_reset.reset_success'),
       'data' => [
         'user_id' => $user->id,
         'email' => $user->email,
@@ -181,8 +181,6 @@ class TrafficResetController extends Controller
       ]
     ]);
   }
-
-
 
   /**
    * 获取用户重置历史

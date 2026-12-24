@@ -8,6 +8,7 @@ use App\Models\AdminTotpRecoveryCode;
 use App\Models\User;
 use App\Services\Auth\TotpService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
@@ -41,6 +42,16 @@ class TotpController extends Controller
 
     public function setup(Request $request)
     {
+        // F-P-09-05: cap setup-material generation per admin (5 per
+        // 10 minutes). TotpService::setup() uses updateOrCreate, so a
+        // fresh call already invalidates the previous pending secret;
+        // this limit closes the unbounded re-issue surface.
+        $key = 'totp_setup:' . $request->user('sanctum')->id;
+        $attempts = (int) Cache::get($key, 0);
+        if ($attempts >= 5) {
+            return $this->fail([429, __('Too many setup attempts')]);
+        }
+        Cache::put($key, $attempts + 1, now()->addMinutes(10));
         return $this->mutate($request, function ($user, $credential) {
             if ($credential?->enabled) {
                 return $this->fail([409, __('Already enabled')]);

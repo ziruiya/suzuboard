@@ -41,6 +41,17 @@ class Log1IngestController extends Controller
             }
             $type = $decoded->type ?? null;
             if ($type === 'diag.m1.v1') {
+                // F-P-09-35: authenticate BEFORE parsing, matching the
+                // forensic branch order - unauthenticated input must
+                // not reach the m1 parser's full logic.
+                try {
+                    $machine = $this->authenticatedMachine($decoded);
+                } catch (Throwable) {
+                    return $this->ack(503, 'DIAGNOSTIC_STORAGE_UNAVAILABLE');
+                }
+                if (!$machine) {
+                    return $this->ack(401, 'INVALID_MACHINE');
+                }
                 $report = Report::parse($decoded, $received);
             } elseif ($type === Log2Schema::TYPE) {
                 try {
@@ -82,12 +93,8 @@ class Log1IngestController extends Controller
         }
 
         try {
-            if ($type === 'diag.m1.v1') {
-                $machine = ServerMachine::query()->find($report['machine_id']);
-                if (!$machine || !$machine->token || !hash_equals($machine->token, $report['token'])) {
-                    return $this->ack(401, 'INVALID_MACHINE');
-                }
-            }
+            // diag.m1.v1 was already authenticated before parse above
+            // (F-P-09-35); $machine is set for both branches here.
             if (!$machine) {
                 return $this->ack(401, 'INVALID_MACHINE');
             }
