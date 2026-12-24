@@ -18,6 +18,6 @@
  */
 return [
     'browser_api_base' => rtrim((string) env('SSO_BROWSER_API_BASE', 'http://127.0.0.1:7099'), '/'),
-    'global_origin' => rtrim((string) env('SSO_GLOBAL_ORIGIN', 'https://global.suzu.party'), '/'),
+    'global_origin' => rtrim((string) env('SSO_GLOBAL_ORIGIN', 'https://global.example.com'), '/'),
     'ticket_timeout_seconds' => (int) env('SSO_TICKET_TIMEOUT_SECONDS', 5),
 ];

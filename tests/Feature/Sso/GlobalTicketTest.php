@@ -32,8 +32,12 @@ class GlobalTicketTest extends TestCase
     use RefreshDatabase;
 
     private const ENDPOINT = '/api/v1/user/sso/globalTicket';
-    private const TICKET_URL = 'http://127.0.0.1:7099/auth/ticket';
-    private const GLOBAL_ORIGIN = 'https://global.suzu.party';
+    // Fixture endpoints only: a reserved example origin and a
+    // non-production loopback port, injected via config in setUp so
+    // the test never depends on (or records) deployment fingerprints.
+    private const TICKET_BASE = 'http://127.0.0.1:18099';
+    private const TICKET_URL = self::TICKET_BASE . '/auth/ticket';
+    private const GLOBAL_ORIGIN = 'https://global.example.com';
 
     protected function setUp(): void
     {
@@ -43,6 +47,10 @@ class GlobalTicketTest extends TestCase
         } catch (\Throwable $e) {
         }
         parent::setUp();
+        config([
+            'sso.browser_api_base' => self::TICKET_BASE,
+            'sso.global_origin' => self::GLOBAL_ORIGIN,
+        ]);
     }
 
     private function makeUser(array $overrides = []): User

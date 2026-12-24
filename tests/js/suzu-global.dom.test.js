@@ -222,7 +222,7 @@ test('click success: relay called with the session header, page navigates to red
         status: 200,
         json: () => Promise.resolve({
           status: 'success',
-          data: { redirect_url: 'https://global.suzu.party/?ticket=T1' },
+          data: { redirect_url: 'https://global.example.com/?ticket=T1' },
         }),
       });
     },
@@ -275,7 +275,7 @@ test('click with a stale session: late success is dropped (M-08)', async (t) => 
     status: 200,
     json: () => Promise.resolve({
       status: 'success',
-      data: { redirect_url: 'https://global.suzu.party/?ticket=T2' },
+      data: { redirect_url: 'https://global.example.com/?ticket=T2' },
     }),
   });
   await flush();
@@ -294,7 +294,7 @@ test('keyboard: Enter on the entry triggers the relay call', async (t) => {
         status: 200,
         json: () => Promise.resolve({
           status: 'success',
-          data: { redirect_url: 'https://global.suzu.party/?ticket=T3' },
+          data: { redirect_url: 'https://global.example.com/?ticket=T3' },
         }),
       });
     },
