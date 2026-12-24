@@ -301,6 +301,30 @@ class R2P3063P19Test extends EnterpriseTestCase
         $this->assertTrue($assignment->releaseHold($held->fresh(), 'again') === false);
     }
 
+
+    // F-P-19-21 (discriminating): when releaseHold reports no release, the lifecycle counter must not move.
+    public function test_21b_lifecycle_counter_follows_release_hold_result(): void
+    {
+        EnterpriseOrderIntent::create([
+            'user_id' => $this->makeUser()->id, 'purpose_id' => $this->purpose->id,
+            'status' => EnterpriseOrderIntent::STATUS_HELD,
+            'hold_expires_at' => now()->subHour(),
+        ]);
+        $noRelease = new class extends EnterpriseAssignmentService {
+            public function __construct() {}
+            public function releaseHold(EnterpriseOrderIntent $intent, string $reason): bool
+            {
+                return false;
+            }
+        };
+        $lifecycle = new EnterpriseLifecycleService(
+            app(EnterpriseInventoryService::class),
+            app(\App\Services\Enterprise\EnterpriseGroupMembershipService::class),
+            $noRelease,
+        );
+        $this->assertSame(0, $lifecycle->releaseExpiredHolds());
+    }
+
     // F-P-19-22/-24: lifecycle counters match the kits actually migrated/quarantined.
     public function test_22_24_lifecycle_counts_match_actual_migrations(): void
     {
