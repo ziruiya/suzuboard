@@ -10,7 +10,6 @@ use App\Models\Order;
 use App\Models\Payment;
 use App\Models\Plan;
 use App\Models\User;
-use App\Services\CouponService;
 use App\Services\Enterprise\EnterpriseSkuCatalog;
 use App\Services\OrderService;
 use App\Services\PaymentService;
@@ -25,13 +24,23 @@ class OrderController extends Controller
     {
         $request->validate([
             'status' => 'nullable|integer|in:0,1,2,3',
+            'current' => 'nullable|integer|min:1',
+            'pageSize' => 'nullable|integer|min:1|max:100',
+            'page_size' => 'nullable|integer|min:1|max:100',
         ]);
+        // F-P-04-42: this endpoint previously returned the user's entire
+        // order history in one unbounded get(). The live client already
+        // pages (current=1&pageSize=100, see the storefront drive script);
+        // honour and bound those parameters instead of ignoring them.
+        $current = (int) $request->input('current', 1);
+        $pageSize = (int) ($request->input('pageSize') ?? $request->input('page_size') ?? 100);
         $orders = Order::with('plan')
             ->where('user_id', $request->user()->id)
             ->when($request->input('status') !== null, function ($query) use ($request) {
                 $query->where('status', $request->input('status'));
             })
             ->orderBy('created_at', 'DESC')
+            ->forPage($current, $pageSize)
             ->get();
 
         return $this->success(OrderResource::collection($orders));
@@ -54,7 +63,7 @@ class OrderController extends Controller
             return $this->fail([400, __('Subscription plan does not exist')]);
         }
         if ($order->surplus_order_ids) {
-            $order['surplus_orders'] = Order::whereIn('id', $order->surplus_order_ids)->get();
+            $order['surplus_orders'] = Order::whereIn('id', $order->surplus_order_ids)->where('user_id', $order->user_id)->get();
         }
         return $this->success(OrderResource::make($order));
     }
@@ -102,14 +111,12 @@ class OrderController extends Controller
         return $this->success($order->trade_no);
     }
 
-    protected function applyCoupon(Order $order, string $couponCode): void
-    {
-        $couponService = new CouponService($couponCode);
-        if (!$couponService->use($order)) {
-            throw new ApiException(__('Coupon failed'));
-        }
-        $order->coupon_id = $couponService->getId();
-    }
+    // F-P-04-40: this controller previously carried a second,
+    // divergent copy of the coupon application logic (use() plus a
+    // coupon_id write on an unsaved order). It had no callers — the
+    // one live path is OrderService::applyCoupon() during creation —
+    // and, like the balance copy removed below, a future caller would
+    // have re-introduced a forked money path, so it is deleted.
 
     // BALANCE-CAP-20261221: this controller previously carried a
     // second, divergent copy of the creation-time balance deduction
