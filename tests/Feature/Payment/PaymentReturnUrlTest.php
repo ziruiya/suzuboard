@@ -28,8 +28,9 @@ use Tests\TestCase;
  *
  * RETURN-HOSTFIX-20261221: that home base is the checkout origin
  * recorded on the payment attempt, not the arrival host -- requests
- * fronted by the Bunny zones arrive with a pinned Host
- * (s1.suzu.party). The recorded origin is used only when the path
+ * fronted by the Bunny zones arrive with a pinned Host naming a
+ * fronting distribution name. The recorded origin is used only
+ * when the path
  * uuid resolves to the attempt's own payment instance and the value
  * passes a strict origin shape check; anything else falls back to
  * the arrival host.

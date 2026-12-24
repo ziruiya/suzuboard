@@ -16,8 +16,9 @@ use Illuminate\Database\Eloquent\Model;
  * gateway browser-return landing reads it back so its result page
  * can point the buyer home to the name they actually paid from:
  * requests that reach the app through the Bunny zones arrive with a
- * pinned Host header (s1.suzu.party), so the arrival host cannot be
- * trusted to name the buyer's distribution name.
+ * pinned Host header naming a fronting distribution name, so the
+ * arrival host cannot be trusted to name the buyer's distribution
+ * name.
  */
 class OrderPaymentAttempt extends Model
 {

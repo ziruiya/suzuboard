@@ -63,10 +63,11 @@ class PaymentController extends Controller
      * checkout origin recorded on the payment attempt (see
      * PaymentService::rememberReturnOrigin), NOT the arrival host —
      * requests fronted by the Bunny zones arrive with a pinned Host
-     * header (s1.suzu.party), so the arrival host would send buyers
-     * to a retired, mainland-polluted name. The recorded origin is
-     * used only when it is bound to THIS payment instance (the uuid
-     * must resolve to the attempt's payment) and passes the strict
+     * header naming a fronting distribution name, so the arrival
+     * host would send buyers to a name they did not pay from. The
+     * recorded origin is used only when it is bound to THIS payment
+     * instance (the uuid must resolve to the attempt's payment) and
+     * passes the strict
      * origin shape check; any doubt falls back to the arrival host,
      * which is the correct behaviour for directly-served names.
      *
