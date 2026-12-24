@@ -135,6 +135,23 @@ class AutohealP09IdentityTest extends TestCase
             env('AUTOHEAL_MAINT_DB_USERNAME') ?: null,
             $connections['autoheal_maintenance']['username']
         );
+        // F-TP-02-12: the R-03 promise is that the maintenance
+        // connection never carries the panel (default connection)
+        // credentials. Point the default connection at panel-shaped
+        // fixture credentials and require the maintenance connection
+        // AS LOADED FROM CONFIG to differ on both username and
+        // password. (The maintenance side is deliberately not
+        // overridden here: setting it would make the comparison
+        // self-fulfilling.) A config regression that aliased the
+        // maintenance credentials onto the panel ones fails this.
+        config([
+            'database.connections.' . config('database.default') . '.username' => 'fixture-panel-user',
+            'database.connections.' . config('database.default') . '.password' => 'fixture-panel-password',
+        ]);
+        $default = config('database.connections.' . config('database.default'));
+        $maintenance = config('database.connections.autoheal_maintenance');
+        $this->assertNotSame($default['username'], $maintenance['username'] ?? null);
+        $this->assertNotSame($default['password'], $maintenance['password'] ?? null);
 
         $builder = AutohealDb::maintenanceTable('autoheal_observations');
         $this->assertSame('autoheal_observations', $builder->from);
@@ -154,17 +171,65 @@ class AutohealP09IdentityTest extends TestCase
      */
     public function test_delete_where_deletes_and_audits_via_maintenance_route(): void
     {
-        DB::table('autoheal_observations')->insert([
-            'object_id' => 1, 'source' => 'agent', 'signal' => 'agent.instance',
-            'value' => '{}', 'observed_at' => '2026-01-01 00:00:00',
-            'received_at' => '2026-01-01 00:00:00', 'evidence_expires_at' => '2026-01-01 01:00:00',
-        ]);
-        $deleted = ShadowAudit::deleteWhere('autoheal_observations', fn ($q) => $q->where('object_id', 1), 'test');
-        $this->assertSame(1, $deleted);
-        $this->assertSame(0, DB::table('autoheal_observations')->count());
-        $this->assertDatabaseHas('autoheal_shadow_audit', [
-            'table_name' => 'autoheal_observations', 'action' => 'delete_bulk', 'actor' => 'test',
-        ]);
+        // F-TP-02-14: give the maintenance connection its own physical
+        // sqlite database so the route is distinguishable from the
+        // default connection (previously both pointed at the same
+        // test database and the result could not prove the route).
+        // The same object_id row exists on BOTH databases; only the
+        // maintenance copy may be deleted, and the audit row must land
+        // on the maintenance database.
+        // DatabaseIsolation only permits panel_test_*.sqlite files
+        // directly inside the system temp dir.
+        $path = sys_get_temp_dir() . '/panel_test_maint_' . uniqid() . '.sqlite';
+        touch($path);
+        config(['database.connections.autoheal_maintenance' => [
+            'driver' => 'sqlite', 'database' => $path, 'prefix' => '',
+            'username' => 'fixture-maintenance-user', 'password' => 'fixture-maintenance-password',
+        ]]);
+        DB::purge('autoheal_maintenance');
+        $maint = DB::connection('autoheal_maintenance');
+        $maint->getSchemaBuilder()->create('autoheal_observations', function ($table) {
+            $table->increments('id');
+            $table->unsignedBigInteger('object_id');
+            $table->string('source')->nullable();
+            $table->string('signal')->nullable();
+            $table->text('value')->nullable();
+            $table->dateTime('observed_at')->nullable();
+            $table->dateTime('received_at')->nullable();
+            $table->dateTime('evidence_expires_at')->nullable();
+        });
+        $maint->getSchemaBuilder()->create('autoheal_shadow_audit', function ($table) {
+            $table->increments('id');
+            $table->string('table_name');
+            $table->unsignedBigInteger('row_id')->nullable();
+            $table->string('action');
+            $table->string('actor')->nullable();
+            $table->dateTime('created_at')->nullable();
+        });
+        try {
+            $row = [
+                'object_id' => 1, 'source' => 'agent', 'signal' => 'agent.instance',
+                'value' => '{}', 'observed_at' => '2026-01-01 00:00:00',
+                'received_at' => '2026-01-01 00:00:00', 'evidence_expires_at' => '2026-01-01 01:00:00',
+            ];
+            DB::table('autoheal_observations')->insert($row);
+            $maint->table('autoheal_observations')->insert($row);
+
+            $deleted = ShadowAudit::deleteWhere('autoheal_observations', fn ($q) => $q->where('object_id', 1), 'test');
+
+            $this->assertSame(1, $deleted);
+            $this->assertSame(0, $maint->table('autoheal_observations')->count());
+            $this->assertSame(1, DB::table('autoheal_observations')->count(),
+                'the default-connection copy must survive a maintenance-routed delete');
+            $this->assertSame(1, $maint->table('autoheal_shadow_audit')
+                ->where('table_name', 'autoheal_observations')
+                ->where('action', 'delete_bulk')->where('actor', 'test')->count());
+            $this->assertSame(0, DB::table('autoheal_shadow_audit')->count(),
+                'the audit row must be written on the maintenance route, not the default connection');
+        } finally {
+            DB::purge('autoheal_maintenance');
+            @unlink($path);
+        }
     }
 
     /**
@@ -199,11 +264,13 @@ class AutohealP09IdentityTest extends TestCase
 
     public function test_grant_violations_accept_frozen_matrix_shape(): void
     {
+        // F-TP-02-13: synthetic fixture identities only - no
+        // production database name, account name or host address.
         $grants = [
-            'GRANT USAGE ON *.* TO \'autoheal_runtime\'@\'172.18.0.1\'',
-            'GRANT SELECT, INSERT, UPDATE ON `panel`.`autoheal_objects` TO \'autoheal_runtime\'@\'172.18.0.1\'',
-            'GRANT SELECT, INSERT ON `panel`.`autoheal_shadow_audit` TO \'autoheal_runtime\'@\'172.18.0.1\'',
-            'GRANT SELECT (id, banned, expired_at) ON `panel`.`v2_user` TO \'autoheal_runtime\'@\'172.18.0.1\'',
+            'GRANT USAGE ON *.* TO \'fixture_runtime\'@\'192.0.2.10\'',
+            'GRANT SELECT, INSERT, UPDATE ON `fixturedb`.`autoheal_objects` TO \'fixture_runtime\'@\'192.0.2.10\'',
+            'GRANT SELECT, INSERT ON `fixturedb`.`autoheal_shadow_audit` TO \'fixture_runtime\'@\'192.0.2.10\'',
+            'GRANT SELECT (id, banned, expired_at) ON `fixturedb`.`v2_user` TO \'fixture_runtime\'@\'192.0.2.10\'',
         ];
         $this->assertSame([], RuntimeIdentityCheck::grantViolations($grants));
     }
@@ -242,9 +309,9 @@ class AutohealP09IdentityTest extends TestCase
     public function test_grant_violations_reject_panel_identity_shape(): void
     {
         $grants = [
-            'GRANT ALL PRIVILEGES ON *.* TO \'panel\'@\'%\' WITH GRANT OPTION',
-            'GRANT SELECT, INSERT, UPDATE, DELETE ON `panel`.`autoheal_observations` TO \'panel\'@\'%\'',
-            'GRANT UPDATE ON `panel`.`v2_order` TO \'panel\'@\'%\'',
+            'GRANT ALL PRIVILEGES ON *.* TO \'fixture_panel\'@\'%\' WITH GRANT OPTION',
+            'GRANT SELECT, INSERT, UPDATE, DELETE ON `fixturedb`.`autoheal_observations` TO \'fixture_panel\'@\'%\'',
+            'GRANT UPDATE ON `fixturedb`.`v2_order` TO \'fixture_panel\'@\'%\'',
         ];
         $violations = RuntimeIdentityCheck::grantViolations($grants);
         $this->assertNotEmpty($violations);

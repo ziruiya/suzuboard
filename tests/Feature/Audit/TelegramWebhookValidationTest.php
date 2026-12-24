@@ -11,7 +11,7 @@ class TelegramWebhookValidationTest extends TestCase
 {
     use RefreshDatabase;
 
-    private const WEBHOOK_SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    private const WEBHOOK_SECRET = 'test-only-webhook-secret';
     private const URI = '/api/v1/guest/telegram/webhook';
 
     public function test_accepts_the_configured_webhook_secret(): void
@@ -43,7 +43,7 @@ class TelegramWebhookValidationTest extends TestCase
         // where the value needs it), so each case reaches the
         // controller through exactly the channel under test.
         return [
-            'wrong secret' => [self::WEBHOOK_SECRET, 'access_token=fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210'],
+            'wrong secret' => [self::WEBHOOK_SECRET, 'access_token=test-only-wrong-secret'],
             'md5 of bot token is not accepted' => [self::WEBHOOK_SECRET, 'access_token=' . md5('some-bot-token-value')],
             'empty configuration' => ['', 'access_token=' . self::WEBHOOK_SECRET],
             'missing configuration' => [null, 'access_token=' . self::WEBHOOK_SECRET],

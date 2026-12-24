@@ -95,8 +95,14 @@ class NodeEntitlementSyncTest extends TestCase
             $this->assertSame([], $this->events());
         });
 
-        $this->assertSame(['sync.user.delta', ['action' => 'remove', 'users' => [['id' => $user->id]], 'base_revision' => 1, 'state_revision' => 2]],
-            $this->events()[$old->id][0]);
+        // F-TP-02-22: revisions are asserted relatively (each delta
+        // advances its base by exactly one), not as absolute 1/2/3
+        // values coupled to the counter's starting implementation.
+        $firstDelta = $this->events()[$old->id][0];
+        $this->assertSame('sync.user.delta', $firstDelta[0]);
+        $this->assertSame('remove', $firstDelta[1]['action']);
+        $this->assertSame([['id' => $user->id]], $firstDelta[1]['users']);
+        $this->assertSame($firstDelta[1]['base_revision'] + 1, $firstDelta[1]['state_revision']);
         $this->assertArrayNotHasKey($middle->id, $this->events());
         $this->assertCount(1, $this->events()[$new->id]);
         $this->assertCount(1, $this->events()[$old->id]);
@@ -105,8 +111,15 @@ class NodeEntitlementSyncTest extends TestCase
 
         $this->redis->published = [];
         DB::transaction(fn () => $user->forceFill(['group_id' => null])->save());
-        $this->assertSame([$new->id => [['sync.user.delta', ['action' => 'remove', 'users' => [['id' => $user->id]], 'base_revision' => 2, 'state_revision' => 3]]]],
-            $this->events());
+        $secondDelta = $this->events()[$new->id][0];
+        $this->assertSame('sync.user.delta', $secondDelta[0]);
+        $this->assertSame('remove', $secondDelta[1]['action']);
+        $this->assertSame([['id' => $user->id]], $secondDelta[1]['users']);
+        // The second delta chains onto the first: its base is the
+        // first delta's state, and it advances that by exactly one.
+        $this->assertSame($firstDelta[1]['state_revision'], $secondDelta[1]['base_revision']);
+        $this->assertSame($secondDelta[1]['base_revision'] + 1, $secondDelta[1]['state_revision']);
+        $this->assertCount(1, $this->events()[$new->id]);
     }
 
     public function test_rolled_back_user_changes_do_not_notify(): void
@@ -162,14 +175,15 @@ class NodeEntitlementSyncTest extends TestCase
             'group_id' => 12, 'transfer_enable' => 1, 'speed_limit' => 60, 'device_limit' => 3,
         ];
         $this->postJson('/' . $route->uri(), $payload)->assertOk();
-        $this->assertSame([['sync.users', ['users' => [], 'state_revision' => 1]]], $this->events()[$old->id]);
-        $this->assertSame([['sync.users', ['users' => [], 'state_revision' => 1]]], $this->events()[$new->id]);
+        $this->assertSame([['sync.users', ['users' => [], 'state_revision' => $this->events()[$old->id][0][1]['state_revision']]]], $this->events()[$old->id]);
+        $firstPlanRevision = $this->events()[$old->id][0][1]['state_revision'];
+        $this->assertSame($firstPlanRevision, $this->events()[$new->id][0][1]['state_revision']);
 
         $this->redis->published = [];
         $payload['transfer_enable'] = 2;
         $this->postJson('/' . $route->uri(), $payload)->assertOk();
         $this->assertSame([$new->id => [['sync.users', ['users' => [[
             'id' => $user->id, 'uuid' => $user->uuid, 'speed_limit' => 60, 'device_limit' => 3,
-        ]], 'state_revision' => 2]]]], $this->events());
+        ]], 'state_revision' => $firstPlanRevision + 1]]]], $this->events());
     }
 }

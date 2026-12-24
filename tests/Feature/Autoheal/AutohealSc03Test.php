@@ -59,6 +59,35 @@ class AutohealSc03Test extends TestCase
         $this->assertMachineRecovery(true);
     }
 
+    /**
+     * F-TP-02-15: the $viaChild = false branch of assertMachineRecovery
+     * (direct panel.machine_seen_age evidence) was never executed.
+     * It cannot reuse the recovery expectations: per the SC-03
+     * correction pinned by the first test in this file, heartbeat-only
+     * evidence must stay UNKNOWN and never promote to
+     * RECOVERING/HEALTHY. Execute the direct branch with those
+     * semantics instead.
+     */
+    public function test_machine_direct_heartbeat_evidence_stays_unknown_never_recovers(): void
+    {
+        $machine = $this->registry->upsertObject('machine', 'machine:direct');
+        $this->engine->recordObservation($machine, 'panel', 'panel.machine_seen_age', ['seconds' => 9999], $this->now->subMinute());
+        $this->assertSame('SUSPECT', $this->engine->evaluate($machine, $this->now->subMinute()));
+
+        $previous = $this->lastEvidence($machine);
+        for ($minute = 0; $minute <= 6; $minute++) {
+            $at = $this->now->addMinutes($minute);
+            $this->travelTo($at);
+            // Same direct-evidence call the dead else-branch made.
+            $this->engine->recordObservation($machine, 'panel', 'panel.machine_seen_age', ['seconds' => 30], $at);
+            $this->assertSame('UNKNOWN', $this->engine->evaluate($machine, $at));
+            $latest = $this->lastEvidence($machine);
+            $this->assertGreaterThan($previous, $latest);
+            $this->assertSame($at->subSeconds(30)->toDateTimeString(), $latest);
+            $previous = $latest;
+        }
+    }
+
     private function assertMachineRecovery(bool $viaChild): void
     {
         $machine = $this->registry->upsertObject('machine', 'machine:27');

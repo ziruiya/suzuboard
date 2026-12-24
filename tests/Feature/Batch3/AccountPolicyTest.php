@@ -96,6 +96,30 @@ class AccountPolicyTest extends TestCase
         }
     }
 
+    /**
+     * F-TP-02-20: the redaction case above only ever calls
+     * /payment/save as an admin. Pin the caller gate on the same
+     * endpoint: a non-admin member and a guest must both be refused
+     * and must persist nothing (no payment row, no audit row).
+     */
+    public function test_payment_save_rejects_non_admin_and_guest_callers(): void
+    {
+        $route = collect(Route::getRoutes()->getRoutes())->first(
+            fn ($route) => str_ends_with($route->uri(), '/payment/save')
+                && str_contains($route->getActionName(), 'V2\\Admin\\'),
+        );
+        $payload = ['name' => 'forbidden-gateway', 'payment' => 'EPay', 'config' => ['url' => 'https://gateway.example.test']];
+
+        Sanctum::actingAs($this->user());
+        $this->postJson('/' . $route->uri(), $payload)->assertStatus(403);
+
+        Auth::forgetGuards();
+        $this->postJson('/' . $route->uri(), $payload)->assertStatus(403);
+
+        $this->assertSame(0, Payment::where('name', 'forbidden-gateway')->count());
+        $this->assertSame(0, AdminAuditLog::count());
+    }
+
     public function test_ticket_detail_returns_messages_for_the_owner(): void
     {
         $owner = $this->user();
@@ -150,9 +174,12 @@ class AccountPolicyTest extends TestCase
 
     private function failSettingsCache(): void
     {
+        // F-TP-02-21: no ->once() call-count coupling - the fixture
+        // only needs every settings-cache read to fail, however many
+        // reads the code under test performs.
         $store = \Mockery::mock(\Illuminate\Contracts\Cache\Repository::class);
-        $store->shouldReceive('rememberForever')->once()->andThrow(new \RuntimeException('settings cache offline'));
-        Cache::partialMock()->shouldReceive('store')->with('redis')->once()->andReturn($store);
+        $store->shouldReceive('rememberForever')->andThrow(new \RuntimeException('settings cache offline'));
+        Cache::partialMock()->shouldReceive('store')->with('redis')->andReturn($store);
         app()->forgetInstance(Setting::class);
     }
 }
