@@ -23,10 +23,18 @@ class ManageController extends Controller
     public function getNodes(Request $request)
     {
         $profiles = SuzuNodeProfile::all()->keyBy('server_id');
-        $servers = ServerService::getAllServers()->map(function ($item) use ($profiles) {
+        // F-P-08-01: batch-load groups and parents for the whole list
+        // (one query each) instead of one query per node in the map.
+        $allServers = ServerService::getAllServers();
+        $groupIds = $allServers->flatMap(fn ($s) => $s['group_ids'] ?? [])->unique()->values();
+        $groupsById = ServerGroup::whereIn('id', $groupIds)->get(['name', 'id'])->keyBy('id');
+        $parentsById = Server::whereIn('id', $allServers->pluck('parent_id')->filter()->unique()->values())
+            ->get()->keyBy('id');
+        $servers = $allServers->map(function ($item) use ($profiles, $groupsById, $parentsById) {
             $item['suzu_profile'] = $profiles->get($item->id);
-            $item['groups'] = ServerGroup::whereIn('id', $item['group_ids'] ?? [])->get(['name', 'id']);
-            $item['parent'] = $item->parent;
+            $item['groups'] = collect($item['group_ids'] ?? [])
+                ->map(fn ($gid) => $groupsById->get($gid))->filter()->values();
+            $item['parent'] = $item->parent_id ? $parentsById->get($item->parent_id) : null;
             return $item;
         });
         return $this->success($servers);
@@ -34,7 +42,9 @@ class ManageController extends Controller
 
     public function sort(Request $request)
     {
-        ini_set('post_max_size', '1m');
+        // F-P-08-02: the former runtime post-size override here was
+        // a no-op (that setting is PHP_INI_PERDIR and the request body
+        // is already parsed by the time this runs) - removed.
         $params = $request->validate([
             '*.id' => 'numeric',
             '*.order' => 'numeric'
@@ -68,6 +78,11 @@ class ManageController extends Controller
                 return $this->fail([400210, $assignError]);
             }
         }
+        // F-P-08-04: a profile payload without a code is malformed;
+        // reject it up front instead of writing a null profile_code.
+        if ($profile !== null && empty($profile['code'])) {
+            return $this->fail([422, 'suzu_profile.code 不能为空']);
+        }
         try {
             DB::transaction(function () use ($request, $params, $profile) {
                 // R05: re-check under the machine row lock, inside the
@@ -86,7 +101,7 @@ class ManageController extends Controller
                         app(ShardEnterpriseGuard::class)->assertServerOperationAllowed(
                             $server, ShardEnterpriseGuard::OP_DISABLE);
                     }
-                    if (isset($params['protocol_settings']) && $params['type'] === $server->type) {
+                    if (isset($params['protocol_settings']) && ($params['type'] ?? null) === $server->type) {
                         // List responses omit these fields. Keep them when an edit does too.
                         $storedSettings = $server->protocol_settings;
                         foreach (Server::PRIVATE_PROTOCOL_FIELDS as $field) {
@@ -212,17 +227,25 @@ class ManageController extends Controller
         }
         // Shard B4 (design §8.2): deleting an enterprise-carrying
         // node is refused with the dependency list.
+        // F-P-08-06: guard check and delete now run in one transaction
+        // on a lockForUpdate re-read, so ownership cannot change
+        // between the guard passing and the delete landing.
         try {
-            app(ShardEnterpriseGuard::class)->assertServerOperationAllowed(
-                $server, ShardEnterpriseGuard::OP_DELETE);
+            return DB::transaction(function () use ($request) {
+                $server = Server::query()->lockForUpdate()->find($request->id);
+                if (!$server) {
+                    return $this->fail([400202, '服务器不存在']);
+                }
+                app(ShardEnterpriseGuard::class)->assertServerOperationAllowed(
+                    $server, ShardEnterpriseGuard::OP_DELETE);
+                if ($server->delete() === false) {
+                    return $this->fail([500, '删除失败']);
+                }
+                return $this->success(true);
+            });
         } catch (EnterpriseDependencyException $e) {
             return $this->fail([422, $e->getMessage()], ['dependencies' => $e->dependencies]);
         }
-        if ($server->delete() === false) {
-            return $this->fail([500, '删除失败']);
-        }
-
-        return $this->success(true);
     }
 
     /**
@@ -245,21 +268,24 @@ class ManageController extends Controller
         // Shard B4 (design §8.2): a batch delete containing any
         // enterprise-carrying node is refused as a whole, with the
         // dependency list — never partially applied.
-        $guard = app(ShardEnterpriseGuard::class);
-        foreach (Server::whereIn('id', $ids)->get() as $server) {
-            try {
-                $guard->assertServerOperationAllowed($server, ShardEnterpriseGuard::OP_DELETE);
-            } catch (EnterpriseDependencyException $e) {
-                return $this->fail([422, $e->getMessage()], ['dependencies' => $e->dependencies]);
-            }
-        }
-
+        // F-P-08-06: guard + delete in one transaction over locked
+        // rows; whereIn()->delete() returns an int row count (never
+        // false), so the old === false failure branch was dead - a
+        // zero-row delete is now reported as a failure.
         try {
-            $deleted = Server::whereIn('id', $ids)->delete();
-            if ($deleted === false) {
-                return $this->fail([500, '批量删除失败']);
-            }
-            return $this->success(true);
+            return DB::transaction(function () use ($ids) {
+                $guard = app(ShardEnterpriseGuard::class);
+                foreach (Server::whereIn('id', $ids)->lockForUpdate()->get() as $server) {
+                    $guard->assertServerOperationAllowed($server, ShardEnterpriseGuard::OP_DELETE);
+                }
+                $deleted = Server::whereIn('id', $ids)->delete();
+                if ($deleted === 0) {
+                    return $this->fail([500, '批量删除失败']);
+                }
+                return $this->success(true);
+            });
+        } catch (EnterpriseDependencyException $e) {
+            return $this->fail([422, $e->getMessage()], ['dependencies' => $e->dependencies]);
         } catch (\Exception $e) {
             Log::error($e);
             return $this->fail([500, '批量删除失败']);
@@ -409,6 +435,10 @@ class ManageController extends Controller
      */
     public function copy(Request $request)
     {
+        // F-P-08-07: validate id, run in a transaction, check save()
+        // results and copy the SuzuNodeProfile alongside the server
+        // row so the copy behaves like its source.
+        $request->validate(['id' => 'required|integer']);
         $server = Server::find($request->input('id'));
         if (!$server) {
             return $this->fail([400202, '服务器不存在']);
@@ -425,12 +455,29 @@ class ManageController extends Controller
             }
         }
 
-        $copiedServer = $server->replicate();
-        $copiedServer->show = 0;
-        $copiedServer->code = null;
-        $copiedServer->u = 0;
-        $copiedServer->d = 0;
-        $copiedServer->save();
+        try {
+            DB::transaction(function () use ($server) {
+                $copiedServer = $server->replicate();
+                $copiedServer->show = 0;
+                $copiedServer->code = null;
+                $copiedServer->u = 0;
+                $copiedServer->d = 0;
+                if (!$copiedServer->save()) {
+                    throw new \RuntimeException('copy save failed');
+                }
+                $srcProfile = SuzuNodeProfile::where('server_id', $server->id)->first();
+                if ($srcProfile) {
+                    $newProfile = $srcProfile->replicate();
+                    $newProfile->server_id = $copiedServer->id;
+                    if (!$newProfile->save()) {
+                        throw new \RuntimeException('profile copy save failed');
+                    }
+                }
+            });
+        } catch (\Throwable $e) {
+            Log::error($e);
+            return $this->fail([500, '复制失败']);
+        }
 
         return $this->success(true);
     }
@@ -441,8 +488,15 @@ class ManageController extends Controller
      */
     public function generateEchKey(Request $request)
     {
-        $publicName = $request->input('public_name', 'ech.example.com');
-        if (strlen($publicName) < 1 || strlen($publicName) > 253) {
+        // F-P-08-08/09: public_name is now required (the former
+        // 'ech.example.com' default was a deployable fingerprint) and
+        // must be a syntactically valid hostname - ASCII labels only,
+        // no spaces/control characters - before it is packed into the
+        // ECHConfig.
+        $publicName = $request->input('public_name');
+        $label = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?';
+        if (!is_string($publicName) || strlen($publicName) < 1 || strlen($publicName) > 253
+            || !preg_match('/^' . $label . '(\.' . $label . ')*$/', $publicName)) {
             throw new ApiException('public_name must be a valid domain (1-253 bytes)');
         }
 

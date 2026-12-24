@@ -12,28 +12,36 @@ class RouteController extends Controller
 {
     public function fetch(Request $request)
     {
-        $routes = ServerRoute::get();
-        return [
-            'data' => $routes
-        ];
+        // F-P-08-13: use the standard success() wrapper and cap the
+        // result set instead of returning every route row unbounded.
+        $routes = ServerRoute::query()->orderBy('id')->limit(1000)->get();
+        return $this->success($routes);
     }
 
     public function save(Request $request)
     {
         $params = $request->validate([
             'id' => 'nullable|integer',
-            'remarks' => 'required',
-            'match' => 'required|array',
+            'remarks' => 'required|string|max:255',
+            'match' => 'required|array|min:1',
+            'match.*' => 'string|max:255',
             'action' => 'required|in:block,direct,dns,proxy',
-            'action_value' => 'nullable'
+            'action_value' => 'nullable|string|max:255'
         ], [
             'remarks.required' => '备注不能为空',
             'match.required' => '匹配值不能为空',
             'action.required' => '动作类型不能为空',
             'action.in' => '动作类型参数有误'
         ]);
-        $params['match'] = array_filter($params['match']);
-        // TODO: remove on 1.8.0
+        // F-P-08-11: array_filter with an explicit callback - the
+        // bare form also dropped the legitimate match string '0'.
+        $params['match'] = array_values(array_filter(
+            $params['match'],
+            fn ($v) => $v !== '' && $v !== null
+        ));
+        // F-P-08-12: the stale version-TODO marker on the
+        // update branch below is removed; the branch is the live
+        // update path, not version-gated compatibility code.
         if ($request->input('id')) {
             try {
                 $route = ServerRoute::find($request->input('id'));

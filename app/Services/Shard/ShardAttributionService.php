@@ -68,6 +68,18 @@ final class ShardAttributionService
     /** Plans that carry a shard attribution (design §3.2). */
     public const PAID_PLAN_IDS = [3, 5];
 
+    /**
+     * F-P-08-18: plan-id -> required shard_kind for the G-class
+     * subscription-refusal check. Centralised here with
+     * PAID_PLAN_IDS so plan-topology rules live in exactly one
+     * place (ShardController::subscriptionRefusals consumes this).
+     */
+    public const PLAN_KIND_REQUIREMENTS = [
+        1 => self::KIND_FORMAL,
+        2 => self::KIND_LEGACY,
+        4 => self::KIND_TEMPORARY,
+    ];
+
     /** Legal shard status transitions (design §10.3: 0→1→(1⇄2)→3). */
     private const STATUS_TRANSITIONS = [
         ServerShard::STATUS_PREPARING => [ServerShard::STATUS_SERVING, ServerShard::STATUS_DISABLED],
@@ -577,6 +589,60 @@ final class ShardAttributionService
             'effective_paid' => $this->effectivePaidCount($shardId, $now, $conn),
             'occupancy' => $this->occupancyCount($shardId, $now, $conn),
         ];
+    }
+
+    /**
+     * F-P-08-14: batch twin of shardMetrics() for the admin shard
+     * list - identical definitions, grouped queries instead of
+     * per-shard ones.
+     *
+     * @param list<int> $shardIds
+     * @return array<int, array{effective_paid: int, occupancy: int}>
+     */
+    public function shardMetricsBatch(array $shardIds, int $now): array
+    {
+        $result = [];
+        foreach ($shardIds as $id) {
+            $result[(int) $id] = ['effective_paid' => 0, 'occupancy' => 0];
+        }
+        if ($shardIds === []) {
+            return $result;
+        }
+        $conn = $this->countConnection();
+        $effectiveIds = [];
+        $conn->table('v2_user')
+            ->whereIn('shard_id', $shardIds)
+            ->where('shard_kind', self::KIND_FORMAL)
+            ->whereIn('plan_id', self::PAID_PLAN_IDS)
+            ->where('expired_at', '>', $now)
+            ->where('banned', 0)
+            ->select('shard_id', 'id')->get()
+            ->each(function ($row) use (&$effectiveIds) {
+                $effectiveIds[(int) $row->shard_id][] = (int) $row->id;
+            });
+        $openingIds = [];
+        $conn->table('v2_user')
+            ->join('v2_order', 'v2_order.user_id', '=', 'v2_user.id')
+            ->whereIn('v2_user.shard_id', $shardIds)
+            ->where('v2_user.shard_kind', self::KIND_FORMAL)
+            ->where('v2_order.status', Order::STATUS_PROCESSING)
+            ->distinct()
+            ->select('v2_user.shard_id', 'v2_user.id')->get()
+            ->each(function ($row) use (&$openingIds) {
+                $openingIds[(int) $row->shard_id][] = (int) $row->id;
+            });
+        $moveCounts = $conn->table('v2_shard_move')
+            ->whereIn('to_shard_id', $shardIds)
+            ->where('state', ShardMove::STATE_PREPARED)
+            ->selectRaw('to_shard_id as k, COUNT(*) as c')->groupBy('to_shard_id')
+            ->pluck('c', 'k');
+        foreach ($result as $id => $_) {
+            $eff = $effectiveIds[$id] ?? [];
+            $result[$id]['effective_paid'] = count($eff);
+            $result[$id]['occupancy'] = count(array_unique(array_merge($eff, $openingIds[$id] ?? [])))
+                + (int) ($moveCounts[$id] ?? 0);
+        }
+        return $result;
     }
 
     /**

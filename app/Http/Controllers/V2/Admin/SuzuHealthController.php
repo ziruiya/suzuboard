@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Throwable;
@@ -33,7 +34,11 @@ class SuzuHealthController extends Controller
         // LOG-0 daily rows are keyed by the CST (Asia/Shanghai) date.
         $todayCst = now('Asia/Shanghai')->toDateString();
 
-        $counters = [
+        // F-P-08-36: the counter block runs a dozen full-table
+        // aggregates on big流水 tables; cache it briefly (60s) so
+        // health-page polling does not re-scan them every request.
+        // Counter values may lag reality by up to the TTL.
+        $counters = Cache::remember('suzu_health:activity_counters', 60, fn () => [
             'observations_total' => DB::table('autoheal_observations')->count(),
             'observations_24h' => DB::table('autoheal_observations')->where('observed_at', '>=', $since24h)->count(),
             'evaluations_total' => DB::table('autoheal_evaluations')->count(),
@@ -49,7 +54,7 @@ class SuzuHealthController extends Controller
             'log_probes_24h' => DB::table('log_probe_results')->where('checked_at', '>=', $since24h)->count(),
             'log_probes_failed_24h' => DB::table('log_probe_results')
                 ->where('checked_at', '>=', $since24h)->whereNotNull('error_class')->count(),
-        ];
+        ]);
 
         $evaluations = DB::table('autoheal_evaluations as e')
             ->leftJoin('autoheal_objects as o', 'o.id', '=', 'e.object_id')
@@ -60,9 +65,10 @@ class SuzuHealthController extends Controller
             ->select('id', 'table_name', 'row_id', 'action', 'actor', 'created_at')
             ->orderByDesc('created_at')->orderByDesc('id')->limit(50)->get();
 
+        // F-P-08-37: bounded like every other list in this payload.
         $entries = DB::table('log_entries')
             ->select('entry_id', 'provider', 'entry_key', 'hostname', 'kind', 'shared_flag', 'config_version')
-            ->orderBy('entry_id')->get();
+            ->orderBy('entry_id')->limit(500)->get();
 
         // Batched latest probe per entry (review M-09-R1): "latest"
         // is a SAMPLING-time concept, not an insertion-order one —
@@ -128,14 +134,20 @@ class SuzuHealthController extends Controller
                 || (float) $row->coverage_ratio < 1.0;
         })->values();
         $cleanupResult = $this->guardedLog3Rows(['log3_access_audit'], function () {
+            // F-P-08-35: select only the columns the page/anomaly
+            // logic uses - the old get() shipped every column of the
+            // forensic audit row (incl. the free-text reason).
             return DB::table('log3_access_audit')
+                ->select('id', 'actor_type', 'actor_id', 'action', 'target_type', 'target_id', 'scope', 'created_at')
                 ->where('action', 'cleanup')
                 ->orderByDesc('created_at')->orderByDesc('id')->limit(50)->get();
         });
         $slicesResult = $this->guardedLog3Rows(['log3_evidence_slices'], function () {
             return DB::table('log3_evidence_slices')
                 ->select('id', 'node_id', 'row_count', 'received_at', 'expires_at', 'deleted_at')
-                ->orderByDesc('received_at')->limit(50)->get();
+                // F-P-08-34: deterministic (time DESC, id DESC) per
+                // this file's stated ordering discipline.
+                ->orderByDesc('received_at')->orderByDesc('id')->limit(50)->get();
         });
         $heartbeatResult = $this->guardedLog3Rows(['servers', 'server_machines'], function () {
             return DB::table('servers')

@@ -56,9 +56,11 @@ class ShardController extends Controller
         return 'admin:' . (int) $request->user()->id;
     }
 
-    private function shardPayload(ServerShard $shard, int $now): array
+    private function shardPayload(ServerShard $shard, int $now, ?array $precomputed = null): array
     {
-        $metrics = $this->attribution->shardMetrics((int) $shard->id, $now);
+        // F-P-08-14: list() passes batch aggregates so the payload is
+        // O(1) queries per shard instead of 4 counts + metrics each.
+        $metrics = $precomputed['metrics'] ?? $this->attribution->shardMetrics((int) $shard->id, $now);
         return [
             'id' => (int) $shard->id,
             'name' => $shard->name,
@@ -68,10 +70,10 @@ class ShardController extends Controller
             'subscribe_hosts' => $shard->subscribe_hosts ?? [],
             'effective_paid' => $metrics['effective_paid'],
             'occupancy' => $metrics['occupancy'],
-            'server_count' => Server::where('shard_id', $shard->id)->count(),
-            'machine_count' => ServerMachine::where('shard_id', $shard->id)->count(),
-            'attributed_users' => User::where('shard_id', $shard->id)->count(),
-            'open_exceptions' => ShardFulfillmentException::where('state', ShardFulfillmentException::STATE_OPEN)
+            'server_count' => $precomputed['server_count'] ?? Server::where('shard_id', $shard->id)->count(),
+            'machine_count' => $precomputed['machine_count'] ?? ServerMachine::where('shard_id', $shard->id)->count(),
+            'attributed_users' => $precomputed['attributed_users'] ?? User::where('shard_id', $shard->id)->count(),
+            'open_exceptions' => $precomputed['open_exceptions'] ?? ShardFulfillmentException::where('state', ShardFulfillmentException::STATE_OPEN)
                 ->whereIn('user_id', User::where('shard_id', $shard->id)->select('id'))->count(),
         ];
     }
@@ -79,8 +81,28 @@ class ShardController extends Controller
     public function list(Request $request)
     {
         $now = time();
-        $shards = ServerShard::orderBy('id')->get()
-            ->map(fn (ServerShard $s) => $this->shardPayload($s, $now))->all();
+        $shardRows = ServerShard::orderBy('id')->get();
+        $shardIds = $shardRows->pluck('id')->map(fn ($i) => (int) $i)->all();
+        $groupCount = fn (string $table, string $column = 'shard_id') => DB::table($table)
+            ->whereNotNull($column)->selectRaw("{$column} as k, COUNT(*) as c")
+            ->groupBy($column)->pluck('c', 'k');
+        $serverCounts = $groupCount('v2_server');
+        $machineCounts = $groupCount('v2_server_machine');
+        $userCounts = $groupCount('v2_user');
+        $exceptionCounts = DB::table('v2_shard_fulfillment_exception as e')
+            ->join('v2_user as u', 'u.id', '=', 'e.user_id')
+            ->where('e.state', ShardFulfillmentException::STATE_OPEN)
+            ->whereNotNull('u.shard_id')
+            ->selectRaw('u.shard_id as k, COUNT(*) as c')->groupBy('u.shard_id')->pluck('c', 'k');
+        $metricsBatch = $this->attribution->shardMetricsBatch($shardIds, $now);
+        $shards = $shardRows
+            ->map(fn (ServerShard $s) => $this->shardPayload($s, $now, [
+                'metrics' => $metricsBatch[(int) $s->id] ?? ['effective_paid' => 0, 'occupancy' => 0],
+                'server_count' => (int) ($serverCounts[$s->id] ?? 0),
+                'machine_count' => (int) ($machineCounts[$s->id] ?? 0),
+                'attributed_users' => (int) ($userCounts[$s->id] ?? 0),
+                'open_exceptions' => (int) ($exceptionCounts[$s->id] ?? 0),
+            ]))->all();
         return $this->success([
             'phase' => [
                 'activation_state' => $this->phase->activationState(),
@@ -169,7 +191,28 @@ class ShardController extends Controller
     {
         $data = $request->validate([
             'name' => 'sometimes|string|max:128',
-            'subscribe_hosts' => 'sometimes|nullable',
+            // F-P-08-15: subscribe_hosts must be a host string or an
+            // array of host strings at this layer too - arbitrary
+            // scalars / nested structures are rejected, not passed
+            // through to the service layer unchecked.
+            'subscribe_hosts' => ['sometimes', 'nullable', function ($attribute, $value, $fail) {
+                if (is_string($value)) {
+                    if (strlen($value) > 2000) {
+                        $fail('subscribe_hosts is too long');
+                    }
+                    return;
+                }
+                if (!is_array($value)) {
+                    $fail('subscribe_hosts must be a string or an array of host strings');
+                    return;
+                }
+                foreach ($value as $host) {
+                    if (!is_string($host) || strlen($host) > 253) {
+                        $fail('subscribe_hosts entries must be host strings (max 253)');
+                        return;
+                    }
+                }
+            }],
         ]);
         try {
             $shard = $this->admin->updateShardFields((int) $id, $data, $this->actor($request));
@@ -465,12 +508,16 @@ class ShardController extends Controller
             ->where(function ($q) {
                 $q->where(fn ($w) => $w->whereIn('plan_id', ShardAttributionService::PAID_PLAN_IDS)
                         ->whereIn('shard_kind', [ShardAttributionService::KIND_TEMPORARY, ShardAttributionService::KIND_LEGACY]))
-                    ->orWhere(fn ($w) => $w->where('plan_id', 1)
-                        ->where('shard_kind', '!=', ShardAttributionService::KIND_FORMAL))
-                    ->orWhere(fn ($w) => $w->where('plan_id', 4)
-                        ->where('shard_kind', '!=', ShardAttributionService::KIND_TEMPORARY))
-                    ->orWhere(fn ($w) => $w->where('plan_id', 2)
-                        ->where('shard_kind', '!=', ShardAttributionService::KIND_LEGACY));
+                    // F-P-08-18: the per-plan required-kind rules live
+                    // in ShardAttributionService::PLAN_KIND_REQUIREMENTS
+                    // alongside PAID_PLAN_IDS, not as plan-id literals
+                    // hardcoded in this controller.
+                    ->orWhere(function ($w) {
+                        foreach (ShardAttributionService::PLAN_KIND_REQUIREMENTS as $planId => $requiredKind) {
+                            $w->orWhere(fn ($x) => $x->where('plan_id', $planId)
+                                ->where('shard_kind', '!=', $requiredKind));
+                        }
+                    });
             });
         $totalG = $classGQuery()->count();
         $classG = $classGQuery()->orderBy('id')->limit($limit)->get();
@@ -547,15 +594,20 @@ class ShardController extends Controller
         // half-completed state); now a failed open rolls the repair
         // back too, the exception stays open, and the disposition can
         // be retried as a whole.
-        $order = Order::find($exception->order_id);
-        $openError = null;
+        // F-P-08-19: the order is re-read under lock INSIDE the
+        // transaction (the old code judged status/paid_at on a
+        // pre-transaction snapshot), and the dead open-error variable
+        // (only ever assigned on the failure path, which returns
+        // immediately) is gone - the success payload carries the
+        // explicit constant null for response compatibility.
         try {
-            \Illuminate\Support\Facades\DB::transaction(function () use ($user, $data, $actor, $order, &$openError) {
+            \Illuminate\Support\Facades\DB::transaction(function () use ($user, $data, $actor, $exception) {
                 $this->attribution->repairAttribution(
                     $user,
                     (int) $data['target_shard_id'],
                     $actor
                 );
+                $order = Order::query()->lockForUpdate()->find($exception->order_id);
                 if ($order && (int) $order->status === Order::STATUS_PROCESSING && !empty($order->paid_at)) {
                     (new OrderService($order))->open();
                 }
@@ -563,10 +615,10 @@ class ShardController extends Controller
         } catch (ShardException $e) {
             return $this->fail([422, $e->getMessage()], ['reason' => $e->reason]);
         } catch (\Throwable $e) {
-            $openError = $e->getMessage();
-            return $this->fail([422, '修复已回滚, 订单开通失败: ' . $openError]);
+            return $this->fail([422, '修复已回滚, 订单开通失败: ' . $e->getMessage()]);
         }
 
+        $order = Order::find($exception->order_id);
         $user = User::find($exception->user_id);
         $exception->refresh();
         $order?->refresh();
@@ -600,7 +652,7 @@ class ShardController extends Controller
                     'actor' => $log->actor,
                     'created_at' => (int) $log->created_at,
                 ])->all() : [],
-            'open_error' => $openError,
+            'open_error' => null,
             'closed' => $exception->state === ShardFulfillmentException::STATE_RESOLVED
                 && ($order === null || (int) $order->status === Order::STATUS_COMPLETED),
         ]);
@@ -674,8 +726,11 @@ class ShardController extends Controller
                 ? ServerShard::find($user->shard_id)?->only(['id', 'name', 'status', 'capacity'])
                 : null,
             'move_enabled' => $this->phase->moveEnabled(),
-            'in_flight_move' => ShardMove::where('user_id', $user->id)
-                ->where('state', ShardMove::STATE_PREPARED)->orderByDesc('id')->first(),
+            // F-P-08-20: whitelist through movePayload() like every
+            // other move surface - never the raw model attributes.
+            'in_flight_move' => ($inFlight = ShardMove::where('user_id', $user->id)
+                ->where('state', ShardMove::STATE_PREPARED)->orderByDesc('id')->first())
+                ? $this->movePayload($inFlight) : null,
             'open_exceptions' => ShardFulfillmentException::where('user_id', $user->id)
                 ->where('state', ShardFulfillmentException::STATE_OPEN)->orderByDesc('id')->get()
                 ->map(fn (ShardFulfillmentException $e) => $this->exceptionPayload($e, $user))->all(),

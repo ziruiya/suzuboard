@@ -13,7 +13,6 @@ use Laravel\Horizon\Contracts\MetricsRepository;
 use Laravel\Horizon\Contracts\SupervisorRepository;
 use Laravel\Horizon\Contracts\WorkloadRepository;
 use Laravel\Horizon\WaitTimeCalculator;
-use App\Helpers\ResponseEnum;
 
 class SystemController extends Controller
 {
@@ -101,13 +100,19 @@ class SystemController extends Controller
     public function getAuditLog(Request $request)
     {
         $current = max(1, (int) $request->input('current', 1));
-        $pageSize = max(10, (int) $request->input('page_size', 10));
+        // F-P-08-39: pageSize gets an upper bound as well as the
+        // existing lower bound (both endpoints in this controller).
+        $pageSize = min(100, max(10, (int) $request->input('page_size', 10)));
+        // F-P-08-40: escape LIKE wildcards in the keyword so user
+        // input cannot rewrite the match semantics / force a
+        // pure-wildcard full-table scan.
+        $keyword = addcslashes((string) $request->input('keyword', ''), '%_\\');
 
         $builder = AdminAuditLog::with('admin:id,email')
             ->orderBy('id', 'DESC')
             ->when($request->input('action'), fn($q, $v) => $q->where('action', $v))
             ->when($request->input('admin_id'), fn($q, $v) => $q->where('admin_id', $v))
-            ->when($request->input('keyword'), function ($q, $keyword) {
+            ->when($keyword !== '', function ($q) use ($keyword) {
                 $q->where(function ($q) use ($keyword) {
                     $q->where('uri', 'like', '%' . $keyword . '%')
                       ->orWhere('request_data', 'like', '%' . $keyword . '%');
@@ -123,7 +128,7 @@ class SystemController extends Controller
     public function getHorizonFailedJobs(Request $request, JobRepository $jobRepository)
     {
         $current = max(1, (int) $request->input('current', 1));
-        $pageSize = max(10, (int) $request->input('page_size', 20));
+        $pageSize = min(100, max(10, (int) $request->input('page_size', 20)));
         $offset = ($current - 1) * $pageSize;
 
         // F-P-08-38: page through Horizon's chunked getFailed()

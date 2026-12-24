@@ -21,35 +21,66 @@ class StatController extends Controller
     {
         $this->service = $service;
     }
+    // F-P-08-21/26: shared helpers for getOverride()/getStats() -
+    // the two endpoints used to duplicate the online-node /
+    // online-user / traffic aggregate blocks (and had already
+    // drifted apart once, F-P-08-22). NOTE (verified during the
+    // fix): last_check_at is a CACHE-backed accessor, not a DB
+    // column, so is_online cannot be pushed into SQL - the count
+    // instead hydrates only the three columns the accessor needs
+    // (id/type/parent_id) instead of every server row in full.
+    private function onlineNodeCount(): int
+    {
+        return Server::query()->select(['id', 'type', 'parent_id'])->get()
+            ->filter(fn ($server) => !!$server->is_online)->count();
+    }
+
+    /** @return array{devices: mixed, users: int} */
+    private function onlineUserStats(): array
+    {
+        return [
+            'devices' => User::where('t', '>=', time() - 600)->sum('online_count'),
+            'users' => User::where('t', '>=', time() - 600)->count(),
+        ];
+    }
+
+    /** @return array{upload: mixed, download: mixed, total: mixed} */
+    private function trafficTotals(?int $from, ?int $to): array
+    {
+        $query = StatServer::query();
+        if ($from !== null) {
+            $query->where('record_at', '>=', $from);
+        }
+        if ($to !== null) {
+            $query->where('record_at', '<', $to);
+        }
+        $row = $query->selectRaw('SUM(u) as upload, SUM(d) as download, SUM(u + d) as total')->first();
+        return [
+            'upload' => $row->upload ?? 0,
+            'download' => $row->download ?? 0,
+            'total' => $row->total ?? 0,
+        ];
+    }
+
     public function getOverride(Request $request)
     {
         // 获取在线节点数
-        $onlineNodes = Server::all()->filter(function ($server) {
-            return !!$server->is_online;
-        })->count();
+        $onlineNodes = $this->onlineNodeCount();
         // 获取在线设备数和在线用户数
-        $onlineDevices = User::where('t', '>=', time() - 600)
-            ->sum('online_count');
-        $onlineUsers = User::where('t', '>=', time() - 600)
-            ->count();
+        $onlineStats = $this->onlineUserStats();
+        $onlineDevices = $onlineStats['devices'];
+        $onlineUsers = $onlineStats['users'];
 
         // 获取今日流量统计
         $todayStart = strtotime('today');
-        $todayTraffic = StatServer::where('record_at', '>=', $todayStart)
-            ->where('record_at', '<', time())
-            ->selectRaw('SUM(u) as upload, SUM(d) as download, SUM(u + d) as total')
-            ->first();
+        $todayTraffic = (object) $this->trafficTotals($todayStart, time());
 
         // 获取本月流量统计
         $monthStart = strtotime(date('Y-m-1'));
-        $monthTraffic = StatServer::where('record_at', '>=', $monthStart)
-            ->where('record_at', '<', time())
-            ->selectRaw('SUM(u) as upload, SUM(d) as download, SUM(u + d) as total')
-            ->first();
+        $monthTraffic = (object) $this->trafficTotals($monthStart, time());
 
         // 获取总流量统计
-        $totalTraffic = StatServer::selectRaw('SUM(u) as upload, SUM(d) as download, SUM(u + d) as total')
-            ->first();
+        $totalTraffic = (object) $this->trafficTotals(null, null);
 
         return [
             'data' => [
@@ -133,7 +164,12 @@ class StatController extends Controller
             $query->where('record_at', '<=', strtotime($request->input('end_date') . ' 23:59:59'));
         }
 
+        // F-P-08-23: daily rows are one per day; the explicit bound
+        // (10 years of days) keeps a pathological range from loading
+        // an unbounded row set, and empty results report null dates
+        // instead of date('Y-m-d', null) fabricating 1970-01-01.
         $statistics = $query->orderBy('record_at', 'DESC')
+            ->limit(3660)
             ->get();
 
         $summary = [
@@ -141,8 +177,8 @@ class StatController extends Controller
             'paid_count' => 0,
             'commission_total' => 0,
             'commission_count' => 0,
-            'start_date' => $request->input('start_date', date('Y-m-d', $statistics->last()?->record_at)),
-            'end_date' => $request->input('end_date', date('Y-m-d', $statistics->first()?->record_at)),
+            'start_date' => $request->input('start_date', $statistics->last()?->record_at ? date('Y-m-d', $statistics->last()->record_at) : null),
+            'end_date' => $request->input('end_date', $statistics->first()?->record_at ? date('Y-m-d', $statistics->first()->record_at) : null),
             'avg_paid_amount' => 0,
             'avg_commission_amount' => 0
         ];
@@ -238,7 +274,9 @@ class StatController extends Controller
             'user_id' => 'required|integer'
         ]);
 
-        $pageSize = $request->input('pageSize', 10);
+        // F-P-08-24: clamp pageSize to a sane integer range - the
+        // raw request value used to reach paginate() unchecked.
+        $pageSize = max(1, min(100, (int) $request->input('pageSize', 10)));
         $records = StatUser::orderBy('record_at', 'DESC')
             ->where('user_id', $request->input('user_id'))
             ->paginate($pageSize);
@@ -252,6 +290,11 @@ class StatController extends Controller
 
     public function getStatRecord(Request $request)
     {
+        // F-P-08-25: whitelist the type at this layer - the legal set
+        // is exactly the StatisticalService::getStatRecord() switch.
+        $request->validate([
+            'type' => 'nullable|in:paid_total,commission_total,register_count',
+        ]);
         return [
             'data' => $this->service->getStatRecord($request->input('type'))
         ];
@@ -270,32 +313,22 @@ class StatController extends Controller
         $todayStart = strtotime('today');
         $yesterdayStart = strtotime('-1 day', $todayStart);
 
-        // 获取在线节点数
-        $onlineNodes = Server::all()->filter(function ($server) {
-            return !!$server->is_online;
-        })->count();
+        // 获取在线节点数 (F-P-08-21/26: shared helpers, see getOverride)
+        $onlineNodes = $this->onlineNodeCount();
 
         // 获取在线设备数和在线用户数
-        $onlineDevices = User::where('t', '>=', time() - 600)
-            ->sum('online_count');
-        $onlineUsers = User::where('t', '>=', time() - 600)
-            ->count();
+        $onlineStats = $this->onlineUserStats();
+        $onlineDevices = $onlineStats['devices'];
+        $onlineUsers = $onlineStats['users'];
 
         // 获取今日流量统计
-        $todayTraffic = StatServer::where('record_at', '>=', $todayStart)
-            ->where('record_at', '<', time())
-            ->selectRaw('SUM(u) as upload, SUM(d) as download, SUM(u + d) as total')
-            ->first();
+        $todayTraffic = (object) $this->trafficTotals($todayStart, time());
 
         // 获取本月流量统计
-        $monthTraffic = StatServer::where('record_at', '>=', $currentMonthStart)
-            ->where('record_at', '<', time())
-            ->selectRaw('SUM(u) as upload, SUM(d) as download, SUM(u + d) as total')
-            ->first();
+        $monthTraffic = (object) $this->trafficTotals($currentMonthStart, time());
 
         // 获取总流量统计
-        $totalTraffic = StatServer::selectRaw('SUM(u) as upload, SUM(d) as download, SUM(u + d) as total')
-            ->first();
+        $totalTraffic = (object) $this->trafficTotals(null, null);
 
         // Today's income
         $todayIncome = Order::where('created_at', '>=', $todayStart)
@@ -493,7 +526,12 @@ class StatController extends Controller
 
         foreach ($currentData as $data) {
             $previousValue = isset($previousData[$data->id]) ? $previousData[$data->id]->value : 0;
-            $change = $previousValue > 0 ? round(($data->value - $previousValue) / $previousValue * 100, 1) : 0;
+            // F-P-08-27: growth from a zero base is not 0% - report
+            // null (no meaningful ratio) when the current value is
+            // positive; 0 only when both periods are zero.
+            $change = $previousValue > 0
+                ? round(($data->value - $previousValue) / $previousValue * 100, 1)
+                : ($data->value > 0 ? null : 0);
 
             $result[] = [
                 'id' => (string) $data->id,

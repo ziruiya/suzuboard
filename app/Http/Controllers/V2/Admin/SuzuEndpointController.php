@@ -34,13 +34,21 @@ class SuzuEndpointController extends Controller
     /** Contract list with their bindings. */
     public function contracts(Request $request)
     {
+        // F-P-08-32: cap the list (all versions accumulate forever)
+        // and disclose the total/truncation via headers so the data
+        // shape stays a plain list for existing consumers.
+        $total = SuzuEndpointContract::count();
         $contracts = SuzuEndpointContract::with('binding')
             ->orderBy('logical_node_id')
             ->orderByDesc('version')
+            ->limit(200)
             ->get()
             ->map(fn (SuzuEndpointContract $c) => $this->presentContract($c));
 
-        return $this->success($contracts);
+        return $this->success($contracts)->withHeaders([
+            'X-Total-Count' => (string) $total,
+            'X-Truncated' => $total > 200 ? '1' : '0',
+        ]);
     }
 
     /** One contract + binding + recent audit trail. */
@@ -67,6 +75,11 @@ class SuzuEndpointController extends Controller
         ]);
         if (!$params['confirm']) {
             return $this->fail([422, 'write operations require confirm=true']);
+        }
+        // F-P-08-31: writes require a resolved acting admin - the
+        // audit trail must never carry a null actor for a write.
+        if ($this->actorId($request) === null) {
+            return $this->fail([401, 'an authenticated admin is required for write operations']);
         }
         $server = Server::find($params['server_id']);
         if (!$server) {
@@ -104,6 +117,9 @@ class SuzuEndpointController extends Controller
         if (!$params['confirm']) {
             return $this->fail([422, 'write operations require confirm=true']);
         }
+        if ($this->actorId($request) === null) {
+            return $this->fail([401, 'an authenticated admin is required for write operations']);
+        }
         $contract = SuzuEndpointContract::find($params['contract_id']);
         if (!$contract) {
             return $this->fail([404, 'contract not found']);
@@ -124,6 +140,9 @@ class SuzuEndpointController extends Controller
         ]);
         if (!$params['confirm']) {
             return $this->fail([422, 'write operations require confirm=true']);
+        }
+        if ($this->actorId($request) === null) {
+            return $this->fail([401, 'an authenticated admin is required for write operations']);
         }
         $binding = SuzuEndpointBinding::where('contract_id', $params['contract_id'])->first();
         if (!$binding) {
@@ -182,6 +201,9 @@ class SuzuEndpointController extends Controller
         if (!$params['confirm']) {
             return $this->fail([422, 'write operations require confirm=true']);
         }
+        if ($this->actorId($request) === null) {
+            return $this->fail([401, 'an authenticated admin is required for write operations']);
+        }
         $change = SuzuEndpointChange::find($params['change_id']);
         if (!$change) {
             return $this->fail([404, 'change not found']);
@@ -206,7 +228,14 @@ class SuzuEndpointController extends Controller
         if (!empty($params['contract_id'])) {
             $query->where('contract_id', $params['contract_id']);
         }
-        return $this->success($query->limit(200)->get());
+        // F-P-08-30: the 200-row cap stays, but the total and the
+        // truncation state are now disclosed via headers instead of
+        // silently presenting a partial audit trail as complete.
+        $total = (clone $query)->count();
+        return $this->success($query->limit(200)->get())->withHeaders([
+            'X-Total-Count' => (string) $total,
+            'X-Truncated' => $total > 200 ? '1' : '0',
+        ]);
     }
 
     private function presentContract(SuzuEndpointContract $contract): array
