@@ -22,9 +22,20 @@ const { JSDOM } = require('jsdom');
 
 const script = fs.readFileSync(
   path.join(__dirname, '..', '..', 'theme', 'suzu', 'assets', 'suzu-subreset.js'), 'utf8');
-// Timer-based flush: setImmediate can beat a pending setTimeout(0)
-// under CPU load, which once made an in-flight fake XHR deliver late.
-const flush = () => new Promise(resolve => setTimeout(resolve, 10));
+// Condition-based wait (F-TJ-02-01): poll until the awaited state is
+// actually observable instead of sleeping a fixed 10ms. The old
+// fixed-window flush raced under CPU load: the script's async work
+// could finish after the window closed, so assertions ran against a
+// not-yet-settled state and intermittently went false red/green.
+async function until(predicate, label) {
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    const value = predicate();
+    if (value) return value;
+    if (Date.now() > deadline) assert.fail('Timed out waiting for: ' + label);
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}
 
 function makeFakeXHR() {
   function FakeXHR() {
@@ -91,7 +102,9 @@ test('layer 1: stock button click is captured; 422 retries; success renders url 
   window.__fetchQueue.push({ status: 422, body: { status: 'fail', message: 'Invalid password', data: null, error: null } });
   pw.value = 'wrong';
   doc.getElementById('suzu-subreset-modal-confirm').click();
-  await flush(); await flush();
+  await until(() => fetchCalls.length === 1
+    && /密码不正确/.test(doc.getElementById('suzu-subreset-modal-error').textContent),
+  'layer 1 wrong-password fetch + inline error');
   assert.equal(fetchCalls.length, 1);
   assert.equal(fetchCalls[0].url, '/api/v1/user/resetSecurity');
   assert.equal(fetchCalls[0].opts.method, 'POST');
@@ -110,8 +123,10 @@ test('layer 1: stock button click is captured; 422 retries; success renders url 
   });
   pw.value = 'correct';
   doc.getElementById('suzu-subreset-modal-confirm').click();
-  await flush(); await flush();
-  const result = doc.getElementById('suzu-subreset-modal-result');
+  const result = await until(() => {
+    const el = doc.getElementById('suzu-subreset-modal-result');
+    return el && /旧链接已立即失效/.test(el.textContent) ? el : null;
+  }, 'layer 1 success result block');
   assert.match(result.textContent, /https:\/\/sub\.example\/s\/new/);
   assert.match(result.textContent, /旧链接已立即失效/);
 });

@@ -16,38 +16,55 @@ const endpoints = {
   status: api + '/business/status',
   order: api + '/order/save',
 };
+// Synthetic fixture prices (F-TJ-02-08): invented values, NOT the real
+// price ladder. withService = base + the production script's
+// SERVICE_SURCHARGES (50/149/288/560/1069/1549); the deliberate
+// collision withService[0] == base[1] (11 + 50 == 61) is preserved.
 const periods = [
-  ['月付', 'month_price', 29, 79],
-  ['季付', 'quarter_price', 79, 228],
-  ['半年付', 'half_year_price', 149, 437],
-  ['年付', 'year_price', 288, 848],
-  ['两年付', 'two_year_price', 549, 1618],
-  ['三年付', 'three_year_price', 799, 2348],
+  ['月付', 'month_price', 11, 61],
+  ['季付', 'quarter_price', 61, 210],
+  ['半年付', 'half_year_price', 97, 385],
+  ['年付', 'year_price', 131, 691],
+  ['两年付', 'two_year_price', 167, 1236],
+  ['三年付', 'three_year_price', 199, 1748],
 ];
 const money = value => '¥' + value.toFixed(2);
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
+// Condition wait with a wall-clock budget (F-TJ-02-07): the old
+// 100 x 5ms loop gave up after ~500ms, which slow machines exceed
+// before the checkout state settles (false red). Poll the predicate
+// until it holds or the 10s deadline passes.
 async function until(predicate) {
-  for (let i = 0; i < 100; i++) {
+  const deadline = Date.now() + 10000;
+  for (;;) {
     const value = predicate();
     if (value) return value;
+    if (Date.now() >= deadline) assert.fail('Timed out waiting for checkout state');
     await new Promise(resolve => setTimeout(resolve, 5));
   }
-  assert.fail('Timed out waiting for checkout state');
 }
 
 const appMarkup = '<main><section>' + periods.map(([label, , base], i) =>
   '<label><input type="radio" name="period"' + (i === 0 ? ' checked' : '') +
   '><span>' + label + '</span><strong>' + money(base) + '</strong></label>'
-).join('') + '</section><div><p>总计 <b>' + money(29) + '</b></p></div></main>';
+).join('') + '</section><div><p>总计 <b>' + money(periods[0][2]) + '</b></p></div></main>';
 
 async function fixture({
-  planId = 8, subscription = null, via = 'fetch', catalogFails = false, statusPlan,
+  planId = 104, subscription = null, via = 'fetch', catalogFails = false, statusPlan,
   skipPlanCapture = false, planLookupFails = false,
 } = {}, test) {
   const calls = [];
-  const plans = [3, 6, 7, 8].map(id => ({
-    id, machine_region_required: id === 7 || id === 8, sell: true,
+  // Synthetic fixture plan ids (F-TJ-02-08): 102 = ordinary plan,
+  // 103/104 = machine-region plans — invented ids, not production ids.
+  // The priced plan keeps id 3: the production script under test
+  // (theme/suzu/assets/suzu-enterprise.js) hardcodes plan 3 for the
+  // human-service feature (renderHumanService route '/plan/3',
+  // planPrices.get(3), classifyOrder planId === 3), so this fixture
+  // cannot exercise that feature under any other id. De-fingerprinting
+  // id 3 requires a production-code change — see build doc, 待裁决.
+  const plans = [3, 102, 103, 104].map(id => ({
+    id, machine_region_required: id === 103 || id === 104, sell: true,
     ...(id === 3 ? Object.fromEntries(periods.map(([, field, base]) => [field, base * 100])) : {}),
   }));
   const server = createServer(async (request, response) => {
@@ -168,7 +185,7 @@ async function checkPriceSwitches(page, periodCount) {
   const change = element => element.dispatchEvent(new window.Event('change', { bubbles: true }));
   checkbox.checked = true;
   change(checkbox);
-  assert.equal(text.data, money(79));
+  assert.equal(text.data, money(periods[0][3]));
   for (let i = 1; i < periodCount; i++) {
     const [, , base, withService] = periods[i];
     const option = options[i];
@@ -192,8 +209,8 @@ async function checkPriceSwitches(page, periodCount) {
 const formContentType = 'application/x-www-form-urlencoded';
 
 async function confirmFormMachineOrder(via) {
-  await fixture({ planId: 7, via }, async page => {
-    const body = 'plan_id=7&period=month_price';
+  await fixture({ planId: 103, via }, async page => {
+    const body = 'plan_id=103&period=month_price';
     const pending = via === 'xhr'
       ? page.xhr('POST', endpoints.order, body, formContentType).settled
       : page.fetchOrder(body, formContentType);
@@ -205,7 +222,7 @@ async function confirmFormMachineOrder(via) {
     assert.equal(page.orders().length, 1);
     const sent = page.orders()[0].body;
     assert.deepEqual(Object.fromEntries(new URLSearchParams(sent)), {
-      plan_id: '7', period: 'month_price', machine_region: 'HK',
+      plan_id: '103', period: 'month_price', machine_region: 'HK',
     });
   });
 }
@@ -295,7 +312,7 @@ const cases = {
     assert.equal(page.count(endpoints.status), 0);
   }),
 
-  plan6PassesThrough: () => fixture({ planId: 6, catalogFails: true }, async page => {
+  plan6PassesThrough: () => fixture({ planId: 102, catalogFails: true }, async page => {
     assert.equal((await page.fetchOrder()).status, 200);
     assert.equal((await page.xhr('POST', endpoints.order, page.orderBody).settled).status, 200);
     assert.deepEqual(page.orders().map(order => order.body), [page.orderBody, page.orderBody]);
@@ -308,7 +325,7 @@ const cases = {
     const machine = page.fetchOrder();
     await until(page.modal);
     const regionCalls = page.count(endpoints.catalog);
-    const ordinaryBody = page.orderBody.replace('"plan_id": 8', '"plan_id": 6');
+    const ordinaryBody = page.orderBody.replace('"plan_id": 104', '"plan_id": 102');
     assert.equal((await page.fetchOrder(ordinaryBody)).status, 200);
     assert.equal((await page.xhr('POST', endpoints.order, ordinaryBody).settled).status, 200);
     assert.deepEqual(page.orders().map(order => order.body), [ordinaryBody, ordinaryBody]);
@@ -320,7 +337,7 @@ const cases = {
     assert.equal(page.orders().length, 2);
   }),
 
-  machineRenewal: () => fixture({ subscription: 8, via: 'xhr' }, async page => {
+  machineRenewal: () => fixture({ subscription: 104, via: 'xhr' }, async page => {
     assert.equal((await page.xhr('POST', endpoints.order, page.orderBody).settled).status, 200);
     assert.equal((await page.fetchOrder()).status, 200);
     assert.deepEqual(page.orders().map(order => order.body), [page.orderBody, page.orderBody]);
@@ -329,7 +346,7 @@ const cases = {
     assert.equal(page.count(endpoints.status), 0);
   }),
 
-  machineRenewalStatusFallback: () => fixture({ subscription: 'unknown', statusPlan: 8 }, async page => {
+  machineRenewalStatusFallback: () => fixture({ subscription: 'unknown', statusPlan: 104 }, async page => {
     assert.equal((await page.fetchOrder()).status, 200);
     assert.equal(page.orders()[0].body, page.orderBody);
     assert.equal(page.modal(), null);
@@ -412,14 +429,14 @@ const cases = {
     const checkbox = document.querySelector('#suzu-human-service-check');
     checkbox.checked = true;
     checkbox.dispatchEvent(new window.Event('change', { bubbles: true }));
-    assert.equal(text.data, money(79));
-    text.data = money(79);
+    assert.equal(text.data, money(periods[0][3]));
+    text.data = money(periods[0][3]);
     document.querySelectorAll('main section input')[1].checked = true;
     checkbox.checked = false;
     checkbox.dispatchEvent(new window.Event('change', { bubbles: true }));
     await tick();
-    assert.equal(text.data, money(79));
-    assert.equal(document.querySelector('main strong').textContent, money(29));
+    assert.equal(text.data, money(periods[0][3]));
+    assert.equal(document.querySelector('main strong').textContent, money(periods[0][2]));
   }),
 
   unknownMachinePlan: async () => {
@@ -428,7 +445,7 @@ const cases = {
         const pending = via === 'fetch' ? page.fetchOrder() : page.xhr('POST', endpoints.order, page.orderBody).settled;
         await until(page.modal);
         assert.equal(page.count(endpoints.plan), 1);
-        assert.deepEqual(page.planLookups(), ['8']);
+        assert.deepEqual(page.planLookups(), ['104']);
         assert.equal(page.orders().length, 0);
         page.select();
         page.confirm();
@@ -439,10 +456,10 @@ const cases = {
     }
   },
 
-  unknownOrdinaryPlan: () => fixture({ planId: 6, skipPlanCapture: true }, async page => {
+  unknownOrdinaryPlan: () => fixture({ planId: 102, skipPlanCapture: true }, async page => {
     assert.equal((await page.fetchOrder()).status, 200);
     assert.equal(page.count(endpoints.plan), 1);
-    assert.deepEqual(page.planLookups(), ['6']);
+    assert.deepEqual(page.planLookups(), ['102']);
     assert.deepEqual(page.orders().map(order => order.body), [page.orderBody]);
     assert.equal(page.count(endpoints.catalog), 0);
     assert.equal(page.count(endpoints.status), 0);
@@ -452,7 +469,7 @@ const cases = {
     const response = await page.fetchOrder();
     assert.equal(response.status, 422);
     assert.equal((await response.json()).message, '暂时无法加载整机地区，请稍后重试');
-    assert.deepEqual(page.planLookups(), ['8']);
+    assert.deepEqual(page.planLookups(), ['104']);
     assert.equal(page.orders().length, 0);
     assert.equal(page.modal(), null);
     const xhr = await page.xhr('POST', endpoints.order, page.orderBody).settled;
@@ -469,7 +486,7 @@ const cases = {
     const pending = page.fetchOrder();
     await until(page.modal);
     assert.equal(page.count(endpoints.plan), 2);
-    assert.deepEqual(page.planLookups(), ['8']);
+    assert.deepEqual(page.planLookups(), ['104']);
     page.select();
     page.confirm();
     assert.equal((await pending).status, 200);

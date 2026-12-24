@@ -12,7 +12,10 @@
  *   theme/suzu/dashboard.blade.php  (live user SPA shell, routes/web.php '/')
  *   theme/suzu/index.html           (static theme entry)
  * The admin secure-path template (resources/views/admin.blade.php) and the
- * admin custom pages (resources/views/admin/**) must stay untouched.
+ * admin custom pages (resources/views/admin/**) are OUT of scope for this
+ * file (F-TJ-02-05): admin-side suzu-uifix coverage — including the admin
+ * templates' own reference to the fix — is asserted by the sibling
+ * tests/js/suzu-uifix.test.js, not here.
  */
 
 const assert = require('node:assert');
@@ -25,8 +28,6 @@ const publicCssPath = path.join(repoRoot, 'public/suzu-assets/suzu-uifix.css');
 const themeCssPath = path.join(repoRoot, 'theme/suzu/assets/suzu-uifix.css');
 const dashboardBladePath = path.join(repoRoot, 'theme/suzu/dashboard.blade.php');
 const themeIndexPath = path.join(repoRoot, 'theme/suzu/index.html');
-const adminBladePath = path.join(repoRoot, 'resources/views/admin.blade.php');
-const adminViewsDir = path.join(repoRoot, 'resources/views/admin');
 
 // (1) both CSS files exist and are identical
 assert.ok(fs.existsSync(publicCssPath), 'public/suzu-assets/suzu-uifix.css must exist');

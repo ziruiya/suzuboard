@@ -19,9 +19,20 @@ const { JSDOM } = require('jsdom');
 const script = fs.readFileSync(
   path.join(__dirname, '..', '..', 'theme', 'suzu', 'assets', 'suzu-totp.js'), 'utf8');
 const CH = 'a1b2c3d4'.repeat(8);
-// Timer-based flush: setImmediate can beat a pending setTimeout(0)
-// under CPU load, which once made an in-flight fake XHR deliver late.
-const flush = () => new Promise(resolve => setTimeout(resolve, 10));
+// Condition-based wait (F-TJ-02-03): poll until the awaited state is
+// actually observable instead of sleeping a fixed 10ms. The fake XHR
+// delivers on a setTimeout(0) macrotask and the overlay then settles
+// through promise chains; a fixed window raced under CPU load and let
+// assertions run against a not-yet-settled dialog/storage state.
+async function until(predicate, label) {
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    const value = predicate();
+    if (value) return value;
+    if (Date.now() > deadline) assert.fail('Timed out waiting for: ' + label);
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}
 
 function makeFakeXHR() {
   function FakeXHR() {
@@ -76,12 +87,13 @@ function setup(t, hash) {
   return { window, fetchCalls, FakeXHR: window.XMLHttpRequest };
 }
 
-function spaLogin(window, FakeXHR, body) {
+async function spaLogin(window, FakeXHR, body) {
   const xhr = new FakeXHR();
   FakeXHR.responder = () => ({ status: 200, body });
   xhr.open('POST', 'https://panel.example/api/v1/passport/auth/login');
   xhr.send();
-  return flush();
+  await until(() => xhr.responseText !== '', 'login XHR delivery');
+  return xhr;
 }
 
 test('challenge response opens the dialog; wrong code retries; right code completes the login', async (t) => {
@@ -103,7 +115,9 @@ test('challenge response opens the dialog; wrong code retries; right code comple
   window.__fetchQueue.push({ status: 400, body: { status: 'fail', message: 'Invalid challenge or code', data: null, error: null } });
   input.value = '000000';
   doc.getElementById('suzu-totp-submit').click();
-  await flush(); await flush();
+  await until(() => fetchCalls.length === 1
+    && /不正确/.test(doc.getElementById('suzu-totp-error').textContent),
+  'loginTotp wrong-code fetch + inline error');
   assert.equal(fetchCalls.length, 1);
   assert.equal(fetchCalls[0].url, '/api/v1/passport/auth/loginTotp');
   assert.deepEqual(JSON.parse(fetchCalls[0].opts.body), { totp_challenge: CH, code: '000000' });
@@ -119,7 +133,8 @@ test('challenge response opens the dialog; wrong code retries; right code comple
   });
   input.value = '123456';
   doc.getElementById('suzu-totp-submit').click();
-  await flush(); await flush();
+  await until(() => doc.getElementById('suzu-totp-dialog') === null,
+  'dialog closed after loginTotp success');
   assert.equal(window.localStorage.getItem('VUE_NAIVE_ACCESS_TOKEN'), null,
     'no credential is written to localStorage');
   assert.equal(doc.getElementById('suzu-totp-dialog'), null, 'dialog closed');
@@ -143,7 +158,7 @@ test('ordinary login success and loginTotp traffic open no dialog', async (t) =>
   });
   xhr.open('POST', 'https://panel.example/api/v1/passport/auth/loginTotp');
   xhr.send();
-  await flush();
+  await until(() => xhr.responseText !== '', 'loginTotp XHR delivery');
   assert.equal(window.document.getElementById('suzu-totp-dialog'), null);
 });
 
@@ -159,7 +174,7 @@ test('ticket login challenge completes toward the ticket redirect', async (t) =>
   });
   xhr.open('GET', 'https://panel.example/api/v1/passport/auth/token2Login?verify=abc&redirect=dashboard');
   xhr.send();
-  await flush();
+  await until(() => doc.getElementById('suzu-totp-code') !== null, 'ticket challenge dialog');
   assert.ok(doc.getElementById('suzu-totp-code'), 'ticket challenge opens the dialog');
 
   window.__fetchQueue.push({
@@ -168,7 +183,8 @@ test('ticket login challenge completes toward the ticket redirect', async (t) =>
   });
   doc.getElementById('suzu-totp-code').value = '654321';
   doc.getElementById('suzu-totp-submit').click();
-  await flush(); await flush();
+  await until(() => window.location.hash === '#/dashboard',
+    'ticket login completed toward the redirect');
   assert.equal(window.localStorage.getItem('VUE_NAIVE_ACCESS_TOKEN'), null,
     'no credential is written to localStorage');
   // The consumed verify ticket is gone from the URL after completion.

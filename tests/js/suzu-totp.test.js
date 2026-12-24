@@ -17,10 +17,12 @@ const CH = 'a1b2c3d4'.repeat(8); // 64 hex chars
 assert.deepStrictEqual(
   H.parseChallenge({ status: 'success', message: 'success', data: { totp_required: true, totp_challenge: CH }, error: null }),
   { challenge: CH });
-// Ticket login challenge branch uses the same envelope.
-assert.deepStrictEqual(
-  H.parseChallenge({ status: 'success', message: 'success', data: { totp_required: true, totp_challenge: CH }, error: null }),
-  { challenge: CH });
+// NOTE (F-TJ-02-04): ticket login (token2Login) returns the identical
+// envelope, and parseChallenge is a pure function of the body with no
+// branch input, so the case above already covers the ticket shape —
+// a byte-identical duplicate here asserted nothing extra. The ticket
+// branch's distinguishing logic is classifyAuthCall's 'ticket' verdict,
+// covered below.
 // Ordinary login success: auth data, no challenge.
 assert.strictEqual(
   H.parseChallenge({ status: 'success', data: { token: 't', auth_data: 'Bearer x', is_admin: true } }),

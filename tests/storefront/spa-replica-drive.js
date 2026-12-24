@@ -23,6 +23,7 @@
  */
 const { spawn } = require("node:child_process");
 const { writeFileSync, mkdirSync } = require("node:fs");
+const path = require("node:path");
 const http = require("node:http");
 
 const BASE = process.env.REPLICA_BASE || "http://127.0.0.1:8000";
@@ -36,7 +37,10 @@ if (!EMAIL || !PASSWORD) {
   throw new Error("Refusing replica: REPLICA_EMAIL and REPLICA_PASSWORD must be set (no defaults)");
 }
 const PORT = Number(process.env.CHROME_PORT || 9333);
-const OUT = process.env.EVIDENCE_DIR || "/root/gpt-queue-20261203/storefront-r3";
+// Default evidence dir is repo-relative (F-TJ-02-13); override with
+// EVIDENCE_DIR. (Previously a machine-local absolute path from a
+// one-off GPT queue workspace was baked in as the default.)
+const OUT = process.env.EVIDENCE_DIR || path.join(__dirname, "evidence", "storefront-r3");
 
 async function verifyReplica() {
   const proof = process.env.REPLICA_PROOF || "";
@@ -108,6 +112,14 @@ async function evaluate(expression, awaitPromise = false) {
   if (r.exceptionDetails) throw new Error("EVAL failed: " + JSON.stringify(r.exceptionDetails).slice(0, 400));
   return r.result ? r.result.value : undefined;
 }
+async function waitForOrderSave(before, timeout = 15000) {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    if (requests.filter(r => r.url.includes("/order/save")).length > before) return true;
+    await sleep(250);
+  }
+  return false;
+}
 async function waitFor(desc, expression, timeout = 30000) {
   const start = Date.now();
   while (Date.now() - start < timeout) {
@@ -173,7 +185,7 @@ async function main() {
     // ---- boot the real SPA -------------------------------------------------
     await send("Page.navigate", { url: BASE + "/" });
     await waitFor("SPA logged-in shell", `!location.href.includes("login") && document.body && document.body.innerText.length > 50`);
-    await sleep(2500);
+    await waitFor("SPA app mounted", `!!document.getElementById("app") && document.getElementById("app").children.length > 0`);
     const bootInfo = await evaluate(`({ href: location.href, hash: location.hash, hasApp: !!document.getElementById("app") })`);
     info("SPA_BOOT", JSON.stringify(bootInfo));
 
@@ -185,7 +197,8 @@ async function main() {
         await send("Page.navigate", { url: BASE + "/plan/" + id });
         await waitFor("plan page (path) " + id, `document.body.innerText.length > 50`, 15000);
       }
-      await sleep(1200);
+      await waitFor("plan page settled " + id,
+        `(location.hash.includes("/plan/${id}") || location.pathname.includes("/plan/${id}")) && document.querySelectorAll("button").length > 0`);
     };
     const clickOrderButton = () => evaluate(`(() => {
       const btns = Array.from(document.querySelectorAll("button"));
@@ -213,7 +226,12 @@ async function main() {
     // E2: cancel -> loading restored -> can order again
     await evaluate(`document.getElementById("suzu-region-back").click()`);
     await waitFor("region step closed after cancel", `!document.getElementById("suzu-region-step")`);
-    await sleep(800);
+    await waitFor("order button restored after cancel", `(() => {
+      const b = Array.from(document.querySelectorAll("button")).find(x => x.getBoundingClientRect().width > 0 &&
+        !x.closest("#suzu-region-step") && !x.id.startsWith("suzu-") &&
+        ((x.textContent || "").trim() === "Order" || /购买|订购|下单|立即/.test(x.textContent || "")));
+      return !!b && !b.disabled && !/loading/.test(b.className) && !b.querySelector(".n-base-loading, .n-button__icon--loading");
+    })()`, 10000).catch(() => {});
     const btnState = await evaluate(`(() => {
       const btns = Array.from(document.querySelectorAll("button"));
       const b = btns.find(x => x.getBoundingClientRect().width > 0 && !x.closest("#suzu-region-step") &&
@@ -225,13 +243,19 @@ async function main() {
     record("E2_loading_restored_after_cancel", !!(btnState.found && !btnState.disabled && !btnState.loading),
       JSON.stringify(btnState));
     const click2 = await clickOrderButton();
+    record("E2_can_order_again_after_cancel",
+      typeof click2 === "string" && click2.startsWith("CLICKED"), click2);
     await waitFor("region step reopens after cancel", `!!document.getElementById("suzu-region-step")`);
-    record("E2_can_order_again_after_cancel", true, click2);
 
     // E3: route change mid-step -> nothing sent
     await evaluate(`location.hash = "#/dashboard"`);
-    await sleep(1500);
-    record("E3_no_delayed_order_on_route_change", orderSaveCount() === 0 && !(await evaluate(`!!document.getElementById("suzu-region-step")`)),
+    await waitFor("dashboard route after leaving plan", `location.hash.includes("dashboard")`);
+    let e3Clean = true;
+    for (let i = 0; i < 6 && e3Clean; i++) {
+      if (orderSaveCount() !== 0 || (await evaluate(`!!document.getElementById("suzu-region-step")`))) e3Clean = false;
+      else await sleep(250);
+    }
+    record("E3_no_delayed_order_on_route_change", e3Clean,
       "order/save count=" + orderSaveCount());
     const midCount = await orderCount(token);
     record("E3_order_count_unchanged", midCount === ordersAtStart, `baseline=${ordersAtStart} now=${midCount}`);
@@ -269,7 +293,7 @@ async function main() {
       await waitFor("region step opens on retry", `!!document.getElementById("suzu-region-step")`, 15000);
       record("E4_retry_after_failure_works", true, "");
       await evaluate(`document.getElementById("suzu-region-back").click()`);
-      await sleep(800);
+      await waitFor("region step closed after retry cancel", `!document.getElementById("suzu-region-step")`, 10000).catch(() => {});
     } catch (e) {
       const diag = await evaluate(`JSON.stringify({
         hash: location.hash,
@@ -290,9 +314,9 @@ async function main() {
     await clickOrderButton();
     await waitFor("region step opens (positive)", `!!document.getElementById("suzu-region-step")`);
     await evaluate(`(() => { const r = document.querySelector("input[name=suzu-region-choice][value=JP]"); if (r) r.click(); return !!r; })()`);
+    const savesBeforeConfirm = orderSaveCount();
     await evaluate(`document.getElementById("suzu-region-confirm").click()`);
-    await waitFor("order/save sent after confirm", `window.__x = true`, 1000).catch(() => {});
-    await sleep(2500);
+    await waitForOrderSave(savesBeforeConfirm, 15000);
     const saves = requests.filter(r => r.url.includes("/order/save"));
     record("E5_exactly_one_order_after_confirm", saves.length === 1, "order/save count=" + saves.length);
     if (saves.length) {
@@ -319,6 +343,11 @@ async function main() {
       for (const p of pats) { const m = text.match(p); if (m) return m[1]; }
       return "NO-TOTAL";
     })()`);
+    const readTotalPoll = async want => {
+      let v = "";
+      for (let i = 0; i < 20; i++) { v = await readTotal(); if (want.includes(v)) break; await sleep(250); }
+      return v;
+    };
     const t0 = await readTotal();
     await evaluate(`(() => {
       const walker = document.createTreeWalker(document.getElementById("app"), 4);
@@ -326,8 +355,7 @@ async function main() {
       return !!window.__totalNode;
     })()`);
     await evaluate(`document.getElementById("suzu-human-service-check").click()`);
-    await sleep(1200);
-    const t1 = await readTotal();
+    const t1 = await readTotalPoll(["79.00", "79"]);
     record("E6_plan3_checked_total_79", t1 === "79.00" || t1 === "79", `before=${t0} afterCheck=${t1}`);
     const clickPeriod = labels => {
       const wanted = JSON.stringify([labels].flat());
@@ -339,11 +367,6 @@ async function main() {
         const opt = leaf.closest("[class*=cursor-pointer]") || leaf.parentElement || leaf;
         opt.click(); return "CLICKED";
       })()`);
-    };
-    const readTotalPoll = async want => {
-      let v = "";
-      for (let i = 0; i < 20; i++) { v = await readTotal(); if (want.includes(v)) break; await sleep(250); }
-      return v;
     };
     info("E6_click_quarterly", await clickPeriod(["季付", "Quarterly"]));
     const t2 = await readTotalPoll(["228.00", "228"]);
@@ -362,8 +385,7 @@ async function main() {
     const t3 = await readTotalPoll(["79.00", "79"]);
     record("E6_back_to_monthly_checked_79", t3 === "79.00" || t3 === "79", `monthlyChecked=${t3}`);
     await evaluate(`document.getElementById("suzu-human-service-check").click()`);
-    await sleep(1200);
-    const t4 = await readTotal();
+    const t4 = await readTotalPoll(["29.00", "29"]);
     record("E6_unchecked_restores_29", t4 === "29.00" || t4 === "29", `unchecked=${t4}`);
   } finally {
     try { ws && ws.close(); } catch (e) {}
