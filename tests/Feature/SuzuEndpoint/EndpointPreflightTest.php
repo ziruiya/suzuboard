@@ -9,6 +9,8 @@ use App\Models\User;
 use App\Services\SuzuEndpointContractService;
 use App\Services\SuzuOriginPreflightService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 /**
@@ -31,9 +33,9 @@ class EndpointPreflightTest extends TestCase
 
         $user = User::forceCreate([
             'email' => 'patrol@example.test',
-            'password' => 'password',
-            'uuid' => '11111111-2222-3333-4444-555555555555',
-            'token' => 'patrol-token-for-tests',
+            'password' => bcrypt('test-password'),
+            'uuid' => (string) Str::uuid(),
+            'token' => bin2hex(random_bytes(16)),
             'balance' => 0, 'commission_balance' => 0, 'transfer_enable' => 0,
             'u' => 0, 'd' => 0, 'banned' => 0, 'is_admin' => 0, 'is_staff' => 0,
             'expired_at' => 0, 'remind_expire' => 1, 'remind_traffic' => 1,
@@ -44,6 +46,18 @@ class EndpointPreflightTest extends TestCase
         config()->set('suzu_endpoint.probe.singbox_binary', '/nonexistent/sing-box');
         config()->set('suzu_endpoint.probe.connect_timeout', 2);
         config()->set('suzu_endpoint.probe.io_timeout', 2);
+    }
+
+    public function test_patrol_fixture_uses_generated_credentials(): void
+    {
+        // F-TP-22-05 (DA-18): the patrol account persisted by setUp must
+        // carry a hashed password and generated uuid/token, never the old
+        // deterministic literals.
+        $user = User::where('email', 'patrol@example.test')->firstOrFail();
+        $this->assertTrue(Hash::check('test-password', $user->password));
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $user->uuid);
+        $this->assertSame(32, strlen($user->token));
+        $this->assertTrue(ctype_xdigit($user->token));
     }
 
     private function makeWsNode(int $serverPort): Server

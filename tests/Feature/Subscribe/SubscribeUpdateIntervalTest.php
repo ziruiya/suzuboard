@@ -14,6 +14,8 @@ use App\Services\SubscribeUpdateIntervalService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 /**
@@ -44,9 +46,19 @@ class SubscribeUpdateIntervalTest extends TestCase
             'd' => 0,
             'transfer_enable' => 0,
             'expired_at' => null,
-            'uuid' => '11111111-2222-3333-4444-555555555555',
+            'uuid' => (string) Str::uuid(),
             'email' => 'interval@example.test',
         ];
+    }
+
+    public function test_protocol_user_uuid_is_generated_per_call(): void
+    {
+        // F-TP-21-19 (DA-18): the shared patterned uuid literal must not
+        // come back; each fixture call gets a fresh, well-formed uuid.
+        $a = $this->protocolUser();
+        $b = $this->protocolUser();
+        $this->assertNotSame($a['uuid'], $b['uuid']);
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $a['uuid']);
     }
 
     private function corruptStoredValue(string $raw): void
@@ -166,15 +178,21 @@ class SubscribeUpdateIntervalTest extends TestCase
     {
         $admin = User::forceCreate([
             'email' => 'interval-admin@example.test',
-            'password' => 'password',
-            'uuid' => '22222222-3333-4444-5555-666666666666',
-            'token' => 'interval-admin-token',
+            'password' => bcrypt('test-password'),
+            'uuid' => (string) Str::uuid(),
+            'token' => bin2hex(random_bytes(16)),
             'balance' => 0, 'commission_balance' => 0, 'transfer_enable' => 0,
             'u' => 0, 'd' => 0, 'banned' => 0, 'is_admin' => 1, 'is_staff' => 0,
             'expired_at' => 0, 'remind_expire' => 1, 'remind_traffic' => 1,
             'created_at' => time(), 'updated_at' => time(),
         ]);
         $this->actingAs($admin, 'sanctum');
+        // F-TP-21-19 (DA-18): the admin fixture must not persist a plaintext
+        // password or the old deterministic uuid/token literals.
+        $this->assertTrue(Hash::check('test-password', $admin->password));
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $admin->uuid);
+        $this->assertSame(32, strlen($admin->token));
+        $this->assertTrue(ctype_xdigit($admin->token));
         $base = '/api/v2/' . \App\Support\AdminSecurePath::fallback() . '/config';
 
         // Out-of-range value: rejected, stored (seeded) value untouched.
