@@ -6,7 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 /**
- * One entry-forwarding rule. For providers without an API (csmzzmb) ops
+ * One entry-forwarding rule. For providers without an API, ops
  * pre-creates rules in bulk and registers them here as READY stock; the kit
  * builder consumes a primary/backup pair when it builds a kit.
  */

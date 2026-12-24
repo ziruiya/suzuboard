@@ -29,11 +29,11 @@ return new class extends Migration {
             // Build blueprint (filled in by ops before kits can be built):
             $table->unsignedBigInteger('machine_id')->nullable();      // v2_server_machine.id of the landing machine
             $table->string('protocol', 32)->nullable();                // vless_reality | vless_tls_ws
-            $table->string('entry_provider', 16)->nullable();          // csmzzmb | gost | vx
+            $table->string('entry_provider', 16)->nullable();          // entry provider code (EnterprisePurpose::PROVIDER_*)
             $table->string('entry_host', 255)->nullable();             // entry address DNS aliases point at
             $table->unsignedInteger('landing_port_base')->default(21000);
             $table->unsignedInteger('entry_port_base')->default(11000);
-            $table->string('dns_alias_suffix', 255)->nullable();       // e.g. ent.suzu.club
+            $table->string('dns_alias_suffix', 255)->nullable();       // DNS alias suffix for entry hosts
             $table->timestamps();
         });
 

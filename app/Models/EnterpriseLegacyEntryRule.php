@@ -5,7 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Model;
 
 /**
- * ENT-R2: verbatim copy of a third-party entry rule (csmzzmb) stamped
+ * ENT-R2: verbatim copy of a third-party entry rule stamped
  * VOID in the ledger before the live inventory rule is re-pointed at
  * the own-relay facts. The original content is preserved; nothing is
  * deleted at the third party.

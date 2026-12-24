@@ -14,7 +14,7 @@ use Illuminate\Support\Facades\Schema;
  *   migration step stores old value / new value / result / recovery
  *   action so the executor is re-entrant and auditable.
  * - suzu_enterprise_legacy_entry_rules: verbatim copies of the 48
- *   third-party (csmzzmb) inventory rules, stamped VOID before the live
+ *   third-party inventory rules, stamped VOID before the live
  *   inventory rows are re-pointed at the own-relay facts (original
  *   content preserved; nothing is deleted at the third party).
  * - inventory rules gain the explicit relay_rule_id mapping. Primary

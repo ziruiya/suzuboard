@@ -7,9 +7,12 @@ use App\Models\EnterpriseInventoryRule;
 use App\Models\EnterprisePurpose;
 
 /**
- * csmzzmb rule-capacity guardrail (SB-ENT-INV-01 batch 2, D06 §6.3).
+ * Entry-provider rule-capacity guardrail (SB-ENT-INV-01 batch 2, D06 §6.3).
+ * (F-P-18-26: the provider codename is not written into source comments
+ * or operator-facing messages — it is a deployment fingerprint. It lives
+ * only in the EnterprisePurpose::PROVIDER_* constant / DB values.)
  *
- * Occupancy = every registered csmzzmb rule that is not DISABLED:
+ * Occupancy = every registered rule of that provider that is not DISABLED:
  * READY/RESERVED rows are the pre-built rule stock, IN_USE rows are rules
  * already consumed by kits (including kits assigned to customers). Both
  * occupy a slot on the provider side, so both count toward the plan cap
@@ -18,7 +21,7 @@ use App\Models\EnterprisePurpose;
  * Thresholds (config, percentages of the cap):
  *  - >= warn (default 80%): a rule_capacity_warn alert is raised.
  *  - >= stop (default 90%): a rule_capacity_stop alert is raised and new
- *    csmzzmb rule registrations are refused (assertCanRegister throws).
+ *    rule registrations for that provider are refused (assertCanRegister throws).
  *
  * Kit building is deliberately NOT blocked at the stop threshold:
  * consuming an already-registered rule (READY -> IN_USE) does not change
@@ -46,7 +49,7 @@ class EnterpriseCapacityService
         return (int) config('suzu_enterprise.rule_capacity_stop_percent', 90);
     }
 
-    /** Registered csmzzmb rules occupying a provider slot (stock + assigned). */
+    /** Registered rules of the provider occupying a slot (stock + assigned). */
     public function registeredCount(): int
     {
         return EnterpriseInventoryRule::where('provider', EnterprisePurpose::PROVIDER_CSMZZMB)
@@ -101,9 +104,9 @@ class EnterpriseCapacityService
     {
         $snapshot = $this->snapshot();
         if ($snapshot['state'] === self::STATE_STOP) {
-            EnterpriseInventoryAlert::raise(null, null, EnterpriseInventoryAlert::TYPE_RULE_CAPACITY_STOP, "csmzzmb rule occupancy {$snapshot['registered']}/{$snapshot['total']} ({$snapshot['percent']}%) reached the {$snapshot['stop_percent']}% stop threshold; new rule registrations are refused");
+            EnterpriseInventoryAlert::raise(null, null, EnterpriseInventoryAlert::TYPE_RULE_CAPACITY_STOP, "rule occupancy {$snapshot['registered']}/{$snapshot['total']} ({$snapshot['percent']}%) reached the {$snapshot['stop_percent']}% stop threshold; new rule registrations are refused");
         } elseif ($snapshot['state'] === self::STATE_WARN) {
-            EnterpriseInventoryAlert::raise(null, null, EnterpriseInventoryAlert::TYPE_RULE_CAPACITY_WARN, "csmzzmb rule occupancy {$snapshot['registered']}/{$snapshot['total']} ({$snapshot['percent']}%) reached the {$snapshot['warn_percent']}% warning threshold");
+            EnterpriseInventoryAlert::raise(null, null, EnterpriseInventoryAlert::TYPE_RULE_CAPACITY_WARN, "rule occupancy {$snapshot['registered']}/{$snapshot['total']} ({$snapshot['percent']}%) reached the {$snapshot['warn_percent']}% warning threshold");
         }
         return $snapshot;
     }
@@ -116,7 +119,7 @@ class EnterpriseCapacityService
     {
         $snapshot = $this->snapshot();
         if ($snapshot['state'] === self::STATE_STOP) {
-            throw new \RuntimeException("csmzzmb rule capacity stopped: {$snapshot['registered']}/{$snapshot['total']} ({$snapshot['percent']}%) >= {$snapshot['stop_percent']}%; new rule registrations are refused");
+            throw new \RuntimeException("rule capacity stopped: {$snapshot['registered']}/{$snapshot['total']} ({$snapshot['percent']}%) >= {$snapshot['stop_percent']}%; new rule registrations are refused");
         }
     }
 }
