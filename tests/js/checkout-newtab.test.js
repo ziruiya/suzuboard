@@ -24,7 +24,19 @@ const { test } = require('node:test');
 const bundle = fs.readFileSync(
   path.join(__dirname, '../../theme/suzu/assets/umi.js'), 'utf8');
 
+function countOccurrences(haystack, needle) {
+  let count = 0;
+  let idx = 0;
+  while ((idx = haystack.indexOf(needle, idx)) !== -1) {
+    count++;
+    idx += needle.length;
+  }
+  return count;
+}
+
 function checkoutContext() {
+  assert.equal(countOccurrences(bundle, '/user/order/checkout'), 1,
+    'checkout anchor must occur exactly once in the bundle (F-TJ-01-10)');
   const i = bundle.indexOf('/user/order/checkout');
   assert.notEqual(i, -1, 'checkout call exists in bundle');
   return bundle.slice(i, i + 900);

@@ -269,8 +269,14 @@ test('click with a stale session: late success is dropped (M-08)', async (t) => 
   await flush();
   const content = window.document.querySelector('[data-suzu-global-entry] .n-menu-item-content');
   content.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-  // Session rotates while the request is in flight.
+  // Session rotates while the request is in flight. The rotated
+  // fingerprint must carry a DIFFERENT value, not only a new
+  // expiry (F-TJ-01-12: this distinction is what M-08 proves;
+  // merged form: DB-02 cookie presence fingerprint, value rotated).
+  const sessionBefore = window.document.cookie;
   window.document.cookie = 'suzu_auth_session=' + encodeURIComponent('rotated-session');
+  assert.notEqual(window.document.cookie, sessionBefore,
+    'M-08 rotation must change the session value, not only the envelope');
   resolveFetch({
     status: 200,
     json: () => Promise.resolve({

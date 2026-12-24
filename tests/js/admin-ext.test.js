@@ -2,8 +2,8 @@
  * Node unit tests for the anchor/sidebar discovery helpers of
  * public/suzu-assets/admin-ext.js (review M-01 acceptance cases).
  *
- * The DOM mocks model the REAL dist sidebar structure, measured on the
- * shipped bundle (replica probe, 2026-11-29): there is NO #sidebar-menu
+ * The DOM mocks model the dist sidebar structure of the
+ * shipped bundle: there is NO #sidebar-menu
  * element; the sidebar is ASIDE > DIV > DIV.group > NAV whose children
  * are [A(仪表盘), DIV(系统管理), DIV(节点管理), DIV(订阅管理),
  * DIV(用户管理)], and the 节点管理 group's descendant UL carries the
@@ -13,6 +13,9 @@
  * Run: node tests/js/admin-ext.test.js
  */
 'use strict';
+// fmtGovTs formats in local time; pin the zone so the wall-clock
+// expectations below hold on any host (F-TJ-01-05).
+process.env.TZ = 'Asia/Tokyo';
 const assert = require('node:assert');
 const path = require('node:path');
 const { findAnchorGroup, validateAnchor, findSidebarNav, scanSidebar, hrefMatches, routeIsNodeManage, extractRowName, rowsAlignWithNodes, validateLineIds, rowCategory, rowVisible, createFetchOwnership, wrapNodesFetch } = require(path.join(__dirname, '..', '..', 'public', 'suzu-assets', 'admin-ext.js'));
@@ -142,11 +145,11 @@ function realNavEn() {
 }
 
 /* ---- NODE-SPLIT tab helpers ----
-   The row mocks model the MEASURED node-manage row structure
-   (replica DOM probe, 2026-11-29): 11 cells, the node name in the
-   4th cell. Row identity is order against the getNodes payload,
-   verified per row by name (the visible ID badge is unreliable in
-   this dist — measured 41/97 rows showing a wrong number). */
+   The row mocks model the node-manage row structure of the shipped
+   bundle: 11 cells, the node name in the 4th cell. Row identity is
+   order against the getNodes payload, verified per row by name (the
+   visible ID badge is unreliable in this dist). All node names and
+   ids in these fixtures are fictional. */
 
 // Case T1: route gate is exact.
 {
@@ -171,12 +174,12 @@ function nameRow(name) {
   assert.strictEqual(extractRowName({ children: [{ textContent: 'x' }] }), null, 'short row yields null');
   assert.strictEqual(extractRowName(null), null, 'null row yields null');
 
-  const nodes = [{ id: 52, name: '浏览器插件-日本①' }, { id: 61, name: '[STOCK] 日本 主线 #001' }, { id: 43, name: 'A-台湾1' }];
-  assert.strictEqual(rowsAlignWithNodes(['浏览器插件-日本①', '[STOCK] 日本 主线 #001', 'A-台湾1'], nodes), true, 'aligned rows pass');
-  assert.strictEqual(rowsAlignWithNodes(['A-台湾1', '[STOCK] 日本 主线 #001', '浏览器插件-日本①'], nodes), false, 'reordered rows fail');
-  assert.strictEqual(rowsAlignWithNodes(['浏览器插件-日本①', '[STOCK] 日本 主线 #001'], nodes), false, 'short DOM fails');
-  assert.strictEqual(rowsAlignWithNodes(['浏览器插件-日本①', '[STOCK] 日本 主线 #001', 'A-台湾1', 'x'], nodes), false, 'long DOM fails');
-  assert.strictEqual(rowsAlignWithNodes(['浏览器插件-日本①', '[STOCK] 日本 主线 #001', 'A-台湾1'], [{ id: 1, name: '浏览器插件-日本①' }, { id: 2, name: '[STOCK] 日本 主线 #001' }, { id: 3, name: 'A-台湾1 ' }]), true, 'payload names are trimmed before compare');
+  const nodes = [{ id: 11, name: 'Node JP-1' }, { id: 22, name: 'Node JP-2' }, { id: 33, name: 'Node TW-1' }];
+  assert.strictEqual(rowsAlignWithNodes(['Node JP-1', 'Node JP-2', 'Node TW-1'], nodes), true, 'aligned rows pass');
+  assert.strictEqual(rowsAlignWithNodes(['Node TW-1', 'Node JP-2', 'Node JP-1'], nodes), false, 'reordered rows fail');
+  assert.strictEqual(rowsAlignWithNodes(['Node JP-1', 'Node JP-2'], nodes), false, 'short DOM fails');
+  assert.strictEqual(rowsAlignWithNodes(['Node JP-1', 'Node JP-2', 'Node TW-1', 'x'], nodes), false, 'long DOM fails');
+  assert.strictEqual(rowsAlignWithNodes(['Node JP-1', 'Node JP-2', 'Node TW-1'], [{ id: 1, name: 'Node JP-1' }, { id: 2, name: 'Node JP-2' }, { id: 3, name: 'Node TW-1 ' }]), true, 'payload names are trimmed before compare');
   const dupNodes = [{ id: 1, name: '同名' }, { id: 2, name: '同名' }];
   assert.strictEqual(rowsAlignWithNodes(['同名', '同名'], dupNodes), false, 'duplicate payload names fail closed');
   assert.strictEqual(rowsAlignWithNodes([], []), false, 'empty alignment fails');
@@ -314,7 +317,7 @@ assert.strictEqual(resolveDialogUserId(null), null);
 assert.strictEqual(resolveDialogUserId([null, 42, 'ID: 3']), 3);
 console.log('admin-ext resolveDialogUserId tests: PASS');
 
-const expiry = new Date(2026, 11, 3, 4, 5).getTime() / 1000;
+const expiry = Date.UTC(2026, 11, 2, 19, 5) / 1000; // 2026-12-03 04:05 in the pinned Asia/Tokyo zone
 const govBase = { user_id: 123, exempt: false, gov: null, suppressed_until: null };
 const govLimited = { status: 'LIMITED', generation: 1, limit_bps: 102400, started_at: expiry - 86400, expires_at: expiry, released_at: null };
 const govReleased = { ...govLimited, status: 'RELEASED', released_at: expiry - 60 };

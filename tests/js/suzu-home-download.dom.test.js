@@ -23,7 +23,7 @@ const { JSDOM } = require('jsdom');
 
 const script = fs.readFileSync(
   path.join(__dirname, '..', '..', 'theme', 'suzu', 'assets', 'suzu-home.js'), 'utf8');
-const flush = () => new Promise(resolve => setTimeout(resolve, 20));
+const flush = () => new Promise(resolve => setImmediate(resolve));
 
 const STEPS = '<div id="steps">'
   + '<div class="row"><span>第一步：购买套餐</span><span>选择最适合您的计划</span></div>'

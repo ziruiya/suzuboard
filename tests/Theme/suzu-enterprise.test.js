@@ -5,8 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const filename = process.env.SUZU_ENTERPRISE_SCRIPT ||
-  path.join(__dirname, '../../theme/suzu/assets/suzu-enterprise.js');
+const filename = path.join(__dirname, '../../theme/suzu/assets/suzu-enterprise.js');
 const script = fs.readFileSync(filename, 'utf8');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const success = data => ({ status: 'success', data });

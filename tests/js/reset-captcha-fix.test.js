@@ -169,28 +169,28 @@ for (const { name, expr } of extractedComposeExprs) {
   };
 
   assert.strictEqual(
-    evalCompose('miuraharudori@gmail.com', '@gmail.com'),
-    'miuraharudori@gmail.com',
+    evalCompose('alice@example.com', '@example.com'),
+    'alice@example.com',
     `${name}: full email with matching suffix must not double`
   );
   assert.strictEqual(
-    evalCompose('miuraharudori@outlook.com', '@gmail.com'),
-    'miuraharudori@outlook.com',
+    evalCompose('alice@example.org', '@example.com'),
+    'alice@example.org',
     `${name}: full email with different suffix must stay as typed`
   );
   assert.strictEqual(
-    evalCompose('miuraharudori', '@gmail.com'),
-    'miuraharudori@gmail.com',
+    evalCompose('alice', '@example.com'),
+    'alice@example.com',
     `${name}: local-part with suffix must append suffix`
   );
   assert.strictEqual(
-    evalCompose('miuraharudori', ''),
-    'miuraharudori',
+    evalCompose('alice', ''),
+    'alice',
     `${name}: local-part with empty suffix must return local-part`
   );
   assert.strictEqual(
-    evalCompose('miuraharudori', null),
-    'miuraharudori',
+    evalCompose('alice', null),
+    'alice',
     `${name}: local-part with null suffix must return local-part`
   );
 }

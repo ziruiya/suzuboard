@@ -8,6 +8,12 @@
  * the register and forget pages. The enhancer now overrides all
  * three auth routes from its own locale dicts.
  *
+ * F-TJ-01-09: these tests EXECUTE suzu-login.js in jsdom against a
+ * minimal auth-card DOM and assert the resulting document.title, so
+ * a fixTitle that assigns the title to the wrong variable or swaps
+ * the route mapping fails here. (The previous revision only pinned
+ * source substrings.)
+ *
  * Run: node tests/js/auth-title.test.js
  */
 'use strict';
@@ -16,41 +22,63 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
+const { JSDOM } = require('jsdom');
 
 const src = fs.readFileSync(
   path.join(__dirname, '../../theme/suzu/assets/suzu-login.js'), 'utf8');
 const blade = fs.readFileSync(
   path.join(__dirname, '../../theme/suzu/dashboard.blade.php'), 'utf8');
 
-test('all three locale dicts carry per-page title words', () => {
-  const pins = [
-    'titleRegister: "注册"', 'titleForget: "重置密码"',
-    'titleRegister: "Register"', 'titleForget: "Reset Password"',
-    'titleRegister: "新規登録"', 'titleForget: "パスワード再設定"',
-  ];
-  for (const p of pins) assert.ok(src.includes(p), `dict pin present: ${p}`);
+const CARD = '<div id="outer"><div class="n-card">'
+  + '<div class="n-card__content"><div class="p-6"></div></div>'
+  + '</div></div>';
+
+async function titleAfterLoad(hash, locale) {
+  const dom = new JSDOM(
+    '<!doctype html><html><head><title>stock</title></head><body>' + CARD + '</body></html>',
+    { url: 'https://panel.example.test/' + hash, runScripts: 'outside-only' });
+  const { window } = dom;
+  try {
+    window.settings = { title: 'Suzu' };
+    if (locale) {
+      window.localStorage.setItem('VUE_NAIVE_LOCALE', JSON.stringify({ value: locale }));
+    }
+    window.eval(src);
+    if (window.document.readyState !== 'complete') {
+      await new Promise(resolve => window.addEventListener('DOMContentLoaded', resolve));
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    return window.document.title;
+  } finally {
+    window.close();
+  }
+}
+
+test('fixTitle sets the login title from the active locale dict (en)', async () => {
+  assert.equal(await titleAfterLoad('#/login', 'en-US'), 'Login | Suzu');
 });
 
-test('fixTitle is route-aware and no longer login-only', () => {
-  const i = src.indexOf('function fixTitle()');
-  assert.notEqual(i, -1, 'fixTitle exists');
-  const body = src.slice(i, i + 700);
-  assert.ok(body.includes('route()'), 'fixTitle keys off the current route');
-  assert.ok(body.includes('d.titleRegister'), 'register page word used');
-  assert.ok(body.includes('d.titleForget'), 'forget page word used');
-  assert.ok(body.includes('d.title'), 'login page word still used');
-  assert.ok(!body.includes('isLogin()'), 'login-only guard removed');
-  assert.ok(body.includes('" | "'), 'same "<page> | <app>" shape as login');
+test('fixTitle sets the register title, not the login title (en)', async () => {
+  assert.equal(await titleAfterLoad('#/register', 'en-US'), 'Register | Suzu');
 });
 
-test('register/forget enhancer path invokes fixTitle', () => {
-  const i = src.indexOf('function enhanceAuth(kind)');
-  assert.notEqual(i, -1, 'enhanceAuth exists');
-  const body = src.slice(i, src.indexOf('function fixTitle()'));
-  assert.ok(body.includes('fixTitle();'), 'enhanceAuth calls fixTitle');
-  const j = src.indexOf('function enhanceLogin()');
-  const loginBody = src.slice(j, src.indexOf('function enhanceAuth(kind)'));
-  assert.ok(loginBody.includes('fixTitle();'), 'enhanceLogin still calls fixTitle');
+test('fixTitle sets the forget title, not the register title (en)', async () => {
+  assert.equal(await titleAfterLoad('#/forgetpassword', 'en-US'), 'Reset Password | Suzu');
+});
+
+test('fixTitle follows the zh dict on all three auth routes', async () => {
+  assert.equal(await titleAfterLoad('#/login', 'zh-CN'), '登录 | Suzu');
+  assert.equal(await titleAfterLoad('#/register', 'zh-CN'), '注册 | Suzu');
+  assert.equal(await titleAfterLoad('#/forgetpassword', 'zh-CN'), '重置密码 | Suzu');
+});
+
+test('fixTitle follows the ja dict on register and forget routes', async () => {
+  assert.equal(await titleAfterLoad('#/register', 'ja-JP'), '新規登録 | Suzu');
+  assert.equal(await titleAfterLoad('#/forgetpassword', 'ja-JP'), 'パスワード再設定 | Suzu');
+});
+
+test('fixTitle leaves the title alone off the auth routes', async () => {
+  assert.equal(await titleAfterLoad('#/dashboard', 'en-US'), 'stock');
 });
 
 test('dashboard bumps the enhancer asset version', () => {

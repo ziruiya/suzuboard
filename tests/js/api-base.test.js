@@ -144,12 +144,18 @@ async function run() {
 
   /* ---- selectAvailableApiBase: race + failover ---- */
   {
-    // Faster healthy base beats the slower primary.
-    const fetchImpl = (url) => url.startsWith('https://a.example.com')
-      ? jsonResponse({ delay: 40 })
-      : jsonResponse({ delay: 5 });
+    // Faster healthy base beats the slower primary. Latency is driven
+    // by the injected clock, not wall-clock timers (F-TJ-01-08): both
+    // probes start at 0, a's response is stamped 40, b's is stamped 5.
+    const immediate = () => Promise.resolve({
+      ok: true, status: 200,
+      headers: { get: (name) => (name.toLowerCase() === 'content-type' ? 'application/json; charset=utf-8' : null) },
+      json: () => Promise.resolve({ data: { app_url: 'x' } }),
+    });
+    const ticks = [0, 0, 40, 5];
+    const nowImpl = () => (ticks.length ? ticks.shift() : 5);
     const sel = await api.selectAvailableApiBase(
-      ['https://a.example.com', 'https://b.example.com'], { fetchImpl });
+      ['https://a.example.com', 'https://b.example.com'], { fetchImpl: immediate, nowImpl });
     assert.strictEqual(sel.url, 'https://b.example.com');
     assert.strictEqual(sel.results.length, 2);
   }
@@ -218,10 +224,14 @@ async function run() {
       settings: { api: { static_base_urls: ['https://a.example.com', 'https://b.example.com'] } },
       location: { reload: () => { reloads += 1; } },
     };
-    const fetchImpl = (url) => url.startsWith('https://a.example.com')
-      ? jsonResponse({ delay: 40 })
-      : jsonResponse({ delay: 5 });
-    const res = await api.bootstrap(win, { storage, fetchImpl });
+    const immediate = () => Promise.resolve({
+      ok: true, status: 200,
+      headers: { get: (name) => (name.toLowerCase() === 'content-type' ? 'application/json; charset=utf-8' : null) },
+      json: () => Promise.resolve({ data: { app_url: 'x' } }),
+    });
+    const ticks = [0, 0, 40, 5];
+    const nowImpl = () => (ticks.length ? ticks.shift() : 5);
+    const res = await api.bootstrap(win, { storage, fetchImpl: immediate, nowImpl });
     assert.strictEqual(res.url, 'https://b.example.com');
     assert.strictEqual(storage.getItem(api.STORAGE_KEY), 'https://b.example.com');
     assert.strictEqual(reloads, 0);

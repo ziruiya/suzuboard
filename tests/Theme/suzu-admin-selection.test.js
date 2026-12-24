@@ -40,8 +40,11 @@ function element(attributes = {}) {
 }
 
 function page(name, storage = new Map(), cookie = 'suzu_auth_session=admin-session') {
-  const source = readFileSync(path.join(views, name + '.blade.php'), 'utf8')
-    .split('<script>')[1].split('</script>')[0]
+  const blade = readFileSync(path.join(views, name + '.blade.php'), 'utf8');
+  const blocks = Array.from(blade.matchAll(/<script>([\s\S]*?)<\/script>/g), m => m[1]);
+  const targets = blocks.filter(b => b.includes("@include('admin.partials.api-token')"));
+  assert.equal(targets.length, 1, name + ': exactly one script block must carry the api-token include');
+  const source = targets[0]
     .replace(/@json\(\$apiBase, [^)]+\)/, '"/api"')
     .replace('@json($roleUrl)', '"/role"')
     .replace("@include('admin.partials.api-token')", tokenReader);
