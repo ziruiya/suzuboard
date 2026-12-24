@@ -31,17 +31,50 @@ class RelayController extends Controller
         return $request->boolean('confirm');
     }
 
+    // F-P-07-29: the exact field set RelayRuleService reads.
+    private const RULE_FIELDS = [
+        'name', 'transport', 'listen_ip', 'listen_port', 'target_type',
+        'target_node_id', 'target_host', 'target_port', 'target_resolve_mode',
+        'allowlist_cidrs', 'allowlist_approved', 'max_connections',
+        'udp_max_sessions', 'rate_in_bps', 'rate_out_bps', 'burst_bytes',
+        'enabled',
+    ];
+
     public function machines()
     {
         $todayStart = (int) (floor(now()->timestamp / 86400) * 86400);
         $monthStart = (int) strtotime(gmdate('Y-m-01 00:00:00', now()->timestamp) . ' UTC');
-        $machines = ServerMachine::orderBy('id')->get()->map(function (ServerMachine $m) use ($todayStart, $monthStart) {
-            $ruleIds = RelayRule::where('machine_id', $m->id)->pluck('id');
-            $traffic = function (string $type, int $at) use ($ruleIds) {
-                $row = RelayRuleStat::whereIn('rule_id', $ruleIds)
-                    ->where('record_type', $type)->where('record_at', $at)
-                    ->selectRaw('COALESCE(SUM(u),0) as u, COALESCE(SUM(d),0) as d')->first();
-                return ['u' => (int) ($row->u ?? 0), 'd' => (int) ($row->d ?? 0)];
+        // F-P-07-26: batch-load everything the per-machine rows need
+        // (rules, both traffic windows, node counts) in four queries
+        // total instead of four queries PER machine.
+        $allMachines = ServerMachine::orderBy('id')->get();
+        $ruleIdsGrouped = RelayRule::whereIn('machine_id', $allMachines->modelKeys())
+            ->get(['id', 'machine_id'])->groupBy('machine_id')
+            ->map(fn ($rows) => $rows->pluck('id')->all());
+        $trafficByRule = [];
+        $allRuleIds = array_merge(...array_values($ruleIdsGrouped->map(fn ($v) => $v)->all() ?: [[]]));
+        if ($allRuleIds) {
+            foreach (RelayRuleStat::whereIn('rule_id', $allRuleIds)
+                ->whereIn('record_at', [$todayStart, $monthStart])
+                ->selectRaw('rule_id, record_type, record_at, u, d')->get() as $row) {
+                $k = $row->record_type . ':' . $row->record_at;
+                $trafficByRule[$row->rule_id][$k] = [
+                    'u' => ($trafficByRule[$row->rule_id][$k]['u'] ?? 0) + (int) $row->u,
+                    'd' => ($trafficByRule[$row->rule_id][$k]['d'] ?? 0) + (int) $row->d,
+                ];
+            }
+        }
+        $nodeCounts = Server::whereIn('machine_id', $allMachines->modelKeys())
+            ->selectRaw('machine_id, COUNT(*) as c')->groupBy('machine_id')->pluck('c', 'machine_id')->all();
+        $machines = $allMachines->map(function (ServerMachine $m) use ($todayStart, $monthStart, $ruleIdsGrouped, $trafficByRule, $nodeCounts) {
+            $ruleIds = $ruleIdsGrouped->get($m->id, []);
+            $traffic = function (string $type, int $at) use ($ruleIds, $trafficByRule) {
+                $u = 0; $d = 0;
+                foreach ($ruleIds as $rid) {
+                    $cell = $trafficByRule[$rid][$type . ':' . $at] ?? null;
+                    if ($cell) { $u += $cell['u']; $d += $cell['d']; }
+                }
+                return ['u' => $u, 'd' => $d];
             };
             return [
                 'id' => $m->id,
@@ -51,7 +84,7 @@ class RelayController extends Controller
                 'public_address' => $m->public_address,
                 'is_active' => $m->is_active,
                 'last_seen_at' => $m->last_seen_at,
-                'node_count' => Server::where('machine_id', $m->id)->count(),
+                'node_count' => (int) ($nodeCounts[$m->id] ?? 0),
                 'relay_enabled' => $m->relay_enabled,
                 'relay_status' => $m->relay_status,
                 'relay_tier' => $m->relay_tier,
@@ -64,7 +97,7 @@ class RelayController extends Controller
                 'applied_version' => (int) $m->relay_applied_version,
                 'applied_hash' => $m->relay_applied_hash,
                 'last_error' => $m->relay_last_error,
-                'rule_count' => $ruleIds->count(),
+                'rule_count' => count($ruleIds),
                 'traffic_today' => $traffic('d', $todayStart),
                 'traffic_month' => $traffic('m', $monthStart),
             ];
@@ -143,15 +176,36 @@ class RelayController extends Controller
         if ($request->filled('machine_id')) {
             $query->where('machine_id', (int) $request->input('machine_id'));
         }
-        $rules = $query->get()->map(fn(RelayRule $r) => $this->presentRule($r));
-        return $this->success($rules);
+        $rules = $query->get();
+        return $this->success($this->presentRules($rules));
     }
 
-    private function presentRule(RelayRule $r): array
+    /**
+     * F-P-07-27: batch variant of presentRule() — the two RelayRuleStat
+     * lookups per rule are loaded for the whole list in one query.
+     */
+    private function presentRules($rules): array
     {
         $todayStart = (int) (floor(now()->timestamp / 86400) * 86400);
         $monthStart = (int) strtotime(gmdate('Y-m-01 00:00:00', now()->timestamp) . ' UTC');
-        $stat = function (string $type, int $at) use ($r) {
+        $stats = [];
+        if ($rules->isNotEmpty()) {
+            foreach (RelayRuleStat::whereIn('rule_id', $rules->modelKeys())
+                ->whereIn('record_at', [$todayStart, $monthStart])->get() as $row) {
+                $stats[$row->rule_id][$row->record_type . ':' . $row->record_at] = ['u' => (int) $row->u, 'd' => (int) $row->d];
+            }
+        }
+        return $rules->map(fn (RelayRule $r) => $this->presentRule($r, $stats))->all();
+    }
+
+    private function presentRule(RelayRule $r, ?array $preloadedStats = null): array
+    {
+        $todayStart = (int) (floor(now()->timestamp / 86400) * 86400);
+        $monthStart = (int) strtotime(gmdate('Y-m-01 00:00:00', now()->timestamp) . ' UTC');
+        $stat = function (string $type, int $at) use ($r, $preloadedStats) {
+            if ($preloadedStats !== null) {
+                return $preloadedStats[$r->id][$type . ':' . $at] ?? ['u' => 0, 'd' => 0];
+            }
             $row = RelayRuleStat::where('rule_id', $r->id)->where('record_type', $type)->where('record_at', $at)->first();
             return ['u' => (int) ($row->u ?? 0), 'd' => (int) ($row->d ?? 0)];
         };
@@ -196,7 +250,10 @@ class RelayController extends Controller
             return $this->fail([404, 'machine not found']);
         }
         try {
-            $rule = $rules->create($machine, $request->all(), 'admin', $request->user()?->id);
+            // F-P-07-29: only rule-data fields cross into the service;
+            // control fields (confirm, machine_id, id, ...) are read
+            // by this controller, never forwarded as rule data.
+            $rule = $rules->create($machine, $request->only(self::RULE_FIELDS), 'admin', $request->user()?->id);
         } catch (RelayValidationException $e) {
             return $this->fail([422, $e->getMessage()]);
         }
@@ -213,7 +270,7 @@ class RelayController extends Controller
             return $this->fail([404, 'rule not found']);
         }
         try {
-            $rule = $rules->update($rule, $request->all(), 'admin', $request->user()?->id);
+            $rule = $rules->update($rule, $request->only(self::RULE_FIELDS), 'admin', $request->user()?->id);
         } catch (RelayValidationException $e) {
             return $this->fail([422, $e->getMessage()]);
         }
@@ -268,7 +325,12 @@ class RelayController extends Controller
         return $this->success($rows);
     }
 
-    public function rollback(Request $request, RelayConfigService $config)
+    // F-P-07-28: the RelayConfigService injection that used to sit in
+    // this signature was never used — and must not be: the container
+    // builds it with a null TCP prober, which would silently SKIP the
+    // B04 reachability gate. The explicit tcp()-wired instance below
+    // is the contract, so the misleading parameter is gone.
+    public function rollback(Request $request)
     {
         if (!$this->requireConfirm($request)) {
             return $this->fail([422, 'write operations require confirm=true']);

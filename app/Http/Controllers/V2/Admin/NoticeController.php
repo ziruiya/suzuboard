@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers\V2\Admin;
 
-use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\NoticeSave;
 use App\Models\Notice;
@@ -35,9 +34,17 @@ class NoticeController extends Controller
                 return $this->fail([500, '保存失败']);
             }
         } else {
+            // F-P-07-06: a missing notice is a distinct outcome from a
+            // real save failure; find() may return null and calling
+            // update() on it raises an Error, which catch (\Exception)
+            // would not even catch.
+            $notice = Notice::find($request->input('id'));
+            if (!$notice) {
+                return $this->fail([400202, '公告不存在']);
+            }
             try {
-                Notice::find($request->input('id'))->update($data);
-            } catch (\Exception $e) {
+                $notice->update($data);
+            } catch (\Throwable $e) {
                 return $this->fail([500, '保存失败']);
             }
         }
@@ -48,8 +55,9 @@ class NoticeController extends Controller
 
     public function show(Request $request)
     {
+        // F-P-07-08: same parameter error as drop() — one status code.
         if (empty($request->input('id'))) {
-            return $this->fail([500, '公告ID不能为空']);
+            return $this->fail([422, '公告ID不能为空']);
         }
         $notice = Notice::find($request->input('id'));
         if (!$notice) {

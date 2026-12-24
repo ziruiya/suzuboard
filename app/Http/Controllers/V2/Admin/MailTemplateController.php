@@ -99,7 +99,13 @@ class MailTemplateController extends Controller
             return $this->fail([404, '模板不存在']);
         }
 
+        // F-P-07-01: the recipient must be a valid email address when
+        // supplied; an arbitrary string must never reach the mailer
+        // under the site's name.
         $email = $request->input('email', $request->user()->email);
+        if (!is_string($email) || filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
+            return $this->fail([422, '邮箱格式不正确']);
+        }
         $testVars = $this->getTestVars($name);
 
         try {
@@ -110,100 +116,128 @@ class MailTemplateController extends Controller
                 'template_value' => $testVars,
             ]);
 
-            if ($log['error']) {
-                return $this->fail([500, '发送失败: ' . $log['error']]);
+            // F-P-07-03: sendEmail's return shape is not guaranteed to
+            // carry an 'error' key; read it defensively.
+            // F-P-07-02: SMTP / transport error details (hosts, auth
+            // responses) go to the server log only, never to the client.
+            $error = is_array($log) ? ($log['error'] ?? null) : null;
+            if ($error) {
+                Log::error('Mail template test send failed', ['template' => $name, 'error' => $error]);
+                return $this->fail([500, '发送失败']);
             }
             return $this->success(true);
         } catch (\Exception $e) {
             Log::error($e);
-            return $this->fail([500, '发送失败: ' . $e->getMessage()]);
+            return $this->fail([500, '发送失败']);
         }
     }
 
-    private function getTestSubject(string $name): string
-    {
-        $appName = admin_setting('app_name', 'Suzu');
-        return match ($name) {
-            'verify' => "{$appName} - 验证码测试",
-            'notify' => "{$appName} - 通知测试",
-            'remindExpire' => "{$appName} - 到期提醒测试",
-            'remindTraffic' => "{$appName} - 流量提醒测试",
-            'mailLogin' => "{$appName} - 登录链接测试",
-            'resetSubscription' => "{$appName} - 订阅重置测试",
-            'machine' => "{$appName} - 履约通知测试",
-            default => "{$appName} - 邮件测试",
-        };
-    }
-
-    private function getTestVars(string $name): array
+    // F-P-07-05: test subject, test vars and default subject for one
+    // template live in ONE table. Previously the template-name list was
+    // written three times (getTestSubject / getTestVars /
+    // getDefaultSubject) and renaming or adding a template meant editing
+    // all three; the getters below now read from this single fixture.
+    private function templateFixtures(string $name): array
     {
         $appName = admin_setting('app_name', 'Suzu');
         $appUrl = admin_setting('app_url', 'https://example.com');
 
         return match ($name) {
             'verify' => [
-                'name' => $appName,
-                'code' => '123456',
-                'url' => $appUrl,
-                'ttl_minutes' => 5,
-                'expires_text' => '5 分钟 / 5 minutes',
-            ],
-            'resetSubscription' => [
-                'name' => $appName,
-                'content' => '您的订阅链接已完成安全重置，旧链接已立即失效。',
-                'content_en' => 'Your subscription link has been securely reset and the old link is no longer valid.',
-                'url' => $appUrl,
-                'variant' => 'security_reset',
-            ],
-            'machine' => [
-                'name' => $appName,
-                'content' => '您的独享整机部署进度更新。',
-                'content_en' => 'Deployment update for your dedicated machine.',
-                'url' => $appUrl,
-                'region_name' => '东京',
-                'status' => '部署中',
+                'test_subject' => "{$appName} - 验证码测试",
+                'default_subject' => "{$appName} - 邮箱验证码",
+                'test_vars' => [
+                    'name' => $appName,
+                    'code' => '123456',
+                    'url' => $appUrl,
+                    'ttl_minutes' => 5,
+                    'expires_text' => '5 分钟 / 5 minutes',
+                ],
             ],
             'notify' => [
-                'name' => $appName,
-                'content' => '这是一封测试通知邮件。',
-                'url' => $appUrl,
+                'test_subject' => "{$appName} - 通知测试",
+                'default_subject' => "{$appName} - 站点通知",
+                'test_vars' => [
+                    'name' => $appName,
+                    'content' => '这是一封测试通知邮件。',
+                    'url' => $appUrl,
+                ],
             ],
             'remindExpire' => [
-                'name' => $appName,
-                'url' => $appUrl,
-                'expired_at' => date('Y-m-d H:i', time() + 3600),
+                'test_subject' => "{$appName} - 到期提醒测试",
+                'default_subject' => "{$appName} - 服务即将到期",
+                'test_vars' => [
+                    'name' => $appName,
+                    'url' => $appUrl,
+                    'expired_at' => date('Y-m-d H:i', time() + 3600),
+                ],
             ],
             'remindTraffic' => [
-                'name' => $appName,
-                'url' => $appUrl,
-                'used' => '160 GB',
-                'total' => '200 GB',
-                'percent' => 80,
+                'test_subject' => "{$appName} - 流量提醒测试",
+                'default_subject' => "{$appName} - 流量使用提醒",
+                'test_vars' => [
+                    'name' => $appName,
+                    'url' => $appUrl,
+                    'used' => '160 GB',
+                    'total' => '200 GB',
+                    'percent' => 80,
+                ],
             ],
             'mailLogin' => [
-                'name' => $appName,
-                'link' => $appUrl . '/login?token=test-token',
-                'url' => $appUrl,
-                'ttl_minutes' => 5,
-                'expires_text' => '5 分钟 / 5 minutes',
+                'test_subject' => "{$appName} - 登录链接测试",
+                'default_subject' => "{$appName} - 邮件登录",
+                'test_vars' => [
+                    'name' => $appName,
+                    'link' => $appUrl . '/login?token=test-token',
+                    'url' => $appUrl,
+                    'ttl_minutes' => 5,
+                    'expires_text' => '5 分钟 / 5 minutes',
+                ],
             ],
-            default => ['name' => $appName, 'url' => $appUrl],
+            'resetSubscription' => [
+                'test_subject' => "{$appName} - 订阅重置测试",
+                'default_subject' => "{$appName} - 订阅链接已重置",
+                'test_vars' => [
+                    'name' => $appName,
+                    'content' => '您的订阅链接已完成安全重置，旧链接已立即失效。',
+                    'content_en' => 'Your subscription link has been securely reset and the old link is no longer valid.',
+                    'url' => $appUrl,
+                    'variant' => 'security_reset',
+                ],
+            ],
+            'machine' => [
+                'test_subject' => "{$appName} - 履约通知测试",
+                'default_subject' => "{$appName} - 独享整机通知",
+                'test_vars' => [
+                    'name' => $appName,
+                    'content' => '您的独享整机部署进度更新。',
+                    'content_en' => 'Deployment update for your dedicated machine.',
+                    'url' => $appUrl,
+                    'region_name' => '东京',
+                    'status' => '部署中',
+                ],
+            ],
+            default => [
+                'test_subject' => "{$appName} - 邮件测试",
+                'default_subject' => "{$appName}",
+                'test_vars' => ['name' => $appName, 'url' => $appUrl],
+            ],
         };
+    }
+
+    private function getTestSubject(string $name): string
+    {
+        return $this->templateFixtures($name)['test_subject'];
+    }
+
+    private function getTestVars(string $name): array
+    {
+        return $this->templateFixtures($name)['test_vars'];
     }
 
     private function getDefaultSubject(string $name): string
     {
-        $appName = admin_setting('app_name', 'Suzu');
-        return match ($name) {
-            'verify' => "{$appName} - 邮箱验证码",
-            'notify' => "{$appName} - 站点通知",
-            'remindExpire' => "{$appName} - 服务即将到期",
-            'remindTraffic' => "{$appName} - 流量使用提醒",
-            'mailLogin' => "{$appName} - 邮件登录",
-            'resetSubscription' => "{$appName} - 订阅链接已重置",
-            'machine' => "{$appName} - 独享整机通知",
-            default => "{$appName}",
-        };
+        return $this->templateFixtures($name)['default_subject'];
     }
 
     private function getDefaultContent(string $name): string
@@ -232,10 +266,19 @@ class MailTemplateController extends Controller
         // {{$var}} → {{var}}
         $result = preg_replace('/\{\{\s*\$([a-zA-Z_]+)\s*\}\}/', '{{$1}}', $blade);
         // {!! nl2br($var) !!} → {{var}}
-        $result = preg_replace('/\{!!\s*nl2br\(\$([a-zA-Z_]+)\)\s*!!\}/', '{{$1}}', $result);
+        // F-P-07-04: preg_replace returns null on PCRE errors (backtrack
+        // limit etc.); never feed null into the next call or the string
+        // return type — fall back to the unconverted template instead.
+        if ($result === null) {
+            return $blade;
+        }
+        $result2 = preg_replace('/\{!!\s*nl2br\(\$([a-zA-Z_]+)\)\s*!!\}/', '{{$1}}', $result);
+        if ($result2 === null) {
+            return $blade;
+        }
         // {!! $var !!} → {{var}}
-        $result = preg_replace('/\{!!\s*\$([a-zA-Z_]+)\s*!!\}/', '{{$1}}', $result);
-        return $result;
+        $result3 = preg_replace('/\{!!\s*\$([a-zA-Z_]+)\s*!!\}/', '{{$1}}', $result2);
+        return $result3 ?? $blade;
     }
 
     private static function hardcodedDefault(string $name): string

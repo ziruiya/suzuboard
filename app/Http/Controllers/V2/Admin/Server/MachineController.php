@@ -81,29 +81,34 @@ class MachineController extends Controller
                     }
                 }
             }
+            // F-P-07-36: the field update and the public_address change
+            // now run in ONE transaction. Previously name/notes/is_active
+            // (and role) were committed first and an address validation
+            // or precheck failure returned 422 with the machine already
+            // half-updated; a failure anywhere now rolls back everything.
+            $report = null;
             try {
-                $machine = isset($params['role'])
-                    ? DB::transaction(function () use ($params, $update, $request) {
-                        $machine = MachineAuthEpoch::update((int) $params['id'], $update);
-                        return $this->applyRequestedRole($request, $machine, $params['role']);
-                    })
-                    : MachineAuthEpoch::update((int) $params['id'], $update);
+                $machine = DB::transaction(function () use ($params, $update, $request, &$report) {
+                    $machine = MachineAuthEpoch::update((int) $params['id'], $update);
+                    if (isset($params['role'])) {
+                        $machine = $this->applyRequestedRole($request, $machine, $params['role']);
+                    }
+                    if (array_key_exists('public_address', $params)) {
+                        // R11: follower republish outcomes are surfaced, not
+                        // swallowed — a follower that failed keeps its old
+                        // published config and is named in the response.
+                        $report = app(MachineRoleService::class)->setPublicAddressWithReport(
+                            $machine, $params['public_address'], 'admin', $request->user()?->id
+                        );
+                    }
+                    return $machine;
+                });
             } catch (RelayValidationException $e) {
                 return $this->fail([422, $e->getMessage()]);
             } catch (EnterpriseDependencyException $e) {
                 return $this->fail([422, $e->getMessage()], ['dependencies' => $e->dependencies]);
             }
-            if (array_key_exists('public_address', $params)) {
-                try {
-                    // R11: follower republish outcomes are surfaced, not
-                    // swallowed — a follower that failed keeps its old
-                    // published config and is named in the response.
-                    $report = app(MachineRoleService::class)->setPublicAddressWithReport(
-                        $machine, $params['public_address'], 'admin', $request->user()?->id
-                    );
-                } catch (RelayValidationException $e) {
-                    return $this->fail([422, $e->getMessage()]);
-                }
+            if ($report !== null) {
                 $failed = array_values(array_filter(
                     $report['followers'],
                     fn($f) => $f['status'] !== 'published'
@@ -194,6 +199,14 @@ class MachineController extends Controller
         $token = ServerMachine::generateToken();
         MachineAuthEpoch::update((int) $params['id'], ['token' => $token]);
 
+        // F-P-07-34: token ROTATION is at least as sensitive as the
+        // token read that getToken() already audits (FIX-P11); log it
+        // with the same shape (never the token value itself).
+        \Illuminate\Support\Facades\Log::info('machine.token.reset', [
+            'machine_id' => (int) $params['id'],
+            'admin_id' => $request->user()?->id,
+        ]);
+
         return $this->success(['token' => $token]);
     }
 
@@ -234,6 +247,14 @@ class MachineController extends Controller
 
         $machine = ServerMachine::find($params['id']);
 
+        // F-P-07-35: the install command embeds a live machine token —
+        // it is the main token-delivery channel, so it gets the same
+        // audit line getToken() writes (never the token itself).
+        \Illuminate\Support\Facades\Log::info('machine.token.install_command', [
+            'machine_id' => (int) $machine->id,
+            'admin_id' => $request->user()?->id,
+        ]);
+
         return $this->success([
             'command' => $this->buildInstallCommand($request, $machine),
         ]);
@@ -261,9 +282,14 @@ class MachineController extends Controller
             return $this->fail([422, $e->getMessage()], ['dependencies' => $e->dependencies]);
         }
 
-        // Detach nodes first (sets machine_id = null), then delete and notify
-        Server::where('machine_id', $machineId)->update(['machine_id' => null]);
-        $machine->delete();
+        // F-P-07-37: detach + delete in ONE transaction — a failure
+        // midway used to leave nodes detached but the machine alive
+        // (or the reverse) for manual cleanup. The WS notify stays
+        // after the transaction, i.e. post-commit.
+        DB::transaction(function () use ($machine, $machineId) {
+            Server::where('machine_id', $machineId)->update(['machine_id' => null]);
+            $machine->delete();
+        });
 
         // Notify with empty node list so WS process cleans up registry
         NodeSyncService::notifyMachineNodesChanged($machineId);

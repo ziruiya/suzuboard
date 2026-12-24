@@ -54,8 +54,13 @@ class OrderController extends Controller
 
     public function fetch(Request $request)
     {
-        $current = $request->input('current', 1);
-        $pageSize = $request->input('pageSize', 10);
+        // F-P-07-09: pagination inputs are clamped before they reach
+        // paginate() — a huge pageSize must not load the whole table
+        // and non-numeric / negative values must not hit paginator
+        // exception paths.
+        $current = max(1, (int) $request->input('current', 1));
+        $pageSize = (int) $request->input('pageSize', 10);
+        $pageSize = $pageSize >= 1 ? min($pageSize, 100) : 10;
         $orderModel = Order::with('plan:id,name');
 
         if ($request->boolean('is_commission')) {
@@ -143,6 +148,16 @@ class OrderController extends Controller
                 : (int) $filterValue;
         }
 
+        // F-P-07-13: an unrecognised operator prefix is NOT silently
+        // downgraded to a like-match on the stripped remainder (that
+        // quietly changed the filter's meaning, e.g. an order-number
+        // fragment matching unrelated rows). The whole value is then
+        // treated as the literal search string it was written as.
+        if (!in_array($operator, ['eq', 'gt', 'gte', 'lt', 'lte', 'like', 'notlike'], true)) {
+            $query->where($field, 'like', "%{$value}%");
+            return;
+        }
+
         // Apply operator
         $query->where($field, match ($operator) {
             'eq' => '=',
@@ -152,7 +167,6 @@ class OrderController extends Controller
             'lte' => '<=',
             'like' => 'like',
             'notlike' => 'not like',
-            default => 'like'
         }, match ($operator) {
             'like', 'notlike' => "%{$filterValue}%",
             default => $filterValue
@@ -310,11 +324,15 @@ class OrderController extends Controller
             $order->user_id = $user->id;
             $order->plan_id = $plan->id;
             $period = $request->input('period');
+            // F-P-07-11: convert once and judge the converted value
+            // directly below; re-running getPeriodKey() on the already
+            // converted key silently breaks the reset-traffic check if
+            // the conversion is ever non-idempotent.
             $order->period = PlanService::getPeriodKey((string) $period);
             $order->trade_no = Helper::guid();
             $order->total_amount = $request->input('total_amount');
 
-            if (PlanService::getPeriodKey((string) $order->period) === Plan::PERIOD_RESET_TRAFFIC) {
+            if ($order->period === Plan::PERIOD_RESET_TRAFFIC) {
                 $order->type = Order::TYPE_RESET_TRAFFIC;
             } else if ($user->plan_id !== NULL && $order->plan_id !== $user->plan_id) {
                 $order->type = Order::TYPE_UPGRADE;
@@ -349,8 +367,13 @@ class OrderController extends Controller
             DB::rollBack();
             return $this->fail([400, $e->getMessage()]);
         } catch (\Exception $e) {
+            // F-P-07-12: every other method in this controller funnels
+            // failures through fail(); a raw rethrow made the error
+            // surface depend on the exception type (framework 500 +
+            // stack). Log it and return the same controlled shape.
             DB::rollBack();
-            throw $e;
+            Log::error($e);
+            return $this->fail([500, '订单创建失败']);
         }
 
         return $this->success($order->trade_no);

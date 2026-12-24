@@ -19,27 +19,60 @@ class GroupController extends Controller
             ->withCount('users')
             ->get();
 
-        // 只在需要时手动加载server_count
-        $serverGroups->each(function ($group) {
-            $group->setAttribute('server_count', $group->server_count);
+        // F-P-07-32: server_count used to fire one count query per
+        // group through the model accessor. Load every server's
+        // group_ids once and count membership in PHP (int-cast on
+        // both sides, so JSON-stored ints and strings count alike).
+        $counts = [];
+        foreach (Server::query()->pluck('group_ids') as $groupIds) {
+            if (is_string($groupIds)) {
+                $groupIds = json_decode($groupIds, true);
+            }
+            foreach ((array) $groupIds as $gid) {
+                $counts[(int) $gid] = ($counts[(int) $gid] ?? 0) + 1;
+            }
+        }
+        // The model's server_count Attribute accessor would shadow a
+        // setAttribute() value during serialization, so the batched
+        // count is written into the plain response array instead.
+        $data = $serverGroups->map(function ($group) use ($counts) {
+            $row = $group->toArray();
+            $row['server_count'] = $counts[(int) $group->id] ?? 0;
+            return $row;
         });
 
-        return $this->success($serverGroups);
+        return $this->success($data);
     }
 
     public function save(Request $request)
     {
-        if (empty($request->input('name'))) {
+        // F-P-07-30: name gets a length cap and a duplicate check, and
+        // updating a missing group is a structured 400202 instead of
+        // an Error stack from assigning a property on null.
+        $name = $request->input('name');
+        if (!is_string($name) || trim($name) === '') {
             return $this->fail([422, '组名不能为空']);
+        }
+        if (mb_strlen($name) > 255) {
+            return $this->fail([422, '组名过长']);
+        }
+        $duplicate = ServerGroup::where('name', $name)
+            ->when($request->input('id'), fn ($q) => $q->where('id', '!=', (int) $request->input('id')))
+            ->exists();
+        if ($duplicate) {
+            return $this->fail([422, '组名已存在']);
         }
 
         if ($request->input('id')) {
             $serverGroup = ServerGroup::find($request->input('id'));
+            if (!$serverGroup) {
+                return $this->fail([400202, '组不存在']);
+            }
         } else {
             $serverGroup = new ServerGroup();
         }
 
-        $serverGroup->name = $request->input('name');
+        $serverGroup->name = $name;
         return $this->success($serverGroup->save());
     }
 

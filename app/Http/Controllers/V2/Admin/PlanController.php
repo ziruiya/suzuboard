@@ -73,7 +73,12 @@ class PlanController extends Controller
                         DB::afterCommit(fn () => NodeUserSyncJob::refreshGroups(array_keys($groupIds)));
                     }
                 }
-                $plan->update($params);
+                // F-P-07-21: a failed update() (e.g. intercepted by a
+                // model event) must not be reported as success.
+                if (!$plan->update($params)) {
+                    DB::rollBack();
+                    return $this->fail([500, '保存失败']);
+                }
                 DB::commit();
                 return $this->success(true);
             } catch (\Exception $e) {
@@ -90,28 +95,37 @@ class PlanController extends Controller
 
     public function drop(Request $request)
     {
-        if (Order::where('plan_id', $request->input('id'))->first()) {
-            return $this->fail([400201, '该订阅下存在订单无法删除']);
-        }
-        if (User::where('plan_id', $request->input('id'))->first()) {
-            return $this->fail([400201, '该订阅下存在用户无法删除']);
-        }
-        
-        $plan = Plan::find($request->input('id'));
-        if (!$plan) {
-            return $this->fail([400202, '该订阅不存在']);
-        }
-        
-        return $this->success($plan->delete());
+        // F-P-07-20: the reference checks and the delete used to run
+        // unguarded — a reference created between check and delete was
+        // deleted over. All three steps now run in one transaction
+        // with the plan row locked, so the check outcome still holds
+        // at delete time.
+        return DB::transaction(function () use ($request) {
+            $plan = Plan::where('id', $request->input('id'))->lockForUpdate()->first();
+            if (!$plan) {
+                return $this->fail([400202, '该订阅不存在']);
+            }
+            if (Order::where('plan_id', $plan->id)->exists()) {
+                return $this->fail([400201, '该订阅下存在订单无法删除']);
+            }
+            if (User::where('plan_id', $plan->id)->exists()) {
+                return $this->fail([400201, '该订阅下存在用户无法删除']);
+            }
+            return $this->success($plan->delete());
+        });
     }
 
     public function update(Request $request)
     {
-        $updateData = $request->only([
-            'show',
-            'renew',
-            'sell'
+        // F-P-07-19: show/renew/sell are boolean-semantics columns;
+        // validate and normalise them instead of writing arbitrary
+        // request strings into the plan's on/off-shelf state.
+        $updateData = $request->validate([
+            'show' => 'sometimes|boolean',
+            'renew' => 'sometimes|boolean',
+            'sell' => 'sometimes|boolean',
         ]);
+        $updateData = array_map(fn ($v) => (int) (bool) $v, $updateData);
 
         $plan = Plan::find($request->input('id'));
         if (!$plan) {

@@ -4,6 +4,7 @@ namespace App\Http\Controllers\V2\Admin;
 
 use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
+use App\Models\Order;
 use App\Models\Payment;
 use App\Services\PaymentService;
 use App\Services\Payment\PaymentSecretStore;
@@ -43,7 +44,10 @@ class PaymentController extends Controller
     {
         $payments = Payment::orderBy('sort', 'ASC')->get()->makeVisible('config');
         foreach ($payments as $k => $v) {
-            Log::info('Payment config read', ['admin_id' => auth('sanctum')->id(), 'payment_id' => $v->id]);
+            // F-P-07-17: the per-payment 'Payment config read' info log
+            // was removed — one line per payment per list view was log
+            // noise with no audit value (reads of secret material are
+            // covered by the fingerprint-only exposure below).
             $config = PaymentSecretStore::config($v->config ?? []);
             $referenced = array_key_exists('key_secret_ref', $config);
             $secret = $referenced ? app(PaymentSecretStore::class)->read($config['key_secret_ref']) : $config;
@@ -123,12 +127,16 @@ class PaymentController extends Controller
     {
         foreach ($config as $field => $value) {
             if (is_string($field)) {
-                $name = strtolower($field);
-                foreach (self::SECRET_FIELD_FRAGMENTS as $fragment) {
-                    if (str_contains($name, $fragment)) {
-                        unset($config[$field]);
-                        continue 2;
-                    }
+                // F-P-07-15: match whole name TOKENS (split on
+                // non-alphanumerics), not raw substrings — substring
+                // matching also deleted legitimate non-secret fields
+                // whose names merely contain a fragment ('author'
+                // contains 'auth', 'monkey' contains 'key'), and the
+                // frontend would then persist the loss on re-save.
+                $tokens = preg_split('/[^a-z0-9]+/', strtolower($field)) ?: [];
+                if (array_intersect($tokens, self::SECRET_FIELD_FRAGMENTS)) {
+                    unset($config[$field]);
+                    continue;
                 }
                 if ($visibleFields !== null && !in_array($name, $visibleFields, true)) {
                     unset($config[$field]);
@@ -154,6 +162,11 @@ class PaymentController extends Controller
 
     public function show(Request $request)
     {
+        // F-P-07-16: toggling a payment method follows the same
+        // confirm + audit convention as RelayController writes.
+        if (!$request->boolean('confirm')) {
+            return $this->fail([422, 'write operations require confirm=true']);
+        }
         $payment = Payment::find($request->input('id'));
         if (!$payment)
             return $this->fail([400202, '支付方式不存在']);
@@ -163,6 +176,11 @@ class PaymentController extends Controller
         $payment->enable = !$payment->enable;
         if (!$payment->save())
             return $this->fail([500, '保存失败']);
+        Log::info('payment.enable_toggled', [
+            'admin_id' => $request->user()?->id,
+            'payment_id' => $payment->id,
+            'enable' => (bool) $payment->enable,
+        ]);
         return $this->success(true);
     }
 
@@ -246,10 +264,27 @@ class PaymentController extends Controller
 
     public function drop(Request $request)
     {
+        // F-P-07-16: confirm gate + audit log, same convention as show().
+        if (!$request->boolean('confirm')) {
+            return $this->fail([422, 'write operations require confirm=true']);
+        }
         $payment = Payment::find($request->input('id'));
         if (!$payment)
             return $this->fail([400202, '支付方式不存在']);
-        return $this->success($payment->delete());
+        // F-P-07-18: refuse to orphan historical orders — their
+        // payment_id would dangle with no way to resolve the method.
+        if (Order::where('payment_id', $payment->id)->exists()) {
+            return $this->fail([400201, '该支付方式已被订单使用，无法删除']);
+        }
+        $deleted = $payment->delete();
+        if ($deleted) {
+            Log::info('payment.deleted', [
+                'admin_id' => $request->user()?->id,
+                'payment_id' => $payment->id,
+                'payment' => $payment->payment,
+            ]);
+        }
+        return $this->success($deleted);
     }
 
 

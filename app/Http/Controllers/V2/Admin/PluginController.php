@@ -106,16 +106,23 @@ class PluginController extends Controller
                 $isCore = $this->pluginManager->isCorePlugin($code);
                 $plugins[] = [
                     'code' => $config['code'],
-                    'name' => $config['name'],
-                    'version' => $config['version'],
-                    'description' => $config['description'],
-                    'author' => $config['author'],
+                    // F-P-07-22: one plugin with a sparse config.json
+                    // must not break the whole list; the other keys
+                    // below already used ?? defaults.
+                    'name' => $config['name'] ?? '',
+                    'version' => $config['version'] ?? '',
+                    'description' => $config['description'] ?? '',
+                    'author' => $config['author'] ?? '',
                     'type' => $pluginType,
                     'is_installed' => $installed,
                     'is_enabled' => $installed ? $installedPlugins[$code]['is_enabled'] : false,
                     'is_protected' => $isCore,
                     'can_be_deleted' => !$isCore,
-                    'config' => $pluginConfig,
+                    // F-P-07-23: installed plugin config can carry
+                    // secret fields (payment plugins!); redact with
+                    // the same token rule as PaymentController before
+                    // it reaches the admin frontend.
+                    'config' => is_array($pluginConfig) ? $this->redactConfigSecrets($pluginConfig) : $pluginConfig,
                     'readme' => $readmeContent,
                     'need_upgrade' => $needUpgrade,
                     'admin_menus' => $config['admin_menus'] ?? null,
@@ -229,7 +236,17 @@ class PluginController extends Controller
             'code' => 'required|string'
         ]);
 
-        $this->pluginManager->disable($request->input('code'));
+        // F-P-07-24: disable() was the only write method without a
+        // try/catch; a manager exception escaped as a framework 500
+        // while enable/install/uninstall/upgrade return structured
+        // 400 + reason.
+        try {
+            $this->pluginManager->disable($request->input('code'));
+        } catch (\Exception $e) {
+            return response()->json([
+                'message' => '插件禁用失败：' . $e->getMessage()
+            ], 400);
+        }
         return response()->json([
             'message' => '插件禁用成功'
         ]);
@@ -248,7 +265,8 @@ class PluginController extends Controller
         try {
             $config = $this->configService->getConfig($request->input('code'));
             return response()->json([
-                'data' => $config
+                // F-P-07-23: same redaction as index().
+                'data' => is_array($config) ? $this->redactConfigSecrets($config) : $config
             ]);
         } catch (\Exception $e) {
             return response()->json([
@@ -283,11 +301,43 @@ class PluginController extends Controller
         }
     }
 
+    private const SECRET_FIELD_FRAGMENTS = [
+        'key', 'secret', 'token', 'password', 'passwd', 'private',
+        'credential', 'auth', 'hmac', 'seed', 'mnemonic',
+    ];
+
+    private function redactConfigSecrets(array $config): array
+    {
+        foreach ($config as $field => $value) {
+            if (is_string($field)) {
+                $tokens = preg_split('/[^a-z0-9]+/', strtolower($field)) ?: [];
+                if (array_intersect($tokens, self::SECRET_FIELD_FRAGMENTS)) {
+                    unset($config[$field]);
+                    continue;
+                }
+            }
+            if (is_array($value)) {
+                $config[$field] = $this->redactConfigSecrets($value);
+            }
+        }
+        return $config;
+    }
+
     /**
      * 上传插件
      */
     public function upload(Request $request)
     {
+        // F-P-07-25 FROZEN (pending reviewer ruling): this layer checks
+        // extension/MIME/size only; PluginManager::upload already runs
+        // SafeZipExtractor staging, config validation and a
+        // version-must-increase rule, but there is NO signature/hash
+        // trust anchor in the repo (no signing key or published digest
+        // registry) against which a package could be verified, and
+        // requiring an admin-supplied sha256 would only prove the
+        // uploader knows the hash of what they uploaded. Do not invent
+        // a verification contract here; a trust source must be decided
+        // first (signed releases / pinned digest registry).
         $request->validate([
             'file' => [
                 'required',
