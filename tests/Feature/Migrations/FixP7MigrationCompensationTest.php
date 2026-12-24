@@ -111,6 +111,25 @@ class FixP7MigrationCompensationTest extends TestCase
         $this->assertSame(3, DB::table('suzu_balance_logs')->where('source_type', 'opening_snapshot')->count());
     }
 
+    public function test_balance_backfill_preserves_self_generated_opening_row_after_balance_moves(): void
+    {
+        // F-TP-10-33: rows created by the compensation migration's own
+        // first up() must survive a later balance change + second up()
+        // verbatim (not just pre-existing rows from the original migration).
+        $userId = $this->makeUser(4242);
+        $migration = $this->balanceCompensation();
+        $migration->up();
+        $this->assertSame(1, $this->openingRowCount($userId));
+
+        DB::table('v2_user')->where('id', $userId)->update(['balance' => 9999]);
+        $migration->up();
+
+        $this->assertSame(1, $this->openingRowCount($userId));
+        $row = DB::table('suzu_balance_logs')->where('user_id', $userId)->first();
+        $this->assertSame(4242, (int) $row->delta);
+        $this->assertSame(4242, (int) $row->balance_after);
+    }
+
     public function test_balance_backfill_preserves_preexisting_opening_row_verbatim(): void
     {
         $userId = $this->makeUser(500);

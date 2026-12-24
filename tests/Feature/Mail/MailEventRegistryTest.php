@@ -34,6 +34,8 @@ class MailEventRegistryTest extends TestCase
         $this->assertCount(12, $userEvents, 'expected the 12 user-facing events of the F2-E inventory');
         $this->assertArrayHasKey('admin_mass', $events);
         $this->assertArrayHasKey('admin_test', $events);
+        $adminEvents = array_filter($events, fn ($e) => ($e['category'] ?? '') === 'admin');
+        $this->assertCount(2, $adminEvents, 'expected exactly the 2 admin events of the F2-E inventory');
 
         foreach ($events as $key => $event) {
             $template = $event['template'] ?? null;

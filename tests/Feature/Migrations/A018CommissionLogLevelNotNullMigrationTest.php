@@ -68,12 +68,20 @@ class A018CommissionLogLevelNotNullMigrationTest extends TestCase
         $this->assertTrue($this->hasTradeLevelUnique(), 'Existing composite unique index must be preserved');
 
         // Structural rejection of level = NULL on post-migration schema.
+        // F-TP-10-23: driver-agnostic oracle - the row must not land, and
+        // the driver error must be a nullability error in either SQLite
+        // or MySQL wording/codes.
+        $nullTrade = 'T-NULL-REJECT-' . Str::random(6);
         try {
-            $this->insertCommissionRow('T-NULL-REJECT-' . Str::random(6), null);
+            $this->insertCommissionRow($nullTrade, null);
             $this->fail('Inserting level=NULL must be rejected at schema level');
         } catch (QueryException $e) {
-            $this->assertStringContainsString('NOT NULL', strtoupper($e->getMessage()));
+            $this->assertMatchesRegularExpression(
+                '/NOT NULL|CANNOT BE NULL|1048|1364|DOESN.T HAVE A DEFAULT/i',
+                $e->getMessage()
+            );
         }
+        $this->assertSame(0, DB::table('v2_commission_log')->where('trade_no', $nullTrade)->count());
 
         // Duplicate (trade_no, level) is still rejected by the preserved unique index.
         $dupTrade = 'T-DUP-REJECT-' . Str::random(6);
@@ -82,8 +90,12 @@ class A018CommissionLogLevelNotNullMigrationTest extends TestCase
             $this->insertCommissionRow($dupTrade, 0, 99, 2);
             $this->fail('Inserting duplicate (trade_no, level) must still be rejected');
         } catch (QueryException $e) {
-            $this->assertStringContainsString('UNIQUE', strtoupper($e->getMessage()));
+            $this->assertMatchesRegularExpression(
+                '/UNIQUE|DUPLICATE|1062/i',
+                $e->getMessage()
+            );
         }
+        $this->assertSame(1, DB::table('v2_commission_log')->where('trade_no', $dupTrade)->count());
 
         // Real 3-level commission payout via CheckCommission::payHandle still succeeds.
         config()->set('suzu.commission_distribution_enable', 1);

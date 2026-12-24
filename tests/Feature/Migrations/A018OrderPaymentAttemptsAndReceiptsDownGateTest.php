@@ -59,7 +59,8 @@ class A018OrderPaymentAttemptsAndReceiptsDownGateTest extends TestCase
     {
         $migrationPath = database_path('migrations/2026_11_26_000014_create_order_payment_attempts_and_receipts.php');
         $this->assertSame([], MigrationDestructiveGuardTest::findDestructiveLines(file($migrationPath, FILE_IGNORE_NEW_LINES)));
-        $this->assertStringNotContainsString('PENDING-OWNER', file_get_contents($migrationPath));
+        // F-TP-10-26: no marker-string grep - the behavioural gate below
+        // (per-table counts in the refusal message) is the oracle.
 
         $migration = $this->migration();
 
@@ -73,7 +74,8 @@ class A018OrderPaymentAttemptsAndReceiptsDownGateTest extends TestCase
             $migration->down();
             $this->fail('down() must abort when receipts and callback_no attempts exist');
         } catch (RuntimeException $e) {
-            $this->assertStringContainsString('1 row(s)', $e->getMessage());
+            $this->assertStringContainsString('suzu_order_receipts has 1 row(s)', $e->getMessage());
+            $this->assertStringContainsString('suzu_order_payment_attempts has 1 row(s) with non-null callback_no', $e->getMessage());
             $this->assertStringContainsString('先完成对账处置再回滚', $e->getMessage());
         }
         $this->assertTrue(Schema::hasTable(self::RECEIPTS));

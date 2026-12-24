@@ -31,8 +31,8 @@ class AuditPanelBMigrationRollbackTest extends TestCase
 
         require_once database_path('migrations/2023_08_14_221234_create_v2_settings_table.php');
         require_once database_path('migrations/2025_06_21_000001_optimize_v2_settings_table.php');
-        (new \CreateV2SettingsTable)->up();
         $this->settingsCreated = true;
+        (new \CreateV2SettingsTable)->up();
         $this->migration('2023_11_19_205026_change_column_value_to_v2_settings_table')->up();
         (new \OptimizeV2SettingsTable)->up();
     }

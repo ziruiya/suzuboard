@@ -153,7 +153,7 @@ class Plan7ReclaimEvidenceGateTest extends MachineTestCase
     public function test_admin_detail_redacts_legacy_plaintext_revocation_token(): void
     {
         $fulfillment = $this->reclaimPending();
-        $legacyToken = 'legacy-plaintext-token';
+        $legacyToken = 'fixture-legacy-token-' . bin2hex(random_bytes(8));
         $checklist = $fulfillment->reclaim_checklist;
         $checklist['_evidence']['_revocation'] = ['pre_revocation_token' => $legacyToken];
         $fulfillment->reclaim_checklist = $checklist;
@@ -226,7 +226,7 @@ class Plan7ReclaimEvidenceGateTest extends MachineTestCase
     {
         $fulfillment = $this->reclaimPending();
         $machine = ServerMachine::findOrFail($fulfillment->machine_id);
-        $token = 'known-access-token-T';
+        $token = 'fixture-access-token-' . bin2hex(random_bytes(8));
         $machine->token = $token;
         $machine->is_active = false;
         $machine->save();
@@ -272,7 +272,7 @@ class Plan7ReclaimEvidenceGateTest extends MachineTestCase
             $fulfillment->fresh()->reclaim_checklist['_evidence']
         );
 
-        $machine->token = 'known-access-token-T2';
+        $machine->token = $token . '-rotated';
         $machine->save();
         $verified = app(MachineFulfillmentService::class)->recordLegacyAccessVerification(
             $fulfillment->fresh(),

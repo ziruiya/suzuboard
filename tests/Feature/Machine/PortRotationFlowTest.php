@@ -235,6 +235,11 @@ class PortRotationFlowTest extends MachineTestCase
         $user = $user->fresh();
         $before = Server::whereIn('id', $fulfillment->nodeIds())->orderBy('id')->pluck('server_port', 'id')->all();
         $forcedFailure = new \RuntimeException('forced cooldown log write failure');
+        // F-TP-10-13: snapshot pre-existing creating listeners so cleanup
+        // removes only this test's listener instead of flushing them all.
+        $dispatcher = PortRotationLog::getEventDispatcher();
+        $creatingEvent = 'eloquent.creating: ' . PortRotationLog::class;
+        $preExistingListeners = $dispatcher->getListeners($creatingEvent);
         PortRotationLog::creating(fn () => throw $forcedFailure);
 
         try {
@@ -243,7 +248,10 @@ class PortRotationFlowTest extends MachineTestCase
         } catch (\RuntimeException $e) {
             $this->assertSame($forcedFailure, $e);
         } finally {
-            PortRotationLog::flushEventListeners();
+            $dispatcher->forget($creatingEvent);
+            foreach ($preExistingListeners as $listener) {
+                $dispatcher->listen($creatingEvent, $listener);
+            }
         }
 
         $this->assertSame($before, Server::whereIn('id', $fulfillment->nodeIds())->orderBy('id')->pluck('server_port', 'id')->all());

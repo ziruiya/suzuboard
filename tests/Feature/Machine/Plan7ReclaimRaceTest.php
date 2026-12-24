@@ -65,6 +65,8 @@ class Plan7ReclaimRaceTest extends MachineTestCase
             $this->service()->markBlocked($f, 'vendor sold out');
             $this->fail('markBlocked must refuse a fulfilment that is no longer in flight');
         } catch (\InvalidArgumentException $e) {
+            $this->assertStringContainsString('is ' . MachineFulfillment::STATUS_DELIVERED, $e->getMessage());
+            $this->assertStringContainsString('expected one of', $e->getMessage());
             $this->assertSame(MachineFulfillment::STATUS_DELIVERED, $f->fresh()->status);
         }
     }

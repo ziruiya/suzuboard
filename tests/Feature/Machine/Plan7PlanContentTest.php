@@ -10,9 +10,15 @@ class Plan7PlanContentTest extends MachineTestCase
     public function test_frozen_plan_copy_discloses_monthly_and_fair_use_terms_together(): void
     {
         $content = MachinePlanSeed::planContent();
-        $monthlyParagraph = explode("\n", $content)[1];
+        // F-TP-10-02: locate the monthly paragraph by its content, not by
+        // line position, so seed copy reflow cannot shift the oracle.
+        $monthlyParagraphs = array_values(array_filter(
+            explode("\n", $content),
+            fn ($line) => str_contains($line, '无月度流量额度')
+        ));
+        $this->assertCount(1, $monthlyParagraphs, 'exactly one paragraph must carry the monthly-quota disclosure');
+        $monthlyParagraph = $monthlyParagraphs[0];
 
-        $this->assertStringContainsString('无月度流量额度', $monthlyParagraph);
         $this->assertStringContainsString('公平使用', $monthlyParagraph);
         $this->assertStringContainsString('10 GiB（10,737,418,240 字节）', $content);
         $this->assertStringContainsString('100 KiB/s（102,400 字节/秒）', $content);

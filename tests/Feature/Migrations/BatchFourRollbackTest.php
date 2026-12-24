@@ -54,7 +54,7 @@ class BatchFourRollbackTest extends TestCase
         $migration = $this->migration('2025_01_05_131425_create_v2_server_table');
         $reality = [
             'server_name' => 'reality.example.test', 'server_port' => 443,
-            'public_key' => 'test-public', 'private_key' => 'test-private', 'short_id' => 'test-short',
+            'public_key' => 'test-public', 'private_key' => 'fixture-private-' . bin2hex(random_bytes(8)), 'short_id' => 'test-short',
         ];
         $parentCode = '450';
         $trojanCode = '510';

@@ -65,14 +65,12 @@ class Plan7RegionSwitchRetirementTest extends MachineTestCase
             $this->service()->recordUserChoice($pending, $user, MachineFulfillment::CHOICE_SWITCH_REGION, 'KR');
             $this->fail('switch choice must be refused while retirement is pending');
         } catch (\InvalidArgumentException $e) {
-            $this->assertInstanceOf(\InvalidArgumentException::class, $e);
             $this->assertStringContainsString('region switch retirement is pending', $e->getMessage());
         }
         try {
             $this->service()->backfillIp($pending, ['public_ip' => '203.0.113.11']);
             $this->fail('backfill must be refused while retirement is pending');
         } catch (\InvalidArgumentException $e) {
-            $this->assertInstanceOf(\InvalidArgumentException::class, $e);
             $this->assertStringContainsString('region switch retirement is pending', $e->getMessage());
         }
         $this->assertTrue($pending->fresh()->region_switch_pending);
@@ -91,7 +89,6 @@ class Plan7RegionSwitchRetirementTest extends MachineTestCase
             $this->service()->confirmRegionRetirement($pending->fresh(), $good, 7);
             $this->fail('double confirmation must be refused');
         } catch (\InvalidArgumentException $e) {
-            $this->assertInstanceOf(\InvalidArgumentException::class, $e);
             $this->assertStringContainsString('region switch retirement is not pending', $e->getMessage());
         }
         $confirmed = $pending->fresh();
@@ -178,8 +175,11 @@ class Plan7RegionSwitchRetirementTest extends MachineTestCase
         $fulfillment->delivery_deadline_at = Carbon::parse('2026-11-25 13:00:00');
         $fulfillment->save();
         Carbon::setTestNow('2026-11-25 13:05:00');
-        $this->service()->tick();
-        Carbon::setTestNow();
+        try {
+            $this->service()->tick();
+        } finally {
+            Carbon::setTestNow();
+        }
         $fulfillment = $fulfillment->fresh();
         $this->assertTrue($fulfillment->sla_overdue);
 
@@ -283,8 +283,11 @@ class Plan7RegionSwitchRetirementTest extends MachineTestCase
         $fulfillment->delivery_deadline_at = Carbon::parse('2026-11-25 13:00:00');
         $fulfillment->save();
         Carbon::setTestNow('2026-11-25 13:05:00');
-        $this->service()->tick();
-        Carbon::setTestNow();
+        try {
+            $this->service()->tick();
+        } finally {
+            Carbon::setTestNow();
+        }
         $this->assertTrue($fulfillment->fresh()->sla_overdue);
 
         app(MachineFulfillmentService::class)->recordUserChoice(

@@ -74,5 +74,13 @@ class MailLogConfigLeakTest extends TestCase
                 ->where('subject', 'config leak regression probe')
                 ->exists()
         );
+
+        // F-TP-10-20: read the persisted row back; the secret must not
+        // have reached storage through any column or post-create hook.
+        $persisted = MailLog::where('email', 'recipient@example.com')
+            ->where('subject', 'config leak regression probe')
+            ->firstOrFail();
+        $this->assertArrayNotHasKey('config', $persisted->getAttributes());
+        $this->assertStringNotContainsString($secret, (string) json_encode($persisted->getAttributes()));
     }
 }

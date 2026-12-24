@@ -46,7 +46,8 @@ class A018CommissionWithdrawalsDownGateTest extends TestCase
     {
         $migrationPath = database_path('migrations/2026_11_26_000013_create_suzu_commission_withdrawals.php');
         $this->assertSame([], MigrationDestructiveGuardTest::findDestructiveLines(file($migrationPath, FILE_IGNORE_NEW_LINES)));
-        $this->assertStringNotContainsString('PENDING-OWNER', file_get_contents($migrationPath));
+        // F-TP-10-24: no marker-string grep - the behavioural gate below
+        // (refusal with pending rows, archival after clearing) is the oracle.
 
         $migration = $this->migration();
 

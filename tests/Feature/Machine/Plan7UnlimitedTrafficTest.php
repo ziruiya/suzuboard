@@ -3,6 +3,7 @@
 namespace Tests\Feature\Machine;
 
 use App\Models\Plan;
+use App\Models\TrafficPendingCheck;
 use App\Models\Server;
 use App\Models\User;
 use App\Services\ServerService;
@@ -95,14 +96,37 @@ class Plan7UnlimitedTrafficTest extends MachineTestCase
 
     public function test_traffic_exceeded_does_not_flag_plan7_user(): void
     {
+        // F-TP-10-11: both users carry usage far above a non-zero quota so
+        // the threshold comparison and the pending-check queue are really
+        // walked; only the machine-plan exclusion may spare the plan7 user.
         $plan7User = $this->makeUser([
             'plan_id' => $this->machinePlan->id,
-            'transfer_enable' => 0,
-            'u' => 999,
-            'd' => 999,
+            'transfer_enable' => 1000,
+            'u' => 10000000,
+            'd' => 10000000,
             'expired_at' => null,
         ]);
-        Artisan::call('check:traffic-exceeded');
+        $ordinary = Plan::create([
+            'group_id' => $this->plainGroup->id,
+            'transfer_enable' => 1000,
+            'name' => 'Ordinary Quota',
+            'show' => true,
+            'machine_region_required' => 0,
+            'prices' => [],
+        ]);
+        $ordinaryUser = $this->makeUser([
+            'plan_id' => $ordinary->id,
+            'transfer_enable' => 1000,
+            'u' => 10000000,
+            'd' => 10000000,
+            'expired_at' => null,
+        ]);
+        TrafficPendingCheck::recordForUsers([$plan7User->id, $ordinaryUser->id]);
+
+        $this->artisan('check:traffic-exceeded')
+            ->expectsOutputToContain('Checked 2 users, notified 0 nodes for 1 exceeded users')
+            ->assertExitCode(0);
         $this->assertFalse((bool) $plan7User->fresh()->banned);
+        $this->assertFalse((bool) $ordinaryUser->fresh()->banned);
     }
 }
