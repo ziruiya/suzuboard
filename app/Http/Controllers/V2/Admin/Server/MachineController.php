@@ -254,6 +254,13 @@ class MachineController extends Controller
             'machine_id' => (int) $machine->id,
             'admin_id' => $request->user()?->id,
         ]);
+        // F-P-11-46: the install command embeds the machine token, so
+        // its retrieval is audit-logged exactly like getToken above
+        // (ids only, never the token/command itself).
+        \Illuminate\Support\Facades\Log::info('machine.install_command.retrieved', [
+            'machine_id' => (int) $machine->id,
+            'admin_id' => $request->user()?->id,
+        ]);
 
         return $this->success([
             'command' => $this->buildInstallCommand($request, $machine),

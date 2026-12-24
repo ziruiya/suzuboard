@@ -118,8 +118,14 @@ class AdminRoute
                 $router->post('/setRole', [MachineController::class, 'setRole'])->name('admin.machine.set-role');
                 $router->post('/drop', [MachineController::class, 'drop']);
                 $router->post('/resetToken', [MachineController::class, 'resetToken']);
-                $router->get('/getToken', [MachineController::class, 'getToken']);
-                $router->get('/installCommand', [MachineController::class, 'installCommand']);
+                // F-P-11-46: getToken/installCommand return the machine
+                // credential (or a command embedding it), so they are
+                // POST-only like resetToken: credential-bearing responses
+                // must not be fetchable via GET, and POST brings them
+                // under the 'log' audit middleware (RequestLog records
+                // only POST/PUT/PATCH/DELETE).
+                $router->post('/getToken', [MachineController::class, 'getToken']);
+                $router->post('/installCommand', [MachineController::class, 'installCommand']);
                 $router->get('/nodes', [MachineController::class, 'nodes']);
                 $router->get('/history', [MachineController::class, 'history']);
             });
@@ -439,14 +445,6 @@ class AdminRoute
                 $router->post('/rules/{id}/update', [$workbench, 'updateRule'])->where('id', '[0-9]+');
                 $router->get('/audit', [$workbench, 'auditQuery']);
             });
-
-            // Update
-            // $router->group([
-            //     'prefix' => 'update'
-            // ], function ($router) {
-            //     $router->get('/check', [UpdateController::class, 'checkUpdate']);
-            //     $router->post('/execute', [UpdateController::class, 'executeUpdate']);
-            // });
 
             // Theme
             $router->group([

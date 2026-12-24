@@ -2,7 +2,6 @@
 
 namespace App\Http\Routes\V2;
 
-use App\Http\Controllers\V2\Diagnostics\AutohealIngestController;
 use Illuminate\Routing\Router;
 
 class AutohealRoute
