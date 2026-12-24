@@ -40,7 +40,7 @@ trait PaymentFixtures
             'email' => 'pay-test@example.com',
             'password' => 'password',
             'uuid' => '00000000-0000-0000-0000-000000000301',
-            'token' => '0123456789abcdef0123456789abcdef',
+            'token' => bin2hex(random_bytes(16)),
             'balance' => 0,
             'commission_balance' => 0,
             'transfer_enable' => 0,
