@@ -6,6 +6,7 @@ use App\Services\Autoheal\JudgementEngine;
 use App\Services\Autoheal\PanelSignals;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 class AutohealEvaluate extends Command
@@ -24,7 +25,8 @@ class AutohealEvaluate extends Command
                 . http_build_query($signals, '', ' ') . ' '
                 . http_build_query($summary, '', ' '));
             return self::SUCCESS;
-        } catch (Throwable) {
+        } catch (Throwable $e) {
+            Log::error('autoheal evaluate failed', ['exception' => $e]);
             $this->error('autoheal evaluate status=failed');
             return self::FAILURE;
         }

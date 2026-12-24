@@ -35,6 +35,10 @@ class GovRawBackfill extends Command
 
     public function handle(GovUsageService $usage): int
     {
+        if ((int) $this->option('hours') > 720) {
+            $this->error('--hours is capped at 720 (30 days); refusing an unbounded backfill.');
+            return self::FAILURE;
+        }
         if (!Schema::hasTable('suzu_gov_usage_events')) {
             $this->error('Governance usage migration is pending.');
             return self::FAILURE;

@@ -27,6 +27,7 @@ class Log0Maintain extends Command
                 $rollups->retention();
                 break;
             default:
+                $this->error("Unknown LOG-0 task '{$this->argument('task')}'. Expected one of: events, daily, candidates, retention.");
                 return self::INVALID;
         }
 

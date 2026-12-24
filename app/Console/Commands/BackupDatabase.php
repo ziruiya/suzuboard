@@ -18,7 +18,10 @@ class BackupDatabase extends Command
         $isUpload = $this->argument('upload');
         // 如果是上传到云端则判断是否存在必要配置
         if($isUpload){
-            $requiredConfigs = ['database.connections.mysql', 'cloud_storage.google_cloud.key_file', 'cloud_storage.google_cloud.storage_bucket'];
+            $requiredConfigs = ['cloud_storage.google_cloud.key_file', 'cloud_storage.google_cloud.storage_bucket'];
+            if (config('database.default') === 'mysql') {
+                $requiredConfigs[] = 'database.connections.mysql';
+            }
             foreach ($requiredConfigs as $config) {
                 if (blank(config($config))) {
                     $this->error("❌：缺少必要配置项: $config ， 取消备份");
@@ -103,9 +106,16 @@ class BackupDatabase extends Command
                 $bucket = $storage->bucket(config('cloud_storage.google_cloud.storage_bucket'));
                 $objectName = 'backup/' . now()->format('Y-m-d_H-i-s') . '_database_backup.sql.gz';
                 // 上传文件
-                $bucket->upload(fopen($compressedBackupPath, 'r'), [
-                    'name' => $objectName,
-                ]);
+                $uploadStream = fopen($compressedBackupPath, 'r');
+                try {
+                    $bucket->upload($uploadStream, [
+                        'name' => $objectName,
+                    ]);
+                } finally {
+                    if (is_resource($uploadStream)) {
+                        fclose($uploadStream);
+                    }
+                }
         
                 // 输出文件链接
                 Log::channel('backup')->info("🎉：数据库备份已上传到 Google Cloud Storage: $objectName");
@@ -115,8 +125,9 @@ class BackupDatabase extends Command
             unlink($databaseBackupPath);
             return self::SUCCESS;
         }catch(\Throwable $e){
-            Log::channel('backup')->error("😔：数据库备份失败 \n" . $e);
-            $this->error("😔：数据库备份失败\n" . $e);
+            // 转储/连接异常全文可能携带主机、用户等连接细节，只记异常类名。
+            Log::channel('backup')->error('😔：数据库备份失败', ['exception_class' => $e::class]);
+            $this->error('😔：数据库备份失败（' . $e::class . '）');
             return self::FAILURE;
         }
     }

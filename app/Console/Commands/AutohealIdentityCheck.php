@@ -36,7 +36,11 @@ class AutohealIdentityCheck extends Command
                     'checked_at' => CarbonImmutable::now('UTC')->toDateTimeString(),
                 ], 'checks');
             } catch (\Throwable $e) {
-                $this->warn('could not record check row: ' . $e->getMessage());
+                // The raw message can carry DB identity / connection
+                // details (PDO errors); the console only gets the class,
+                // the full exception stays in the application log.
+                \Illuminate\Support\Facades\Log::warning('autoheal identity check: could not record check row', ['exception' => $e]);
+                $this->warn('could not record check row: ' . $e::class);
             }
         }
 

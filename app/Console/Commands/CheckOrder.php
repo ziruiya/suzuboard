@@ -3,12 +3,9 @@
 namespace App\Console\Commands;
 
 use App\Jobs\OrderHandleJob;
-use App\Services\OrderService;
 use Illuminate\Console\Command;
 use App\Models\Order;
-use App\Models\User;
-use App\Models\Plan;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Cache;
 
 class CheckOrder extends Command
 {
@@ -47,7 +44,11 @@ class CheckOrder extends Command
             ->orderBy('created_at', 'ASC')
             ->lazyById(200)
             ->each(function ($order) {
-                OrderHandleJob::dispatch($order->trade_no);
+                // Dedup marker: overlapping scheduler runs must not
+                // dispatch the same order twice inside the window.
+                if (Cache::add('check-order:dispatched:' . $order->trade_no, 1, 600)) {
+                    OrderHandleJob::dispatch($order->trade_no);
+                }
             });
     }
 }

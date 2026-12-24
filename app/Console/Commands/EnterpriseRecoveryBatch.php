@@ -42,6 +42,10 @@ class EnterpriseRecoveryBatch extends Command
                 return self::FAILURE;
             }
             foreach ($decoded as $kitId => $ref) {
+                if (!is_scalar($ref)) {
+                    $this->error("Evidence reference for kit {$kitId} must be a scalar string");
+                    return self::FAILURE;
+                }
                 $evidence[(int) $kitId] = (string) $ref;
             }
         }
@@ -60,6 +64,10 @@ class EnterpriseRecoveryBatch extends Command
             }
         }
         $admin = $this->option('admin');
+        if ($admin !== null && filter_var($admin, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false) {
+            $this->error('--admin must be a positive admin user ID.');
+            return self::FAILURE;
+        }
         $dryRun = (bool) $this->option('dry-run');
         try {
             $results = $recovery->registerBatch(

@@ -21,12 +21,28 @@ class HookList extends Command
         is_dir($path) ? (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($path))) : []
       )->filter(fn($f) => Str::endsWith($f, '.php'));
       foreach ($files as $file) {
-        $content = @file_get_contents($file);
-        if ($content && preg_match_all($pattern, $content, $matches)) {
-          foreach ($matches[2] as $hook) {
-            $hooks->push($hook);
-          }
+        $handle = @fopen((string) $file, 'rb');
+        if (!$handle) {
+          continue;
         }
+        // Stream in 64KB chunks (with a carry tail so a match spanning
+        // a chunk boundary is still found) instead of loading whole
+        // files into memory.
+        $carry = '';
+        while (!feof($handle)) {
+          $chunk = fread($handle, 65536);
+          if ($chunk === false || $chunk === '') {
+            break;
+          }
+          $buffer = $carry . $chunk;
+          if (preg_match_all($pattern, $buffer, $matches)) {
+            foreach ($matches[2] as $hook) {
+              $hooks->push($hook);
+            }
+          }
+          $carry = substr($buffer, -256);
+        }
+        fclose($handle);
       }
     }
     $hooks = $hooks->unique()->sort()->values();

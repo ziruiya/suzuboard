@@ -13,12 +13,21 @@ class CleanupOnlineStatus extends Command
 
     public function handle(): void
     {
-        $affected = User::where('online_count', '>', 0)
-            ->where(function ($query) {
-                $query->where('last_online_at', '<', now()->subMinutes(10))
-                    ->orWhereNull('last_online_at');
-            })
-            ->update(['online_count' => 0]);
+        $affected = 0;
+        do {
+            $ids = User::where('online_count', '>', 0)
+                ->where(function ($query) {
+                    $query->where('last_online_at', '<', now()->subMinutes(10))
+                        ->orWhereNull('last_online_at');
+                })
+                ->orderBy('id')
+                ->limit(1000)
+                ->pluck('id');
+            if ($ids->isEmpty()) {
+                break;
+            }
+            $affected += User::whereIn('id', $ids)->update(['online_count' => 0]);
+        } while ($ids->count() === 1000);
 
         if ($affected > 0) {
             $this->info("Reset online_count for {$affected} stale users.");

@@ -33,6 +33,10 @@ class EnterpriseRelayMigrate extends Command
 
     public function handle(EnterpriseRelayMigrationService $migration): int
     {
+        if ((int) $this->option('ack-timeout') < 1) {
+            $this->error('--ack-timeout must be at least 1 second.');
+            return self::FAILURE;
+        }
         $batch = (string) ($this->option('batch') ?: EnterpriseRelayMigrationService::BATCH_DEFAULT);
         $dry = (bool) $this->option('dry-run');
         $phase = (string) $this->option('phase');

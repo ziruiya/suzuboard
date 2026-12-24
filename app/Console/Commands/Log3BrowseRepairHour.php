@@ -35,6 +35,11 @@ class Log3BrowseRepairHour extends Command
 
             return self::FAILURE;
         }
+        if ($hourTs > intdiv(time(), 3600) * 3600) {
+            $this->error('hour must not be in the future');
+
+            return self::FAILURE;
+        }
         if (!DatabaseSchema::hasTable('browse_ingest_log')) {
             $this->error('browse tables are not installed');
 

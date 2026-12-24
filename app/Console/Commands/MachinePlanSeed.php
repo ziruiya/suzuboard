@@ -72,6 +72,12 @@ class MachinePlanSeed extends Command
                 return ['created', $plan->id, $group->id];
             }
 
+            if ((int) $plan->group_id !== (int) $group->id) {
+                // Name collision with a plan that was created by hand
+                // (or for another group): never overwrite its content.
+                return ['conflict', $plan->id, $group->id];
+            }
+
             // Idempotent content repair; show/sell remain untouched.
             $plan->business_tier = 'machine';
             $plan->machine_region_required = 1;
@@ -81,6 +87,10 @@ class MachinePlanSeed extends Command
             return ['exists', $plan->id, $group->id];
         });
 
+        if ($result[0] === 'conflict') {
+            $this->error("machine plan name collision: plan_id={$result[1]} is not in template group {$result[2]} — refusing to overwrite a plan that is not in the template group");
+            return self::FAILURE;
+        }
         $this->info("machine plan {$result[0]}: plan_id={$result[1]} template_group_id={$result[2]} (off-sale)");
         return self::SUCCESS;
     }

@@ -22,9 +22,9 @@ class EnterpriseBlueprintEvaluate extends Command
         $exit = self::SUCCESS;
         foreach ($alerts->evaluateAlerts((bool) $this->option('dry-run'), $purpose === null ? null : (int) $purpose) as $result) {
             $verdict = $result['verdict'] ?? 'UNKNOWN';
-            $this->line("#{$result['purpose_id']} {$result['code']} {$verdict} {$result['action']}");
-            if ($result['action'] === 'ERROR') {
-                $this->error($result['error']);
+            $this->line('#' . ($result['purpose_id'] ?? '?') . ' ' . ($result['code'] ?? 'UNKNOWN') . ' ' . $verdict . ' ' . ($result['action'] ?? ''));
+            if (($result['action'] ?? null) === 'ERROR') {
+                $this->error((string) ($result['error'] ?? ''));
                 $exit = self::FAILURE;
             }
         }

@@ -93,7 +93,11 @@ class CheckCommission extends Command
                 DB::commit();
             } catch (\Exception $e){
                 DB::rollBack();
-                throw $e;
+                Log::error('commission.payout.order_failed', [
+                    'order_id' => $order->id,
+                    'exception' => $e,
+                ]);
+                continue;
             }
         }
     }

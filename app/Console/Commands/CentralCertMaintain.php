@@ -108,7 +108,11 @@ class CentralCertMaintain extends Command
             }
             if ($dryRun) {
                 $this->line("server {$server->id} ({$domain}): would {$reason}");
-                $issued++;
+                if (str_starts_with($reason, 'issue')) {
+                    $issued++;
+                } else {
+                    $renewed++;
+                }
                 continue;
             }
             try {

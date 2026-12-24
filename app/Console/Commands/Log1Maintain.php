@@ -8,6 +8,7 @@ use App\Services\Log1\Retention;
 use App\Services\Log1\Rollups;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 class Log1Maintain extends Command
@@ -54,7 +55,8 @@ class Log1Maintain extends Command
             $this->info("log1 $task status=ok" . ($counts ? ' ' . http_build_query($counts, '', ' ') : ''));
 
             return self::SUCCESS;
-        } catch (Throwable) {
+        } catch (Throwable $e) {
+            Log::error('log1 maintain failed', ['task' => $task, 'exception' => $e]);
             $this->error("log1 $task status=failed");
 
             return self::FAILURE;

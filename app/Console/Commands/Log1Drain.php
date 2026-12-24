@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Services\Log1\Inbox;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 class Log1Drain extends Command
@@ -19,7 +20,8 @@ class Log1Drain extends Command
             $this->info('log1 drain status=ok ' . http_build_query($counts, '', ' '));
 
             return self::SUCCESS;
-        } catch (Throwable) {
+        } catch (Throwable $e) {
+            Log::error('log1 drain failed', ['exception' => $e]);
             $this->error('log1 drain status=failed');
 
             return self::FAILURE;

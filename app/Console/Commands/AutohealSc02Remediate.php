@@ -7,7 +7,6 @@ use App\Services\Autoheal\ObjectRegistry;
 use App\Services\Autoheal\ShadowAudit;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\DB;
 
 class AutohealSc02Remediate extends Command
 {
@@ -21,6 +20,10 @@ class AutohealSc02Remediate extends Command
     {
         $dryRun = (bool) $this->option('dry-run');
         $actor = (string) $this->option('actor');
+        if (!preg_match('/\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/', $actor)) {
+            $this->error('--actor must be a plain operator identifier (letters, digits, dot, dash, underscore; max 64 chars)');
+            return self::FAILURE;
+        }
         $now = CarbonImmutable::now('UTC')->toDateTimeString();
         $events = $transactions = $states = 0;
         $candidates = AutohealDb::table('autoheal_root_events')->where('status', 'OPEN')->where('fault_domain', 'BACKEND');

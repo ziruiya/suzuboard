@@ -19,7 +19,7 @@ class Log3Cleanup extends Command
         $slices = DB::table('log3_evidence_slices')
             ->where('expires_at', '<=', $now->toDateTimeString())
             ->orderBy('id')
-            ->get();
+            ->lazyById(200);
 
         foreach ($slices as $slice) {
             DB::transaction(function () use ($slice, $now, &$deleted) {

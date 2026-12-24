@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Services\Autoheal\ObjectRegistry;
 use App\Services\Autoheal\SystemChecks;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 class AutohealSync extends Command
@@ -19,7 +20,8 @@ class AutohealSync extends Command
             $checks->registerOwnCredential();
             $this->info('autoheal sync status=ok ' . http_build_query($counts, '', ' '));
             return self::SUCCESS;
-        } catch (Throwable) {
+        } catch (Throwable $e) {
+            Log::error('autoheal sync failed', ['exception' => $e]);
             $this->error('autoheal sync status=failed');
             return self::FAILURE;
         }

@@ -7,6 +7,7 @@ use App\Services\Autoheal\JudgementEngine;
 use App\Services\Autoheal\SystemChecks;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 class AutohealMaintain extends Command
@@ -26,7 +27,8 @@ class AutohealMaintain extends Command
             };
             $this->info('autoheal maintain status=ok ' . json_encode($out));
             return self::SUCCESS;
-        } catch (Throwable) {
+        } catch (Throwable $e) {
+            Log::error('autoheal maintain failed', ['task' => $this->argument('task'), 'exception' => $e]);
             $this->error('autoheal maintain status=failed');
             return self::FAILURE;
         }
