@@ -18,6 +18,11 @@ abstract class AbstractPlugin
         return null;
     }
 
+    public function queryOrderByTradeNo(string $tradeNo): ?array
+    {
+        return null;
+    }
+
     protected array $config = [];
     protected string $basePath;
     protected string $pluginCode;

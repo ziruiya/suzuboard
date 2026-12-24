@@ -84,6 +84,14 @@ class PaymentService
         return $this->payment->queryOrder($tradeNo);
     }
 
+    public function queryOrderByTradeNo(string $tradeNo): ?array
+    {
+        if (!$this->supportsIndependentVerification() || $this->configuredMethod !== $this->method) {
+            throw new ApiException('Independent verification unavailable');
+        }
+        return $this->payment->queryOrderByTradeNo($tradeNo);
+    }
+
     public function identity(): array
     {
         return [

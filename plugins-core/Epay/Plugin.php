@@ -15,6 +15,24 @@ class Plugin extends AbstractPlugin implements PaymentInterface
 
     public function queryOrder(string $outTradeNo): ?array
     {
+        return $this->queryUpstream(['out_trade_no' => $outTradeNo]);
+    }
+
+    public function queryOrderByTradeNo(string $tradeNo): ?array
+    {
+        return $this->queryUpstream(['trade_no' => $tradeNo]);
+    }
+
+    /**
+     * DUP-UPSTREAM-20261224: one gateway order query, addressed either
+     * by our out_trade_no or by the gateway's own trade_no. The
+     * out_trade_no form returns only ONE upstream order (the first the
+     * gateway created for that merchant order number); when a buyer
+     * re-entered checkout, later upstream orders for the same
+     * out_trade_no are only reachable by their own trade_no.
+     */
+    private function queryUpstream(array $selector): ?array
+    {
         // FIX-P11 (F-G-01-105): this call carries the merchant key. Over a
         // plain http gateway URL the key would travel unencrypted, so the
         // independent-verification call fails closed unless the configured
@@ -30,8 +48,7 @@ class Plugin extends AbstractPlugin implements PaymentInterface
                     'act' => 'order',
                     'pid' => $this->getConfig('pid'),
                     'key' => $this->getConfig('key'),
-                    'out_trade_no' => $outTradeNo,
-                ]);
+                ] + $selector);
             $body = $response->successful() ? $response->json() : null;
             return is_array($body) ? $body : null;
         } catch (\Throwable) {

@@ -188,12 +188,31 @@ class OrderController extends Controller
                 if (!$order->save()) {
                     throw new \RuntimeException('Failed to save order payment method.');
                 }
-                \App\Models\OrderPaymentAttempt::create([
-                    'order_id' => $order->id,
-                    'payment_id' => $method,
-                    'handling_amount' => (int) ($order->handling_amount ?? 0),
-                    'payable_cents' => (int) $order->total_amount + (int) ($order->handling_amount ?? 0),
-                ]);
+                // DUP-UPSTREAM-20261224 (order 709): every checkout used
+                // to mint a fresh attempt, and each attempt's pay URL
+                // made the gateway open a NEW upstream order for the
+                // same out_trade_no — a buyer re-entering checkout a few
+                // times left several upstream orders behind, only one
+                // of which they actually paid. When this payment
+                // instance's latest attempt for the order already
+                // carries the identical quote, reuse it: re-issuing the
+                // same quote must not mint another attempt. A changed
+                // quote (method or payable) still records a new
+                // attempt, exactly as SB-MONEY-015 requires.
+                $payable = (int) $order->total_amount + (int) ($order->handling_amount ?? 0);
+                $latest = \App\Models\OrderPaymentAttempt::where('order_id', $order->id)
+                    ->where('payment_id', $method)
+                    ->latest('id')
+                    ->first();
+                if (!$latest || (int) $latest->payable_cents !== $payable
+                    || (int) $latest->handling_amount !== (int) ($order->handling_amount ?? 0)) {
+                    \App\Models\OrderPaymentAttempt::create([
+                        'order_id' => $order->id,
+                        'payment_id' => $method,
+                        'handling_amount' => (int) ($order->handling_amount ?? 0),
+                        'payable_cents' => $payable,
+                    ]);
+                }
             });
         } catch (\Exception $e) {
             return $this->fail([400, __('Request failed, please try again later')]);
