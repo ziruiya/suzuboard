@@ -21,7 +21,7 @@ class P11PluginEdgeTest extends TestCase
     private function epayPlugin(string $url): EpayPlugin
     {
         $plugin = new EpayPlugin('EPay');
-        $plugin->setConfig(['url' => $url, 'pid' => '1001', 'key' => 'epay-secret']);
+        $plugin->setConfig(['url' => $url, 'pid' => '1001', 'key' => 'test-epay-key-' . bin2hex(random_bytes(6))]);
         return $plugin;
     }
 

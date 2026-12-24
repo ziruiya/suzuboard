@@ -61,8 +61,8 @@ class PaymentGovernanceTest extends VerificationCase
         try {
             $this->actingAdmin();
             $fetch = $this->getJson($this->adminPath('/payment/fetch'))->assertOk()->getContent();
-            $this->assertStringNotContainsString('epay-secret', $fetch);
-            $this->assertStringContainsString(substr(hash('sha256', 'epay-secret'), 0, 8), $fetch);
+            $this->assertStringNotContainsString($this->epayGatewayKey(), $fetch);
+            $this->assertStringContainsString(substr(hash('sha256', $this->epayGatewayKey()), 0, 8), $fetch);
             $this->assertSame('', (new PaymentService('EPay', $this->payment->id))->form()['key']['value']);
             foreach (['fictional-new', '', 'fictional-rotated'] as $key) {
                 $res = $this->postJson($this->adminPath('/payment/save'), [

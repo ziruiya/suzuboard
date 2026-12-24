@@ -177,7 +177,7 @@ namespace Tests\Feature\Payment {
                 'config' => json_encode([
                     'url' => 'https://pay.example.com',
                     'pid' => '1001',
-                    'key' => 'epay-secret',
+                    'key' => $this->epayKey(),
                     'type' => 'alipay',
                 ]),
                 'created_at' => time(),
@@ -185,12 +185,20 @@ namespace Tests\Feature\Payment {
             ]);
         }
 
+        private ?string $epayKey = null;
+
+        /** DA-14: per-instance generated gateway key (config + signing share it). */
+        private function epayKey(): string
+        {
+            return $this->epayKey ??= 'test-epay-key-' . bin2hex(random_bytes(6));
+        }
+
         private function epaySigned(array $params): array
         {
             $signParams = $params;
             unset($signParams['sign_type']);
             ksort($signParams);
-            $params['sign'] = md5(stripslashes(urldecode(http_build_query($signParams))) . 'epay-secret');
+            $params['sign'] = md5(stripslashes(urldecode(http_build_query($signParams))) . $this->epayKey());
             return $params;
         }
 

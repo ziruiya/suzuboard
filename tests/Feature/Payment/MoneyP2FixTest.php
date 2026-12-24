@@ -785,7 +785,7 @@ class MoneyP2FixTest extends TestCase
             'config' => json_encode([
                 'url' => 'https://pay.example.com',
                 'pid' => '1001',
-                'key' => 'epay-secret',
+                'key' => 'test-epay-key-' . bin2hex(random_bytes(6)),
                 'type' => 'alipay',
             ]),
             'created_at' => time(),

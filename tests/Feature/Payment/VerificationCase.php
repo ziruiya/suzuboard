@@ -85,7 +85,7 @@ abstract class VerificationCase extends TestCase
             'trade_status' => 'TRADE_SUCCESS', 'money' => '1.00', 'type' => 'alipay',
         ];
         ksort($params);
-        $params['sign'] = $valid ? md5(stripslashes(urldecode(http_build_query($params))) . 'epay-secret') : 'invalid';
+        $params['sign'] = $valid ? md5(stripslashes(urldecode(http_build_query($params))) . $this->epayGatewayKey()) : 'invalid';
         return $this->post("/api/v1/guest/payment/notify/EPay/{$this->payment->uuid}", $params);
     }
 }

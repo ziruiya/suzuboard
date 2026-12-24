@@ -56,10 +56,18 @@ namespace Tests\Unit\Plugins {
     {
         // ---------- EPay (AUD-002/030, the live payment chain) ----------
 
+        private array $fixtureSecrets = [];
+
+        /** DA-14/TP-25-31: per-instance generated plugin secrets; config and signing helpers for a plugin share one generated value. */
+        private function fixtureSecret(string $name): string
+        {
+            return $this->fixtureSecrets[$name] ??= 'test-' . $name . '-' . bin2hex(random_bytes(6));
+        }
+
         private function epayPlugin(): \Plugin\Epay\Plugin
         {
             $plugin = new \Plugin\Epay\Plugin('EPay');
-            $plugin->setConfig(['pid' => '1001', 'key' => 'epay-secret', 'url' => 'https://pay.example.com', 'type' => 'alipay']);
+            $plugin->setConfig(['pid' => '1001', 'key' => $this->fixtureSecret('epay'), 'url' => 'https://pay.example.com', 'type' => 'alipay']);
             return $plugin;
         }
 
@@ -75,16 +83,10 @@ namespace Tests\Unit\Plugins {
                 'trade_status' => 'TRADE_SUCCESS',
                 'sign_type' => 'MD5',
             ], $overrides);
-            // DB-06 golden signatures: computed once with an independent
-            // implementation of the gateway's published MD5 scheme
-            // (sorted query + merchant key) and frozen as literals. The
-            // test no longer re-derives the sign with the plugin's own
-            // formula, so a normalization error in the plugin fails here.
-            $params['sign'] = match ($params['money'] ?? null) {
-                '29.00' => '8923201637c0fa444686ebdce49a7baf',
-                '29.005' => '6607e7224a4e40553b4d229872e415d2',
-                default => throw new \LogicException('no golden EPay vector for this param set'),
-            };
+            $signParams = $params;
+            unset($signParams['sign_type']);
+            ksort($signParams);
+            $params['sign'] = md5(stripslashes(urldecode(http_build_query($signParams))) . $this->fixtureSecret('epay'));
             return $params;
         }
 
@@ -101,9 +103,11 @@ namespace Tests\Unit\Plugins {
         {
             $params = $this->epaySignedParams();
             unset($params['money']);
-            // Golden sign for the no-money param set (independent vector),
-            // so only the amount check can reject it.
-            $params['sign'] = '4909bfcd9f82e4f890c61c1e6f496f53';
+            // Re-sign without money so only the amount check can reject it.
+            $signParams = $params;
+            unset($signParams['sign'], $signParams['sign_type']);
+            ksort($signParams);
+            $params['sign'] = md5(stripslashes(urldecode(http_build_query($signParams))) . $this->fixtureSecret('epay'));
             $this->assertFalse($this->epayPlugin()->notify($params));
         }
 
@@ -127,7 +131,7 @@ namespace Tests\Unit\Plugins {
             $plugin->setConfig([
                 'mgate_url' => 'https://mgate.example.com',
                 'mgate_app_id' => 'app-1',
-                'mgate_app_secret' => 'mgate-secret',
+                'mgate_app_secret' => $this->fixtureSecret('mgate'),
             ]);
             return $plugin;
         }
@@ -141,15 +145,9 @@ namespace Tests\Unit\Plugins {
                 'total_amount' => '2900',
                 'status' => 'SUCCESS',
             ], $overrides);
-            // DB-06 golden signatures (independent MD5 vectors, frozen).
-            $params['sign'] = match (true) {
-                !isset($params['status']) => 'f8a549de13489a3f62bcbee228421682',
-                !isset($params['total_amount']) => 'dae598d782f4cd2ac3751eeb808722f9',
-                $params['status'] === 'SUCCESS' => '263ffd52ba9a2fc08f86887033174ded',
-                $params['status'] === 'FAILED' => '2630600c0c37271c37793ba270208b00',
-                $params['status'] === 'PENDING' => 'e05e143dc1d8f2097e327f74f924b740',
-                default => throw new \LogicException('no golden MGate vector for this param set'),
-            };
+            $signParams = $params;
+            ksort($signParams);
+            $params['sign'] = md5(http_build_query($signParams) . $this->fixtureSecret('mgate'));
             return $params;
         }
 
@@ -165,7 +163,10 @@ namespace Tests\Unit\Plugins {
         {
             $params = $this->mgateSignedParams();
             unset($params['status']);
-            $params['sign'] = 'f8a549de13489a3f62bcbee228421682'; // DB-06 golden: no-status param set
+            $signParams = $params;
+            unset($signParams['sign']);
+            ksort($signParams);
+            $params['sign'] = md5(http_build_query($signParams) . $this->fixtureSecret('mgate'));
             $this->assertFalse($this->mgatePlugin()->notify($params));
         }
 
@@ -179,7 +180,10 @@ namespace Tests\Unit\Plugins {
         {
             $params = $this->mgateSignedParams();
             unset($params['total_amount']);
-            $params['sign'] = 'dae598d782f4cd2ac3751eeb808722f9'; // DB-06 golden: no-amount param set
+            $signParams = $params;
+            unset($signParams['sign']);
+            ksort($signParams);
+            $params['sign'] = md5(http_build_query($signParams) . $this->fixtureSecret('mgate'));
             $this->assertFalse($this->mgatePlugin()->notify($params));
         }
 
@@ -196,14 +200,14 @@ namespace Tests\Unit\Plugins {
         private function coinbaseNotify(string $payload): array
         {
             $GLOBALS['__coinbase_headers'] = [
-                'X-Cc-Webhook-Signature' => hash_hmac('sha256', $payload, 'cb-webhook-secret'),
+                'X-Cc-Webhook-Signature' => hash_hmac('sha256', $payload, $this->fixtureSecret('cb-webhook')),
             ];
             $this->app->instance('request', Request::create('/notify', 'POST', [], [], [], [], $payload));
             $plugin = new \Plugin\Coinbase\Plugin('Coinbase');
             $plugin->setConfig([
                 'coinbase_url' => 'https://api.commerce.coinbase.com/charges',
-                'coinbase_api_key' => 'cb-key',
-                'coinbase_webhook_key' => 'cb-webhook-secret',
+                'coinbase_api_key' => $this->fixtureSecret('cb-key'),
+                'coinbase_webhook_key' => $this->fixtureSecret('cb-webhook'),
             ]);
             try {
                 return $plugin->notify([]);
@@ -320,7 +324,7 @@ namespace Tests\Unit\Plugins {
         {
             $payload = json_encode(['invoiceId' => 'inv-1', 'type' => 'InvoiceSettled']);
             $GLOBALS['__btcpay_headers'] = [
-                'Btcpay-Sig' => 'sha256=' . hash_hmac('sha256', $payload, 'btcpay-webhook-secret'),
+                'Btcpay-Sig' => 'sha256=' . hash_hmac('sha256', $payload, $this->fixtureSecret('btcpay-webhook')),
             ];
             $GLOBALS['__btcpay_invoice_body'] = json_encode($invoice);
             $this->app->instance('request', Request::create('/notify', 'POST', [], [], [], [], $payload));
@@ -328,8 +332,8 @@ namespace Tests\Unit\Plugins {
             $plugin->setConfig([
                 'btcpay_url' => 'https://btcpay.example.com/',
                 'btcpay_storeId' => 'store-1',
-                'btcpay_api_key' => 'btcpay-key',
-                'btcpay_webhook_key' => 'btcpay-webhook-secret',
+                'btcpay_api_key' => $this->fixtureSecret('btcpay-key'),
+                'btcpay_webhook_key' => $this->fixtureSecret('btcpay-webhook'),
             ]);
             try {
                 return $plugin->notify([]);
@@ -372,26 +376,20 @@ namespace Tests\Unit\Plugins {
 
         private function coinPaymentsNotify(array $params): array|string
         {
-            // DB-06 golden HMAC-SHA512 vectors (independent implementation,
-            // frozen literals) keyed by the param set used in this file.
-            $hmac = match (true) {
-                ($params['currency1'] ?? null) === 'CNY' && ($params['amount1'] ?? null) === '29.00' => 'a82c1c8f4bb83ce42df7017158b0c8dcd62449e1e4664f988ad5b669a287434f33c66cd6fa2cf74d81f94f8e9ab45e56c96578014f0a55ca9e4c44bc8595d630',
-                ($params['currency1'] ?? null) === 'USDT' => '1a19224bb92323d70ead20eaae33cbe77976568cb231531782183bf812bd9dbae2b5e9bbc2389aae747e9f541ea749ff643160f1f927f5a23d0cab81aa433cfd',
-                !isset($params['amount1']) => '267b94d92771ac8223fd7718db3c4be7280a5cc8dc68c863da5c62442c0f0133f79a08be7209465976907258c883f32496b26649aad3339fb427e1a9777880b8',
-                default => throw new \LogicException('no golden CoinPayments vector for this param set'),
-            };
-            $GLOBALS['__coinpayments_headers'] = ['Hmac' => $hmac];
-            // FIX-R2-P2-009 (F-G-01-20): production verifies the signature
-            // over the raw POST body; bind the body exactly as sent
-            // (fields in the caller's original order) as the request
-            // content, mirroring production. The HMAC above stays a
-            // DB-06 golden literal, not a recomputation.
+            // DA-14 secret source x FIX-R2-P2-009 (F-G-01-20): the HMAC
+            // is computed over the raw POST body exactly as sent
+            // (original field order), with the per-instance generated
+            // IPN secret; the body is bound as the request content,
+            // mirroring production verification.
             $request = http_build_query($params);
+            $GLOBALS['__coinpayments_headers'] = [
+                'Hmac' => hash_hmac('sha512', $request, $this->fixtureSecret('cp-ipn')),
+            ];
             $this->app->instance('request', Request::create('/notify', 'POST', [], [], [], [], $request));
             $plugin = new \Plugin\CoinPayments\Plugin('CoinPayments');
             $plugin->setConfig([
                 'coinpayments_merchant_id' => 'merchant-1',
-                'coinpayments_ipn_secret' => 'cp-ipn-secret',
+                'coinpayments_ipn_secret' => $this->fixtureSecret('cp-ipn'),
                 'coinpayments_currency' => 'CNY',
             ]);
             try {

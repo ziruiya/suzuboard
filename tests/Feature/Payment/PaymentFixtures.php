@@ -10,6 +10,18 @@ use App\Models\User;
 
 trait PaymentFixtures
 {
+    private ?string $epayGatewayKey = null;
+
+    /**
+     * DA-14: the EPay gateway key is generated per test instance instead
+     * of being a fixed credential-shaped literal shared by every fixture
+     * and signing helper in the suite.
+     */
+    protected function epayGatewayKey(): string
+    {
+        return $this->epayGatewayKey ??= 'test-epay-key-' . bin2hex(random_bytes(6));
+    }
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -109,7 +121,7 @@ trait PaymentFixtures
             'config' => json_encode([
                 'url' => 'https://pay.example.com',
                 'pid' => '1001',
-                'key' => 'epay-secret',
+                'key' => $this->epayGatewayKey(),
                 'type' => 'alipay',
             ]),
             'created_at' => time(),

@@ -38,7 +38,7 @@ class PaymentNotifyReconciliationTest extends TestCase
         $signParams = $params;
         unset($signParams['sign_type']);
         ksort($signParams);
-        $params['sign'] = md5(stripslashes(urldecode(http_build_query($signParams))) . 'epay-secret');
+        $params['sign'] = md5(stripslashes(urldecode(http_build_query($signParams))) . $this->epayGatewayKey());
         $this->fakeQuery($order, $params);
         return $params;
     }
