@@ -20,34 +20,73 @@ class P11ConsoleCommandsTest extends TestCase
 
     public function test_shard_activate_step3_failure_rolls_back_all_writes(): void
     {
-        $file = tempnam(sys_get_temp_dir(), 'p11-lines-');
-        // Step 1 (catch-up backfill) refuses an empty or unknown line
-        // set, so seed one real server row and feed its id: the test
-        // only exercises the step-3 rollback contract if steps 1-2
-        // genuinely pass first.
-        $lineServer = \App\Models\Server::query()->create([
-            'name' => 'p11-line', 'type' => 'vless', 'host' => 'p11.example.test',
-            'port' => '443', 'server_port' => 443, 'rate' => 1,
-            'group_ids' => ['1'], 'show' => true, 'enabled' => true,
-        ]);
-        file_put_contents($file, $lineServer->id . "\n");
+        // App\Support\Setting hardcodes Cache::store('redis'); the test
+        // environment has no phpredis (same shim as ShardB5SwitchActivationTest).
+        config()->set('cache.stores.redis', ['driver' => 'array']);
+        \Illuminate\Support\Facades\Cache::forgetDriver('redis');
+        app()->forgetInstance(\App\Support\Setting::class);
 
-        // Saboteur: the fourth step-3 write (move switch) blows up after
-        // the activation state and two switches have already been written.
-        // The switch key travels as a query binding, not as SQL text, so
-        // the listener must match bindings as well as the SQL string.
-        // The switch rows are updated by id, so the key name only ever
-        // appears as a binding on the read-before-write inside the
-        // switch write path; match SQL text and bindings alike. The
-        // saboteur is armed only while the command runs — disarmed
-        // before the read-back assertions below (moveEnabled() itself
-        // queries by the key name).
-        $armed = new \stdClass;
-        $armed->on = true;
-        DB::listen(function ($query) use ($armed) {
-            if ($armed->on && (str_contains($query->sql, 'shard_move_enabled')
-                || in_array('shard_move_enabled', $query->bindings, true))) {
-                throw new \RuntimeException('sabotaged move switch write');
+        // Fixture: step 1 (catch-up backfill) ABORTS on an empty line-id
+        // file, so with the original empty file this test never reached
+        // step 3 at all: the old substring sabotage could never fire and
+        // every assertion passed vacuously on the step-1 abort exit
+        // code (verified by probe: exit 1 at step 1, zero settings
+        // writes). Seed the minimal real shape — one shard, one
+        // in-service line listed in the file — so the sequence genuinely
+        // reaches the step-3 writes (same recipe as
+        // ShardB5SwitchActivationTest::test_activate_command_full_sequence).
+        $now = time();
+        DB::table('v2_server_group')->where('id', 1)->delete();
+        DB::table('v2_server_group')->insert([
+            ['id' => 1, 'name' => 'p11-g1', 'created_at' => $now, 'updated_at' => $now],
+        ]);
+        DB::table('v2_server_shard')->where('id', 1)->delete();
+        DB::table('v2_server_shard')->insert([
+            'id' => 1, 'name' => 'p11 shard 1', 'code' => 'g1', 'status' => 1, 'capacity' => null,
+            'subscribe_hosts' => json_encode(['s1.example.invalid']), 'remark' => 'p11 test',
+            'created_at' => $now, 'updated_at' => $now,
+        ]);
+        DB::table('v2_server')->insert([
+            'id' => 101, 'type' => 'vless', 'name' => 'p11-s-101',
+            'host' => 'example.invalid', 'port' => '443', 'server_port' => 443,
+            'group_ids' => json_encode(['1']),
+            'rate' => 1, 'show' => 1, 'enabled' => 1, 'machine_id' => null,
+            'shard_id' => null, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        $file = tempnam(sys_get_temp_dir(), 'p11-lines-');
+        file_put_contents($file, "101\n");
+
+        // Saboteur: the fourth step-3 write (the move switch) blows up
+        // after the activation state and two switches have already been
+        // written. Ground truth (probe-verified): step 3 performs
+        // exactly four UPDATEs on v2_settings, addressed by row id — the
+        // key name appears in neither the SQL text nor the bindings, so
+        // the old str_contains(sql, 'shard_move_enabled') trigger could
+        // never match a write (it could only match reads, which step 3
+        // does not interleave). The trigger therefore resolves the four
+        // setting rows by key name up front and fires on the WRITE that
+        // targets the move switch's row (or carries its key name, for
+        // the insert form). $sabotaged is asserted below, so a trigger
+        // that never fires fails loudly instead of passing vacuously.
+        $rowIds = [];
+        foreach ([ShardPhaseService::ACTIVATION_KEY, ShardPhaseService::AUTOSIGN_KEY, ShardPhaseService::BOUNDARY_KEY, ShardPhaseService::MOVE_KEY] as $key) {
+            $rowIds[$key] = (int) \App\Models\Setting::where('name', $key)->value('id');
+        }
+        $writtenKeys = [];
+        $sabotaged = false;
+        DB::listen(function ($query) use (&$writtenKeys, &$sabotaged, $rowIds) {
+            if (!preg_match('/^\s*(insert\s+into|update)\s+.*v2_settings/i', $query->sql)) {
+                return;
+            }
+            foreach ($rowIds as $key => $rowId) {
+                if (in_array($key, $query->bindings, true) || in_array($rowId, $query->bindings, true)) {
+                    $writtenKeys[] = $key;
+                    if ($key === ShardPhaseService::MOVE_KEY) {
+                        $sabotaged = true;
+                        throw new \RuntimeException('sabotaged move switch write');
+                    }
+                }
             }
         });
 
@@ -62,17 +101,22 @@ class P11ConsoleCommandsTest extends TestCase
         } finally {
             unlink($file);
         }
-        $armed->on = false;
 
-        // Exit-code contract, pinned exactly: a step-3 write failure is
-        // NOT a graceful non-zero return. The sabotage exception escapes
-        // Artisan::call uncaught, so no exit code is ever produced; the
-        // old assertNotSame(0, $exit) could not tell that crash apart
-        // from a clean FAILURE return (and, with the original empty
-        // line file, the command never even reached step 3).
+        // Exit-code contract, pinned exactly (DB-05 form, 088 review
+        // verdict 2): a step-3 write failure is NOT a graceful
+        // non-zero return. The sabotage exception escapes
+        // Artisan::call uncaught, so no exit code is ever produced;
+        // the -1 sentinel + assertNotSame form could not tell that
+        // crash apart from a clean FAILURE return.
         $this->assertNull($exit, 'a step-3 crash must not be mistaken for a graceful failure return');
         $this->assertInstanceOf(\RuntimeException::class, $thrown);
         $this->assertSame('sabotaged move switch write', $thrown->getMessage());
+        $this->assertTrue($sabotaged, 'the sabotage must actually have fired on the move switch write');
+        $this->assertSame(
+            [ShardPhaseService::ACTIVATION_KEY, ShardPhaseService::AUTOSIGN_KEY, ShardPhaseService::BOUNDARY_KEY, ShardPhaseService::MOVE_KEY],
+            $writtenKeys,
+            'the interrupted write must be the fourth step-3 write (the move switch)'
+        );
         $phase = app(ShardPhaseService::class);
         $this->assertFalse($phase->isActivated(), 'activation state must roll back with the failed step 3');
         $this->assertFalse($phase->autosignEnabled(), 'autosign switch must roll back with the failed step 3');
@@ -105,9 +149,28 @@ class P11ConsoleCommandsTest extends TestCase
 
     public function test_admin_secure_path_is_random_persisted_and_stable(): void
     {
+        // App\Support\Setting hardcodes Cache::store('redis'); the test
+        // environment has no phpredis (same shim as AgentNodeVisibilityTest),
+        // so back that store with array for this test.
+        config()->set('cache.stores.redis', ['driver' => 'array']);
+        \Illuminate\Support\Facades\Cache::forgetDriver('redis');
+        app()->forgetInstance(\App\Support\Setting::class);
+
         $path = AdminSecurePath::ensurePersisted();
         $this->assertMatchesRegularExpression('/^[a-f0-9]{32}$/', $path);
         $this->assertSame($path, admin_setting('secure_path'));
         $this->assertSame($path, AdminSecurePath::ensurePersisted(), 'second call must reuse the persisted path');
+
+        // Randomness / cross-install uniqueness: a fixed constant (the
+        // same on every install) would pass the three assertions above.
+        // Clearing the persisted value must produce a DIFFERENT path,
+        // and the generated path must not be the deterministic
+        // app.key-derived fallback.
+        $this->assertNotSame(AdminSecurePath::fallback(), $path, 'persisted path must be random, not the deterministic fallback');
+        admin_setting(['secure_path' => '']);
+        $regenerated = AdminSecurePath::ensurePersisted();
+        $this->assertMatchesRegularExpression('/^[a-f0-9]{32}$/', $regenerated);
+        $this->assertNotSame($path, $regenerated, 'a fresh generation must not reproduce the previous path');
+        $this->assertSame($regenerated, admin_setting('secure_path'));
     }
 }

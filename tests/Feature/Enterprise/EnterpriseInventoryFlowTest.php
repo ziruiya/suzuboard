@@ -61,7 +61,7 @@ class EnterpriseInventoryFlowTest extends EnterpriseTestCase
         return $kit->nodes()->pluck('server_id')->map(fn($id) => (int) $id)->all();
     }
 
-    /** E01 (No-Go): purpose → pay → kit group (not template 5), kit nodes + VIP visible, delivery verified. */
+    /** E01 (No-Go): purpose → pay → kit group (not the template group), kit nodes + VIP visible, delivery verified. */
     public function test_e01_full_purchase_assigns_kit_and_vip_access(): void
     {
         $vip = $this->makeVipServer();
@@ -75,7 +75,7 @@ class EnterpriseInventoryFlowTest extends EnterpriseTestCase
         $kit = $kit->fresh();
         $this->assertSame(Order::STATUS_COMPLETED, (int) $order->status);
         $this->assertSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kit->status);
-        // Hard constraint 1: the template group 5 write-back was overridden.
+        // Hard constraint 1: the template-group write-back was overridden.
         $this->assertSame($kit->stock_group_id, (int) $user->group_id);
         $this->assertNotSame($this->templateGroup->id, (int) $user->group_id);
         $this->assertSame($kit->id, (int) $user->enterprise_kit_id);
@@ -136,11 +136,19 @@ class EnterpriseInventoryFlowTest extends EnterpriseTestCase
             ->where('id', '!=', $kit->id)
             ->get();
         $this->assertCount(1, $others, 'replenishment should have built exactly one replacement kit');
-        $this->assertContains($others->first()->status, [
+        $replenished = $others->first();
+        $this->assertContains($replenished->status, [
             EnterpriseInventoryKit::STATUS_READY,
             EnterpriseInventoryKit::STATUS_VERIFYING,
             EnterpriseInventoryKit::STATUS_BUILDING,
         ]);
+        // F-TP-03-28: the replenished kit must be a complete deliverable
+        // kit, not an empty shell row — both nodes materialised with
+        // servers, both rules claimed by it, and contract snapshots
+        // captured for its current version.
+        $this->assertSame(2, $replenished->nodes()->whereNotNull('server_id')->count(), 'replenished kit must have both nodes materialised');
+        $this->assertSame(2, \App\Models\EnterpriseInventoryRule::where('kit_id', $replenished->id)->count(), 'replenished kit must have both rules claimed');
+        $this->assertGreaterThan(0, \App\Models\EnterpriseKitContractSnapshot::where('kit_id', $replenished->id)->count(), 'replenished kit must carry contract snapshots');
     }
 
     /** E04 (No-Go): duplicate paid()/open() never double-assigns; VIP group merge is idempotent. */
@@ -321,7 +329,9 @@ class EnterpriseInventoryFlowTest extends EnterpriseTestCase
      * E11 (No-Go): unassigned stock nodes are invisible in subscriptions
      * and expose no users — the kit group is empty until the probe
      * identity (verification) or the assigned customer joins it, and the
-     * global-token agent paths refuse them outright (AgentNodeVisibilityTest).
+     * global-token agent paths refuse them outright
+     * (test_e11b_stock_node_refused_on_global_token_agent_path below;
+     * F-TP-03-30: the claim is covered in THIS file, not outsourced).
      */
     public function test_e11_stock_nodes_invisible_and_userless(): void
     {
@@ -334,6 +344,23 @@ class EnterpriseInventoryFlowTest extends EnterpriseTestCase
             $users = ServerService::getAvailableUsers(Server::find($node->server_id));
             $this->assertCount(0, $users, 'a stock node must have no available users before assignment');
         }
+    }
+
+    /**
+     * E11b (F-TP-03-30): the global-token agent path itself, exercised
+     * here: through the strict agent lens a stock (unassigned) node does
+     * not exist — getServer hides it and the deliverability predicate
+     * stays false while it is unassigned.
+     */
+    public function test_e11b_stock_node_refused_on_global_token_agent_path(): void
+    {
+        $kit = $this->buildReadyKit();
+        $serverId = (int) $kit->nodes()->firstOrFail()->server_id;
+        $server = Server::findOrFail($serverId);
+
+        $this->assertFalse((bool) $server->show, 'stock nodes are built hidden');
+        $this->assertNull(ServerService::getServer($server->id), 'global-token agent path must not resolve a stock node');
+        $this->assertFalse(ServerService::isAgentDeliverable($server), 'stock node must not be agent-deliverable while unassigned');
     }
 
     /** E12: renewal keeps group, node ids, entry host/port and the user UUID identical. */

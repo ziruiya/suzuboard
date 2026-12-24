@@ -34,23 +34,99 @@ class EntProbe01Test extends EnterpriseTestCase
 {
     private mixed $realCacheRoot = null;
 
-    /** Make Cache::lock('enterprise-probe-user') time out immediately; all other locks pass through to the real store. */
+    /**
+     * Make the probe lock ('enterprise-probe-user') time out immediately.
+     *
+     * F-TP-03-05: this used to Mockery-replace the Cache facade's lock()
+     * method wholesale, which hard-coupled the fixture to the facade's
+     * method set — any extra Cache::get/put on the probed path would have
+     * died with a mock expectation error and masked a real regression.
+     * The contention now lives at the cache STORE layer: a decorator
+     * delegates every store operation (get/put/forget/...) and every
+     * other lock to the real store untouched, and only lock acquisition
+     * for the probe lock returns the timing-out lock.
+     */
     private function fakeProbeLockContention(): void
-    {
-        // Capture the real cache manager before Mockery swaps the
-        // facade root (and the container binding) for a mock, so
-        // restoreRealCache() can put the genuine manager back.
+    {        // Capture the real cache manager before the facade
+        // root is swapped, so restoreRealCache() can put the
+        // genuine manager back (restore point kept from the
+        // previous fixture form).
         $this->realCacheRoot ??= Cache::getFacadeRoot();
-        $store = Cache::getStore();
         $timeoutLock = Mockery::mock(Lock::class);
         $timeoutLock->shouldReceive('block')->andThrow(new LockTimeoutException('probe lock busy (test)'));
         $timeoutLock->shouldReceive('release')->andReturnTrue();
-        Cache::shouldReceive('lock')
-            ->with(Mockery::on(fn($name) => $name === 'enterprise-probe-user'), Mockery::any())
-            ->andReturn($timeoutLock);
-        Cache::shouldReceive('lock')
-            ->with(Mockery::on(fn($name) => $name !== 'enterprise-probe-user'), Mockery::any())
-            ->andReturnUsing(fn($name, $seconds = 0) => $store->lock($name, $seconds));
+        $timeoutLock->shouldReceive('forceRelease');
+        $timeoutLock->shouldReceive('owner')->andReturn('probe-contention-fixture');
+
+        $store = new class(Cache::getStore(), $timeoutLock) implements \Illuminate\Contracts\Cache\Store, \Illuminate\Contracts\Cache\LockProvider {
+            public function __construct(private object $inner, private object $timeoutLock)
+            {
+            }
+
+            public function get($key)
+            {
+                return $this->inner->get($key);
+            }
+
+            public function many(array $keys)
+            {
+                return $this->inner->many($keys);
+            }
+
+            public function put($key, $value, $seconds)
+            {
+                return $this->inner->put($key, $value, $seconds);
+            }
+
+            public function putMany(array $values, $seconds)
+            {
+                return $this->inner->putMany($values, $seconds);
+            }
+
+            public function increment($key, $value = 1)
+            {
+                return $this->inner->increment($key, $value);
+            }
+
+            public function decrement($key, $value = 1)
+            {
+                return $this->inner->decrement($key, $value);
+            }
+
+            public function forever($key, $value)
+            {
+                return $this->inner->forever($key, $value);
+            }
+
+            public function forget($key)
+            {
+                return $this->inner->forget($key);
+            }
+
+            public function flush()
+            {
+                return $this->inner->flush();
+            }
+
+            public function getPrefix()
+            {
+                return $this->inner->getPrefix();
+            }
+
+            public function lock($name, $seconds = 0, $owner = null)
+            {
+                if ($name === 'enterprise-probe-user') {
+                    return $this->timeoutLock;
+                }
+                return $this->inner->lock($name, $seconds, $owner);
+            }
+
+            public function restoreLock($name, $owner)
+            {
+                return $this->inner->restoreLock($name, $owner);
+            }
+        };
+        Cache::swap(new \Illuminate\Cache\Repository($store));
     }
 
     /**
@@ -206,13 +282,24 @@ class EntProbe01Test extends EnterpriseTestCase
         // deferred result the job consumes (F-TP-03-06).
         $this->fakeProbeLockContention();
 
+        $deadlineWindow = (int) config('suzu_enterprise.delivery_verify_defer_deadline_seconds', 3600);
+        $before = time();
         (new EnterpriseDeliveryVerifyJob($kit->id, $intent->id, 1))->handle(app(EnterpriseInventoryHealthService::class));
+        $after = time();
 
         // Same attempt re-queued (attempt stays 1), intent untouched,
         // no exhaustion alert. R4-M02: the deferral counter and the
         // wall-clock deadline travel with the re-queued job.
-        Queue::assertPushed(EnterpriseDeliveryVerifyJob::class, function ($job) {
-            return $job->attempt === 1 && $job->deferrals === 1 && $job->deferDeadline !== null;
+        // F-TP-03-07: the deadline must be the anchor created at this
+        // first deferral — now + the configured window, within the
+        // wall-clock bounds of this handle() call. A job that re-anchored
+        // the deadline to an arbitrary future time (silently resetting
+        // the deferral budget) would fall outside this window.
+        Queue::assertPushed(EnterpriseDeliveryVerifyJob::class, function ($job) use ($before, $after, $deadlineWindow) {
+            return $job->attempt === 1 && $job->deferrals === 1
+                && $job->deferDeadline !== null
+                && $job->deferDeadline >= $before + $deadlineWindow
+                && $job->deferDeadline <= $after + $deadlineWindow;
         });
         $this->assertSame(EnterpriseOrderIntent::STATUS_RESERVED, $intent->fresh()->status);
         $this->assertSame(0, EnterpriseInventoryAlert::where('kit_id', $kit->id)
@@ -352,6 +439,12 @@ class EntProbe01Test extends EnterpriseTestCase
         $this->assertSame(1, EnterpriseInventoryAlert::where('kit_id', $kit->id)
             ->where('alert_type', EnterpriseInventoryAlert::TYPE_DELIVERY_VERIFY_DEFERRED)
             ->where('status', EnterpriseInventoryAlert::STATUS_OPEN)->count());
+        // F-TP-03-08: the OPEN count alone would also pass if the
+        // implementation first raised two alerts and closed one of them;
+        // the idempotence claim is that exactly one such alert EXISTS.
+        $this->assertSame(1, EnterpriseInventoryAlert::where('kit_id', $kit->id)
+            ->where('alert_type', EnterpriseInventoryAlert::TYPE_DELIVERY_VERIFY_DEFERRED)->count(),
+            'exactly one deferred-exhaustion alert may be created in total, not merely left open');
     }
 
     public function test_delivery_job_failure_advance_carries_deferral_budget(): void

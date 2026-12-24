@@ -81,7 +81,9 @@ class EnterpriseErFixesTest extends EnterpriseTestCase
         $this->buildReadyKit();
         $assigned = app(EnterpriseLifecycleService::class)->drainWaitingIntents();
 
-        $this->assertGreaterThanOrEqual(1, $assigned);
+        // F-TP-03-24: exactly one intent is legitimately waiting here; a drain that
+        // over-assigned (duplicate / foreign intent) returning 2 must fail.
+        $this->assertSame(1, $assigned);
         $this->assertNotNull($user->fresh()->enterprise_kit_id, 'the queued kit was assigned by the drain');
         $f = $fulfillment->fresh();
         $this->assertSame(
@@ -113,7 +115,8 @@ class EnterpriseErFixesTest extends EnterpriseTestCase
         $this->buildReadyKit();
         $assigned = app(EnterpriseLifecycleService::class)->drainWaitingIntents();
 
-        $this->assertGreaterThanOrEqual(1, $assigned, 'ER-006: the valid intent behind the orphan must still drain');
+        // F-TP-03-24: exactly one valid intent sits behind the orphan; pin the count.
+        $this->assertSame(1, $assigned, 'ER-006: the valid intent behind the orphan must still drain');
         $this->assertSame(EnterpriseOrderIntent::STATUS_FAILED, $orphan->fresh()->status, 'the orphan is closed for manual handling');
         $this->assertNotNull($user->fresh()->enterprise_kit_id);
     }
@@ -227,7 +230,9 @@ class EnterpriseErFixesTest extends EnterpriseTestCase
 
         // Attempt 1: one probe, no alert yet, attempt 2 re-dispatched.
         (new EnterpriseDeliveryVerifyJob($kit->id, $intent->id, 1))->handle($health);
-        Queue::assertPushed(EnterpriseDeliveryVerifyJob::class, fn($job) => $job->attempt === 2);
+        // F-TP-03-27: the pushed job must be THIS kit/intent's next attempt —
+        // an unrelated same-class job at attempt 2 must not satisfy this.
+        Queue::assertPushed(EnterpriseDeliveryVerifyJob::class, fn($job) => $job->attempt === 2 && $job->kitId === $kit->id && $job->intentId === $intent->id);
         $this->assertFalse(
             EnterpriseInventoryAlert::where('kit_id', $kit->id)
                 ->where('alert_type', EnterpriseInventoryAlert::TYPE_DELIVERY_VERIFY_FAILED)->exists(),
@@ -266,8 +271,10 @@ class EnterpriseErFixesTest extends EnterpriseTestCase
         try {
             app(EnterpriseKitBuilderService::class)->attachRules($kit, [$pair[0]->id, $pair[1]->id]);
             $this->fail('cross-purpose rules must be refused');
-        } catch (\RuntimeException) {
-            // expected
+        } catch (\RuntimeException $e) {
+            // F-TP-03-25: the refusal must come from the target validation
+            // point, not from any incidental RuntimeException.
+            $this->assertStringContainsString('belongs to a different purpose', $e->getMessage());
         }
         foreach ($pair as $rule) {
             $this->assertSame(EnterpriseInventoryRule::STATUS_READY, $rule->fresh()->status, 'refused rules stay in stock');
@@ -301,8 +308,9 @@ class EnterpriseErFixesTest extends EnterpriseTestCase
         try {
             app(EnterpriseKitBuilderService::class)->attachRules($kit, [$a->id, $b->id]);
             $this->fail('a pair landing on two different machines must be refused');
-        } catch (\RuntimeException) {
-            // expected
+        } catch (\RuntimeException $e) {
+            // F-TP-03-25: pin the refusal reason (pair target mismatch).
+            $this->assertStringContainsString('rule pair targets differ', $e->getMessage());
         }
         $this->assertSame(EnterpriseInventoryRule::STATUS_READY, $a->fresh()->status, 'ER-009: a failed confirm must not leave rules claimed');
         $this->assertSame(EnterpriseInventoryRule::STATUS_READY, $b->fresh()->status);
@@ -325,8 +333,12 @@ class EnterpriseErFixesTest extends EnterpriseTestCase
         try {
             $builder->attachRules($kit->fresh(), [$pair2[0]->id, $pair2[1]->id]);
             $this->fail('a second confirmation on a built kit must be refused');
-        } catch (\RuntimeException) {
-            // expected
+        } catch (\RuntimeException $e) {
+            // F-TP-03-25: pin the refusal reason — for a kit that already
+            // completed building, the builder's first guard is the status
+            // guard (verified against the live message: 'kit is not
+            // awaiting rules (status READY)').
+            $this->assertStringContainsString('kit is not awaiting rules', $e->getMessage());
         }
         foreach ($pair2 as $rule) {
             $this->assertSame(EnterpriseInventoryRule::STATUS_READY, $rule->fresh()->status);

@@ -25,7 +25,6 @@ use Illuminate\Support\Str;
 
 class EnterpriseBlueprintEvaluatorTest extends EnterpriseTestCase
 {
-    private const M08_MESSAGE = 'stock migrated to own-relay entries (ENT-R2); legacy replenishment paused until the binding-aware builder lands';
 
     private ServerMachine $relay;
     private ServerMachine $backupRelay;
@@ -118,7 +117,16 @@ class EnterpriseBlueprintEvaluatorTest extends EnterpriseTestCase
     private function alert(?EnterprisePurpose $purpose = null): Alert
     {
         $purpose ??= $this->purpose;
-        return Alert::raise($purpose->id, null, Alert::TYPE_BLUEPRINT_INCOMPLETE, "Purpose {$purpose->code}: " . self::M08_MESSAGE);
+        // F-TP-03-18: the pre-existing alert's message is a STALE summary
+        // from an earlier evaluation era. It is composed through the
+        // production summary composer (with a synthetic legacy reason
+        // code) instead of copying any production message text verbatim,
+        // so the fixture cannot drift from the real summary format.
+        $staleSummary = EnterpriseBlueprintEvaluator::summary($purpose, [
+            'verdict' => 'INCOMPLETE',
+            'reasons' => ['LEGACY_STOCK_MIGRATED'],
+        ]);
+        return Alert::raise($purpose->id, null, Alert::TYPE_BLUEPRINT_INCOMPLETE, $staleSummary);
     }
 
     private function binding(Kit $kit, string $role = 'backup'): Binding
@@ -155,8 +163,14 @@ class EnterpriseBlueprintEvaluatorTest extends EnterpriseTestCase
         $this->assertSame('KEPT_OPEN', $this->evaluateAlerts()[$this->purpose->id]['action']);
         $this->assertSame(Alert::STATUS_OPEN, $alert->refresh()->status);
         $this->assertStringContainsString('KIT_BINDING_MISSING', $alert->message);
-        $audit = Log::where('event', 'blueprint.alert_reason_changed')->sole();
-        $this->assertSame($oldMessage, json_decode($audit->detail, true)['old_message']);
+        // F-TP-03-23: scope to this alert's audit row (sole() over the
+        // whole event class would break the day the path legitimately
+        // writes another alert's reason-changed row first).
+        $audits = Log::where('event', 'blueprint.alert_reason_changed')->get()
+            ->filter(fn($log) => (json_decode($log->detail, true)['alert_id'] ?? null) === $alert->id)
+            ->values();
+        $this->assertCount(1, $audits);
+        $this->assertSame($oldMessage, json_decode($audits[0]->detail, true)['old_message']);
     }
 
     public function test_t03_applied_binding_is_in_progress_and_keeps_alert_open(): void
@@ -286,7 +300,12 @@ class EnterpriseBlueprintEvaluatorTest extends EnterpriseTestCase
         $this->assertSame('NONE', $this->evaluateAlerts()[$this->purpose->id]['action']);
         $this->assertSame($before, $this->tableState([Alert::class, Log::class]));
         $this->assertSame(Alert::STATUS_RESOLVED, $resolved->refresh()->status);
-        $this->assertSame('blueprint.alert_auto_resolved', Log::sole()->event);
+        // F-TP-03-23: this alert's audit rows, not the global log table —
+        // other purposes' audit rows must not break this test.
+        $resolvedAudits = Log::where('event', 'blueprint.alert_auto_resolved')->get()
+            ->filter(fn($log) => (json_decode($log->detail, true)['alert_id'] ?? null) === $resolved->id)
+            ->values();
+        $this->assertCount(1, $resolvedAudits);
 
         $this->purpose->kits()->delete();
         $this->assertSame('RAISED', $this->evaluateAlerts()[$this->purpose->id]['action']);
@@ -321,7 +340,7 @@ class EnterpriseBlueprintEvaluatorTest extends EnterpriseTestCase
         $this->assertFalse($this->purpose->blueprintComplete());
     }
 
-    public function test_t17_evaluator_query_error_leaves_the_purpose_alert_untouched(): void
+    public function test_t22_evaluator_query_error_leaves_the_purpose_alert_untouched(): void
     {
         $alert = $this->alert();
         $this->mock(EnterpriseBlueprintEvaluator::class, function ($mock) {
@@ -339,15 +358,27 @@ class EnterpriseBlueprintEvaluatorTest extends EnterpriseTestCase
     {
         $this->kit();
         $this->alert();
-        $models = [Alert::class, Log::class, Kit::class, Binding::class, RelayRule::class, Rule::class, Snapshot::class];
+        // F-TP-03-22: the zero-write evidence must cover every database
+        // connection (a write on a non-default connection used to be
+        // invisible to the default connection's query log) and the
+        // config / migration-step tables as well as the seven models
+        // originally watched.
+        $models = [Alert::class, Log::class, Kit::class, Binding::class, RelayRule::class, Rule::class, Snapshot::class, EnterpriseInventoryConfig::class, EnterpriseMigrationStep::class];
         $before = $this->tableState($models);
-        DB::enableQueryLog();
-        DB::flushQueryLog();
+        $connections = array_keys((array) config('database.connections'));
+        foreach ($connections as $name) {
+            DB::connection($name)->enableQueryLog();
+            DB::connection($name)->flushQueryLog();
+        }
         $this->artisan('enterprise:blueprint-evaluate', ['--purpose' => $this->purpose->id, '--dry-run' => true])
             ->expectsOutput("#{$this->purpose->id} {$this->purpose->code} COMPLETE WOULD_RESOLVE")
             ->assertSuccessful();
-        $queries = DB::getQueryLog();
-        DB::disableQueryLog();
+        $queries = [];
+        foreach ($connections as $name) {
+            $queries = array_merge($queries, DB::connection($name)->getQueryLog());
+            DB::connection($name)->disableQueryLog();
+        }
+        $this->assertNotEmpty($queries, 'query-log evidence must actually have observed the dry run');
         foreach ($queries as $query) {
             $this->assertMatchesRegularExpression('/^select\\b/i', $query['query']);
         }
@@ -586,9 +617,19 @@ class EnterpriseBlueprintEvaluatorTest extends EnterpriseTestCase
         $duplicate->relay_machine_id = $occupied->relay_machine_id;
         $duplicate->ingress_port = $occupied->ingress_port;
 
-        $this->expectException(QueryException::class);
-        $this->expectExceptionMessage('suzu_enterprise_entry_bindings.relay_machine_id, suzu_enterprise_entry_bindings.ingress_port');
-        $duplicate->save();
+        // F-TP-03-20: pin the behaviour (the duplicate is rejected with
+        // a QueryException and nothing is persisted), not the database
+        // driver's error-message spelling or the index's column list —
+        // those change with the driver or an index rename without the
+        // behaviour changing.
+        $bindingsBefore = Binding::count();
+        try {
+            $duplicate->save();
+            $this->fail('a duplicate (relay_machine_id, ingress_port) binding must be rejected');
+        } catch (QueryException) {
+            // expected: unique-key rejection, whatever its message text
+        }
+        $this->assertSame($bindingsBefore, Binding::count(), 'the rejected duplicate must not be persisted');
     }
 
     public function test_r2_foreign_node_and_retired_rule_references_fail_c10(): void
