@@ -174,14 +174,27 @@ class InstallUpdateHardeningTest extends TestCase
         $this->assertStringNotContainsString('PDO secret SQL', $response->getContent());
     }
 
-    public function test_500_page_escapes_exception_details_when_debug_is_on(): void
+    public function test_500_page_renders_only_generic_message_regardless_of_debug_mode(): void
     {
-        Config::set('app.debug', true);
+        // F-V-02-11 contract: the 500 page is a constant generic message in
+        // every mode. The exception message (in any form), the exception
+        // class name and stack-trace fragments must never appear; the old
+        // debug-on branch that rendered the (escaped) message is the defect.
+        foreach ([true, false] as $debug) {
+            Config::set('app.debug', $debug);
+            $mode = $debug ? 'debug on' : 'debug off';
 
-        $html = view('errors.500', ['exception' => new \Exception('<script>alert(1)</script> debug detail')])->render();
+            $exception = new \Exception('<script>alert(1)</script> debug detail');
+            $html = view('errors.500', ['exception' => $exception])->render();
 
-        $this->assertStringContainsString('debug detail', $html);
-        $this->assertStringContainsString('&lt;script&gt;', $html);
-        $this->assertStringNotContainsString('<script>alert(1)</script>', $html);
+            $this->assertStringContainsString('Server Error', $html, $mode);
+            $this->assertStringNotContainsString('debug detail', $html, $mode);
+            $this->assertStringNotContainsString('<script>alert(1)</script>', $html, $mode);
+            $this->assertStringNotContainsString('&lt;script&gt;', $html, $mode);
+            $this->assertStringNotContainsString('alert(1)', $html, $mode);
+            $this->assertStringNotContainsString($exception::class, $html, $mode);
+            $this->assertStringNotContainsString('#0', $html, $mode);
+            $this->assertStringNotContainsString('InstallUpdateHardeningTest.php', $html, $mode);
+        }
     }
 }
