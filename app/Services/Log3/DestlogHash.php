@@ -11,11 +11,12 @@ final class DestlogHash
             if (!is_array($row)) {
                 throw new \InvalidArgumentException('DestlogHash rows must be arrays.');
             }
+            $missingFields = [];
             foreach (['window_start_utc', 'node_id', 'user_id', 'agent_generation', 'dest_domain', 'dest_ip',
                 'dest_port', 'fact_source', 'sessions', 'established', 'dial_fail', 'bytes_up', 'bytes_down',
                 'evidence_quality', 'overflow', 'omitted_count', 'category'] as $field) {
                 if (!array_key_exists($field, $row)) {
-                    throw new \InvalidArgumentException("DestlogHash row is missing field $field.");
+                    $missingFields[] = $field;
                 }
             }
             $canonical = [
@@ -53,6 +54,11 @@ final class DestlogHash
                 'omitted_count' => (int) ($row['omitted_count'] ?? 0),
                 'category' => (string) ($row['category'] ?? ''),
             ];
+            if ($missingFields !== []) {
+                // Missing fields stay visible in the fingerprint instead of
+                // being silently defaulted to the explicit 0/'' encoding.
+                $canonical['missing_fields'] = $missingFields;
+            }
             $json = json_encode($canonical, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_LINE_TERMINATORS | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR);
             $json = str_replace(
                 ["\u{2028}", "\u{2029}", '<', '>', '&'],

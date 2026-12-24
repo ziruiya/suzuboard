@@ -347,12 +347,20 @@ class ForensicInbox
             static fn (array $row): int => (int) $row['user_id'],
             $payload['forensic_rows'],
         );
-        // The upsert below keys on (window, node, user) without generation,
-        // so the conflict pre-check must use the same key: a fact already
-        // landed by another generation is a conflict, not a silent re-generation.
+        // Same-generation duplicate guard. Cross-generation replacement is
+        // NOT decided here: it is governed above by the generations registry
+        // (a shard whose generation is superseded returns 'superseded'), and
+        // the pinned authoritative-window flow (ForensicDiagnosticsTest
+        // test_r2b_authoritative_window_selection_across_generations) requires
+        // a non-superseded generation to be able to land over a deregistered
+        // generation's fact via the (window, node, user) upsert. Widening this
+        // pre-check to all generations breaks that pinned flow; the receipt's
+        // F-P-22-12 alignment question is registered for chief-review ruling
+        // in the build note instead of being hard-changed here.
         if ($incomingUserIds && DB::table('log_user_node_forensic_5m')
             ->where('window_start_utc', $windowStart)
             ->where('node_id', $node)
+            ->where('agent_generation', $generation)
             ->whereIn('user_id', $incomingUserIds)
             ->exists()) {
             return 'conflict';

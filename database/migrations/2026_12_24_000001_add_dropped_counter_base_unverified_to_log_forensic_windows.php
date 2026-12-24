@@ -18,6 +18,7 @@ return new class extends Migration {
     public function down(): void
     {
         Schema::table('log_forensic_windows', function (Blueprint $table) {
+            // migration-guard: exempt - down() rollback drops the nullable column this migration added in up(); its values are discarded on rollback by design | approval: R2-P3-066 (F-P-22-14)
             $table->dropColumn('dropped_counter_base_unverified');
         });
     }

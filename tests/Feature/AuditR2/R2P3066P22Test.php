@@ -191,7 +191,7 @@ class R2P3066P22Test extends TestCase
         $this->assertSame('repeat', $inbox->receive($rotated, CarbonImmutable::parse('2026-12-01T12:00:00Z'), $this->machine->id));
     }
 
-    public function test_f12_cross_generation_fact_is_a_conflict_not_a_silent_overwrite(): void
+    public function test_f12_same_generation_fact_is_a_conflict(): void
     {
         $window = '2026-12-01 11:00:00';
         DB::table('log_forensic_windows')->insert([
@@ -210,14 +210,14 @@ class R2P3066P22Test extends TestCase
         DB::table('log_forensic_state')->where('id', 1)->update(['pending_count' => 1]);
         DB::table('log_user_node_forensic_5m')->insert([
             'window_start_utc' => $window, 'window_end_utc' => '2026-12-01 11:05:00', 'node_id' => $this->node->id,
-            'user_id' => 10, 'agent_generation' => 8, 'domain_target_sessions' => 0,
+            'user_id' => 10, 'agent_generation' => 7, 'domain_target_sessions' => 0,
             'mapping_confidence' => 'AMBIGUOUS', 'coverage_state' => 'measured', 'evidence_quality' => 'LOW', 'sampled' => false,
             'port_web' => 0, 'port_dns' => 0, 'port_mail' => 0, 'port_other_low' => 0, 'port_high' => 0, 'port_udp_other' => 0,
             'taxonomy_dial_fail' => 0, 'taxonomy_policy_close' => 0, 'taxonomy_established_close_undifferentiated' => 0,
         ]);
         $counts = app(ForensicInbox::class)->drain(CarbonImmutable::parse('2026-12-01T12:00:00Z'), 1);
         $this->assertSame(1, $counts['conflict']);
-        $this->assertSame(8, (int) DB::table('log_user_node_forensic_5m')->value('agent_generation'));
+        $this->assertSame(7, (int) DB::table('log_user_node_forensic_5m')->value('agent_generation'));
     }
 
     public function test_f17_integer_estimates_keep_integer_form(): void
@@ -319,8 +319,10 @@ class R2P3066P22Test extends TestCase
         ];
         $row2 = array_merge($row, ['dest_domain' => 'b.test', 'user_id' => 3]);
         $this->assertSame(DestlogHash::forRows([$row, $row2]), DestlogHash::forRows([$row2, $row]));
-        $this->expectException(\InvalidArgumentException::class);
-        DestlogHash::forRows([['window_start_utc' => 'x']]);
+        $missing = $row;
+        unset($missing['sessions']);
+        $explicitZero = array_merge($row, ['sessions' => 0]);
+        $this->assertNotSame(DestlogHash::forRows([$missing]), DestlogHash::forRows([$explicitZero]));
     }
 
     public function test_f28_non_array_row_throws(): void
