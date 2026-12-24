@@ -143,7 +143,10 @@ async function route() {
       add(page, 'h2', '客户端下载')
       const links = add(page, 'section')
       for (const [label, url] of Object.entries(config.download_urls || {})) {
-        if (url && /^https?:$/.test(new URL(url, location.href).protocol)) add(links, 'a', label, url)
+        if (!url) continue
+        let protocol
+        try { protocol = new URL(url, location.href).protocol } catch { continue }
+        if (/^https?:$/.test(protocol)) add(links, 'a', label, url)
       }
       if (!links.childElementCount) add(page, 'p', '暂无下载链接')
     } else if (['/login','/register'].includes(path)) authForm(page, path.slice(1))
@@ -152,6 +155,7 @@ async function route() {
       const plans = path === '/plans'
       add(page, 'h1', plans ? '套餐' : '我的订单')
       const items = await api(plans ? '/api/v1/user/plan/fetch' : '/api/v1/user/order/fetch')
+      if (!Array.isArray(items)) throw new Error('数据格式无效')
       if (!items.length) add(page, 'p', '暂无记录')
       for (const item of items) {
         const row = add(page, 'article')

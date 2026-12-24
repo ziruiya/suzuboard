@@ -44,3 +44,4 @@ compose.split.yaml
 # Payment keys must never enter the repository.
 /storage/secrets/
 shell/dist/
+shell/BUILD-MANIFEST.json

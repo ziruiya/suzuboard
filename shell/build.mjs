@@ -22,13 +22,12 @@ for (const file of ['app.js', 'styles.css']) {
   const data = read('src/' + file)
   const path = 'assets/' + file.replace('.', '.' + hash(data).slice(0,8) + '.')
   emit(path, data)
-  html = html.replace('/assets/' + file, '/' + path)
+  const replaced = html.replace('/assets/' + file, '/' + path)
+  if (replaced === html) throw new Error('src/index.html does not reference /assets/' + file)
+  html = replaced
 }
 emit('index.html', html)
 for (const page of ['404.html','502.html']) emit(page, read('src/' + page))
-emit('runtime-config.example.js', `// EXAMPLE ONLY
-window.__SUZU_OPS__ = {"version":1,"site_name":"示例服务","download_urls":{"desktop":"/download/example"}};
-`)
-const path = 'dist/BUILD-MANIFEST.json'
+const path = 'BUILD-MANIFEST.json'
 writeFileSync(path, JSON.stringify(manifest, null, 2) + '\n')
 console.log(path)

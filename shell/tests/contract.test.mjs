@@ -3,9 +3,13 @@ import { createServer } from '../server.mjs'
 import http from 'node:http'
 import net from 'node:net'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, cpSync, existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const shellDir = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 const host = '127.0.0.1'
 const cookie = 'x=y; Path=/; HttpOnly'
@@ -43,10 +47,13 @@ stub.on('upgrade', (req,socket) => {
   socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n')
   socket.pipe(socket)
 })
-const dir = mkdtempSync('./.fixture-')
+const dir = mkdtempSync(join(shellDir, '.fixture-'))
 mkdirSync(dir + '/assets')
 writeFileSync(dir + '/index.html','<main>shell</main>')
+writeFileSync(dir + '/404.html','<main>missing</main>')
+writeFileSync(dir + '/502.html','<main>bad gateway</main>')
 writeFileSync(dir + '/assets/app.deadbeef.js','example')
+writeFileSync(dir + '/assets/plain.js','example')
 // Restricted runners may forbid bind(). Keep both HTTP parsers and the wire format.
 function wire(server) {
   const [client, peer] = duplexPair()
@@ -116,7 +123,7 @@ try {
     local = createServer({dist:dir,timeout:500,connect:() => wire(stub)})
   }
   if (!local) {
-    child = spawn(process.execPath, ['server.mjs'], {stdio:['ignore','pipe','inherit'],env:{
+    child = spawn(process.execPath, [join(shellDir, 'server.mjs')], {cwd:shellDir, stdio:['ignore','pipe','inherit'],env:{
       ...process.env, PORT:'0', SHELL_DIST:dir, SHELL_PROXY_TIMEOUT_MS:'500',
       SHELL_UPSTREAM:'http://'+host+':'+stub.address().port
     }})
@@ -195,9 +202,75 @@ try {
     assert.equal(handshake.url,'/api/socket')
   })
   await test('health probe and no POST retry', () => {
-    const src = readFileSync('src/app.js','utf8')
+    const src = readFileSync(new URL('../src/app.js', import.meta.url),'utf8')
     assert.doesNotMatch(src,/method:\s*['"]POST['"][\s\S]{0,200}retry/)
     assert.ok(src.includes('/api/v1/guest/comm/config'))
+  })
+  await test('error pages carry their own status', async () => {
+    const missing = await request('/404.html')
+    assert.equal(missing.status,404); assert.equal(missing.body,'<main>missing</main>')
+    const bad = await request('/502.html')
+    assert.equal(bad.status,502); assert.equal(bad.body,'<main>bad gateway</main>')
+  })
+  await test('static miss and proxy failure serve styled error pages', async () => {
+    const miss = await request('/assets/missing.js')
+    assert.equal(miss.status,404); assert.equal(miss.body,'<main>missing</main>')
+    const failure = await request('/api/slow')
+    assert.equal(failure.status,502); assert.equal(failure.body,'<main>bad gateway</main>')
+    assert.equal(failure.headers['content-type'],'text/html')
+  })
+  await test('security headers on static responses', async () => {
+    const page = await request('/deep/link')
+    assert.equal(page.headers['x-content-type-options'],'nosniff')
+    assert.equal(page.headers['referrer-policy'],'same-origin')
+    assert.equal(page.headers['content-security-policy'],"frame-ancestors 'self'")
+  })
+  await test('immutable cache only for content-hashed assets', async () => {
+    assert.equal((await request('/assets/app.deadbeef.js')).headers['cache-control'],'public, max-age=31536000, immutable')
+    assert.equal((await request('/assets/plain.js')).headers['cache-control'],'no-store')
+  })
+  await test('asset path rejection surface', async () => {
+    for (const path of ['/assets/../index.html','/assets/%2e%2e/index.html','/assets//app.deadbeef.js','/assets/'])
+      assert.equal((await request(path)).status,404,path)
+  })
+  await test('non-GET/HEAD method on static path is 405', async () => {
+    assert.equal((await request('/deep/link','payload')).status,405)
+  })
+  await test('bare proxy prefixes reach upstream, near prefixes do not', async () => {
+    assert.equal((await request('/api')).status,404)
+    assert.equal((await request('/s')).status,404)
+    const near = await request('/apis')
+    assert.equal(near.status,200); assert.equal(near.body,'<main>shell</main>')
+  })
+  await test('app.js guards malformed config and payloads', () => {
+    const src = readFileSync(new URL('../src/app.js', import.meta.url),'utf8')
+    assert.match(src,/try \{ protocol = new URL\(url, location\.href\)\.protocol \} catch \{ continue \}/)
+    assert.match(src,/if \(!Array\.isArray\(items\)\) throw new Error\('数据格式无效'\)/)
+  })
+  await test('build output carries no fingerprints or example config', () => {
+    const tmp = mkdtempSync(join(shellDir, '.build-'))
+    try {
+      cpSync(join(shellDir, 'src'), join(tmp, 'src'), {recursive:true})
+      cpSync(join(shellDir, 'build.mjs'), join(tmp, 'build.mjs'))
+      cpSync(join(shellDir, 'VERSION'), join(tmp, 'VERSION'))
+      const git = args => spawnSync('git', args, {cwd:tmp, encoding:'utf8'})
+      assert.equal(git(['init','-q']).status,0)
+      assert.equal(git(['-c','user.email=t@t','-c','user.name=t','commit','-q','--allow-empty','-m','x']).status,0)
+      const run = spawnSync(process.execPath, ['build.mjs'], {cwd:tmp, encoding:'utf8'})
+      assert.equal(run.status,0,run.stderr)
+      assert.equal(existsSync(join(tmp, 'dist', 'BUILD-MANIFEST.json')),false)
+      assert.equal(existsSync(join(tmp, 'dist', 'runtime-config.example.js')),false)
+      const manifest = JSON.parse(readFileSync(join(tmp, 'BUILD-MANIFEST.json'),'utf8'))
+      assert.ok(manifest.base_commit); assert.ok(manifest.files['index.html'])
+      const html = readFileSync(join(tmp, 'dist', 'index.html'),'utf8')
+      assert.match(html,/\/assets\/app\.[0-9a-f]{8}\.js/)
+      assert.match(html,/\/assets\/styles\.[0-9a-f]{8}\.css/)
+      const broken = readFileSync(join(tmp, 'src', 'index.html'),'utf8').replace('/assets/app.js','/assets/app')
+      writeFileSync(join(tmp, 'src', 'index.html'), broken)
+      const rerun = spawnSync(process.execPath, ['build.mjs'], {cwd:tmp, encoding:'utf8'})
+      assert.notEqual(rerun.status,0)
+      assert.match(rerun.stderr,/does not reference \/assets\/app\.js/)
+    } finally { rmSync(tmp,{recursive:true,force:true}) }
   })
   console.log(`CONTRACT TESTS: ${passed}/${total} PASS`)
 } finally {
