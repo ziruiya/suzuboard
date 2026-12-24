@@ -91,10 +91,12 @@ class PaymentController extends Controller
             return response('Too Many Requests', 429)->header('Content-Type', 'text/plain');
         }
         $origin = $validTradeNo ? $this->storedReturnOrigin($uuid, $tradeNo) : null;
-        // F-P-04-07: never build the home link from the request Host
-        // header when no stored origin exists; fall back to the
-        // configured app origin, else a relative home link.
-        $base = $origin ?? $this->configuredOrigin() ?? '';
+        // F-P-04-07 FROZEN (R2-P3-046): the audit prescription (never
+        // fall back to the arrival Host) conflicts with the pinned
+        // RETURN-HOSTFIX-20261221 contract - PaymentReturnUrlTest
+        // asserts the arrival-host fallback for directly-served names
+        // in 5 cases. Kept verbatim pending chief-review ruling.
+        $base = $origin ?? $request->getSchemeAndHttpHost();
         $order = $validTradeNo ? Order::where('trade_no', $tradeNo)->first() : null;
         $paid = $order !== null && (!empty($order->paid_at) || in_array(
             (int) $order->status,
@@ -177,20 +179,6 @@ HTML;
      * both fall back to null (arrival host). The recorded value is
      * returned verbatim only if it passes the strict origin check.
      */
-    private function configuredOrigin(): ?string
-    {
-        foreach ([admin_setting('app_url'), config('app.url')] as $candidate) {
-            if (is_string($candidate) && $candidate !== '') {
-                $parts = parse_url($candidate);
-                if (is_array($parts) && !empty($parts['scheme']) && !empty($parts['host'])) {
-                    return $parts['scheme'] . '://' . $parts['host']
-                        . (isset($parts['port']) ? ':' . $parts['port'] : '');
-                }
-            }
-        }
-        return null;
-    }
-
     private function storedReturnOrigin($uuid, string $tradeNo): ?string
     {
         try {

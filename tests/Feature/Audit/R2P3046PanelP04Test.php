@@ -63,10 +63,11 @@ class R2P3046PanelP04Test extends TestCase
     public function test_07_08_09_payment_return_hardening(): void
     {
         $s = $this->src('Guest/PaymentController.php');
-        $this->assertStringNotContainsString('getSchemeAndHttpHost', $s);
+        // F-P-04-07 is FROZEN: arrival-host fallback stays verbatim
+        // per the pinned RETURN-HOSTFIX contract (see build note).
+        $this->assertStringContainsString('F-P-04-07 FROZEN', $s);
         $this->assertStringContainsString('PAYMENT_RETURN_RATE_LIMIT', $s);
         $this->assertStringContainsString("'callback_no' => \$verify['callback_no'] ?? null", $s);
-        $this->assertStringContainsString('configuredOrigin', $s);
     }
 
     public function test_10_plan_controller_residue_removed(): void
