@@ -54,7 +54,7 @@ class NodeCertCredentialTest extends TestCase
             'port' => 443, 'server_port' => 443, 'rate' => '1', 'group_id' => [1], 'enabled' => true,
             'cert_config' => [
                 'cert_mode' => 'dns',
-                'domain' => 'old.suzu.club',
+                'domain' => 'old.example.test',
                 'dns_provider' => 'cloudflare',
                 'dns_env' => ['CLOUDFLARE_DNS_API_TOKEN' => self::FLEET_TOKEN],
                 'email' => 'ops@suzu.example',
@@ -68,7 +68,7 @@ class NodeCertCredentialTest extends TestCase
             'api.cloudflare.com/client/v4/zones*' => Http::response([
                 'success' => true,
                 'result' => [
-                    ['id' => 'zone-suzu', 'name' => 'suzu.club'],
+                    ['id' => 'zone-suzu', 'name' => 'example.test'],
                     ['id' => 'zone-other', 'name' => 'example.com'],
                 ],
                 'result_info' => ['total_pages' => 1],
@@ -92,7 +92,7 @@ class NodeCertCredentialTest extends TestCase
         $this->seedFleetNode();
         $this->fakeCloudflareOk();
 
-        $config = CertCredentialReference::dnsCertConfig('hkb.suzu.club');
+        $config = CertCredentialReference::dnsCertConfig('hkb.example.test');
 
         $this->assertSame('dns', $config['cert_mode']);
         $this->assertSame(['CLOUDFLARE_DNS_API_TOKEN' => self::MINTED_TOKEN], $config['dns_env']);
@@ -108,7 +108,7 @@ class NodeCertCredentialTest extends TestCase
             $resources = $policies[0]['resources'] ?? [];
             return array_keys($resources) === ['com.cloudflare.api.account.zone.zone-suzu']
                 && ($policies[0]['permission_groups'][0]['id'] ?? null) === 'grp-dns-write'
-                && str_contains($request->data()['name'] ?? '', 'hkb.suzu.club');
+                && str_contains($request->data()['name'] ?? '', 'hkb.example.test');
         });
     }
 
@@ -118,7 +118,7 @@ class NodeCertCredentialTest extends TestCase
         config()->set('suzu_endpoint.cloudflare.node_token.minting_enabled', false);
         Http::fake();
 
-        $config = CertCredentialReference::dnsCertConfig('hkb.suzu.club');
+        $config = CertCredentialReference::dnsCertConfig('hkb.example.test');
 
         $this->assertArrayNotHasKey('dns_env', $config, 'no credential may be issued — least of all a cloned one');
         $this->assertFalse(CertCredentialReference::isComplete($config));
@@ -130,7 +130,7 @@ class NodeCertCredentialTest extends TestCase
         $this->seedFleetNode();
         Http::fake(['api.cloudflare.com/*' => Http::response(['success' => false], 500)]);
 
-        $config = CertCredentialReference::dnsCertConfig('hkb.suzu.club');
+        $config = CertCredentialReference::dnsCertConfig('hkb.example.test');
 
         $this->assertArrayNotHasKey('dns_env', $config);
     }
@@ -161,7 +161,7 @@ class NodeCertCredentialTest extends TestCase
         config()->set('suzu_endpoint.cloudflare.node_token.minting_enabled', false);
         Http::fake();
 
-        $config = CertCredentialReference::dnsCertConfig('hkb.suzu.club');
+        $config = CertCredentialReference::dnsCertConfig('hkb.example.test');
 
         $this->assertSame('ops@suzu.example', $config['email']);
         $this->assertArrayNotHasKey('dns_env', $config);

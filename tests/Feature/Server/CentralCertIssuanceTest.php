@@ -208,7 +208,7 @@ class CentralCertIssuanceTest extends TestCase
         }
         return Http::response([
             'success' => true,
-            'result' => [['id' => 'zone-suzu', 'name' => 'suzu.club']],
+            'result' => [['id' => 'zone-suzu', 'name' => 'example.test']],
             'result_info' => ['total_pages' => 1],
         ]);
     }
@@ -311,7 +311,7 @@ class CentralCertIssuanceTest extends TestCase
 
     public function test_new_node_config_shapes_carry_no_dns01_credential(): void
     {
-        $named = CertCredentialReference::newNodeCertConfig('node1.suzu.club');
+        $named = CertCredentialReference::newNodeCertConfig('node1.example.test');
         $this->assertSame('content', $named['cert_mode']);
         $this->assertSame('central', $named['managed_by']);
         $this->assertArrayNotHasKey('dns_env', $named);
@@ -327,15 +327,15 @@ class CentralCertIssuanceTest extends TestCase
         // Switch off: the legacy D-P1-03 shape comes back byte-for-byte in kind.
         config()->set('suzu_endpoint.cloudflare.central_cert.enabled', false);
         Http::fake();
-        $legacy = CertCredentialReference::newNodeCertConfig('node1.suzu.club');
+        $legacy = CertCredentialReference::newNodeCertConfig('node1.example.test');
         $this->assertSame('dns', $legacy['cert_mode']);
         $this->assertSame('cloudflare', $legacy['dns_provider']);
     }
 
     public function test_projection_delivers_cert_content_and_no_credential(): void
     {
-        [$certPem, $keyPem] = $this->makeCert('node1.suzu.club', 80);
-        $server = $this->seedServer($this->centralConfig('node1.suzu.club', [
+        [$certPem, $keyPem] = $this->makeCert('node1.example.test', 80);
+        $server = $this->seedServer($this->centralConfig('node1.example.test', [
             'cert_content' => $certPem, 'key_content' => $keyPem,
         ]));
         $projection = NodeConfigProjection::project($server);
@@ -347,7 +347,7 @@ class CentralCertIssuanceTest extends TestCase
 
     public function test_maintain_issues_certificate_end_to_end(): void
     {
-        $server = $this->seedServer($this->centralConfig('node1.suzu.club'));
+        $server = $this->seedServer($this->centralConfig('node1.example.test'));
         $this->installFakes();
 
         $exit = Artisan::call('certs:central-maintain');
@@ -361,14 +361,14 @@ class CentralCertIssuanceTest extends TestCase
         $this->assertSame('panel-central', $cert['cert_issuer']);
         $this->assertTrue(openssl_x509_check_private_key($cert['cert_content'], $cert['key_content']));
         $parsed = openssl_x509_parse($cert['cert_content']);
-        $this->assertStringContainsString('DNS:node1.suzu.club', (string) ($parsed['extensions']['subjectAltName'] ?? ''));
+        $this->assertStringContainsString('DNS:node1.example.test', (string) ($parsed['extensions']['subjectAltName'] ?? ''));
         $this->assertGreaterThan(time() + 80 * 86400, (int) $parsed['validTo_time_t']);
 
         // The DNS-01 digest presented to Cloudflare is exactly the
         // RFC 8555 digest for the fake challenge token + the account
         // key the panel generated at the configured path.
         $this->assertNotNull($this->fake->txtCreate);
-        $this->assertSame('_acme-challenge.node1.suzu.club', $this->fake->txtCreate['name']);
+        $this->assertSame('_acme-challenge.node1.example.test', $this->fake->txtCreate['name']);
         $accountKey = openssl_pkey_get_private((string) file_get_contents($this->accountKeyPath));
         $details = openssl_pkey_get_details($accountKey);
         $b64u = fn (string $bin) => rtrim(strtr(base64_encode($bin), '+/', '-_'), '=');
@@ -385,12 +385,12 @@ class CentralCertIssuanceTest extends TestCase
 
     public function test_maintain_renews_expiring_and_leaves_fresh_alone(): void
     {
-        [$oldCert, $oldKey] = $this->makeCert('node2.suzu.club', 5);
-        $expiring = $this->seedServer($this->centralConfig('node2.suzu.club', [
+        [$oldCert, $oldKey] = $this->makeCert('node2.example.test', 5);
+        $expiring = $this->seedServer($this->centralConfig('node2.example.test', [
             'cert_content' => $oldCert, 'key_content' => $oldKey,
         ]), 'expiring');
-        [$freshCert, $freshKey] = $this->makeCert('node3.suzu.club', 80);
-        $fresh = $this->seedServer($this->centralConfig('node3.suzu.club', [
+        [$freshCert, $freshKey] = $this->makeCert('node3.example.test', 80);
+        $fresh = $this->seedServer($this->centralConfig('node3.example.test', [
             'cert_content' => $freshCert, 'key_content' => $freshKey,
         ]), 'fresh');
         $this->installFakes();
@@ -406,8 +406,8 @@ class CentralCertIssuanceTest extends TestCase
 
     public function test_maintain_failure_keeps_the_stored_certificate(): void
     {
-        [$oldCert, $oldKey] = $this->makeCert('node4.suzu.club', 5);
-        $server = $this->seedServer($this->centralConfig('node4.suzu.club', [
+        [$oldCert, $oldKey] = $this->makeCert('node4.example.test', 5);
+        $server = $this->seedServer($this->centralConfig('node4.example.test', [
             'cert_content' => $oldCert, 'key_content' => $oldKey,
         ]));
         $this->installFakes(acmeDown: true);
@@ -422,8 +422,8 @@ class CentralCertIssuanceTest extends TestCase
 
     public function test_maintain_public_visibility_timeout_is_failure_safe(): void
     {
-        [$oldCert, $oldKey] = $this->makeCert('node7.suzu.club', 5);
-        $server = $this->seedServer($this->centralConfig('node7.suzu.club', [
+        [$oldCert, $oldKey] = $this->makeCert('node7.example.test', 5);
+        $server = $this->seedServer($this->centralConfig('node7.example.test', [
             'cert_content' => $oldCert, 'key_content' => $oldKey,
         ]));
         $before = $server->fresh()->cert_config;
@@ -450,7 +450,7 @@ class CentralCertIssuanceTest extends TestCase
     public function test_maintain_never_touches_legacy_nodes(): void
     {
         $legacyDns = [
-            'cert_mode' => 'dns', 'domain' => 'old.suzu.club', 'dns_provider' => 'cloudflare',
+            'cert_mode' => 'dns', 'domain' => 'old.example.test', 'dns_provider' => 'cloudflare',
             'dns_env' => ['CLOUDFLARE_DNS_API_TOKEN' => 'legacy-token'], 'email' => 'ops@suzu.example',
         ];
         $dnsServer = $this->seedServer($legacyDns, 'legacy-dns');
@@ -465,14 +465,14 @@ class CentralCertIssuanceTest extends TestCase
 
     public function test_is_complete_matrix(): void
     {
-        [$certPem, $keyPem] = $this->makeCert('node5.suzu.club', 80);
-        [$otherCert, $otherKey] = $this->makeCert('node6.suzu.club', 80);
+        [$certPem, $keyPem] = $this->makeCert('node5.example.test', 80);
+        [$otherCert, $otherKey] = $this->makeCert('node6.example.test', 80);
 
-        $this->assertFalse(CertCredentialReference::isComplete($this->centralConfig('node5.suzu.club')));
-        $this->assertTrue(CertCredentialReference::isComplete($this->centralConfig('node5.suzu.club', [
+        $this->assertFalse(CertCredentialReference::isComplete($this->centralConfig('node5.example.test')));
+        $this->assertTrue(CertCredentialReference::isComplete($this->centralConfig('node5.example.test', [
             'cert_content' => $certPem, 'key_content' => $keyPem,
         ])));
-        $this->assertFalse(CertCredentialReference::isComplete($this->centralConfig('node5.suzu.club', [
+        $this->assertFalse(CertCredentialReference::isComplete($this->centralConfig('node5.example.test', [
             'cert_content' => $certPem, 'key_content' => $otherKey, // mismatched pair
         ])));
         $this->assertTrue(CertCredentialReference::isComplete([
@@ -480,11 +480,11 @@ class CentralCertIssuanceTest extends TestCase
         ]));
         // Legacy rules unchanged.
         $this->assertTrue(CertCredentialReference::isComplete([
-            'cert_mode' => 'dns', 'domain' => 'old.suzu.club', 'dns_provider' => 'cloudflare',
+            'cert_mode' => 'dns', 'domain' => 'old.example.test', 'dns_provider' => 'cloudflare',
             'dns_env' => ['CLOUDFLARE_DNS_API_TOKEN' => 'x'], 'email' => 'ops@suzu.example',
         ]));
         $this->assertFalse(CertCredentialReference::isComplete([
-            'cert_mode' => 'dns', 'domain' => 'old.suzu.club', 'dns_provider' => 'cloudflare',
+            'cert_mode' => 'dns', 'domain' => 'old.example.test', 'dns_provider' => 'cloudflare',
             'email' => 'ops@suzu.example',
         ]));
     }

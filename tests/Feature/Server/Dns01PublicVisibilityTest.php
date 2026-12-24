@@ -60,14 +60,14 @@ class Dns01PublicVisibilityTest extends TestCase
         if (str_contains($url, '/dns_records')) {
             $records = $this->fake->cfTxt === null ? [] : [[
                 'id' => 'rec-1', 'type' => 'TXT',
-                'name' => '_acme-challenge.node1.suzu.club',
+                'name' => '_acme-challenge.node1.example.test',
                 'content' => $this->fake->cfTxt,
             ]];
             return Http::response(['success' => true, 'result' => $records]);
         }
         return Http::response([
             'success' => true,
-            'result' => [['id' => 'zone-1', 'name' => 'suzu.club']],
+            'result' => [['id' => 'zone-1', 'name' => 'example.test']],
             'result_info' => ['total_pages' => 1],
         ]);
     }
@@ -82,7 +82,7 @@ class Dns01PublicVisibilityTest extends TestCase
         return Http::response([
             'Status' => 0,
             'Answer' => [[
-                'name' => '_acme-challenge.node1.suzu.club.',
+                'name' => '_acme-challenge.node1.example.test.',
                 'type' => 16,
                 'TTL' => 60,
                 'data' => $data,
@@ -110,7 +110,7 @@ class Dns01PublicVisibilityTest extends TestCase
         $this->fake->cfTxt = self::DIGEST;
         // Both public sources keep answering NXDOMAIN.
         try {
-            $this->challenge()->waitVisible('node1.suzu.club', self::DIGEST);
+            $this->challenge()->waitVisible('node1.example.test', self::DIGEST);
             $this->fail('waitVisible released the challenge on the API view alone');
         } catch (AcmeException $e) {
             $this->assertStringContainsString('public resolvers', $e->getMessage());
@@ -126,7 +126,7 @@ class Dns01PublicVisibilityTest extends TestCase
         $this->fake->cfTxt = self::DIGEST;
         $this->fake->seen = ['cloudflare' => true, 'google' => true];
 
-        $this->challenge()->waitVisible('node1.suzu.club', self::DIGEST);
+        $this->challenge()->waitVisible('node1.example.test', self::DIGEST);
 
         $this->assertGreaterThan(0, $this->fake->queries['cloudflare']);
         $this->assertGreaterThan(0, $this->fake->queries['google']);
@@ -142,7 +142,7 @@ class Dns01PublicVisibilityTest extends TestCase
         // that both public sources were actually consulted — a bare
         // expectException passed on any AcmeException from any stage.
         try {
-            $this->challenge()->waitVisible('node1.suzu.club', self::DIGEST);
+            $this->challenge()->waitVisible('node1.example.test', self::DIGEST);
             $this->fail('waitVisible released although google did not see the digest');
         } catch (AcmeException $e) {
             $this->assertStringContainsString('public resolvers', $e->getMessage());
@@ -157,7 +157,7 @@ class Dns01PublicVisibilityTest extends TestCase
 
         $this->fake->seen = ['cloudflare' => false, 'google' => true];
         try {
-            $this->challenge()->waitVisible('node1.suzu.club', self::DIGEST);
+            $this->challenge()->waitVisible('node1.example.test', self::DIGEST);
             $this->fail('waitVisible released although cloudflare did not see the digest');
         } catch (AcmeException $e) {
             $this->assertStringContainsString('public resolvers', $e->getMessage());
@@ -177,7 +177,7 @@ class Dns01PublicVisibilityTest extends TestCase
         $half = intdiv(strlen(self::DIGEST), 2);
         $this->fake->dataOverride['google'] = '"' . substr(self::DIGEST, 0, $half) . '" "' . substr(self::DIGEST, $half) . '"';
 
-        $this->challenge()->waitVisible('node1.suzu.club', self::DIGEST);
+        $this->challenge()->waitVisible('node1.example.test', self::DIGEST);
 
         $this->assertGreaterThan(0, $this->fake->queries['google']);
     }
@@ -190,7 +190,7 @@ class Dns01PublicVisibilityTest extends TestCase
         $this->fake->dataOverride['google'] = '"b2xkLXN0YWxlLWRpZ2VzdA"';
 
         try {
-            $this->challenge()->waitVisible('node1.suzu.club', self::DIGEST);
+            $this->challenge()->waitVisible('node1.example.test', self::DIGEST);
             $this->fail('waitVisible released on a stale public digest');
         } catch (AcmeException $e) {
             $this->assertStringContainsString('public resolvers', $e->getMessage());
