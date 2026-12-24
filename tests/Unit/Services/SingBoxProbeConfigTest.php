@@ -33,7 +33,7 @@ class SingBoxProbeConfigTest extends TestCase
                 'server_port' => '443',
                 'public_key' => $publicKey,
                 'private_key' => 'not-used-by-probe',
-                'short_id' => 'ab12cd34',
+                'short_id' => '00000000',
                 'allow_insecure' => false,
             ],
         ];
@@ -51,22 +51,21 @@ class SingBoxProbeConfigTest extends TestCase
         $contract->transport = 'tcp';
         $contract->flow = 'xtls-rprx-vision';
         $contract->sni = 'www.icloud.com';
-        // DB-06 golden: fingerprints are frozen literals computed
-        // independently (sha256 of the public key string), not re-derived
-        // in the fixture with the production formula.
+        // DB-06 golden x DA-02: fingerprint is a frozen literal
+        // (sha256 of the DA-02 DUMMY public key string), not
+        // re-derived in the fixture with the production formula.
         $contract->reality_public_key_fingerprint = match ($publicKey) {
-            'NiaYMCJi0BmseArZXhHUNo8jp0HX4bmE7KtNYcMwy2w' => '1b137f493c1fa674b98a290c88566280101878d9e6ba68368a25c3db772772f8',
-            'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' => '0f007385b6f9d4b7eeb2748605afe1a984a0a3bfa3f014d09e2a784ce9e5cd1a',
+            'DUMMY-REALITY-PUBLIC-KEY-FOR-TESTS-ONLY-000' => '878de8556075459ca7cd4acdae8810ac0ea129ca16de2814d66608288c4d83b6',
             default => throw new \LogicException('no golden fingerprint for this key'),
         };
-        $contract->short_id = 'ab12cd34';
+        $contract->short_id = '00000000';
         $contract->auth_namespace = 'user-uuid';
         return $contract;
     }
 
     public function test_builds_reality_outbound_for_candidate_ip(): void
     {
-        $pub = 'NiaYMCJi0BmseArZXhHUNo8jp0HX4bmE7KtNYcMwy2w';
+        $pub = 'DUMMY-REALITY-PUBLIC-KEY-FOR-TESTS-ONLY-000';
         $probe = new SingBoxProbe('/nonexistent/sing-box');
         $outbound = $probe->buildOutbound(
             $this->realityContract($pub),
@@ -81,7 +80,7 @@ class SingBoxProbeConfigTest extends TestCase
         $this->assertSame('xtls-rprx-vision', $outbound['flow']);
         $this->assertSame('www.icloud.com', $outbound['tls']['server_name']);
         $this->assertSame($pub, $outbound['tls']['reality']['public_key']);
-        $this->assertSame('ab12cd34', $outbound['tls']['reality']['short_id']);
+        $this->assertSame('00000000', $outbound['tls']['reality']['short_id']);
     }
 
     public function test_live_key_mismatch_against_fingerprint_throws(): void
@@ -90,7 +89,7 @@ class SingBoxProbeConfigTest extends TestCase
         $this->expectException(SuzuEndpointException::class);
         $probe->buildOutbound(
             $this->realityContract('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'),
-            $this->realityServer('NiaYMCJi0BmseArZXhHUNo8jp0HX4bmE7KtNYcMwy2w'),
+            $this->realityServer('DUMMY-REALITY-PUBLIC-KEY-FOR-TESTS-ONLY-000'),
             '11111111-2222-3333-4444-555555555555',
             '203.0.113.7'
         );

@@ -44,9 +44,9 @@ class EndpointContractTest extends TestCase
                 'reality_settings' => [
                     'server_name' => 'www.icloud.com',
                     'server_port' => '443',
-                    'public_key' => 'NiaYMCJi0BmseArZXhHUNo8jp0HX4bmE7KtNYcMwy2w',
+                    'public_key' => 'DUMMY-REALITY-PUBLIC-KEY-FOR-TESTS-ONLY-000',
                     'private_key' => 'DUMMY-PRIVATE-KEY-FOR-TESTS-ONLY-0000000000',
-                    'short_id' => 'ab12cd34',
+                    'short_id' => '00000000',
                     'allow_insecure' => false,
                 ],
             ],
@@ -68,9 +68,9 @@ class EndpointContractTest extends TestCase
         $this->assertSame('vless', $contract->protocol);
         $this->assertSame('tcp', $contract->transport);
         $this->assertSame('www.icloud.com', $contract->sni);
-        $this->assertSame('ab12cd34', $contract->short_id);
+        $this->assertSame('00000000', $contract->short_id);
         $this->assertSame(
-            hash('sha256', 'NiaYMCJi0BmseArZXhHUNo8jp0HX4bmE7KtNYcMwy2w'),
+            hash('sha256', 'DUMMY-REALITY-PUBLIC-KEY-FOR-TESTS-ONLY-000'),
             $contract->reality_public_key_fingerprint
         );
         $this->assertSame(64, strlen($contract->contract_hash));
