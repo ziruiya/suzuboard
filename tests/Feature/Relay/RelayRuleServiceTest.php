@@ -30,6 +30,9 @@ class RelayRuleServiceTest extends RelayTestCase
                 $this->assertStringContainsString('pool', $e->getMessage());
             }
         }
+        // F-TP-16-27: four refusals above must have written nothing.
+        $this->assertSame(0, RelayRule::where('machine_id', $machine->id)->count());
+        $this->assertSame(0, RelayPortClaim::where('machine_id', $machine->id)->count());
         $lo = $this->rules()->create($machine, $this->manualRule(['listen_port' => 20000, 'name' => 'lo']));
         $hi = $this->rules()->create($machine, $this->manualRule(['listen_port' => 28999, 'name' => 'hi']));
         $this->assertSame(20000, (int) $lo->listen_port);
@@ -218,6 +221,7 @@ class RelayRuleServiceTest extends RelayTestCase
         } catch (RelayValidationException $e) {
             $this->assertStringContainsString('limit reached', $e->getMessage());
         }
+        $this->assertSame(2, RelayRule::where('machine_id', $machine->id)->count());
     }
 
     public function test_rule_creation_requires_active_relay_machine(): void

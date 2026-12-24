@@ -39,6 +39,77 @@ class RelayApiTest extends RelayTestCase
         }
     }
 
+    public function test_routes_carry_expected_methods_and_middleware(): void
+    {
+        // F-TP-16-10: registration alone is not enough — pin the HTTP
+        // method and the auth middleware class of every route.
+        $bySuffix = [];
+        foreach (Route::getRoutes() as $route) {
+            foreach ([
+                'suzu/relay/machines', 'suzu/relay/machines/toggle', 'suzu/relay/machines/tier',
+                'suzu/relay/nodes', 'suzu/relay/rules', 'suzu/relay/rules/update',
+                'suzu/relay/rules/toggle', 'suzu/relay/rules/drop',
+                'suzu/relay/outbox', 'suzu/relay/rollback', 'suzu/relay/republish', 'suzu/relay/audit',
+                'server/machine/relay/config', 'server/machine/relay/ack', 'server/machine/relay/traffic',
+            ] as $suffix) {
+                if (str_ends_with($route->uri(), $suffix)) {
+                    $bySuffix[$suffix][] = $route;
+                }
+            }
+        }
+        $this->assertCount(15, $bySuffix);
+        $methods = fn (string $suffix) => collect($bySuffix[$suffix])->flatMap(fn ($r) => $r->methods())->unique()->all();
+        foreach (['suzu/relay/machines', 'suzu/relay/nodes', 'suzu/relay/rules', 'suzu/relay/outbox', 'suzu/relay/audit'] as $suffix) {
+            $this->assertContains('GET', $methods($suffix), "{$suffix} must be GET");
+        }
+        foreach (['suzu/relay/machines/toggle', 'suzu/relay/machines/tier', 'suzu/relay/rules',
+            'suzu/relay/rules/update', 'suzu/relay/rules/toggle', 'suzu/relay/rules/drop',
+            'suzu/relay/rollback', 'suzu/relay/republish',
+            'server/machine/relay/config', 'server/machine/relay/ack', 'server/machine/relay/traffic'] as $suffix) {
+            $this->assertContains('POST', $methods($suffix), "{$suffix} must be POST");
+        }
+        foreach (['suzu/relay/machines', 'suzu/relay/rules', 'suzu/relay/rollback'] as $suffix) {
+            foreach ($bySuffix[$suffix] as $route) {
+                $this->assertContains('admin', $route->gatherMiddleware(),
+                    "{$suffix} must sit behind the admin middleware");
+            }
+        }
+        // The agent channel routes sit in a route group WITHOUT the
+        // server.v2 middleware (verified on this tree): their auth is
+        // the controller-level machine-token check. Pin the wiring to
+        // the token-checking controller so a re-pointing to an
+        // unauthenticated handler fails here; the behavioural token
+        // checks live in test_agent_channel_config_ack_traffic and the
+        // isolation matrix.
+        foreach (['server/machine/relay/config', 'server/machine/relay/ack', 'server/machine/relay/traffic'] as $suffix) {
+            foreach ($bySuffix[$suffix] as $route) {
+                $this->assertStringStartsWith(
+                    \App\Http\Controllers\V2\Server\RelayAgentController::class . '@',
+                    (string) $route->getActionName(),
+                    "{$suffix} must be served by the token-checking agent controller"
+                );
+            }
+        }
+    }
+
+    public function test_non_admin_cannot_use_admin_write_endpoints(): void
+    {
+        // F-TP-16-11: a logged-in non-admin must be refused by the same
+        // write endpoints the admin flow uses, with no side effects.
+        Sanctum::actingAs($this->makeUser(['is_admin' => 0]));
+        $machine = $this->makeMachine('API-GUARD');
+        $this->postJson($this->uriBySuffix('suzu/relay/machines/toggle'), [
+            'machine_id' => $machine->id, 'action' => 'enable', 'confirm' => true,
+        ])->assertForbidden();
+        $this->assertFalse($machine->fresh()->relay_enabled);
+        $this->postJson($this->uriBySuffix('suzu/relay/rules'), [
+            'machine_id' => $machine->id, 'confirm' => true,
+            'name' => 'x', 'transport' => 'tcp', 'listen_ip' => '0.0.0.0', 'listen_port' => 20070,
+            'target_type' => 'MANUAL', 'target_host' => '203.0.113.10', 'target_port' => 8443,
+        ])->assertForbidden();
+        $this->assertSame(0, \App\Models\RelayRule::count());
+    }
+
     public function test_admin_flow_enable_create_and_list(): void
     {
         $admin = $this->makeUser(['is_admin' => 1, 'email' => 'admin@example.com']);

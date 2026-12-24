@@ -42,6 +42,8 @@ class RelayCap01Test extends RelayTestCase
         } catch (RelayValidationException $e) {
             $this->assertStringContainsString('rule limit reached', $e->getMessage());
         }
+        // F-TP-16-13: the refusal must not insert the third row.
+        $this->assertSame(2, \App\Models\RelayRule::where('machine_id', $machine->id)->count());
 
         // Disable one rule; its row still counts toward the total, so
         // creation is STILL refused (total-rows model preserved).
@@ -53,6 +55,7 @@ class RelayCap01Test extends RelayTestCase
         } catch (RelayValidationException $e) {
             $this->assertStringContainsString('rule limit reached', $e->getMessage());
         }
+        $this->assertSame(2, \App\Models\RelayRule::where('machine_id', $machine->id)->count());
 
         // The regression: re-enabling the existing row must succeed
         // (increment zero) even though the machine is at its limit.

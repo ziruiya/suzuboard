@@ -8,6 +8,7 @@ use App\Services\Relay\MachineRoleService;
 use App\Services\Relay\RelayConfigService;
 use App\Services\Relay\RelayRuleService;
 use App\Services\Relay\RelayValidationException;
+use Laravel\Sanctum\Sanctum;
 
 /**
  * SB-RELAY NODE-target landing addressing (fix 2026-11-25):
@@ -15,8 +16,8 @@ use App\Services\Relay\RelayValidationException;
  * hosting machine's public_address + effective landing port
  * (direct_port ?? server_port) — never the node's subscription host
  * (an entry alias) and never a front-proxied node's loopback backend
- * port. Regression coverage for the defect that blocked the VIP->DMIT
- * migration (rules dialed entry aliases and refused).
+ * port. Regression coverage for the defect that blocked a production
+ * group migration (rules dialed entry aliases and refused).
  */
 class RelayNodeAddressingTest extends RelayTestCase
 {
@@ -54,8 +55,8 @@ class RelayNodeAddressingTest extends RelayTestCase
     {
         $relay = $this->enableRelay($this->makeMachine('R1'));
         $landing = $this->makeMachine('L1');
-        // Node-27 shape: nginx on the landing machine listens on 8444,
-        // the agent's real listener is a loopback-only 19444.
+        // Front-proxied shape: nginx on the landing machine listens on
+        // 8444, the agent's real listener is a loopback-only 19444.
         $node = $this->makeNode($landing, [
             'host' => 'vip-alias.example.test', 'port' => '8444',
             'server_port' => 19444, 'direct_port' => 8444,
@@ -127,6 +128,8 @@ class RelayNodeAddressingTest extends RelayTestCase
         } catch (RelayValidationException $e) {
             $this->assertStringContainsString('target_resolve_mode', $e->getMessage());
         }
+        // F-TP-16-25: the refusal must not insert a rule row.
+        $this->assertSame(0, RelayRule::where('machine_id', $relay->id)->count());
         $ok = $this->rules()->create($relay, $this->manualRule(['listen_port' => 20103]));
         $this->assertSame('auto', $ok->target_resolve_mode);
     }
@@ -153,8 +156,9 @@ class RelayNodeAddressingTest extends RelayTestCase
 
     public function test_landing_role_machine_publishes_no_rules_even_with_relay_flag_set(): void
     {
-        // Legacy state (HK2 after the pilot): relay_enabled=1 at the data
-        // level but the machine hosts nodes. Once its role is landing,
+        // Legacy state (a machine left over after a pilot):
+        // relay_enabled=1 at the data level but the machine hosts
+        // nodes. Once its role is landing,
         // the published document must carry no rules and relay off.
         $relay = $this->enableRelay($this->makeMachine('R1'));
         $landing = $this->makeMachine('L1');
@@ -214,6 +218,30 @@ class RelayNodeAddressingTest extends RelayTestCase
         $this->assertFalse($validator->fails());
         $validator = \Illuminate\Support\Facades\Validator::make(['direct_port' => null], ['direct_port' => $rules['direct_port']]);
         $this->assertFalse($validator->fails());
+    }
+
+    public function test_direct_port_zero_is_rejected_through_the_real_save_endpoint(): void
+    {
+        // F-TP-16-24: exercise the wired path — route, admin middleware
+        // and the ServerSave FormRequest — not the rules array alone.
+        Sanctum::actingAs($this->makeUser(['is_admin' => 1]));
+        $url = null;
+        foreach (\Illuminate\Support\Facades\Route::getRoutes() as $route) {
+            if (str_ends_with($route->uri(), 'server/manage/save')) {
+                $url = '/' . $route->uri();
+                break;
+            }
+        }
+        $this->assertNotNull($url, 'server save route is registered');
+        $landing = $this->makeMachine('L-R07-HTTP');
+        $response = $this->postJson($url, [
+            'type' => 'vless', 'name' => 'probe-node', 'host' => 'n.example.test',
+            'port' => '443', 'server_port' => 443, 'direct_port' => 0,
+            'group_ids' => [(string) $this->group->id], 'machine_id' => $landing->id,
+        ]);
+        $response->assertStatus(422);
+        $this->assertSame(0, \App\Models\Server::where('name', 'probe-node')->count(),
+            'a rejected save writes no node row');
     }
 
     /**

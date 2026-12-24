@@ -187,7 +187,10 @@ class RelayRevocationTest extends RelayTestCase
         // Sentinel: if the late ACK rewrote the applied bookkeeping,
         // this timestamp would jump back to "now".
         $machine->forceFill(['relay_applied_at' => '2020-01-01 00:00:00'])->save();
-        $sentinel = (int) $relay->fresh()->relay_applied_at;
+        // F-TP-16-26: keep full timestamp precision — an (int) cast
+        // would collapse the sentinel to the year 2020 alone.
+        $sentinel = (string) $relay->fresh()->getRawOriginal('relay_applied_at');
+        $this->assertSame('2020-01-01 00:00:00', $sentinel);
 
         // The late ACK of the older version arrives.
         $this->assertTrue($config->handleAck($relay->fresh(), (int) $previous->version, $previous->config_hash, true));
@@ -196,7 +199,7 @@ class RelayRevocationTest extends RelayTestCase
             'a stale ACK must not roll the applied version back');
         $this->assertSame($latest['hash'], $machine->relay_applied_hash,
             'a stale ACK must not roll the applied hash back');
-        $this->assertSame($sentinel, (int) $machine->relay_applied_at,
+        $this->assertSame($sentinel, (string) $machine->getRawOriginal('relay_applied_at'),
             'a stale ACK must not rewrite the applied timestamp');
         $this->assertTrue(RelayAuditLog::where('machine_id', $relay->id)
             ->where('action', 'config.ack')

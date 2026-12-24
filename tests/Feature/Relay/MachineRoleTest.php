@@ -53,6 +53,9 @@ class MachineRoleTest extends RelayTestCase
         } catch (RelayValidationException $e) {
             $this->assertStringContainsString('landing machine', $e->getMessage());
         }
+        // F-TP-16-05: the refusal must be side-effect free.
+        $this->assertSame(0, \App\Models\RelayRule::count());
+        $this->assertSame(0, \App\Models\RelayConfigOutbox::count());
     }
 
     public function test_switch_to_relay_refused_while_nodes_hosted_then_allowed_after_cleanup(): void
@@ -109,7 +112,9 @@ class MachineRoleTest extends RelayTestCase
     {
         $relay = $this->bareMachine('RELAY', ServerMachine::ROLE_RELAY);
         $landing = $this->bareMachine('LAND', ServerMachine::ROLE_LANDING);
-        $this->assertNotNull(MachineRoleService::nodeAssignmentError($relay->id));
+        // F-TP-16-07: pin the role-exclusivity reason, not just non-null.
+        $this->assertStringContainsString('is a relay machine and cannot host nodes',
+            (string) MachineRoleService::nodeAssignmentError($relay->id));
         $this->assertNull(MachineRoleService::nodeAssignmentError($landing->id));
         $this->assertNull(MachineRoleService::nodeAssignmentError(null));
         $this->assertNull(MachineRoleService::nodeAssignmentError(0));
@@ -305,5 +310,7 @@ class MachineRoleTest extends RelayTestCase
         } catch (RelayValidationException $e) {
             $this->assertStringContainsString('public_address', $e->getMessage());
         }
+        // F-TP-16-06: the rejected write must not take effect.
+        $this->assertSame('landing-1.example.test', $machine->fresh()->public_address);
     }
 }

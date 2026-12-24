@@ -22,7 +22,13 @@ class MachineOfflineWatchTest extends RelayTestCase
         $this->travel(59)->minutes();
         $this->artisan('relay:offline-watch')->assertSuccessful();
         $this->assertSame(1, $alerts->count());
-        Log::shouldHaveReceived('warning')->with('machine.offline_alert', \Mockery::type('array'))->once();
+        // F-TP-16-04: pin the alert payload content, not just its type.
+        Log::shouldHaveReceived('warning')->with('machine.offline_alert', \Mockery::on(
+            fn ($row) => is_array($row)
+                && (int) ($row['machine_id'] ?? 0) === (int) $machine->id
+                && ($row['offline'] ?? null) === true
+                && ($row['alert'] ?? null) === true
+        ))->once();
         $this->travel(1)->minute();
         $this->artisan('relay:offline-watch')->assertSuccessful();
         $this->assertSame(2, $alerts->count());

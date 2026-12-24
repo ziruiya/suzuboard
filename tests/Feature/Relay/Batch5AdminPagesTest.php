@@ -36,7 +36,12 @@ class Batch5AdminPagesTest extends RelayTestCase
             $this->get("/batch5-renamed-admin/{$page}")->assertOk()
                 ->assertSee('var base = "' . $base . '"', false)
                 ->assertSee('SUZU_ACCESS_TOKEN')
-                ->assertSee('XBOARD_ACCESS_TOKEN');
+                // F-TP-16-03: pin the definition AND the actual read of
+                // the SUZU key in the shared token partial, not a bare
+                // substring that a comment could satisfy.
+                ->assertSee("var key = 'SUZU_ACCESS_TOKEN'", false)
+                ->assertSee('localStorage.getItem(key)', false)
+                ->assertSee('readAdminToken()', false);
             $this->getJson("{$base}/{$read}")->assertOk()->assertJsonPath('status', 'success');
         }
 
@@ -74,5 +79,34 @@ class Batch5AdminPagesTest extends RelayTestCase
             ->assertOk()->assertJsonPath('data', true);
         $this->assertSame('relay', $relay->fresh()->role);
         $this->assertSame('Edited relay', $relay->fresh()->name);
+    }
+
+    public function test_admin_apis_forbid_logged_in_non_admin_on_all_three_bases(): void
+    {
+        // F-TP-16-02: the three admin pages are shells whose data APIs
+        // are the real admin gate. A logged-in NON-admin must be refused
+        // by every base API. (Probe on this tree: the page shells
+        // themselves render under the secret secure_path alone; the
+        // gate that protects data is the API admin middleware.)
+        config(['cache.stores.redis' => ['driver' => 'array']]);
+        Cache::forgetDriver('redis');
+        admin_setting(['secure_path' => 'batch5-renamed-admin']);
+        Route::setRoutes(new RouteCollection());
+        (new RouteServiceProvider($this->app))->map();
+        Route::getRoutes()->refreshNameLookups();
+
+        Sanctum::actingAs($this->makeUser(['is_admin' => 0]));
+        foreach ([
+            ['suzu-enterprise', 'enterprise', 'purposes'],
+            ['suzu-relay', 'relay', 'machines'],
+            ['suzu-machine-orders', 'machine-fulfillment', 'queue'],
+        ] as [$page, $resource, $read]) {
+            $base = "/api/v2/batch5-renamed-admin/suzu/{$resource}";
+            $this->getJson("{$base}/{$read}")->assertForbidden();
+        }
+        // A write endpoint under the same gate must refuse non-admin too.
+        $this->postJson('/api/v2/batch5-renamed-admin/suzu/relay/machines/toggle', [
+            'machine_id' => 1, 'action' => 'enable', 'confirm' => true,
+        ])->assertForbidden();
     }
 }

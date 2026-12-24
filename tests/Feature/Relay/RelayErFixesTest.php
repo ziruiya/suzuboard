@@ -114,8 +114,19 @@ class RelayErFixesTest extends RelayTestCase
 
         $relay->forceFill(['relay_enabled' => false])->save();
 
-        $this->expectException(RelayValidationException::class);
-        $this->config()->rollback($relay->fresh(), $version);
+        // F-TP-16-17: refusal must also be side-effect free — no new
+        // outbox version, config version and rule state unchanged.
+        $outboxBefore = \App\Models\RelayConfigOutbox::where('machine_id', $relay->id)->count();
+        $ruleStatusBefore = \App\Models\RelayRule::where('machine_id', $relay->id)->value('status');
+        try {
+            $this->config()->rollback($relay->fresh(), $version);
+            $this->fail('rollback on a disabled relay must be refused');
+        } catch (RelayValidationException $e) {
+            $this->assertStringContainsString('rollback refused', $e->getMessage());
+        }
+        $this->assertSame($outboxBefore, \App\Models\RelayConfigOutbox::where('machine_id', $relay->id)->count());
+        $this->assertSame($version, (int) $relay->fresh()->relay_config_version);
+        $this->assertSame($ruleStatusBefore, \App\Models\RelayRule::where('machine_id', $relay->id)->value('status'));
     }
 
     public function test_rollback_keeps_revocation_bookkeeping_for_dropped_rules(): void
@@ -158,11 +169,27 @@ class RelayErFixesTest extends RelayTestCase
         $this->ackLatest($relay);
         $versionBefore = $this->config()->latestForAgent($relay->fresh())['version'];
 
-        // The target disappears; the publish round that should have
-        // excluded the rule failed, leaving the rule BROKEN with the
-        // agent still running the last applied document.
+        // The target disappears; a real publish round then runs with
+        // the outbox write failing (injected at the model event, the
+        // same seam RelayConsistencyScenariosTest S6 uses): the round
+        // fails, the rule is marked BROKEN by buildDocument itself,
+        // and the agent keeps running the last applied document.
+        // F-TP-16-18: no hand-assembled state — every state below is
+        // produced by production code paths.
         $node->delete();
-        $rule->forceFill(['status' => RelayRule::STATUS_BROKEN])->save();
+        $dispatcher = \App\Models\RelayConfigOutbox::getEventDispatcher();
+        \App\Models\RelayConfigOutbox::setEventDispatcher(clone $dispatcher);
+        try {
+            \App\Models\RelayConfigOutbox::created(fn () => throw new \RuntimeException('injected outbox failure'));
+            $failed = app(RelayReconcileService::class)->run();
+        } finally {
+            \App\Models\RelayConfigOutbox::setEventDispatcher($dispatcher);
+        }
+        $this->assertSame(1, $failed['publish_failed'] ?? 0, 'the injected publish round really failed');
+        $this->assertSame(RelayRule::STATUS_BROKEN, $rule->fresh()->status,
+            'buildDocument marked the rule BROKEN during the failed round');
+        $this->assertSame($versionBefore, $this->config()->latestForAgent($relay->fresh())['version'],
+            'the failed round published nothing: the agent still runs the last applied document');
 
         $summary = app(RelayReconcileService::class)->run();
 

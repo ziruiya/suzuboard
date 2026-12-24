@@ -78,7 +78,9 @@ class RelayIsolationMatrixTest extends RelayTestCase
 
     public function test_certificate_projection_requires_own_machine(): void
     {
-        $cert = ['cert_mode' => 'content', 'cert_content' => 'fixture-cert', 'key_content' => 'fixture-key'];
+        // F-TP-16-20: synthetic placeholders only — never PEM-shaped or
+        // copyable as real certificate material.
+        $cert = ['cert_mode' => 'content', 'cert_content' => 'SYNTHETIC-CERT-PLACEHOLDER-NOT-A-CERTIFICATE', 'key_content' => 'SYNTHETIC-KEY-PLACEHOLDER-NOT-A-KEY'];
         $node = $this->makeNode($this->a, ['cert_config' => $cert])->fresh();
         $allows = fn (ServerMachine $machine) => fn (Server $candidate) =>
             $candidate->machine_id === $machine->id && ServerService::isMachineDeliverable($candidate);

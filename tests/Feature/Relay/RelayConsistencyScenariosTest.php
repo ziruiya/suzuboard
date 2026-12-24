@@ -65,7 +65,14 @@ class RelayConsistencyScenariosTest extends RelayTestCase
 
     public function test_s3_unknown_version(): void
     {
+        $outboxBefore = RelayConfigOutbox::where('machine_id', $this->machine->id)->count();
         $this->assertFalse($this->config->handleAck($this->machine, $this->doc['version'] + 1, $this->doc['hash'], true));
+        // F-TP-16-15: a refused ACK must leave every state surface untouched.
+        $machine = $this->machine->fresh();
+        $this->assertSame(0, (int) $machine->relay_applied_version);
+        $this->assertNull($machine->relay_applied_hash);
+        $this->assertSame(RelayRule::STATUS_APPLYING, $this->rule->fresh()->status);
+        $this->assertSame($outboxBefore, RelayConfigOutbox::where('machine_id', $this->machine->id)->count());
     }
 
     private function removeAppliedRule(): RelayRevocation

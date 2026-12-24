@@ -207,6 +207,19 @@ class RelayAddressChangeTest extends RelayTestCase
         $alive = new RelayConfigService(fn () => true);
         $outbox = $alive->rollback($relay->fresh(), $v1['version'], 'admin', 1);
         $this->assertSame($versionBefore + 1, (int) $outbox->version);
+        // F-TP-16-09: the rolled-back document must carry v1's content,
+        // not merely the next version number.
+        $rolled = json_decode((string) $outbox->payload, true);
+        $this->assertSame(
+            collect($v1['config']['rules'])->pluck('rule_code')->all(),
+            collect($rolled['rules'])->pluck('rule_code')->all(),
+            'rollback republishes the v1 rule set'
+        );
+        $this->assertSame(
+            collect($v1['config']['rules'])->pluck('target_host')->all(),
+            collect($rolled['rules'])->pluck('target_host')->all(),
+            'rollback republishes the v1 target endpoints'
+        );
     }
 
     private function rules2Publish(ServerMachine $relay): void
@@ -416,7 +429,7 @@ class RelayAddressChangeTest extends RelayTestCase
      * Shared setup for the N02-2 fail-closed tests: a real address
      * change publishes v1 for the follower; an unrelated rule publish
      * moves the follower to v2 and the agent ACKs v2. Returns
-     * [change, relay, publishedVersion(v1), appliedVersion(v2)].
+     * [change, relay, publishedVersion(v1), appliedVersion(v2), roles].
      */
     private function changeWithNewerAppliedDocument(string $suffix, int $listenPort): array
     {
