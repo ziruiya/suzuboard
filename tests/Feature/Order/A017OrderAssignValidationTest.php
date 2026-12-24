@@ -153,6 +153,30 @@ class A017OrderAssignValidationTest extends TestCase
         }
     }
 
+    public function test_assign_rejects_non_admin_and_unauthenticated_callers(): void
+    {
+        $buyer = $this->makeUser();
+        $payload = [
+            'plan_id' => $this->plan->id,
+            'email' => $buyer->email,
+            'total_amount' => 2900,
+            'period' => 'month_price',
+        ];
+
+        // Authenticated but not an administrator: the admin gate must
+        // refuse before any order is created for the target user.
+        Sanctum::actingAs($this->makeUser(['is_admin' => 0]));
+        $this->postJson($this->assignPath, $payload)->assertStatus(403);
+        $this->assertSame(0, Order::where('user_id', $buyer->id)->count());
+
+        // No credentials at all: also refused by the admin gate
+        // (this admin surface answers 403 for missing credentials too,
+        // verified against the live route in this test run).
+        \Illuminate\Support\Facades\Auth::forgetGuards();
+        $this->postJson($this->assignPath, $payload)->assertStatus(403);
+        $this->assertSame(0, Order::where('user_id', $buyer->id)->count());
+    }
+
     public function test_other_order_assign_fields_keep_existing_validation_behavior(): void
     {
         $buyer = $this->makeUser();

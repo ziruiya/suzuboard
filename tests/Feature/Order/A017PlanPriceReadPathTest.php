@@ -21,7 +21,7 @@ class A017PlanPriceReadPathTest extends TestCase
 
     public function test_dead_plan_period_price_getter_is_removed_and_main_price_read_path_works(): void
     {
-        $removedMethod = 'getPrice' . 'ByPeriod';
+        $removedMethod = 'getPriceByPeriod';
         $this->assertFalse(method_exists(Plan::class, $removedMethod));
         $this->assertFalse((new \ReflectionClass(Plan::class))->hasMethod($removedMethod));
 
@@ -49,6 +49,16 @@ class A017PlanPriceReadPathTest extends TestCase
         $this->assertSame(19900, MoneyAmount::priceToCents($plan->prices[Plan::PERIOD_YEARLY]));
         $this->assertArrayHasKey(Plan::PERIOD_MONTHLY, $plan->getActivePeriods());
         $this->assertArrayHasKey(Plan::PERIOD_YEARLY, $plan->getPriceList());
+        // Keys alone are a weak oracle: pin the price VALUES each helper
+        // returns, so a helper that maps a period to the wrong price
+        // (e.g. yearly returning the monthly price) fails here.
+        $priceList = $plan->getPriceList();
+        $this->assertSame(19.99, (float) $priceList[Plan::PERIOD_MONTHLY]['price']);
+        $this->assertSame(199.0, (float) $priceList[Plan::PERIOD_YEARLY]['price']);
+        $this->assertSame(
+            [Plan::PERIOD_MONTHLY, Plan::PERIOD_YEARLY],
+            array_keys($plan->getActivePeriods())
+        );
 
         $user = User::forceCreate([
             'email' => 'm07c001-' . Str::random(8) . '@example.test',

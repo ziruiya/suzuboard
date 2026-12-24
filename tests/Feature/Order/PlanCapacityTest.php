@@ -71,7 +71,12 @@ class PlanCapacityTest extends TestCase
             $this->buy($buyer);
             $this->fail('Expected capacity refusal');
         } catch (ApiException $e) {
-            $this->assertSame(__('Current product is sold out'), $e->getMessage());
+            // Behaviour, not display copy: the refusal is an ApiException
+            // and it must have persisted no order for this buyer. The
+            // exception message text is presentation and is deliberately
+            // not compared, so a wording/translation change cannot
+            // false-red this test.
+            $this->assertSame(0, Order::where('user_id', $buyer->id)->count());
         }
     }
 
@@ -144,30 +149,29 @@ class PlanCapacityTest extends TestCase
         $this->assertNotSame(-1, $pid);
         $mine = $this->file . ($pid ? '.parent' : '.child');
         $peer = $this->file . ($pid ? '.child' : '.parent');
-        $ready = false;
         try {
-            // Both calls must pass preflight before either starts its write transaction.
-            DB::connection()->beforeStartingTransaction(function () use ($mine, $peer, &$ready) {
-                if (!$ready) {
-                    touch($mine);
-                    $deadline = microtime(true) + 10;
-                    while (!is_file($peer) && microtime(true) < $deadline) {
-                        usleep(1000);
-                    }
-                    if (!is_file($peer)) {
-                        throw new \RuntimeException('Barrier failed');
-                    }
-                    $ready = true;
-                }
-            });
+            // Start barrier built only from files: both processes signal
+            // readiness and wait for the peer before buying, so the two
+            // purchases genuinely race. This deliberately does NOT hook
+            // the implementation's transaction structure (the previous
+            // version gated on beforeStartingTransaction, so an
+            // implementation that stops using that hook would have
+            // failed this fixture instead of the behaviour).
+            touch($mine . '.ready');
+            $deadline = microtime(true) + 10;
+            while (!is_file($peer . '.ready') && microtime(true) < $deadline) {
+                usleep(1000);
+            }
+            if (!is_file($peer . '.ready')) {
+                throw new \RuntimeException('Barrier failed');
+            }
             $this->buy($buyers[$pid ? 0 : 1]);
             $result = 'created';
         } catch (\Throwable $e) {
-            $result = $ready && $e instanceof ApiException && $e->getMessage() === __('Current product is sold out')
-                ? 'full' : $e->getMessage();
-        }
-        if (getenv('A014_TRACE')) {
-            fprintf(STDERR, "pid=%d db=%s barrier=%d result=%s\n", getmypid(), $this->file, $ready, $result);
+            // Classify by exception type, not by message text: any
+            // ApiException from buy() in this scenario is the capacity
+            // refusal; anything else surfaces verbatim and fails below.
+            $result = $e instanceof ApiException ? 'full' : $e->getMessage();
         }
         if (!$pid) {
             file_put_contents($mine, $result);
@@ -175,10 +179,12 @@ class PlanCapacityTest extends TestCase
         }
         pcntl_waitpid($pid, $status);
         $results = [$result, file_get_contents($peer)];
-        unlink($mine);
-        unlink($peer);
+        foreach ([$mine, $peer, $mine . '.ready', $peer . '.ready'] as $cleanup) {
+            if (is_file($cleanup)) {
+                unlink($cleanup);
+            }
+        }
         $this->assertTrue(pcntl_wifexited($status) && pcntl_wexitstatus($status) === 0);
-        $this->assertTrue($ready);
         $this->assertEqualsCanonicalizing(['created', 'full'], $results);
         $this->assertSame(1, Order::where('plan_id', $this->plan->id)->where('status', Order::STATUS_PENDING)->count());
     }

@@ -242,7 +242,11 @@ class BalanceCapCheckoutTest extends TestCase
     public function test_legacy_creation_deduction_is_recognised_not_doubled(): void
     {
         // An order created by the pre-fix code WAS deducted at
-        // creation (ledger evidence). Settlement must recognise that
+        // creation (ledger evidence). Recognition keys on the caller
+        // name inside source_ref (plus exact amount and creation-time
+        // window) — never on a source line number, which drifts as the
+        // file is edited; the fixture therefore carries no line suffix.
+        // Settlement must recognise that
         // and never deduct again — even though the user's current
         // balance (1000) is below the recorded portion (2900).
         $plan = $this->makePlan();
@@ -256,7 +260,7 @@ class BalanceCapCheckoutTest extends TestCase
             'delta' => -2900,
             'balance_after' => 1000,
             'source_type' => BalanceLog::SOURCE_UNREGISTERED_CALLER,
-            'source_ref' => 'App\\Services\\OrderService::handleUserBalance:1540',
+            'source_ref' => 'App\\Services\\OrderService::handleUserBalance',
             'idempotency_key' => 'auto:legacy-evidence',
             'created_at' => (int) $order->getRawOriginal('created_at'),
         ]);
@@ -268,6 +272,44 @@ class BalanceCapCheckoutTest extends TestCase
 
         $this->assertTrue($service->paid($order->trade_no));
         $this->assertSame(Order::STATUS_COMPLETED, (int) $order->fresh()->status);
+    }
+
+    public function test_checkout_settlement_error_fails_closed_with_no_partial_deduction(): void
+    {
+        $plan = $this->makePlan();
+        $user = $this->makeUser(['balance' => 28800]);
+
+        $order = OrderService::createFromRequest($user, $plan, Plan::PERIOD_YEARLY)->refresh();
+        $this->assertSame(28800, (int) $order->balance_amount);
+        $this->assertSame(0, (int) $order->total_amount);
+
+        // Inject a mid-settlement failure: the balance ledger write
+        // blows up inside the settlement transaction.
+        $injected = false;
+        $failingLedger = \Mockery::mock(UserService::class);
+        $failingLedger->shouldReceive('addBalance')
+            ->andReturnUsing(function () use (&$injected) {
+                $injected = true;
+                throw new \RuntimeException('injected settlement failure');
+            });
+        app()->instance(UserService::class, $failingLedger);
+
+        $service = new OrderService($order);
+        $this->assertFalse($service->settleBalanceAtCheckout());
+        // Guard against a false green: the injected failure must
+        // actually have been reached inside the settlement.
+        $this->assertTrue($injected, 'Settlement never reached the balance ledger write.');
+
+        // Fail closed: no money moved, no ledger row, and the order
+        // keeps its pre-settlement split and pending state.
+        $this->assertSame(28800, (int) $user->fresh()->balance);
+        $this->assertSame(0, BalanceLog::where('user_id', $user->id)->count());
+        $order->refresh();
+        $this->assertSame(28800, (int) $order->balance_amount);
+        $this->assertSame(0, (int) $order->total_amount);
+        $this->assertNull($order->balance_deducted_at);
+        $this->assertSame(Order::STATUS_PENDING, (int) $order->status);
+        $this->assertFalse($service->paid($order->trade_no));
     }
 
     // ---------------- cancel refunds ----------------
@@ -323,7 +365,7 @@ class BalanceCapCheckoutTest extends TestCase
         $plan = $this->makePlan();
         $user = $this->makeUser([
             'balance' => 0,
-            'plan_id' => 5,
+            'plan_id' => $this->makePriorPlan()->id,
             'expired_at' => now()->addDays(60)->timestamp,
             'transfer_enable' => 100 * self::GB,
         ]);
@@ -368,7 +410,7 @@ class BalanceCapCheckoutTest extends TestCase
     {
         $plan = $this->makePlan();
         $user = $this->makeUser([
-            'plan_id' => 5,
+            'plan_id' => $this->makePriorPlan()->id,
             'expired_at' => now()->addDays(60)->timestamp,
             'transfer_enable' => 100 * self::GB,
             'u' => 9 * self::GB,
@@ -447,8 +489,7 @@ class BalanceCapCheckoutTest extends TestCase
     private function makePlan(): Plan
     {
         return Plan::forceCreate([
-            'id' => 3,
-            'group_id' => 1,
+            'group_id' => null,
             'transfer_enable' => 200,
             'name' => 'Balance cap test plan',
             'show' => 1,
@@ -457,6 +498,28 @@ class BalanceCapCheckoutTest extends TestCase
             'prices' => [
                 Plan::PERIOD_MONTHLY => 29,
                 Plan::PERIOD_YEARLY => 288,
+            ],
+            'reset_traffic_method' => Plan::RESET_TRAFFIC_MONTHLY,
+            'capacity_limit' => null,
+            'sell' => 1,
+        ]);
+    }
+
+    // A real, distinct plan row used as the user's pre-existing plan
+    // in upgrade scenarios (replaces the former dangling plan_id=5,
+    // which pointed at no fixture row at all).
+    private function makePriorPlan(): Plan
+    {
+        return Plan::forceCreate([
+            'group_id' => null,
+            'transfer_enable' => 100,
+            'name' => 'Balance cap prior plan',
+            'show' => 1,
+            'sort' => 0,
+            'renew' => 1,
+            'prices' => [
+                Plan::PERIOD_MONTHLY => 10,
+                Plan::PERIOD_YEARLY => 100,
             ],
             'reset_traffic_method' => Plan::RESET_TRAFFIC_MONTHLY,
             'capacity_limit' => null,

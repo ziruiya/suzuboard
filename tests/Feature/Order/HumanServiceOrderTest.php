@@ -41,6 +41,7 @@ class HumanServiceOrderTest extends TestCase
         $order = $this->createHumanServiceOrder($this->makeVipPlan(), 'quarter_price');
 
         $this->assertSame(22800, $order->total_amount);
+        $this->assertTrue($order->human_service);
     }
 
     public function test_vip_monthly_order_uses_standard_price_when_flag_is_omitted(): void
@@ -53,7 +54,7 @@ class HumanServiceOrderTest extends TestCase
 
     public function test_other_plan_uses_standard_price_when_human_service_is_requested(): void
     {
-        $plan = $this->makePlan(6, [Plan::PERIOD_MONTHLY => 99]);
+        $plan = $this->makePlan([Plan::PERIOD_MONTHLY => 99]);
         $order = $this->createHumanServiceOrder($plan, 'month_price');
 
         $this->assertSame(9900, $order->total_amount);
@@ -110,19 +111,24 @@ class HumanServiceOrderTest extends TestCase
 
     private function makeVipPlan(): Plan
     {
-        return $this->makePlan(3, [
+        $plan = $this->makePlan([
             Plan::PERIOD_MONTHLY => 29,
             Plan::PERIOD_QUARTERLY => 79,
             Plan::PERIOD_RESET_TRAFFIC => 12,
         ]);
+        // The human-service surcharge keys on config('human_service.plan_id');
+        // point it at this synthetic fixture plan instead of relying on
+        // the fixture carrying the production plan's id.
+        config()->set('human_service.plan_id', $plan->id);
+
+        return $plan;
     }
 
-    private function makePlan(int $id, array $prices): Plan
+    private function makePlan(array $prices): Plan
     {
         return Plan::forceCreate([
-            'id' => $id,
             'transfer_enable' => 200,
-            'name' => "Test plan $id",
+            'name' => 'Human service test plan ' . Str::random(6),
             'show' => 1,
             'sort' => 0,
             'renew' => 1,

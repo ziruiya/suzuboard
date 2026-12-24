@@ -14,15 +14,21 @@ use Tests\TestCase;
 
 class AuthIssuanceMysqlTest extends TestCase
 {
-    private const PASSWORD = 'initial-password';
-    private const NEW_PASSWORD = 'changed-password';
     private const SECOND_CONNECTION = 'panel_a_second';
+
+    // Credentials are generated per run (see setUp) so that no fixed,
+    // guessable password string is archived in the repository.
+    private string $password;
+    private string $newPassword;
 
     private User $user;
 
     protected function setUp(): void
     {
         parent::setUp();
+
+        $this->password = 'pw-' . bin2hex(random_bytes(12));
+        $this->newPassword = 'pw-' . bin2hex(random_bytes(12));
 
         // DB-09 gate: explicit skip locally, hard failure in CI /
         // dedicated runs (ci/run-dedicated-concurrency.sh, MySQL 8.0
@@ -33,11 +39,16 @@ class AuthIssuanceMysqlTest extends TestCase
             'database.connections.' . self::SECOND_CONNECTION => config('database.connections.mysql'),
             'suzu.password_limit_enable' => false,
         ]);
-        $this->mock(AppRateLimitService::class)->shouldReceive('attempt')->andReturn(true);
+        // The rate limiter is stubbed open, but the stub carries a
+        // call expectation: if LoginService ever stops consulting the
+        // limiter, Mockery close-out fails the test instead of the
+        // interaction silently having zero coverage.
+        $this->mock(AppRateLimitService::class)->shouldReceive('attempt')
+            ->atLeast()->once()->andReturn(true);
 
         $this->user = User::forceCreate([
             'email' => 'panel-a-' . bin2hex(random_bytes(8)) . '@example.test',
-            'password' => password_hash(self::PASSWORD, PASSWORD_DEFAULT),
+            'password' => password_hash($this->password, PASSWORD_DEFAULT),
             'uuid' => (string) \Illuminate\Support\Str::uuid(),
             'token' => bin2hex(random_bytes(16)),
         ]);
@@ -60,7 +71,7 @@ class AuthIssuanceMysqlTest extends TestCase
 
     public function test_issuance_holding_user_lock_is_followed_by_revocation(): void
     {
-        [$issuer, $version] = $this->authenticate(self::PASSWORD);
+        [$issuer, $version] = $this->authenticate($this->password);
         DB::disconnect();
         DB::disconnect(self::SECOND_CONNECTION);
         [$parent, $child] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
@@ -111,7 +122,7 @@ class AuthIssuanceMysqlTest extends TestCase
 
     public function test_revocation_commits_before_previously_authenticated_issuance(): void
     {
-        [$issuer, $version] = $this->authenticate(self::PASSWORD);
+        [$issuer, $version] = $this->authenticate($this->password);
         $this->assertTrue($this->revokeOnSecondConnection());
 
         $this->assertIssuanceDenied($issuer, $version);
@@ -119,7 +130,7 @@ class AuthIssuanceMysqlTest extends TestCase
 
     public function test_password_reset_commits_before_previously_authenticated_issuance(): void
     {
-        [$issuer, $version] = $this->authenticate(self::PASSWORD);
+        [$issuer, $version] = $this->authenticate($this->password);
         $this->resetOnSecondConnection();
 
         $this->assertIssuanceDenied($issuer, $version);
@@ -127,11 +138,11 @@ class AuthIssuanceMysqlTest extends TestCase
 
     public function test_banned_account_cannot_authenticate_or_issue(): void
     {
-        [$issuer, $version] = $this->authenticate(self::PASSWORD);
+        [$issuer, $version] = $this->authenticate($this->password);
         $this->assertTrue($this->revokeOnSecondConnection(
             fn (User $lockedUser) => $lockedUser->forceFill(['banned' => 1])->save()
         ));
-        [$success] = app(LoginService::class)->login($this->user->email, self::PASSWORD);
+        [$success] = app(LoginService::class)->login($this->user->email, $this->password);
         $this->assertFalse($success);
 
         $this->assertIssuanceDenied($issuer, $version);
@@ -140,11 +151,30 @@ class AuthIssuanceMysqlTest extends TestCase
     public function test_new_password_can_issue_after_revocation(): void
     {
         $this->resetOnSecondConnection();
-        [$issuer, $version] = $this->authenticate(self::NEW_PASSWORD);
+        [$issuer, $version] = $this->authenticate($this->newPassword);
         $issued = (new AuthService($issuer))->generateAuthData($version);
 
         $this->assertNotNull(AuthService::findAccessTokenByBearerToken($issued['auth_data']));
         $this->assertSame(1, $issuer->tokens()->count());
+    }
+
+    public function test_password_reset_rejects_wrong_verification_code(): void
+    {
+        $email = $this->user->email;
+        $correctCode = (string) random_int(100000, 999999);
+        Cache::put(CacheKey::get('EMAIL_VERIFY_CODE', $email), $correctCode);
+        $wrongCode = $correctCode === '000000' ? '000001' : '000000';
+
+        [$resetOk] = app(LoginService::class)->resetPassword($email, $wrongCode, $this->newPassword);
+        $this->assertFalse($resetOk, 'A wrong verification code must not reset the password.');
+
+        // The old password still authenticates and the new one does not:
+        // the rejected reset changed nothing.
+        [$oldOk] = app(LoginService::class)->login($email, $this->password);
+        $this->assertTrue($oldOk);
+        [$newOk] = app(LoginService::class)->login($email, $this->newPassword);
+        $this->assertFalse($newOk);
+        $this->assertSame(0, $this->user->tokens()->count());
     }
 
     private function authenticate(string $password): array
@@ -172,7 +202,7 @@ class AuthIssuanceMysqlTest extends TestCase
             $this->assertSame([true, true], app(LoginService::class)->resetPassword(
                 $email,
                 '123456',
-                self::NEW_PASSWORD
+                $this->newPassword
             ));
         } finally {
             DB::setDefaultConnection($original);
@@ -199,8 +229,11 @@ class AuthIssuanceMysqlTest extends TestCase
                  JOIN performance_schema.threads AS worker ON worker.THREAD_ID = waits.REQUESTING_THREAD_ID
                  JOIN performance_schema.data_locks AS locks ON locks.ENGINE_LOCK_ID = waits.REQUESTING_ENGINE_LOCK_ID
                  WHERE worker.PROCESSLIST_ID = ? AND locks.OBJECT_SCHEMA = DATABASE()
-                     AND locks.OBJECT_NAME = 'v2_user' LIMIT 1",
-                [$workerId]
+                     AND locks.OBJECT_NAME = ? LIMIT 1",
+                // The user table name comes from the model, so a table
+                // rename cannot silently turn this probe into a
+                // never-matching wait that misreports the race timing.
+                [$workerId, (new User())->getTable()]
             );
             if ($waiting !== null) {
                 return;

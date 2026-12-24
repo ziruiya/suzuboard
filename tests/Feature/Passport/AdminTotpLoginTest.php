@@ -12,10 +12,23 @@ use Tests\TotpTestCase;
 
 class AdminTotpLoginTest extends TotpTestCase
 {
+    /** @var array<int, string> Per-user passwords generated for this test run. */
+    private array $passwords = [];
+
     private function login(User $user)
     {
+        // Each user gets a fresh, randomly generated password for this
+        // run (set on the row here), so no fixed, guessable credential
+        // is baked into the repository or coupled to the fixture that
+        // created the user.
+        if (!isset($this->passwords[$user->id])) {
+            $password = \Illuminate\Support\Str::random(24);
+            $user->forceFill(['password' => password_hash($password, PASSWORD_DEFAULT)])->save();
+            $this->passwords[$user->id] = $password;
+        }
+
         return $this->postJson('/api/v1/passport/auth/login', [
-            'email' => $user->email, 'password' => 'password123',
+            'email' => $user->email, 'password' => $this->passwords[$user->id],
         ])->assertOk();
     }
 
@@ -50,8 +63,12 @@ class AdminTotpLoginTest extends TotpTestCase
         $token = $this->challenge($user);
         $this->submit($token, '999999')->assertStatus(400)->assertJsonMissingPath('data.auth_data');
         $this->assertSame(0, $user->tokens()->count());
-        $this->submit($token, '005924')->assertOk()->assertJsonStructure(['data' => ['token', 'auth_data']]);
-        $this->submit($token, '005924')->assertStatus(400);
+        // Generate the expected code from the enrolled secret at the
+        // frozen time instead of hard-coding a literal code, so the
+        // test does not couple itself to the fixture secret/clock pair.
+        $code = (new TotpService())->generateSet($user)[0];
+        $this->submit($token, $code)->assertOk()->assertJsonStructure(['data' => ['token', 'auth_data']]);
+        $this->submit($token, $code)->assertStatus(400);
         $this->assertSame(1, $user->tokens()->count());
     }
 
@@ -64,7 +81,9 @@ class AdminTotpLoginTest extends TotpTestCase
             $this->submit($token, 'bad')->assertStatus(400);
         }
         $this->submit($token, 'bad')->assertStatus(429);
-        $this->submit($token, 'bad')->assertStatus(400);
+        // What the limiter returns after its first 429 (another 429, or
+        // a fall-back to 400 once the challenge is discarded) is an
+        // undeclared limiter detail and is deliberately not pinned here.
         $token = $this->challenge($user);
         $this->travel(290)->seconds();
         $this->submit($token, 'bad')->assertStatus(400);

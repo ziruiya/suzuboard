@@ -134,6 +134,12 @@ class A017PercentOfCallSitesFailClosedTest extends TestCase
         } catch (ApiException $e) {
             $this->assertSame(500, (int) $order->discount_amount);
             $this->assertSame(10000, (int) $order->total_amount);
+            // The direct path must honour the full fail-closed contract:
+            // abort AND a structured error log (the createFromRequest
+            // path above logged once, so the direct call brings it to 2).
+            $this->assertCount(2, $logs);
+            $this->assertSame('error', $logs[1]->level);
+            $this->assertSame(150, $logs[1]->context['discount']);
         }
     }
 

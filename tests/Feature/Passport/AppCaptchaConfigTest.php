@@ -2,8 +2,10 @@
 
 namespace Tests\Feature\Passport;
 
+use App\Jobs\SendEmailJob;
 use App\Services\CaptchaService;
 use App\Support\Setting;
+use App\Utils\CacheKey;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -18,6 +20,8 @@ class AppCaptchaConfigTest extends TestCase
     {
         parent::setUp();
 
+        config()->set('cache.stores.redis', ['driver' => 'array']);
+        Cache::forgetDriver('redis');
         Cache::flush();
         Queue::fake();
         // Same redis-store swap as the sibling Passport tests (see
@@ -120,6 +124,55 @@ class AppCaptchaConfigTest extends TestCase
         $response->assertJsonPath('status', 'fail');
     }
 
+    public function test_send_email_verify_success_queues_mail_and_stores_code(): void
+    {
+        // Success path with the captcha gate disabled at the setting
+        // level (the exempt-header path is covered by its own tests):
+        // a 200/success response alone is not enough — the endpoint
+        // must actually queue the verification mail and store the code
+        // it generated, or registration by email code is silently dead.
+        admin_setting(['captcha_enable' => 0]);
+
+        $response = $this->postJson('/api/v1/passport/comm/sendEmailVerify', [
+            'email' => 'sidefx@example.com',
+        ]);
+
+        $response->assertOk();
+        $response->assertJsonPath('status', 'success');
+        Queue::assertPushed(SendEmailJob::class, function ($job) {
+            $prop = new \ReflectionProperty($job, 'params');
+            $prop->setAccessible(true);
+            $params = $prop->getValue($job);
+
+            return is_array($params)
+                && ($params['email'] ?? null) === 'sidefx@example.com'
+                && ($params['template_value']['code'] ?? null) !== null;
+        });
+        $code = Cache::get(CacheKey::get('EMAIL_VERIFY_CODE', 'sidefx@example.com'));
+        $this->assertNotNull($code, 'A successful send must store the verification code.');
+        $this->assertMatchesRegularExpression('/^\d{6}$/', (string) $code);
+    }
+
+    public function test_send_email_verify_is_rate_limited_per_email_by_cooldown(): void
+    {
+        admin_setting(['captcha_enable' => 0]);
+
+        $this->postJson('/api/v1/passport/comm/sendEmailVerify', [
+            'email' => 'cooldown@example.com',
+        ])->assertOk();
+
+        // Per-email dimension: the same address cannot be re-sent to
+        // inside its cooldown window...
+        $this->postJson('/api/v1/passport/comm/sendEmailVerify', [
+            'email' => 'cooldown@example.com',
+        ])->assertStatus(400);
+
+        // ...while a different address from the same IP still sends.
+        $this->postJson('/api/v1/passport/comm/sendEmailVerify', [
+            'email' => 'other@example.com',
+        ])->assertOk();
+    }
+
     public function test_send_email_verify_is_rate_limited_per_ip_per_hour(): void
     {
         admin_setting(['app_captcha_mode' => 'exempt']);
@@ -145,5 +198,36 @@ class AppCaptchaConfigTest extends TestCase
             ]);
         $response->assertStatus(429);
         $response->assertJsonPath('status', 'fail');
+    }
+
+    public function test_send_email_verify_is_rate_limited_per_ip_per_hour_property(): void
+    {
+        admin_setting(['captcha_enable' => 0]);
+
+        // Property under test: a per-IP hourly limit EXISTS and trips.
+        // The exact cap is an implementation constant, so this test
+        // does not pin a specific count: it sends until the first 429
+        // (with a hard ceiling so a missing limiter fails instead of
+        // looping forever) and requires the trip to happen.
+        $successes = 0;
+        $trippedAt = null;
+        for ($i = 1; $i <= 60; $i++) {
+            $response = $this->postJson('/api/v1/passport/comm/sendEmailVerify', [
+                'email' => "bulk{$i}@d{$i}.example.com",
+            ]);
+            if ($response->status() === 429) {
+                $trippedAt = $i;
+                break;
+            }
+            $response->assertOk("request {$i} should pass until the limit trips");
+            $successes++;
+        }
+
+        $this->assertNotNull($trippedAt, 'Per-IP rate limit never tripped within 60 requests.');
+        $this->assertGreaterThanOrEqual(1, $successes);
+        // And once tripped, the limiter keeps refusing.
+        $this->postJson('/api/v1/passport/comm/sendEmailVerify', [
+            'email' => 'after-limit@d61.example.com',
+        ])->assertStatus(429);
     }
 }

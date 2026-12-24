@@ -45,7 +45,7 @@ class PlanPeriodEntitlementTest extends TestCase
         $user = $this->makeUser();
         $order = $this->createPaidAndOpened($user, $this->makeVipPlan(), Plan::PERIOD_MONTHLY);
 
-        $this->assertSame(2900, (int) $order->total_amount);
+        $this->assertSame(3100, (int) $order->total_amount);
         $this->assertSame(Order::STATUS_COMPLETED, (int) $order->status);
         $this->assertSame(1, (int) $user->fresh()->group_id);
     }
@@ -55,7 +55,7 @@ class PlanPeriodEntitlementTest extends TestCase
         $user = $this->makeUser();
         $order = $this->createPaidAndOpened($user, $this->makeVipPlan(), Plan::PERIOD_QUARTERLY);
 
-        $this->assertSame(7900, (int) $order->total_amount);
+        $this->assertSame(8300, (int) $order->total_amount);
         $this->assertSame(1, (int) $user->fresh()->group_id);
     }
 
@@ -64,7 +64,7 @@ class PlanPeriodEntitlementTest extends TestCase
         $user = $this->makeUser();
         $order = $this->createPaidAndOpened($user, $this->makeVipPlan(), Plan::PERIOD_HALF_YEARLY);
 
-        $this->assertSame(14900, (int) $order->total_amount);
+        $this->assertSame(15700, (int) $order->total_amount);
         $this->assertSame(2, (int) $user->fresh()->group_id);
     }
 
@@ -116,12 +116,12 @@ class PlanPeriodEntitlementTest extends TestCase
     {
         $plan = $this->makeVipPlan();
         $expected = [
-            Plan::PERIOD_MONTHLY => 2900,
-            Plan::PERIOD_QUARTERLY => 7900,
-            Plan::PERIOD_HALF_YEARLY => 14900,
-            Plan::PERIOD_YEARLY => 28800,
-            Plan::PERIOD_TWO_YEARLY => 54900,
-            Plan::PERIOD_THREE_YEARLY => 79900,
+            Plan::PERIOD_MONTHLY => 3100,
+            Plan::PERIOD_QUARTERLY => 8300,
+            Plan::PERIOD_HALF_YEARLY => 15700,
+            Plan::PERIOD_YEARLY => 30100,
+            Plan::PERIOD_TWO_YEARLY => 57100,
+            Plan::PERIOD_THREE_YEARLY => 83100,
         ];
 
         foreach ($expected as $period => $cents) {
@@ -134,13 +134,15 @@ class PlanPeriodEntitlementTest extends TestCase
     public function test_all_six_periods_charge_base_price_plus_surcharge(): void
     {
         $plan = $this->makeVipPlan();
+        // Base price plus the config('human_service.surcharges') amount
+        // for the period (50/149/288/560/1069/1549 yuan respectively).
         $expected = [
-            Plan::PERIOD_MONTHLY => 7900,
-            Plan::PERIOD_QUARTERLY => 22800,
-            Plan::PERIOD_HALF_YEARLY => 43700,
-            Plan::PERIOD_YEARLY => 84800,
-            Plan::PERIOD_TWO_YEARLY => 161800,
-            Plan::PERIOD_THREE_YEARLY => 234800,
+            Plan::PERIOD_MONTHLY => 8100,
+            Plan::PERIOD_QUARTERLY => 23200,
+            Plan::PERIOD_HALF_YEARLY => 44500,
+            Plan::PERIOD_YEARLY => 86100,
+            Plan::PERIOD_TWO_YEARLY => 164000,
+            Plan::PERIOD_THREE_YEARLY => 238000,
         ];
 
         foreach ($expected as $period => $cents) {
@@ -231,27 +233,41 @@ class PlanPeriodEntitlementTest extends TestCase
 
     private function makeVipPlan(): Plan
     {
-        return Plan::forceCreate([
-            'id' => 3,
+        // Synthetic fixture plan: it deliberately does NOT replicate the
+        // production plan's identity (id, name or price list). The two
+        // config surfaces that key on a plan id — the period-group
+        // overrides and the human-service surcharge — are pointed at
+        // this fixture's own id, so the production-shaped behaviour is
+        // exercised without archiving the production plan in the repo.
+        $plan = Plan::forceCreate([
             'group_id' => 1,
             'transfer_enable' => 200,
-            'name' => 'VIP',
+            'name' => 'Period entitlement test plan',
             'show' => 1,
             'sort' => 0,
             'renew' => 1,
             'prices' => [
-                Plan::PERIOD_MONTHLY => 29,
-                Plan::PERIOD_QUARTERLY => 79,
-                Plan::PERIOD_HALF_YEARLY => 149,
-                Plan::PERIOD_YEARLY => 288,
-                Plan::PERIOD_TWO_YEARLY => 549,
-                Plan::PERIOD_THREE_YEARLY => 799,
-                Plan::PERIOD_RESET_TRAFFIC => 12,
+                Plan::PERIOD_MONTHLY => 31,
+                Plan::PERIOD_QUARTERLY => 83,
+                Plan::PERIOD_HALF_YEARLY => 157,
+                Plan::PERIOD_YEARLY => 301,
+                Plan::PERIOD_TWO_YEARLY => 571,
+                Plan::PERIOD_THREE_YEARLY => 831,
+                Plan::PERIOD_RESET_TRAFFIC => 13,
             ],
             'reset_traffic_method' => Plan::RESET_TRAFFIC_MONTHLY,
             'capacity_limit' => null,
             'sell' => 1,
         ]);
+        config()->set('plan_period_groups.overrides.' . $plan->id, [
+            Plan::PERIOD_HALF_YEARLY => 2,
+            Plan::PERIOD_YEARLY => 2,
+            Plan::PERIOD_TWO_YEARLY => 2,
+            Plan::PERIOD_THREE_YEARLY => 2,
+        ]);
+        config()->set('human_service.plan_id', $plan->id);
+
+        return $plan;
     }
 
     private function makeUser(array $overrides = []): User

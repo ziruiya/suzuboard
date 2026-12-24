@@ -188,7 +188,16 @@ class A016CouponUserLimitTest extends TestCase
                 $this->assertSame('该优惠券每人只能用 1 次', $e->getMessage(), "rejection for status {$status} must come from the per-user limit gate");
             }
 
-            if (in_array($status, [Order::STATUS_COMPLETED, Order::STATUS_DISCOUNTED], true)) {
+            // Full entry-point rejection for every occupying status,
+            // including PROCESSING. Note (verified by mutation probe
+            // during the R2-P3-097 build): for PROCESSING the entry
+            // point is over-determined — the user-level incomplete-order
+            // guard in createFromRequest also rejects while a PROCESSING
+            // order is open, so this assertion pins the end-to-end
+            // rejection outcome, while the coupon-specific attribution
+            // for PROCESSING is pinned by the check()/checkLimitUseWithUser
+            // assertions above.
+            if (in_array($status, [Order::STATUS_PROCESSING, Order::STATUS_COMPLETED, Order::STATUS_DISCOUNTED], true)) {
                 $ordersBefore = Order::count();
                 try {
                     OrderService::createFromRequest($user, $plan, Plan::PERIOD_MONTHLY, $coupon->code);
@@ -214,9 +223,15 @@ class A016CouponUserLimitTest extends TestCase
         $service->setUserId($user->id);
         $service->setPlanId($plan->id);
         $service->setPeriod(Plan::PERIOD_MONTHLY);
+        // check() returns void: it signals rejection only by throwing
+        // ApiException, so reaching the next line is the pass signal.
+        // The discount outcome itself is pinned on the created order
+        // below (coupon attached AND discounted total), so a check()
+        // that silently stopped applying the coupon would fail here.
         $service->check();
 
         $order = OrderService::createFromRequest($user, $plan, Plan::PERIOD_MONTHLY, $coupon->code);
         $this->assertSame($coupon->id, (int) $order->coupon_id);
+        $this->assertSame(9000, (int) $order->total_amount);
     }
 }
