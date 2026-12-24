@@ -181,6 +181,35 @@ class UserBulkScopeGuardTest extends TestCase
             ->assertOk()->assertJsonPath('data', true);
         $this->assertTrue((bool) $first->refresh()->banned);
         $this->assertTrue((bool) $second->refresh()->banned);
+        // F-TP-01-09: scope 'all' has no operator exemption — the acting
+        // admin is inside the affected set and is banned as well. Pinning
+        // the self-lock behaviour so a regression either way is visible.
+        $this->assertTrue((bool) $this->admin->refresh()->banned);
+    }
+
+    public function test_bulk_endpoints_reject_non_admin_and_guest_callers(): void
+    {
+        // F-TP-01-08: this file only ever calls the bulk endpoints as an
+        // admin. Non-admin and unauthenticated callers must be refused by
+        // all three endpoints with zero effect.
+        Bus::fake();
+        $victim = $this->createUser('victim');
+        $mail = ['subject' => 'Fixture', 'content' => 'Fixture'];
+
+        Sanctum::actingAs($this->createUser('regular'));
+        $this->postJson($this->adminPath . '/user/ban', ['scope' => 'all'])->assertForbidden();
+        $this->postJson($this->adminPath . '/user/sendMail', $mail + ['scope' => 'all'])->assertForbidden();
+        $this->postJson($this->adminPath . '/user/dumpCSV', ['scope' => 'all'])->assertForbidden();
+
+        // Guests are refused with 403 by the admin middleware (measured),
+        // not 401.
+        $this->app['auth']->forgetGuards();
+        $this->postJson($this->adminPath . '/user/ban', ['scope' => 'all'])->assertForbidden();
+        $this->postJson($this->adminPath . '/user/sendMail', $mail + ['scope' => 'all'])->assertForbidden();
+        $this->postJson($this->adminPath . '/user/dumpCSV', ['scope' => 'all'])->assertForbidden();
+
+        $this->assertFalse((bool) $victim->refresh()->banned);
+        Bus::assertNotDispatched(SendEmailJob::class);
     }
 
     private function createUser(string $name, array $attributes = []): User

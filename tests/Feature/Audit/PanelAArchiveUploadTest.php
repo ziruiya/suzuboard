@@ -17,6 +17,7 @@ use ZipArchive;
 class PanelAArchiveUploadTest extends TestCase
 {
     private string $sandbox;
+    private string $originalBasePath;
 
     protected function setUp(): void
     {
@@ -32,12 +33,19 @@ class PanelAArchiveUploadTest extends TestCase
 
         $this->sandbox = storage_path('framework/testing/panel-a-' . bin2hex(random_bytes(8)));
         File::ensureDirectoryExists($this->sandbox);
+        $this->originalBasePath = $this->app->basePath();
         $this->app->setBasePath($this->sandbox);
         $this->app->instance(PluginManager::class, new PluginManager());
     }
 
     protected function tearDown(): void
     {
+        // F-TP-01-16: restore the application root before deleting the
+        // sandbox; otherwise the framework's own teardown would keep
+        // resolving paths under a directory that no longer exists.
+        if (isset($this->originalBasePath)) {
+            $this->app->setBasePath($this->originalBasePath);
+        }
         if (isset($this->sandbox)) {
             File::deleteDirectory($this->sandbox);
         }
@@ -141,6 +149,42 @@ class PanelAArchiveUploadTest extends TestCase
     {
         yield 'plugin' => ['plugin', 'invalid name', '插件配置文件格式错误'];
         yield 'theme' => ['theme', 'invalid name', 'Invalid theme name'];
+    }
+
+    public function test_real_symlink_entry_is_rejected_by_upload(): void
+    {
+        // F-TP-01-15: unlike the metadata-faked dataset above, this archive
+        // carries a genuine symlink entry (unix file-type bits in the
+        // external attributes, as a real archiver writes them) and goes
+        // through the unmocked ZipArchive reader.
+        $target = $this->existingInstall('plugin');
+        $path = $this->sandbox . '/real-symlink.zip';
+        $zip = new ZipArchive();
+        $this->assertTrue($zip->open($path, ZipArchive::CREATE | ZipArchive::OVERWRITE));
+        $zip->addFromString('package/config.json', json_encode($this->packageConfig('plugin', '2.0.0', 'panel_a_example')));
+        $zip->addFromString('package/Plugin.php', '<?php // fixture');
+        $zip->addFromString('package/link.txt', '/etc/passwd');
+        $this->assertTrue($zip->setExternalAttributesName('package/link.txt', ZipArchive::OPSYS_UNIX, (0120000 | 0777) << 16));
+        $this->assertTrue($zip->close());
+
+        $this->assertRejected('plugin', new UploadedFile($path, 'package.zip', test: true), $target, 'Unsupported ZIP entry type');
+    }
+
+    public function test_real_forward_slash_traversal_entry_is_rejected_by_upload(): void
+    {
+        // F-TP-01-15: a real '../' entry stored in the archive (not a faked
+        // statIndex name) must be refused by the genuine extraction path.
+        $target = $this->existingInstall('plugin');
+        $path = $this->sandbox . '/real-traversal.zip';
+        $zip = new ZipArchive();
+        $this->assertTrue($zip->open($path, ZipArchive::CREATE | ZipArchive::OVERWRITE));
+        $zip->addFromString('package/config.json', json_encode($this->packageConfig('plugin', '2.0.0', 'panel_a_example')));
+        $zip->addFromString('package/Plugin.php', '<?php // fixture');
+        $zip->addFromString('package/../../outside.txt', 'escaped');
+        $this->assertTrue($zip->close());
+
+        $this->assertRejected('plugin', new UploadedFile($path, 'package.zip', test: true), $target, 'Invalid ZIP entry path');
+        $this->assertFileDoesNotExist($this->sandbox . '/outside.txt');
     }
 
     public function test_plugin_cannot_upgrade_another_code_with_the_same_directory_name(): void

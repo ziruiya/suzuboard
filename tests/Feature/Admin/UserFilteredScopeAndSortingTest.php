@@ -124,6 +124,9 @@ class UserFilteredScopeAndSortingTest extends TestCase
             ->assertOk()->assertJsonPath('data', true);
         $this->assertTrue((bool) $first->refresh()->banned);
         $this->assertTrue((bool) $second->refresh()->banned);
+        // F-TP-01-10: same self-ban blind spot as F-TP-01-09 — scope 'all'
+        // includes the acting admin; pin the complete affected set.
+        $this->assertTrue((bool) $this->admin->refresh()->banned);
     }
 
     public static function credentialSortPayloads(): array

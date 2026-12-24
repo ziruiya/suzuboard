@@ -25,6 +25,20 @@ class A018UserDestroyFundGateTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected function tearDown(): void
+    {
+        // F-TP-01-04: hooks registered via the static HookManager facade must
+        // not outlive the test that registered them.
+        $this->unregisterDestroyHooks();
+        parent::tearDown();
+    }
+
+    private function unregisterDestroyHooks(): void
+    {
+        HookManager::remove('admin.user.destroy.before');
+        HookManager::remove('admin.user.destroy.after');
+    }
+
     private function makeUser(array $overrides = []): User
     {
         return User::forceCreate(array_merge([
@@ -382,5 +396,23 @@ class A018UserDestroyFundGateTest extends TestCase
         $this->assertSame(1, InviteCode::where('user_id', $user->id)->count());
         $this->assertSame(1, StatUser::where('user_id', $user->id)->count());
         $this->assertSame(1, Ticket::where('user_id', $user->id)->count());
+    }
+
+    public function test_destroy_hook_cleanup_stops_previously_registered_hooks_firing(): void
+    {
+        $clean = $this->makeUser();
+
+        $fired = 0;
+        HookManager::register('admin.user.destroy.after', function () use (&$fired): void {
+            $fired++;
+        });
+        $this->assertTrue(HookManager::hasHook('admin.user.destroy.after'));
+
+        $this->unregisterDestroyHooks();
+        $this->assertFalse(HookManager::hasHook('admin.user.destroy.after'));
+
+        $res = $this->callDestroy($clean->id);
+        $this->assertSame(200, $res['status']);
+        $this->assertSame(0, $fired, 'a hook removed by the cleanup path must not fire on later destroys');
     }
 }

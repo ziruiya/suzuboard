@@ -36,7 +36,9 @@ class AuditTailFixesTest extends EnterpriseTestCase
     {
         parent::setUp();
 
-        config()->set('app.key', 'base64:' . base64_encode(str_repeat('a', 32)));
+        // F-TP-01-11: do not hardcode a repeated-character key fixture; a
+        // fresh random key per test serves the same purpose.
+        config()->set('app.key', 'base64:' . base64_encode(random_bytes(32)));
         // Same environmental workaround as AgentNodeVisibilityTest: the
         // Setting singleton and SubscribeTemplate hardcode the redis
         // cache store, which does not exist in the test environment.

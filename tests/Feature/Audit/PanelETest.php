@@ -42,7 +42,7 @@ class PanelETest extends MachineTestCase
     {
         foreach (['default', 'classic'] as $theme) {
             $html = view("mail.{$theme}.notify", [
-                'name' => 'XBoard',
+                'name' => 'Suzu',
                 'url' => 'https://example.test',
                 'content' => "<b>A & B</b>\nSecond line",
             ])->render();

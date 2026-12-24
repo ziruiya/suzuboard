@@ -83,4 +83,29 @@ class TotpManagementTest extends TotpTestCase
         $this->assertEquals($actor->id, $row->admin_id);
         $this->assertSame(['actor_id' => $actor->id, 'target_id' => $target->id], json_decode($row->request_data, true));
     }
+
+    public function test_non_admin_and_guest_callers_are_rejected_from_management_endpoints(): void
+    {
+        // F-TP-01-06: the non-admin in the reset test above is only ever a
+        // reset *target*. Here non-admin and unauthenticated callers try to
+        // drive setup / disable / reset themselves and must be refused.
+        $admin = $this->makeUser();
+        $base = dirname(route('totp.setup', [], false));
+
+        // Guest: no login state at all. The admin middleware refuses
+        // unauthenticated callers with 403 (measured), not 401.
+        $this->postJson("$base/setup")->assertForbidden();
+        $this->postJson("$base/disable", ['password' => 'password123', 'code' => '000000'])->assertForbidden();
+        $this->postJson("$base/reset/$admin->id", ['password' => 'password123'])->assertForbidden();
+
+        // Non-admin caller: authenticated, but not an administrator.
+        $regular = $this->makeUser(['is_admin' => 0]);
+        Sanctum::actingAs($regular);
+        $this->postJson("$base/setup")->assertForbidden();
+        $this->postJson("$base/disable", ['password' => 'password123', 'code' => '000000'])->assertForbidden();
+        $this->postJson("$base/reset/$admin->id", ['password' => 'password123'])->assertForbidden();
+
+        $this->assertDatabaseMissing('admin_totp_credentials', ['user_id' => $regular->id]);
+        $this->assertDatabaseHas('v2_user', ['id' => $admin->id]);
+    }
 }

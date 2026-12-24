@@ -7,6 +7,7 @@ use Illuminate\Database\Events\ConnectionEstablished;
 use Illuminate\Foundation\Application;
 use PDO;
 use PHPUnit\Framework\SkippedWithMessageException;
+use PDOStatement;
 use RuntimeException;
 
 final class DatabaseIsolation
@@ -27,6 +28,11 @@ final class DatabaseIsolation
                 // corrupts it, and SELECT ... INTO / locking reads mutate.
                 self::verify($connection);
             });
+            // F-TP-01-02: the beforeExecuting hook only sees statements issued
+            // through the Connection itself. Statements run directly on the
+            // PDO handle (getPdo()->exec()/query()/prepare()) bypass it, so
+            // swap the handle for a guarded subclass that verifies first.
+            self::guardPdo($connection);
         };
         foreach ($app['db']->getConnections() as $connection) {
             $protect($connection);
@@ -57,6 +63,11 @@ final class DatabaseIsolation
                 return;
             }
         }
+        self::verifyPdo();
+    }
+
+    public static function verifyPdo(PDO ): void
+    {
         $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
         if ($driver === 'sqlite') {
             $databases = $pdo->query('PRAGMA database_list')->fetchAll(PDO::FETCH_ASSOC);
@@ -98,6 +109,67 @@ final class DatabaseIsolation
             throw new RuntimeException("Refusing MySQL database '$database': expected panel_test_<id>.");
         }
         throw new RuntimeException("Refusing unverified test database driver: $driver");
+    private static function guardPdo(Connection $connection): void
+    {
+        // Laravel resolves PDOs lazily: the connection may still hold the
+        // connector closure instead of a live PDO. Never force creation
+        // here (an unreachable MySQL target must stay a lazy failure, not
+        // an isolation-guard side effect); wrap the closure so the PDO is
+        // guarded the moment it materialises.
+        $raw = (new \ReflectionProperty(Connection::class, 'pdo'))->getValue($connection);
+        if ($raw instanceof \Closure) {
+            $connection->setPdo(static function () use ($raw, $connection) {
+                $pdo = $raw();
+
+                return $pdo instanceof PDO ? self::wrapPdo($connection, $pdo) ?? $pdo : $pdo;
+            });
+
+            return;
+        }
+        if ($raw instanceof PDO) {
+            $wrapped = self::wrapPdo($connection, $raw);
+            if ($wrapped !== null) {
+                $connection->setPdo($wrapped);
+            }
+        }
+    }
+
+    private static function wrapPdo(Connection $connection, PDO $pdo): ?GuardedPdo
+    {
+        if ($pdo instanceof GuardedPdo || $pdo->inTransaction()) {
+            return null;
+        }
+        $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+        if ($driver === 'sqlite') {
+            $file = '';
+            foreach ($pdo->query('PRAGMA database_list')->fetchAll(PDO::FETCH_ASSOC) as $database) {
+                if ($database['name'] === 'main') {
+                    $file = (string) $database['file'];
+                    break;
+                }
+            }
+            $guarded = new GuardedPdo(
+                $file === '' ? 'sqlite::memory:' : 'sqlite:' . $file,
+                null,
+                null,
+                null,
+                $connection,
+            );
+        } elseif ($driver === 'mysql') {
+            $config = $connection->getConfig();
+            $dsn = !empty($config['unix_socket'])
+                ? 'mysql:unix_socket=' . $config['unix_socket'] . ';dbname=' . $config['database']
+                : 'mysql:host=' . $config['host'] . ';port=' . ($config['port'] ?? 3306) . ';dbname=' . $config['database'];
+            if (!empty($config['charset'])) {
+                $dsn .= ';charset=' . $config['charset'];
+            }
+            $guarded = new GuardedPdo($dsn, $config['username'] ?? null, $config['password'] ?? null, $config['options'] ?? null, $connection);
+        } else {
+            return null;
+        }
+        $guarded->setAttribute(PDO::ATTR_ERRMODE, $pdo->getAttribute(PDO::ATTR_ERRMODE));
+
+        return $guarded;
     }
 
     public static function requireMysql(string $authorization): void
@@ -152,5 +224,60 @@ final class DatabaseIsolation
         }
 
         throw new SkippedWithMessageException($message . ' Run it via phpunit.dedicated.xml / ci/run-dedicated-concurrency.sh.');
+    }
+}
+
+/**
+ * PDO handle whose direct statement entry points (exec / query / prepare)
+ * run DatabaseIsolation::verify() first, closing the getPdo() bypass of the
+ * Connection beforeExecuting hook (F-TP-01-02). verify() itself reads the
+ * PDO, so a re-entrancy flag keeps its own internal queries from recursing.
+ */
+final class GuardedPdo extends PDO
+{
+    private bool $verifying = false;
+
+    public function __construct(string $dsn, ?string $username, ?string $password, ?array $options, private Connection $connection)
+    {
+        parent::__construct($dsn, $username, $password, $options);
+    }
+
+    public function exec(string $statement): int|false
+    {
+        $this->verifyBeforeDirectStatement();
+
+        return parent::exec($statement);
+    }
+
+    public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
+    {
+        $this->verifyBeforeDirectStatement();
+
+        return $fetchMode === null && $fetchModeArgs === []
+            ? parent::query($query)
+            : parent::query($query, $fetchMode, ...$fetchModeArgs);
+    }
+
+    public function prepare(string $query, array $options = []): PDOStatement|false
+    {
+        $this->verifyBeforeDirectStatement();
+
+        return parent::prepare($query, $options);
+    }
+
+    private function verifyBeforeDirectStatement(): void
+    {
+        if ($this->verifying) {
+            return;
+        }
+        $this->verifying = true;
+        try {
+            // Verify this handle itself, not the Connection it was first
+            // attached to: framework refreshes may re-home the PDO onto a
+            // new Connection instance (restoreInMemoryDatabase).
+            DatabaseIsolation::verifyPdo($this);
+        } finally {
+            $this->verifying = false;
+        }
     }
 }
