@@ -7,7 +7,6 @@ use App\Models\ServerMachine;
 use App\Services\Log3\BrowseHash;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Tests\TestCase;
@@ -31,10 +30,10 @@ class Log3BrowseLogTest extends TestCase
         $this->hour = CarbonImmutable::parse('2026-12-11T09:00:00Z')->timestamp;
 
         $this->machine = ServerMachine::query()->create([
-            'name' => 'browse machine', 'token' => 'browse-token', 'is_active' => true,
+            'name' => 'browse machine', 'token' => 'fixture-' . bin2hex(random_bytes(16)), 'is_active' => true,
         ]);
         $this->otherMachine = ServerMachine::query()->create([
-            'name' => 'other machine', 'token' => 'other-token', 'is_active' => true,
+            'name' => 'other machine', 'token' => 'fixture-' . bin2hex(random_bytes(16)), 'is_active' => true,
         ]);
         $this->node = $this->makeNode($this->machine, 'browse node');
         $this->otherNode = $this->makeNode($this->otherMachine, 'other node');
@@ -129,12 +128,34 @@ class Log3BrowseLogTest extends TestCase
             ->assertOk()->assertJsonPath('status', 'applied');
 
         $writes = array_filter(array_column(DB::getQueryLog(), 'query'), static fn ($sql) =>
-            preg_match('/^(insert|update).*browse_(stage_rows|facts)/i', $sql));
+            preg_match('/^(insert|update)/i', $sql));
         DB::disableQueryLog();
-        $this->assertStringContainsString('browse_stage_rows', implode("\n", $writes));
-        $this->assertStringContainsString('browse_facts', implode("\n", $writes));
+        $targets = [];
         foreach ($writes as $sql) {
-            $this->assertStringNotContainsString('hits', strtolower($sql));
+            if (preg_match('/^(?:insert(?:\s+or\s+\w+)?\s+into|update)\s+[`"]?(\w+)[`"]?/i', trim($sql), $m)) {
+                $targets[] = strtolower($m[1]);
+            }
+        }
+        $this->assertContains('browse_stage_rows', $targets);
+        $this->assertContains('browse_facts', $targets);
+        foreach ($targets as $table) {
+            $this->assertStringNotContainsString('hits', $table);
+        }
+        // The hits column exists on both tables but is maintained by the
+        // database default/merge logic: application write statements for
+        // these tables must never assign it explicitly. Assert on the
+        // written column list (which the positional bindings follow), not
+        // on a substring of the whole statement text.
+        foreach ($writes as $sql) {
+            if (!preg_match('/^(?:insert(?:\s+or\s+\w+)?\s+into|update)\s+[`"]?(browse_stage_rows|browse_facts)[`"]?/i', trim($sql), $m)) {
+                continue;
+            }
+            if (preg_match('/\(([^)]+)\)\s*values/i', $sql, $cols)) {
+                $written = array_map(static fn ($c) => strtolower(trim($c, ' `"')), explode(',', $cols[1]));
+                $this->assertNotContains('hits', $written);
+            } elseif (preg_match('/\bset\b(.+?)(?:\bwhere\b|$)/is', $sql, $set)) {
+                $this->assertDoesNotMatchRegularExpression('/(^|,)\s*`?hits`?\s*=/i', $set[1]);
+            }
         }
         $this->assertDatabaseCount('browse_dests', 2);
         $fact = DB::table('browse_facts')->join('browse_dests', 'browse_dests.id', '=', 'browse_facts.dest_id')
@@ -350,6 +371,18 @@ class Log3BrowseLogTest extends TestCase
         $payload = $this->batch($this->node, $this->hour, $rows, $rows);
         $payload['token'] = 'wrong-token';
         $this->postBatch($payload)->assertStatus(401);
+
+        $missing = $this->batch($this->node, $this->hour, $rows, $rows);
+        unset($missing['token']);
+        $this->postBatch($missing)->assertStatus(401);
+
+        $cross = $this->batch($this->node, $this->hour, $rows, $rows);
+        $cross['token'] = $this->otherMachine->token;
+        $this->postBatch($cross)->assertStatus(401);
+
+        $this->machine->forceFill(['is_active' => false])->save();
+        $this->postBatch($this->batch($this->node, $this->hour, $rows, $rows))->assertStatus(403);
+
         $this->assertDatabaseCount('browse_facts', 0);
     }
 
@@ -398,6 +431,9 @@ class Log3BrowseLogTest extends TestCase
         $response = $this->postBatch($this->batch($this->node, $this->hour, $rows, $rows));
         $response->assertOk()->assertJsonPath('status', 'applied')
             ->assertJsonMissingPath('hits')->assertJsonMissingPath('browse_log_hits');
+        $keys = array_keys($response->json());
+        sort($keys);
+        $this->assertSame(['pending_repairs', 'status'], $keys);
     }
 
     public function test_browse_hash_fixture_excludes_counts(): void

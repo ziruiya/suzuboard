@@ -10,7 +10,7 @@ use Tests\TestCase;
 
 /**
  * Formal MySQL entry point:
- * LOG2_MYSQL_CONCURRENCY=1 DB_CONNECTION=mysql DB_HOST=... DB_DATABASE=panel_test_... DB_USERNAME=... DB_PASSWORD=... \
+ * LOG2_MYSQL_CONCURRENCY=1 DB_CONNECTION=mysql DB_HOST=... DB_DATABASE=<test_db_name> DB_USERNAME=... DB_PASSWORD=... \
  * vendor/bin/phpunit --no-configuration --bootstrap vendor/autoload.php tests/Feature/Log2/ForensicMysqlConcurrencyTest.php --filter ForensicMysqlConcurrencyTest
  */
 class ForensicMysqlConcurrencyTest extends TestCase
@@ -30,6 +30,23 @@ class ForensicMysqlConcurrencyTest extends TestCase
                 ];
             }
             $this->supervise($commands, $artifacts);
+
+            // Both workers rendezvous after the barrier: each records that it
+            // observed the peer inside the work section, so the race is proven
+            // to have happened rather than merely being consistent with one.
+            $drainOutcome = json_decode(file_get_contents("$artifacts/drain.outcome.json"), true, flags: JSON_THROW_ON_ERROR);
+            $retentionOutcome = json_decode(file_get_contents("$artifacts/retention.outcome.json"), true, flags: JSON_THROW_ON_ERROR);
+            $this->assertTrue($drainOutcome['peer_seen']);
+            $this->assertTrue($retentionOutcome['peer_seen']);
+            // Exactly one disposition path can have consumed the single
+            // pending receipt: drain either counted it once, or retention
+            // removed it before drain could see it (final rows are missing
+            // either way, as asserted below).
+            $drainTotal = array_sum($drainOutcome['counts']);
+            $this->assertContains($drainTotal, [0, 1]);
+            if ($drainTotal === 1) {
+                $this->assertSame(1, array_sum(array_intersect_key($drainOutcome['counts'], array_flip(['applied', 'expired', 'conflict', 'superseded']))));
+            }
 
             $this->assertSame(
                 (int) DB::table('log_forensic_inbox')->where('status', 'pending')->count(),
@@ -145,11 +162,15 @@ class ForensicMysqlConcurrencyTest extends TestCase
                 proc_terminate($process, 9);
             }
             foreach ($processes as $name => $process) {
+                $reapDeadline = hrtime(true) + 10_000_000_000;
                 while (!isset($statuses[$name])) {
                     $status = proc_get_status($process);
                     if (!$status['running']) {
                         $statuses[$name] = $status;
                         break;
+                    }
+                    if (hrtime(true) >= $reapDeadline) {
+                        $this->fail("Worker $name did not exit within 10 seconds of SIGKILL. Artifacts: $artifacts");
                     }
                     usleep(10000);
                 }

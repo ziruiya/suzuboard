@@ -23,7 +23,7 @@ class ForensicDiagnosticsTest extends TestCase
     use RefreshDatabase;
 
     private const ROUTE = '/api/v2/diagnostics/log1/ingest';
-    private const TOKEN = 'log2-fixture-token';
+    private string $token;
     private ServerMachine $machine;
     private Server $node;
 
@@ -31,8 +31,9 @@ class ForensicDiagnosticsTest extends TestCase
     {
         parent::setUp();
         $this->travelTo(CarbonImmutable::parse('2026-12-01T12:00:00Z'));
+        $this->token = 'fixture-' . bin2hex(random_bytes(16));
         $this->machine = ServerMachine::query()->create([
-            'name' => 'LOG-2 fixture', 'token' => self::TOKEN, 'is_active' => true,
+            'name' => 'LOG-2 fixture', 'token' => $this->token, 'is_active' => true,
         ]);
         $this->node = $this->newNode('LOG-2 fixture node', 901);
     }
@@ -175,6 +176,9 @@ class ForensicDiagnosticsTest extends TestCase
             (int) DB::table('log_forensic_state')->where('id', 1)->value('pending_count'),
         );
         $this->assertSame(5.0, (float) DB::table('log_user_node_forensic_5m')->value('dest_ip_est_v4'));
+        $this->assertSame(1, DB::table('log_forensic_inbox')->where('status', 'applied')->count());
+        $this->assertSame(1, DB::table('log_forensic_inbox')->where('status', 'conflict')->count());
+        $this->assertSame(0, DB::table('log_forensic_inbox')->where('status', 'pending')->count());
     }
 
     public function test_r3b_mixed_domain_targets_degrade_independently_of_ports(): void
@@ -629,7 +633,7 @@ class ForensicDiagnosticsTest extends TestCase
         }
         $this->artisan('log2:drain')->assertSuccessful();
 
-        $identity = ['node_id' => 42, 'agent_generation' => 7, 'window_start_utc' => '2026-01-01 00:00:00'];
+        $identity = ['node_id' => $this->node->id, 'agent_generation' => 7, 'window_start_utc' => '2026-01-01 00:00:00'];
         $this->assertDatabaseHas('log_forensic_windows', $identity + [
             'sketch_overflow_saturated' => true,
             'declared_shard_total' => count($files),
@@ -987,8 +991,8 @@ class ForensicDiagnosticsTest extends TestCase
         $marker = 'dropped_counter_base_unverified';
         $bodies = [];
         $digests = [];
-        $identity = ['node_id' => 42, 'agent_generation' => 7, 'window_start_utc' => '2026-01-01 00:00:00'];
-        $receipt = $identity + ['shard_index' => 1, 'machine_id' => 1];
+        $identity = ['node_id' => $this->node->id, 'agent_generation' => 7, 'window_start_utc' => '2026-01-01 00:00:00'];
+        $receipt = $identity + ['shard_index' => 1, 'machine_id' => (int) $this->machine->id];
         // The receipt references the window whose immutable header digest governs admission.
         $headerDigest = DB::table('log_forensic_inbox as inbox')
             ->join('log_forensic_windows as window', function ($join) {
@@ -997,7 +1001,7 @@ class ForensicDiagnosticsTest extends TestCase
                     ->on('inbox.window_start_utc', '=', 'window.window_start_utc');
             })
             ->where('inbox.shard_index', 1)
-            ->where('inbox.node_id', 42);
+            ->where('inbox.node_id', $this->node->id);
 
         $headers = [];
         foreach (['true' => true, 'false' => false, 'absent' => null] as $name => $value) {
@@ -1045,12 +1049,19 @@ class ForensicDiagnosticsTest extends TestCase
     private function setUpRd2WireIngest(): void
     {
         $this->travelTo(CarbonImmutable::parse('2026-01-01T00:10:00Z'));
-        $this->assertSame(1, (int) $this->machine->id);
-        $this->node->replicate()->forceFill(['id' => 42])->save();
     }
 
     private function postRd2Wire(string $body): TestResponse
     {
+        // The recorded wire fixtures carry the ids/token of the machine and
+        // node they were captured from; rebind them to this test's own
+        // fixtures so the cases do not depend on autoincrement values.
+        $decoded = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
+        $decoded['machine_id'] = (int) $this->machine->id;
+        $decoded['node_id'] = (int) $this->node->id;
+        $decoded['token'] = $this->token;
+        $body = json_encode($decoded, JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR);
+
         return $this->call('POST', self::ROUTE, server: [
             'CONTENT_TYPE' => 'application/json',
             'HTTP_ACCEPT' => 'application/json',
@@ -1461,7 +1472,7 @@ class ForensicDiagnosticsTest extends TestCase
 
     public function test_p05_refusal_counts_require_auth_and_legacy_m1_survives_forensic_rollback(): void
     {
-        $unknown = ['type' => 'diag.unknown.v1', 'machine_id' => $this->machine->id, 'token' => self::TOKEN];
+        $unknown = ['type' => 'diag.unknown.v1', 'machine_id' => $this->machine->id, 'token' => $this->token];
         $this->postJson(self::ROUTE, [...$unknown, 'token' => 'wrong'])->assertUnprocessable();
         $this->postJson(self::ROUTE, ['type' => 'diag.unknown.v1'])->assertUnprocessable();
         $this->assertDatabaseHas('log_forensic_state', ['refused_reports' => 0]);
@@ -1469,16 +1480,48 @@ class ForensicDiagnosticsTest extends TestCase
         $this->postJson(self::ROUTE, $unknown)->assertUnprocessable();
         $this->assertDatabaseHas('log_forensic_state', ['refused_reports' => 1]);
 
-        $migration = require base_path('database/migrations/2026_12_01_000003_create_log2_forensic_tables.php');
-        $migration->down();
-        $this->postJson(self::ROUTE, $unknown)->assertUnprocessable();
-        $this->postJson(self::ROUTE, $this->report())->assertStatus(503)
-            ->assertJsonPath('code', 'DIAGNOSTIC_STORAGE_UNAVAILABLE');
-        $this->assertFalse(Schema::hasTable('log_forensic_state'));
-        $this->postJson(self::ROUTE, $this->m1Report())->assertAccepted();
-        $migration->up();
+        $migrationFiles = glob(base_path('database/migrations/*_create_log2_forensic_tables.php'));
+        $this->assertCount(1, $migrationFiles);
+        $migration = require $migrationFiles[0];
+        try {
+            $migration->down();
+            $this->postJson(self::ROUTE, $unknown)->assertUnprocessable();
+            $this->postJson(self::ROUTE, $this->report())->assertStatus(503)
+                ->assertJsonPath('code', 'DIAGNOSTIC_STORAGE_UNAVAILABLE');
+            $this->assertFalse(Schema::hasTable('log_forensic_state'));
+            $this->postJson(self::ROUTE, $this->m1Report())->assertAccepted();
+            $migration->up();
+        } finally {
+            if (!Schema::hasTable('log_forensic_state')) {
+                $migration->up();
+            }
+        }
         $this->postJson(self::ROUTE, $unknown)->assertUnprocessable();
         $this->assertDatabaseHas('log_forensic_state', ['refused_reports' => 1]);
+    }
+
+    public function test_p05_machine_auth_rejects_missing_cross_machine_and_inactive_credentials(): void
+    {
+        $other = ServerMachine::query()->create([
+            'name' => 'LOG-2 other fixture', 'token' => 'fixture-' . bin2hex(random_bytes(16)), 'is_active' => true,
+        ]);
+
+        $missing = $this->report(time: '11:05');
+        unset($missing['token']);
+        $this->postJson(self::ROUTE, $missing)->assertUnauthorized();
+
+        $crossToken = $this->report(time: '11:05');
+        $crossToken['token'] = $other->token;
+        $this->postJson(self::ROUTE, $crossToken)->assertUnauthorized();
+
+        $crossId = $this->report(time: '11:05');
+        $crossId['machine_id'] = $other->id;
+        $this->postJson(self::ROUTE, $crossId)->assertUnauthorized();
+
+        $this->machine->forceFill(['is_active' => false])->save();
+        $this->postJson(self::ROUTE, $this->report(time: '11:05'))->assertForbidden();
+
+        $this->assertDatabaseCount('log_forensic_inbox', 0);
     }
 
     public function test_p05_authenticated_unknown_forensic_type_does_not_change_m1_response_semantics(): void
@@ -1486,7 +1529,7 @@ class ForensicDiagnosticsTest extends TestCase
         $this->postJson(self::ROUTE, ['type' => 'diag.unknown.v1'])->assertUnprocessable()
             ->assertExactJson(['ack' => false, 'code' => 'INVALID_REPORT']);
         $this->postJson(self::ROUTE, [
-            'type' => 'diag.unknown.v1', 'machine_id' => $this->machine->id, 'token' => self::TOKEN,
+            'type' => 'diag.unknown.v1', 'machine_id' => $this->machine->id, 'token' => $this->token,
         ])->assertUnprocessable()->assertExactJson(['ack' => false, 'code' => 'INVALID_REPORT']);
         $this->assertDatabaseHas('log_forensic_state', ['refused_reports' => 1]);
     }
@@ -1517,7 +1560,7 @@ class ForensicDiagnosticsTest extends TestCase
         $start = CarbonImmutable::parse("{$day}T{$time}:00Z");
 
         return [
-            'type' => 'diag.forensic.v1', 'machine_id' => $this->machine->id, 'token' => self::TOKEN,
+            'type' => 'diag.forensic.v1', 'machine_id' => $this->machine->id, 'token' => $this->token,
             'node_id' => ($node ?? $this->node)->id, 'agent_generation' => $generation,
             'window_start_utc' => $start->format('Y-m-d\TH:i:s\Z'),
             'window_end_utc' => $start->addMinutes(5)->format('Y-m-d\TH:i:s\Z'),
@@ -1577,7 +1620,7 @@ class ForensicDiagnosticsTest extends TestCase
         $start = CarbonImmutable::parse('2026-12-01T11:00:00Z');
 
         return [
-            'type' => 'diag.m1.v1', 'machine_id' => $this->machine->id, 'token' => self::TOKEN,
+            'type' => 'diag.m1.v1', 'machine_id' => $this->machine->id, 'token' => $this->token,
             'node_id' => $this->node->id, 'agent_generation' => 7,
             'window_start_utc' => $start->format('Y-m-d\TH:i:s\Z'),
             'window_end_utc' => $start->addMinutes(5)->format('Y-m-d\TH:i:s\Z'),
