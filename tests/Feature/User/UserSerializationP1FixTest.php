@@ -35,7 +35,7 @@ class UserSerializationP1FixTest extends EnterpriseTestCase
     {
         parent::setUp();
 
-        config()->set('app.key', 'base64:' . base64_encode(str_repeat('a', 32)));
+        config()->set('app.key', 'base64:' . base64_encode(random_bytes(32)));
         // Same environmental workaround as AuditTailFixesTest: the Setting
         // singleton hardcodes the redis cache store in some paths.
         config()->set('cache.stores.redis', ['driver' => 'array']);

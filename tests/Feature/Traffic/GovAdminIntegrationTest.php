@@ -28,7 +28,7 @@ class GovAdminIntegrationTest extends TestCase
     {
         parent::setUp();
         Redis::swap(new NodeRedisFake());
-        config()->set('app.key', 'base64:' . base64_encode(str_repeat('a', 32)));
+        config()->set('app.key', 'base64:' . base64_encode(random_bytes(32)));
         config()->set('cache.stores.redis', ['driver' => 'array']);
         Cache::forgetDriver('redis');
         app()->forgetInstance(\App\Support\Setting::class);

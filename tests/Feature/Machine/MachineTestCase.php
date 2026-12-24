@@ -41,12 +41,14 @@ abstract class MachineTestCase extends TestCase
     protected Plan $machinePlan;
     protected Server $vipServer;
     protected ServerMachine $vipMachine;
+    protected string $referenceDnsToken = '';
 
     protected function setUp(): void
     {
         parent::setUp();
 
-        config()->set('app.key', 'base64:' . base64_encode(str_repeat('a', 32)));
+        $this->referenceDnsToken = 'fixture-token-' . bin2hex(random_bytes(16));
+        config()->set('app.key', 'base64:' . base64_encode(random_bytes(32)));
         // Same Setting/Redis workaround as AgentNodeVisibilityTest: the
         // test environment has no Redis, back the hardcoded store by array.
         config()->set('cache.stores.redis', ['driver' => 'array']);
@@ -67,7 +69,7 @@ abstract class MachineTestCase extends TestCase
         // deliverFor() simulates that ops seeding (see below).
         config()->set('suzu_endpoint.cloudflare.node_token', [
             'minting_enabled' => true,
-            'minter_token' => 'test-minter-not-a-secret',
+            'minter_token' => 'fixture-minter-' . bin2hex(random_bytes(16)),
             'account_id' => 'acc-test',
             'name_prefix' => 'suzu-node-',
         ]);
@@ -156,7 +158,7 @@ abstract class MachineTestCase extends TestCase
                 'cert_mode' => 'dns',
                 'domain' => 'prod.example.test',
                 'dns_provider' => 'cloudflare',
-                'dns_env' => ['CLOUDFLARE_DNS_API_TOKEN' => 'test-token-not-a-secret'],
+                'dns_env' => ['CLOUDFLARE_DNS_API_TOKEN' => $this->referenceDnsToken],
                 'email' => 'ops@example.com',
             ],
         ]);

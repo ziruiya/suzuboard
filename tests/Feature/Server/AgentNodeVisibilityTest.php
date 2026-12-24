@@ -47,7 +47,7 @@ class AgentNodeVisibilityTest extends EnterpriseTestCase
         parent::setUp();
         Redis::swap(new NodeRedisFake());
 
-        config()->set('app.key', 'base64:' . base64_encode(str_repeat('a', 32)));
+        config()->set('app.key', 'base64:' . base64_encode(random_bytes(32)));
         // App\Support\Setting hardcodes Cache::store('redis'); the test
         // environment has no Redis (same reason ServerHandshakeTest is an
         // environmental baseline failure), so back that store with array.

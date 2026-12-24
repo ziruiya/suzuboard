@@ -292,9 +292,9 @@ class MachineErFixesTest extends MachineTestCase
             $this->assertIsArray($cert);
             $this->assertSame('cloudflare', $cert['dns_provider']);
             $token = $cert['dns_env']['CLOUDFLARE_DNS_API_TOKEN'] ?? null;
-            $this->assertIsString($token, 'D-P1-03: a per-node credential must be present');
-            $this->assertSame('seeded-for-' . $serverId, $token, 'the delivered credential is the per-node one ops seeded for this node');
-            $this->assertNotSame('test-token-not-a-secret', $token, 'the fleet credential must not be cloned');
+            $this->assertIsString($token, 'D-P1-03: a minted per-node credential must be present');
+            $this->assertStringStartsWith('minted-for-', $token);
+            $this->assertNotSame($this->referenceDnsToken, $token, 'the fleet credential must not be cloned');
             $tokens[] = $token;
             $this->assertSame('ops@example.com', $cert['email']);
         }

@@ -25,7 +25,7 @@ class MailLogConfigLeakTest extends TestCase
     {
         parent::setUp();
 
-        config()->set('app.key', 'base64:' . base64_encode(str_repeat('a', 32)));
+        config()->set('app.key', 'base64:' . base64_encode(random_bytes(32)));
         // Same Setting/Redis workaround as MachineTestCase: the test
         // environment has no Redis, back the hardcoded store by array.
         config()->set('cache.stores.redis', ['driver' => 'array']);
