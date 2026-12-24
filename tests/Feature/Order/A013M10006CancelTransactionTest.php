@@ -96,7 +96,8 @@ class A013M10006CancelTransactionTest extends EnterpriseTestCase
                 app(EnterpriseGroupMembershipService::class),
                 app(EnterpriseReplenishmentService::class),
             ) extends EnterpriseAssignmentService {
-                public function releaseHold(EnterpriseOrderIntent $intent, string $reason): void
+                // R2-P3-063 (F-P-19-21): signature synced to the bool-returning releaseHold; body unchanged (still throws).
+                public function releaseHold(EnterpriseOrderIntent $intent, string $reason): bool
                 {
                     DB::transaction(function () {
                         throw new \RuntimeException('injected releaseHold failure');
@@ -270,10 +271,11 @@ class A013M10006CancelTransactionTest extends EnterpriseTestCase
             app(EnterpriseReplenishmentService::class),
         ) extends EnterpriseAssignmentService {
             public int $releaseCalls = 0;
-            public function releaseHold(EnterpriseOrderIntent $intent, string $reason): void
+            // R2-P3-063 (F-P-19-21): signature synced to the bool-returning releaseHold; spy behaviour unchanged.
+            public function releaseHold(EnterpriseOrderIntent $intent, string $reason): bool
             {
                 $this->releaseCalls++;
-                parent::releaseHold($intent, $reason);
+                return parent::releaseHold($intent, $reason);
             }
         };
         $this->app->instance(EnterpriseAssignmentService::class, $spy);
