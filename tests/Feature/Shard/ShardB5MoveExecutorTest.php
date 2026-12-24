@@ -282,6 +282,10 @@ class ShardB5MoveExecutorTest extends TestCase
 
         $r = $this->executor()->verifyConvergence((int) $move->id, $this->now);
         $this->assertSame('target_set', $r['checks']['pull']);
+        $this->assertFalse($r['converged'],
+            'verify with the move switch off must not converge the move as a side effect');
+        $this->assertSame(ShardMove::STATE_COMMITTED, ShardMove::find($move->id)->state,
+            'verify with the move switch off must not change the move state');
     }
 
     // ---------------------------------------------------------------
@@ -436,5 +440,34 @@ class ShardB5MoveExecutorTest extends TestCase
         $r = $this->postJson($this->shardApiBase() . '/switches', ['key' => 'boundary', 'value' => false]);
         $r->assertStatus(422);
         $this->assertTrue(app(ShardPhaseService::class)->boundaryEnabled());
+    }
+
+    public function test_admin_api_rejects_non_admin_and_guest_callers(): void
+    {
+        $user = $this->twoGroupsWithUser();
+        $base = $this->shardApiBase();
+        $move = $this->prepareMove($user);
+        $this->setSwitch('shard_boundary_enabled', '1');
+
+        // Guest: move write endpoints and the switch flip refuse
+        // (the admin gate answers 403 even without credentials).
+        $this->postJson($base . '/moves/' . $move->id . '/commit', [])->assertForbidden();
+        $this->postJson($base . '/moves/' . $move->id . '/verify', [])->assertForbidden();
+        $this->postJson($base . '/moves/' . $move->id . '/fail', ['reason' => 'x'])->assertForbidden();
+        $this->postJson($base . '/switches', ['key' => 'move', 'value' => false])->assertForbidden();
+        $this->getJson($base . '/moves')->assertForbidden();
+
+        // Authenticated non-admin: same surface is forbidden.
+        $plain = $this->userRow(['email' => 'b5-plain@example.invalid']);
+        Sanctum::actingAs($plain);
+        $this->postJson($base . '/moves/' . $move->id . '/commit', [])->assertForbidden();
+        $this->postJson($base . '/moves/' . $move->id . '/verify', [])->assertForbidden();
+        $this->postJson($base . '/moves/' . $move->id . '/fail', ['reason' => 'x'])->assertForbidden();
+        $this->postJson($base . '/switches', ['key' => 'move', 'value' => false])->assertForbidden();
+        $this->getJson($base . '/moves')->assertForbidden();
+
+        // Nothing moved and no switch flipped under the rejected calls.
+        $this->assertSame(ShardMove::STATE_PREPARED, ShardMove::find($move->id)->state);
+        $this->assertTrue(app(ShardPhaseService::class)->moveEnabled());
     }
 }

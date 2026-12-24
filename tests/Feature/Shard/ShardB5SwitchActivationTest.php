@@ -195,6 +195,8 @@ class ShardB5SwitchActivationTest extends TestCase
         $counts = app(ShardActivationService::class)->illegalAttributionCounts();
         $this->assertSame(1, $counts['A']);
         $this->assertSame(1, $counts['G']);
+        $this->assertSame(0, $counts['C'], 'no user may be double-counted into C');
+        $this->assertSame(0, $counts['F'], 'no user may be double-counted into F');
     }
 
     public function test_activate_command_full_sequence(): void

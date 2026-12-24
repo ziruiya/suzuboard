@@ -163,7 +163,11 @@ class ShardB5CapacityNoteTest extends TestCase
         for ($i = 1; $i <= 9; $i++) {
             $this->machineRow(100 + $i, 2);
         }
-        $this->artisan('shard:calibrate-capacity', ['shard' => 2])->assertExitCode(0);
+        $this->artisan('shard:calibrate-capacity', ['shard' => 2])
+            ->expectsOutputToContain('recommended_capacity')
+            ->expectsOutputToContain('134')
+            ->expectsOutputToContain('report only')
+            ->assertExitCode(0);
         $this->assertNull(DB::table('v2_server_shard')->where('id', 2)->value('capacity'));
         $this->artisan('shard:calibrate-capacity', ['shard' => 2, '--apply' => true, '--actor' => 'admin:1'])
             ->assertExitCode(0);
@@ -195,10 +199,10 @@ class ShardB5CapacityNoteTest extends TestCase
         [, $exceptionId] = $this->openException($user);
 
         $row = app(ShardAttributionService::class)
-            ->markExceptionRefunded($exceptionId, 'admin:1', 'cilipay manual refund TX-9982');
+            ->markExceptionRefunded($exceptionId, 'admin:1', 'manual refund TEST-0001');
         $this->assertSame(ShardFulfillmentException::STATE_REFUNDED, $row->state);
         $fresh = ShardFulfillmentException::find($exceptionId);
-        $this->assertSame('cilipay manual refund TX-9982', $fresh->resolution_note);
+        $this->assertSame('manual refund TEST-0001', $fresh->resolution_note);
     }
 
     public function test_refund_close_api_requires_note_and_reads_it_back(): void
@@ -218,12 +222,12 @@ class ShardB5CapacityNoteTest extends TestCase
         $this->assertSame('open', ShardFulfillmentException::find($exceptionId)->state);
 
         $r = $this->postJson($base . '/exceptions/' . $exceptionId . '/refund-close',
-            ['note' => 'wechat transfer 2026-12-18 #4471']);
+            ['note' => 'offline transfer TEST-0002']);
         $r->assertOk()
-            ->assertJsonPath('data.refund_note', 'wechat transfer 2026-12-18 #4471')
-            ->assertJsonPath('data.exception.resolution_note', 'wechat transfer 2026-12-18 #4471')
+            ->assertJsonPath('data.refund_note', 'offline transfer TEST-0002')
+            ->assertJsonPath('data.exception.resolution_note', 'offline transfer TEST-0002')
             ->assertJsonPath('data.exception.state', 'refunded');
-        $this->assertSame('wechat transfer 2026-12-18 #4471',
+        $this->assertSame('offline transfer TEST-0002',
             ShardFulfillmentException::find($exceptionId)->resolution_note);
     }
 }

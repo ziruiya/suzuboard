@@ -206,7 +206,10 @@ class ShardB4AdminTest extends TestCase
             $lifecycle->changeStatus(1, ServerShard::STATUS_DISABLED, 'admin:1');
             $this->fail('expected ShardLifecycleException');
         } catch (ShardLifecycleException $e) {
-            $this->assertNotEmpty($e->checks);
+            $failing = array_values(array_map(fn ($c) => $c['key'],
+                array_filter($e->checks, fn ($c) => !$c['ok'])));
+            $this->assertSame(['subscribe_hosts_detached'], $failing,
+                'the refusal must be caused by the subscribe_hosts check specifically');
         }
         $this->assertSame(0, (int) ServerShard::find(1)->status);
     }
@@ -401,13 +404,17 @@ class ShardB4AdminTest extends TestCase
         try {
             $admin->assignServerShard(52, 1);
             $this->fail('expected DomainException for agent infra');
-        } catch (\DomainException) {
+        } catch (\DomainException $e) {
+            $this->assertStringContainsString('agent 基础设施节点', $e->getMessage());
         }
+        $this->assertNull(Server::find(52)->shard_id);
         try {
             $admin->assignServerShard(118, 1);
             $this->fail('expected DomainException for staging');
-        } catch (\DomainException) {
+        } catch (\DomainException $e) {
+            $this->assertStringContainsString('演练节点', $e->getMessage());
         }
+        $this->assertNull(Server::find(118)->shard_id);
 
         $server = $admin->assignServerShard(602, 1);
         $this->assertSame(1, (int) $server->shard_id);
@@ -583,14 +590,16 @@ class ShardB4AdminTest extends TestCase
 
         $resp = $this->getJson($base . '/list');
         $resp->assertOk()->assertJsonPath('status', 'success')
-            ->assertJsonPath('data.shards.0.id', 1)
-            ->assertJsonPath('data.shards.0.effective_paid', 0)
             ->assertJsonPath('data.phase.move_enabled', false);
+        $listed = collect($resp->json('data.shards'))->firstWhere('id', 1);
+        $this->assertNotNull($listed, 'the shard must appear in the list (any position)');
+        $this->assertSame(0, $listed['effective_paid']);
 
         $resp = $this->getJson($base . '/1');
         $resp->assertOk();
         $this->assertIsArray($resp->json('data.disable_preflight'));
-        $this->assertSame('active_users', $resp->json('data.disable_preflight.0.key'));
+        $preflightKeys = array_map(fn ($c) => $c['key'], $resp->json('data.disable_preflight'));
+        $this->assertContains('active_users', $preflightKeys);
 
         $resp = $this->postJson($base . '/create', ['name' => '组别 9']);
         $resp->assertOk()->assertJsonPath('data.shard.status', 0);
@@ -681,15 +690,62 @@ class ShardB4AdminTest extends TestCase
         $gOnly = $this->userRow(['plan_id' => 3, 'shard_id' => null, 'shard_kind' => 2, 'expired_at' => $this->now + 100]);
         $both = $this->userRow(['plan_id' => 3, 'shard_id' => 1, 'shard_kind' => 2, 'expired_at' => $this->now + 100]);
 
+        $order = Order::forceCreate([
+            'user_id' => $fOnly->id, 'plan_id' => 3, 'type' => Order::TYPE_NEW_PURCHASE,
+            'period' => Plan::PERIOD_MONTHLY, 'trade_no' => 'b4-fg-1',
+            'total_amount' => 2900, 'status' => Order::STATUS_PROCESSING,
+            'paid_at' => $this->now, 'created_at' => $this->now, 'updated_at' => $this->now,
+        ]);
+        DB::table('v2_shard_fulfillment_exception')->insert([
+            'order_id' => $order->id, 'user_id' => $fOnly->id, 'reason' => 'no_candidate',
+            'state' => 'open', 'handler' => null, 'created_at' => $this->now, 'resolved_at' => null,
+        ]);
+
         $resp = $this->getJson($this->shardApiBase() . '/exceptions?state=open');
         $resp->assertOk();
         $refusals = collect($resp->json('data.refusals'))->keyBy('user_id');
         $this->assertSame(['F'], $refusals[$fOnly->id]['classes']);
         $this->assertSame(['G'], $refusals[$gOnly->id]['classes']);
         $this->assertSame(['F', 'G'], $refusals[$both->id]['classes']);
-        $this->assertSame(
-            ['no_candidate', 'attribution_missing', 'group_unavailable', 'autosign_suspended'],
-            array_keys($resp->json('data.open_by_reason'))
+        $this->assertEquals(
+            ['no_candidate' => 1, 'attribution_missing' => 0,
+             'group_unavailable' => 0, 'autosign_suspended' => 0],
+            $resp->json('data.open_by_reason'),
+            'open_by_reason must carry the actual per-reason counts, not only the key set'
         );
+    }
+
+    public function test_admin_api_rejects_non_admin_and_guest_callers(): void
+    {
+        $this->shardRow(1, 1, 10);
+        $base = $this->shardApiBase();
+
+        // Guest (no credentials at all): every shard admin endpoint refuses
+        // (the admin gate answers 403 even without credentials).
+        $this->getJson($base . '/list')->assertForbidden();
+        $this->getJson($base . '/1')->assertForbidden();
+        $this->postJson($base . '/create', ['name' => 'guest-x'])->assertForbidden();
+        $this->postJson($base . '/1/capacity', ['capacity' => 7])->assertForbidden();
+        $this->postJson($base . '/1/status', ['status' => 1])->assertForbidden();
+        $this->getJson($base . '/exceptions?state=open')->assertForbidden();
+
+        // Authenticated non-admin: the same surface is forbidden, and
+        // the high-privilege write endpoints (move / repair) refuse too.
+        $user = $this->userRow(['plan_id' => 3, 'expired_at' => $this->now + 1000,
+            'shard_id' => 1, 'shard_kind' => 1]);
+        Sanctum::actingAs($user);
+        $this->getJson($base . '/list')->assertForbidden();
+        $this->getJson($base . '/1')->assertForbidden();
+        $this->postJson($base . '/create', ['name' => 'user-x'])->assertForbidden();
+        $this->postJson($base . '/1/capacity', ['capacity' => 7])->assertForbidden();
+        $this->postJson($base . '/1/status', ['status' => 1])->assertForbidden();
+        $this->getJson($base . '/exceptions?state=open')->assertForbidden();
+        $this->postJson($base . '/users/' . $user->id . '/move', ['to_shard_id' => 1])->assertForbidden();
+        $this->postJson($base . '/exceptions/1/repair', ['target_shard_id' => 1])->assertForbidden();
+
+        // None of the rejected calls wrote anything.
+        $this->assertSame(10, (int) ServerShard::find(1)->capacity);
+        $this->assertSame(1, (int) ServerShard::find(1)->status);
+        $this->assertSame(1, (int) DB::table('v2_server_shard')->count());
     }
 }

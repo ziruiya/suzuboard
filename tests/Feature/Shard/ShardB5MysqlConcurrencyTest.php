@@ -15,11 +15,11 @@ use Tests\TestCase;
 
 /**
  * Shard B5 — real-concurrency verification of the move executor on
- * MySQL 5.7.44 (C02 in its complete form + C15 discipline), against
- * a throwaway replica database. Formal entry point:
+ * MySQL (C02 in its complete form + C15 discipline), against a
+ * throwaway replica database. Formal entry point:
  *
  *   SHARD_B5_MYSQL_CONCURRENCY=1 DB_CONNECTION=mysql DB_HOST=127.0.0.1 \
- *   DB_PORT=<port> DB_DATABASE=panel_test_b5 DB_USERNAME=... DB_PASSWORD=<redacted> \
+ *   DB_PORT=<port> DB_DATABASE=<test_db_name> DB_USERNAME=... DB_PASSWORD=<redacted> \
  *   APP_ENV=testing php vendor/bin/phpunit --no-configuration \
  *   --bootstrap vendor/autoload.php \
  *   tests/Feature/Shard/ShardB5MysqlConcurrencyTest.php
@@ -107,10 +107,14 @@ class ShardB5MysqlConcurrencyTest extends TestCase
         $userShard = (int) DB::table('v2_user')->find($mover->id)->shard_id;
         if ($final->state === ShardMove::STATE_COMMITTED) {
             $this->assertSame('success', $commit['outcome'], json_encode($commit));
+            $this->assertNotSame('success', $withdraw['outcome'],
+                'exactly one winner: the losing withdraw must not report success: ' . json_encode($withdraw));
             $this->assertSame(2, $userShard, 'committed means the attribution moved');
         } else {
             $this->assertSame(ShardMove::STATE_FAILED, $final->state);
             $this->assertSame('success', $withdraw['outcome'], json_encode($withdraw));
+            $this->assertNotSame('success', $commit['outcome'],
+                'exactly one winner: the losing commit must not report success: ' . json_encode($commit));
             $this->assertSame(1, $userShard, 'withdrawn means the attribution never moved');
         }
         $this->assertSame(
@@ -206,11 +210,18 @@ class ShardB5MysqlConcurrencyTest extends TestCase
         while (microtime(true) < $deadline) {
             $status = proc_get_status($proc);
             if (!$status['running']) {
-                break;
+                $exit = (int) $status['exitcode'];
+                proc_close($proc);
+                $this->assertSame(0, $exit, 'race worker must exit cleanly');
+                return;
             }
             usleep(50000);
         }
+        // Never block in proc_close on a wedged worker: force-terminate
+        // and fail loudly so the race evidence is not lost to a CI hang.
+        proc_terminate($proc, 9);
         proc_close($proc);
+        $this->fail('race worker did not exit within 60s and was force-terminated');
     }
 
     private function raceDir(): string

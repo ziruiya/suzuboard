@@ -3,7 +3,7 @@
 /**
  * Shard B5 MySQL concurrency worker (C02 / C15 form). Spawned by
  * ShardB5MysqlConcurrencyTest as an independent PHP process against
- * the throwaway panel_test_* MySQL database; synchronises with its
+ * a throwaway test MySQL database; synchronises with its
  * sibling on a barrier file, performs ONE move/open/status operation
  * and writes the outcome as JSON.
  *
@@ -33,7 +33,12 @@ if ($argc !== 5) {
 [$_, $barrier, $op, $paramsJson, $resultFile] = $argv;
 $params = json_decode($paramsJson, true) ?: [];
 
+$barrierDeadline = microtime(true) + 120;
 while (!file_exists($barrier)) {
+    if (microtime(true) >= $barrierDeadline) {
+        fwrite(STDERR, "barrier timeout: parent never released the race\n");
+        exit(3);
+    }
     usleep(10000);
 }
 

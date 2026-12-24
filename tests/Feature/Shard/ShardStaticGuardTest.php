@@ -177,8 +177,16 @@ class ShardStaticGuardTest extends TestCase
         $this->assertDoesNotMatchRegularExpression('/->\s*shard_(id|kind)\s*=[^=>]/', $code);
         $this->assertDoesNotMatchRegularExpression('/(UPDATE\s+\S*v2_user|INSERT\s+INTO\s+\S*v2_user)/i', $code);
         $this->assertStringNotContainsString("DB::table('v2_user')", $code);
-        foreach (['User::query()->update', '->update([', 'forceCreate', '->save()'] as $needle) {
-            $this->assertStringNotContainsString($needle, $code, "ShardCompare must stay read-only for user data ({$needle})");
+        $this->assertStringNotContainsString('forceCreate', $code,
+            'ShardCompare must stay read-only for user data (forceCreate)');
+        foreach ([
+            '/User::query\(\)\s*->\s*update\b/',
+            '/->\s*update\s*\(\s*\[/',
+            '/->\s*fill\s*\(\s*\[/',
+            '/->\s*save\s*\(\s*\)/',
+        ] as $pattern) {
+            $this->assertDoesNotMatchRegularExpression($pattern, $code,
+                "ShardCompare must stay read-only for user data ({$pattern})");
         }
     }
 
@@ -233,19 +241,44 @@ class ShardStaticGuardTest extends TestCase
             'ShardAdminService must not carry shard_kind in a payload');
     }
 
-    /** @return array<string, string> relative path => pathname for every PHP file under app/ */
+    public function test_whitelist_classifier_is_pure_no_db_access(): void
+    {
+        // The header promises ShardBackfillClassifier is a PURE
+        // classifier with no DB access at all; the main guard skips
+        // whitelisted files wholesale, so pin that promise directly.
+        $code = file_get_contents(base_path('app/Services/Shard/ShardBackfillClassifier.php'));
+        foreach (['DB::', '::query(', 'forceCreate', 'forceFill'] as $needle) {
+            $this->assertStringNotContainsString($needle, $code,
+                "ShardBackfillClassifier must stay a pure classifier ({$needle})");
+        }
+        foreach (['/->\s*save\s*\(/', '/->\s*update\s*\(/', '/->\s*insert\s*\(/',
+                  '/->\s*delete\s*\(/', '/->\s*fill\s*\(/'] as $pattern) {
+            $this->assertDoesNotMatchRegularExpression($pattern, $code,
+                "ShardBackfillClassifier must not write ({$pattern})");
+        }
+    }
+
+
+    /**
+     * @return array<string, string> relative path => pathname for every PHP
+     * file under app/ and database/ (R2-P3-105 F-TP-20-31: the scan
+     * population also covers database/, adapted onto the R2-P2-094
+     * content-scan structure per the 105 merge verdict).
+     */
     private function appPhpFiles(): array
     {
         $files = [];
-        $iterator = new \RecursiveIteratorIterator(
-            new \RecursiveDirectoryIterator(base_path('app'), \FilesystemIterator::SKIP_DOTS)
-        );
-        foreach ($iterator as $file) {
-            if (!$file->isFile() || $file->getExtension() !== 'php') {
-                continue;
+        foreach (['app', 'database'] as $scanRoot) {
+            $iterator = new \RecursiveIteratorIterator(
+                new \RecursiveDirectoryIterator(base_path($scanRoot), \FilesystemIterator::SKIP_DOTS)
+            );
+            foreach ($iterator as $file) {
+                if (!$file->isFile() || $file->getExtension() !== 'php') {
+                    continue;
+                }
+                $relative = str_replace('\\', '/', substr($file->getPathname(), strlen(base_path()) + 1));
+                $files[$relative] = $file->getPathname();
             }
-            $relative = str_replace('\\', '/', substr($file->getPathname(), strlen(base_path()) + 1));
-            $files[$relative] = $file->getPathname();
         }
         ksort($files);
         return $files;
