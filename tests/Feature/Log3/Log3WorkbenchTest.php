@@ -23,11 +23,13 @@ class Log3WorkbenchTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // F-TP-08-17: fixture credentials are generated per run; no
+        // deterministic credential-shaped strings live in the repo.
         $this->admin = User::forceCreate([
             'uuid' => 'log3c-admin',
-            'token' => 'log3c-admin-token',
+            'token' => 'fixture-' . bin2hex(random_bytes(16)),
             'email' => 'log3c-admin@example.test',
-            'password' => 'x',
+            'password' => 'fixture-' . bin2hex(random_bytes(16)),
             'is_admin' => 1,
         ]);
         Sanctum::actingAs($this->admin);
@@ -152,7 +154,7 @@ class Log3WorkbenchTest extends TestCase
         $this->assertSame($before->rule_set_snapshot, $after->rule_set_snapshot);
     }
 
-    public function test_rule_edit_creates_new_version_and_historical_case_keeps_resolved_old_version(): void
+    public function test_rule_edit_creates_new_version_and_supersedes_the_old_one(): void
     {
         $created = $this->postJson($this->base . '/rules', [
             'name' => 'mail-risk',
@@ -313,6 +315,21 @@ class Log3WorkbenchTest extends TestCase
         ])->assertOk();
 
         $this->assertFalse($response->json('data.slice_available'));
+
+        // F-TP-08-19: the left side is closed — an event exactly at
+        // the slice window_start is inside the window and the slice
+        // must be available. (The seeded event sits at 11:00:00, the
+        // start of the window set here.)
+        DB::table('log3_evidence_slices')->where('id', $sliceId)->update([
+            'window_start_utc' => '2026-12-02 11:00:00',
+            'window_end_utc' => '2026-12-02 11:05:00',
+        ]);
+        $response = $this->getJson($this->base . '/investigations/events/' . $this->eventId . '/l3', [
+            'X-Log3-Reason' => 'half-open window check, left edge',
+        ])->assertOk();
+
+        $this->assertTrue($response->json('data.slice_available'));
+        $this->assertSame($sliceId, $response->json('data.slice_id'));
     }
 
     public function test_domain_suffix_does_not_match_an_unrelated_label_suffix(): void
@@ -438,15 +455,25 @@ class Log3WorkbenchTest extends TestCase
 
     public function test_health_activity_includes_available_log3_patrol_data(): void
     {
-        Schema::create('server_machines', function (Blueprint $table): void {
-            $table->bigIncrements('id');
-            $table->dateTime('last_seen_at')->nullable();
-            $table->boolean('is_active')->default(true);
-        });
-        Schema::create('servers', function (Blueprint $table): void {
-            $table->bigIncrements('id');
-            $table->unsignedBigInteger('machine_id')->nullable();
-        });
+        // F-TP-08-20: these two tables are hand-made because no
+        // migration creates them in the test schema. Guard the
+        // creation: the day a migration starts creating them for real,
+        // this fixture must use the migrated tables instead of dying
+        // on a duplicate-create (and the drop further down must be
+        // revisited in the same change).
+        if (!Schema::hasTable('server_machines')) {
+            Schema::create('server_machines', function (Blueprint $table): void {
+                $table->bigIncrements('id');
+                $table->dateTime('last_seen_at')->nullable();
+                $table->boolean('is_active')->default(true);
+            });
+        }
+        if (!Schema::hasTable('servers')) {
+            Schema::create('servers', function (Blueprint $table): void {
+                $table->bigIncrements('id');
+                $table->unsignedBigInteger('machine_id')->nullable();
+            });
+        }
         $machineId = DB::table('server_machines')->insertGetId([
             'last_seen_at' => now()->toDateTimeString(),
             'is_active' => true,
@@ -563,10 +590,17 @@ class Log3WorkbenchTest extends TestCase
         return (int) $response->json('data.id');
     }
 
+    private int $eventKeySeq = 0;
+
     private function addSignalEvent(string $signalKind, string $mappingVersion, string $windowStart = '2026-12-02 11:00:00'): int
     {
+        // F-TP-08-21: the event key is a deterministic function of the
+        // event's own coordinates plus a per-test sequence number —
+        // unique across calls, but replayable: the same test always
+        // produces the same keys. (Previously a random_int suffix made
+        // fixture data non-reproducible.)
         return (int) DB::table('log3_signal_events')->insertGetId([
-            'event_key' => hash('sha256', $signalKind . $mappingVersion . $windowStart . random_int(1, PHP_INT_MAX)),
+            'event_key' => hash('sha256', $signalKind . $mappingVersion . $windowStart . '#' . $this->eventKeySeq++),
             'entry_mapping_id' => $this->mapping->id,
             'mapping_version' => $mappingVersion,
             'window_start_utc' => $windowStart,

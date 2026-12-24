@@ -121,15 +121,38 @@ class Log3BrowsePurgeViewTest extends TestCase
         };
         $this->app->instance(TelegramService::class, $telegram);
 
+        // F-TP-08-01: the expected grid is recomputed here from the
+        // documented reconcile rules (BrowseReconcile docblock: rolling
+        // 48h window, 2h enablement grace, first accountable hour is the
+        // later of the window start and the grace-shifted enablement,
+        // hours counted only once fully ended) instead of pinning the
+        // resulting counts as magic numbers coupled to the fixture's
+        // enabled_at/now pair.
+        $enabledAt = CarbonImmutable::parse('2026-12-08 00:00:00', 'UTC');
+        $windowStart = $this->now->subHours(48)->timestamp;
+        $firstHour = max(
+            $windowStart - ($windowStart % 3600),
+            (int) (floor(($enabledAt->timestamp + 7200) / 3600) * 3600),
+        );
+        $expectedGaps = [];
+        for ($h = $firstHour; $h + 3600 <= $this->now->timestamp; $h += 3600) {
+            $expectedGaps[] = ['node_id' => 7, 'hour_ts' => $h];
+        }
+        $expectedGapNodes24h = count(array_unique(array_column(array_filter(
+            $expectedGaps,
+            fn (array $gap): bool => $gap['hour_ts'] >= $this->now->timestamp - 86400,
+        ), 'node_id')));
+
         $purge = app(RetentionPurge::class);
         $first = $purge->purge($this->now);
-        $this->assertSame(48, $first['reconcile']['gap_count']);
-        $this->assertSame(1, $first['reconcile']['gap_nodes_24h']);
+        $this->assertSame($expectedGaps, $first['reconcile']['gaps']);
+        $this->assertSame(count($expectedGaps), $first['reconcile']['gap_count']);
+        $this->assertSame($expectedGapNodes24h, $first['reconcile']['gap_nodes_24h']);
         $this->assertFalse($first['reconcile']['escalated']);
         $this->assertCount(0, $telegram->sent);
 
         $second = $purge->purge($this->now);
-        $this->assertSame(48, $second['reconcile']['gap_count']);
+        $this->assertSame(count($expectedGaps), $second['reconcile']['gap_count']);
         $this->assertTrue($second['reconcile']['escalated']);
         $this->assertCount(1, $telegram->sent);
         $this->assertStringContainsString('node 7', $telegram->sent[0]);
@@ -208,11 +231,13 @@ class Log3BrowsePurgeViewTest extends TestCase
 
     private function makeAdmin(bool $whitelisted = true): User
     {
+        // F-TP-08-02: fixture credentials are generated per run; no
+        // deterministic credential-shaped strings live in the repo.
         $admin = User::forceCreate([
             'uuid' => 'browse-admin-' . ($whitelisted ? 'wl' : 'no'),
-            'token' => 'browse-admin-token-' . ($whitelisted ? 'wl' : 'no'),
+            'token' => 'fixture-' . bin2hex(random_bytes(16)),
             'email' => 'browse-admin-' . ($whitelisted ? 'wl' : 'no') . '@example.test',
-            'password' => 'x', 'is_admin' => 1,
+            'password' => 'fixture-' . bin2hex(random_bytes(16)), 'is_admin' => 1,
         ]);
         Sanctum::actingAs($admin);
         if ($whitelisted) {
@@ -228,8 +253,8 @@ class Log3BrowsePurgeViewTest extends TestCase
     private function seedFacts(): User
     {
         $user = User::forceCreate([
-            'uuid' => 'browse-user', 'token' => 'browse-user-token',
-            'email' => 'watcher@example.test', 'password' => 'x', 'is_admin' => 0,
+            'uuid' => 'browse-user', 'token' => 'fixture-' . bin2hex(random_bytes(16)),
+            'email' => 'watcher@example.test', 'password' => 'fixture-' . bin2hex(random_bytes(16)), 'is_admin' => 0,
         ]);
         $planId = DB::table('v2_plan')->insertGetId([
             'group_id' => 1, 'transfer_enable' => 100, 'name' => 'SVIP年付',
@@ -287,8 +312,16 @@ class Log3BrowsePurgeViewTest extends TestCase
         $this->makeAdmin(false);
         DB::table('v2_settings')->updateOrInsert(
             ['name' => 'log3_investigation_admin_ids'], ['value' => '999999']);
+        // F-TP-08-04: seed rows the query would return if the gate were
+        // bypassed, then pin the full rejection contract: 403, no view
+        // audit row written, and no browse data in the response body.
+        $this->seedFacts();
         $this->get($this->pageUrl() . '?submitted=1&reason=check&from=2026-12-11&to=2026-12-11')
-            ->assertStatus(403);
+            ->assertStatus(403)
+            ->assertDontSee('video.example')
+            ->assertDontSee('watcher@example.test')
+            ->assertDontSee('203.0.113.7:8443');
+        $this->assertDatabaseCount('log3_access_audit', 0);
     }
 
     public function test_page_query_returns_rows_and_writes_audit(): void

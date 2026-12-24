@@ -114,21 +114,23 @@ class Log3RetentionPurgeTest extends TestCase
 
         // Old window, expiry extended far into the future: ceiling must force-expire it.
         $sliceExtended = $this->seedSlice($freezeOldSlice, $this->now->subDays(31), $this->now->addDays(10), 33);
-        // DB-06: seed the slice's actual evidence rows (previously the
-        // fixture wrote only the header row_count=33 and never a single
-        // row, so the audit number had no real rows beneath it).
-        $evidenceRows = [];
-        for ($i = 0; $i < 33; $i++) {
-            $evidenceRows[] = [
-                'slice_id' => $sliceExtended, 'window_start_utc' => $this->ts($this->now->subDays(31)),
-                'node_id' => 1, 'user_id' => 1, 'agent_generation' => 1,
-                'dest_domain' => 'evidence.example', 'dest_ip' => null, 'dest_port' => 443,
+        // F-TP-08-13: the scope number evidence_rows_under_expired is
+        // defined as the sum of the force-expired slices' declared
+        // row_count column (RetentionPurge::forceExpireEvidence), not a
+        // physical count of log3_evidence_rows. Seed two physical rows
+        // under the slice so the two readings diverge (2 vs 33): the
+        // assertion below pins the declared-column reading.
+        foreach (['rows-a.example', 'rows-b.example'] as $domain) {
+            DB::table('log3_evidence_rows')->insert([
+                'slice_id' => $sliceExtended, 'window_start_utc' => $this->ts($this->now->subDays(31)->subHour()),
+                'node_id' => 1, 'user_id' => 42, 'agent_generation' => 1,
+                'dest_domain' => $domain, 'dest_ip' => '203.0.113.8', 'dest_port' => 443,
                 'fact_source' => 'requested_domain', 'sessions' => 1, 'established' => 1,
-                'dial_fail' => 0, 'bytes_up' => 10, 'bytes_down' => 20, 'evidence_quality' => 1,
-            ];
+                'dial_fail' => 0, 'bytes_up' => 1, 'bytes_down' => 1, 'evidence_quality' => 1,
+                'overflow' => false, 'omitted_count' => 0, 'category' => '',
+            ]);
         }
-        DB::table('log3_evidence_rows')->insert($evidenceRows);
-        $this->assertSame(33, DB::table('log3_evidence_rows')->where('slice_id', $sliceExtended)->count());
+        $this->assertSame(2, DB::table('log3_evidence_rows')->where('slice_id', $sliceExtended)->count());
         // Recent window, extended expiry: untouched.
         $sliceNew = $this->seedSlice($freezeNew, $this->now->subDay(), $this->now->addDays(10), 5);
         // Old window, expiry already in the past: left for log3:cleanup, unchanged here.
@@ -164,6 +166,62 @@ class Log3RetentionPurgeTest extends TestCase
         $this->assertSame(1, $scope['deleted']['log3_freeze_commands']);
         $this->assertSame(1, $scope['evidence_force_expired_slices']);
         $this->assertSame(33, $scope['evidence_rows_under_expired']);
+    }
+
+    // F-TP-08-12: the two stores age on different columns
+    // (RetentionPurge::STORES: ambiguous entries on created_at, signal
+    // events on window_start_utc). The main test seeds both columns to
+    // the same instant, which cannot tell the columns apart; here the
+    // columns diverge in both directions so a purge keyed on the wrong
+    // column flips exactly one row in each pair.
+    public function test_purge_ages_each_store_on_its_own_column(): void
+    {
+        $cutoff = $this->now->subDays(30);
+
+        // Ambiguous: window says old, created_at says new -> kept.
+        DB::table('log3_ambiguous_entries')->insert([
+            'observation_key' => str_pad('amb-win-old', 64, '0'), 'node_id' => 1,
+            'agent_generation' => 1, 'subject_user_id' => 42,
+            'entry_identifier' => 'amb-win-old',
+            'window_start_utc' => $this->ts($cutoff->subSecond()),
+            'reason' => 'unresolved', 'original_association_key' => json_encode(['k' => 'amb-win-old']),
+            'created_at' => $this->ts($this->now->subDay()),
+        ]);
+        // Ambiguous: window says new, created_at says old -> deleted.
+        DB::table('log3_ambiguous_entries')->insert([
+            'observation_key' => str_pad('amb-created-old', 64, '0'), 'node_id' => 1,
+            'agent_generation' => 1, 'subject_user_id' => 42,
+            'entry_identifier' => 'amb-created-old',
+            'window_start_utc' => $this->ts($this->now->subDay()),
+            'reason' => 'unresolved', 'original_association_key' => json_encode(['k' => 'amb-created-old']),
+            'created_at' => $this->ts($cutoff->subSecond()),
+        ]);
+        // Signal: window says old, created_at says new -> deleted.
+        DB::table('log3_signal_events')->insert([
+            'event_key' => str_pad('sig-win-old', 64, '0'), 'entry_mapping_id' => 1,
+            'mapping_version' => 'entry-v1',
+            'window_start_utc' => $this->ts($cutoff->subSecond()),
+            'signal_kind' => 'S2', 'subject_user_id' => 42,
+            'metrics' => json_encode(['x' => 1]), 'evidence_quality' => 'HIGH',
+            'created_at' => $this->ts($this->now->subDay()),
+        ]);
+        // Signal: window says new, created_at says old -> kept.
+        DB::table('log3_signal_events')->insert([
+            'event_key' => str_pad('sig-created-old', 64, '0'), 'entry_mapping_id' => 1,
+            'mapping_version' => 'entry-v1',
+            'window_start_utc' => $this->ts($this->now->subDay()),
+            'signal_kind' => 'S2', 'subject_user_id' => 42,
+            'metrics' => json_encode(['x' => 1]), 'evidence_quality' => 'HIGH',
+            'created_at' => $this->ts($cutoff->subSecond()),
+        ]);
+
+        $this->assertSame(0, Artisan::call('log3:purge-retention'));
+
+        $this->assertSame(['amb-win-old'],
+            DB::table('log3_ambiguous_entries')->pluck('entry_identifier')->all());
+        $this->assertSame(['sig-created-old'],
+            DB::table('log3_signal_events')
+                ->pluck('event_key')->map(fn ($k) => rtrim((string) $k, '0'))->all());
     }
 
     public function test_purge_is_idempotent(): void

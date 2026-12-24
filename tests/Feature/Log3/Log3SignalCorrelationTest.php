@@ -88,6 +88,14 @@ class Log3SignalCorrelationTest extends TestCase
             $start->addMinutes(5),
         );
         $this->assertNotEmpty($events);
+        // F-TP-08-14: pin the full evaluation set for the no-baseline
+        // case (count and signal_kind multiset, ground-truth probed
+        // against the correlator), not only the per-event flags — a
+        // correlator that dropped or duplicated one kind would
+        // otherwise stay green here.
+        $this->assertCount(4, $events);
+        $this->assertSame(['S2', 'S3', 'S5', 'S5'], collect($events)
+            ->map(fn (array $event) => $event['values']['signal_kind'])->sort()->values()->all());
         foreach ($events as $event) {
             $metrics = json_decode($event['values']['metrics'], true, 16, JSON_THROW_ON_ERROR);
             $this->assertTrue($metrics['baseline_absent']);
@@ -172,6 +180,23 @@ class Log3SignalCorrelationTest extends TestCase
         $this->assertNotNull($route);
         $this->assertContains('admin', $route->gatherMiddleware());
         $this->assertContains('log', $route->gatherMiddleware());
+
+        // F-TP-08-16: every route in the suzu/log3 group (investigation
+        // controller and workbench controller alike) must carry the
+        // same protection stack — the parent admin group middleware
+        // (admin, log) plus the group's own log3.investigation gate.
+        // Checking only the one named route left every other route's
+        // middleware unverified.
+        $log3Routes = collect(Route::getRoutes()->getRoutes())
+            ->filter(fn ($candidate): bool => str_contains($candidate->uri(), 'suzu/log3'));
+        $this->assertGreaterThanOrEqual(20, $log3Routes->count());
+        foreach ($log3Routes as $candidate) {
+            $middleware = $candidate->gatherMiddleware();
+            $label = implode(',', $candidate->methods()) . ' ' . $candidate->uri();
+            $this->assertContains('admin', $middleware, $label);
+            $this->assertContains('log', $middleware, $label);
+            $this->assertContains('log3.investigation', $middleware, $label);
+        }
     }
 
 

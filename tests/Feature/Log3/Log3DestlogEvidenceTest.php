@@ -28,8 +28,10 @@ class Log3DestlogEvidenceTest extends TestCase
     {
         parent::setUp();
         $this->travelTo(CarbonImmutable::parse('2026-12-02T12:00:00Z'));
+        // F-TP-08-07: fixture credentials are generated per run; no
+        // deterministic credential-shaped strings live in the repo.
         $this->machine = ServerMachine::query()->create([
-            'name' => 'LOG3 fixture', 'token' => 'log3-machine-token', 'is_active' => true,
+            'name' => 'LOG3 fixture', 'token' => 'fixture-' . bin2hex(random_bytes(16)), 'is_active' => true,
         ]);
         $this->node = Server::query()->create([
             'name' => 'LOG3 node', 'type' => 'vless', 'host' => 'log3.example.test',
@@ -51,7 +53,7 @@ class Log3DestlogEvidenceTest extends TestCase
     public function test_poll_is_machine_scoped_and_ingest_hash_and_ack_work(): void
     {
         $commandId = $this->issueFreeze('investigation-1');
-        $other = ServerMachine::query()->create(['name' => 'other', 'token' => 'other-token', 'is_active' => true]);
+        $other = ServerMachine::query()->create(['name' => 'other', 'token' => 'fixture-' . bin2hex(random_bytes(16)), 'is_active' => true]);
         DB::table('log3_freeze_commands')->insert([
             'event_ref' => 'investigation-other', 'entry_mapping_id' => $this->mapping->id,
             'entry_mapping_version' => 'entry-v1', 'machine_id' => $other->id, 'node_id' => 999,
@@ -195,7 +197,10 @@ class Log3DestlogEvidenceTest extends TestCase
             $this->node->id,
         );
 
-        $this->assertStringContainsString('"entry_mapping_version":7', $canonical);
+        // F-TP-08-09: the hash comparison below is the real oracle (the
+        // canonical string is an independent literal in this test); a
+        // contains-assertion against that same literal was self-proving
+        // and has been removed.
         $this->assertSame(hash('sha256', $canonical), DestlogHash::forRows([$row]));
     }
 
@@ -256,6 +261,26 @@ class Log3DestlogEvidenceTest extends TestCase
 
         $this->assertDatabaseCount('log3_evidence_slices', 0);
         $this->assertDatabaseCount('log3_evidence_rows', 0);
+
+        // F-TP-08-10: every rejected row above differs from the valid
+        // row in exactly one aspect, and all seven share one generic
+        // failure response, so the rejections alone cannot show which
+        // validator caught which row. Repair control: for each case,
+        // the same row with only that one aspect restored (i.e. the
+        // valid row) is accepted under a fresh command — proving each
+        // rejection is attributable to the single mutated aspect and
+        // not to a neighbouring validator catching it on the way past.
+        foreach (['foreign-node', 'outside-window', 'missing-field', 'invalid-source',
+                     'outside-users', 'generation-mismatch', 'invalid-version'] as $case) {
+            $controlId = $this->issueFreeze('repair-control-' . $case);
+            $this->postJson('/api/v2/diagnostics/destlog/slices',
+                $this->slicePayload($controlId, [$valid], DestlogHash::forRows([$valid])))
+                ->assertOk()
+                ->assertJsonPath('hash_ok', true)
+                ->assertJsonPath('existing_slice', false);
+        }
+        $this->assertDatabaseCount('log3_evidence_slices', 7);
+        $this->assertDatabaseCount('log3_evidence_rows', 7);
     }
 
     public function test_payload_window_and_command_node_mapping_mismatches_reject_without_persisting(): void
@@ -313,7 +338,7 @@ class Log3DestlogEvidenceTest extends TestCase
     {
         $commandId = $this->issueFreeze('machine-mapping-mismatch');
         $otherMachine = ServerMachine::query()->create([
-            'name' => 'mapping machine mismatch', 'token' => 'mapping-machine-mismatch-token', 'is_active' => true,
+            'name' => 'mapping machine mismatch', 'token' => 'fixture-' . bin2hex(random_bytes(16)), 'is_active' => true,
         ]);
         DB::table('log3_entry_mappings')->where('id', $this->mapping->id)->update([
             'machine_id' => $otherMachine->id,
@@ -405,8 +430,8 @@ class Log3DestlogEvidenceTest extends TestCase
     {
         $admin = User::forceCreate([
             'uuid' => 'log3-admin-uuid',
-            'token' => 'log3-admin-token',
-            'email' => 'admin-log3@example.test', 'password' => 'x', 'is_admin' => 1,
+            'token' => 'fixture-' . bin2hex(random_bytes(16)),
+            'email' => 'admin-log3@example.test', 'password' => 'fixture-' . bin2hex(random_bytes(16)), 'is_admin' => 1,
         ]);
         Sanctum::actingAs($admin);
         DB::table('v2_settings')->updateOrInsert(
@@ -513,11 +538,16 @@ class Log3DestlogEvidenceTest extends TestCase
         ]);
         DB::table('log3_evidence_rows')->insert($this->storedRow(9003, 'extended.example'));
 
+        // F-TP-08-11: the interleave fires on the cleanup's first
+        // touch of the slices table, whatever statement shape that
+        // touch takes. The previous trigger matched one specific
+        // SELECT ... expires_at query shape, so a legitimate cleanup
+        // refactor (different select list, chunked cursor) would have
+        // silently disarmed the race fixture and failed this test for
+        // a non-behavioural reason.
         $expiryWasExtended = false;
         DB::listen(function (QueryExecuted $query) use (&$expiryWasExtended): void {
-            $sql = strtolower($query->sql);
-            if (!$expiryWasExtended && str_starts_with($sql, 'select')
-                && str_contains($sql, 'log3_evidence_slices') && str_contains($sql, 'expires_at')) {
+            if (!$expiryWasExtended && str_contains(strtolower($query->sql), 'log3_evidence_slices')) {
                 $expiryWasExtended = true;
                 DB::table('log3_evidence_slices')->where('id', 9003)->update([
                     'expires_at' => '2026-12-05 12:00:00',

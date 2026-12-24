@@ -23,19 +23,22 @@ class ZJointLog3ATest extends TestCase
     use RefreshDatabase;
 
     private const ROUTE = '/api/v2/diagnostics/log1/ingest';
-    private const TOKEN = 'log3-joint-token';
     private const DIR = '/tmp/joint-rd';
     private const FILE = 'windowA-forensic.json';
 
     private ServerMachine $machine;
     private Server $node;
+    private string $token;
 
     protected function setUp(): void
     {
         parent::setUp();
         $this->travelTo(CarbonImmutable::parse('2026-01-01T12:00:00Z'));
+        // F-TP-08-24: the machine credential is generated per run; no
+        // deterministic credential-shaped string lives in the repo.
+        $this->token = 'fixture-' . bin2hex(random_bytes(16));
         $this->machine = ServerMachine::query()->create([
-            'name' => 'LOG3 joint fixture', 'token' => self::TOKEN, 'is_active' => true,
+            'name' => 'LOG3 joint fixture', 'token' => $this->token, 'is_active' => true,
         ]);
         $this->node = Server::query()->create([
             'name' => 'LOG3 joint node', 'type' => 'vless', 'host' => 'fixture.example.test',
@@ -72,7 +75,7 @@ class ZJointLog3ATest extends TestCase
             ->map(fn (array $row) => (int) $row['user_id'])->unique()->sort()->values()->all();
         $this->assertNotEmpty($expectedUsers, 'payload carries forensic user rows');
         $payload['machine_id'] = $this->machine->id;
-        $payload['token'] = self::TOKEN;
+        $payload['token'] = $this->token;
         $payload['node_id'] = $this->node->id;
 
         // LOG-2 entry registry (panel configuration data, as in production):
@@ -117,7 +120,14 @@ class ZJointLog3ATest extends TestCase
         $this->assertSame('VERIFIED_DIRECT', $factRow->mapping_confidence);
 
         // GOV usage (panel-native data) for two of the payload users.
-        foreach ([11 => 300, 12 => 100] as $uid => $bytes) {
+        // F-TP-08-23: the two users and the expected share are derived
+        // from the payload and from the byte amounts seeded here, not
+        // pinned to one generation of the external fixture (user ids
+        // 11/12 and share 0.75 were properties of a single payload
+        // vintage; a regenerated payload broke this test wholesale).
+        $govUsers = array_slice($expectedUsers, 0, 2);
+        $this->assertCount(2, $govUsers, 'payload carries at least two users for the GOV share check');
+        foreach (array_combine($govUsers, [300, 100]) as $uid => $bytes) {
             DB::table('suzu_gov_usage_events')->insert([
                 'user_id' => $uid,
                 'node_id' => $this->node->id,
@@ -134,10 +144,13 @@ class ZJointLog3ATest extends TestCase
         // Correlation must consume the ingested rows (source contexts prove it).
         $events = app(SignalCorrelator::class)->correlate((int) $mapping->id, $start, $end);
         $this->assertNotEmpty($events, 'correlator produced evaluations over the real window');
+        // F-TP-08-23: the expected agent generation is read from the
+        // payload rows themselves, not pinned to a fixture vintage.
+        $payloadGeneration = (int) $payload['forensic_rows'][0]['agent_generation'];
         foreach ($events as $event) {
             $metrics = json_decode($event['values']['metrics'], true, 16, JSON_THROW_ON_ERROR);
             $this->assertSame($this->node->id, $metrics['source_contexts'][0]['node_id']);
-            $this->assertSame(7, $metrics['source_contexts'][0]['agent_generation']);
+            $this->assertSame($payloadGeneration, $metrics['source_contexts'][0]['agent_generation']);
             $this->assertSame($winA, $metrics['source_contexts'][0]['window_start_utc']);
             $this->assertSame($log2MappingId . '@2025-12-31 00:00:00', $metrics['source_contexts'][0]['forensic_entry_mapping_version']);
             // First-ever window for this entry: no 24h baseline exists.
@@ -149,16 +162,17 @@ class ZJointLog3ATest extends TestCase
         $l1 = app(InvestigationQuery::class)->l1((int) $mapping->id, $start, $end);
         $this->assertSame(0, $l1['impact']['user_count']);
 
-        // L2: every payload user is visible; GOV share is exact for user 11.
+        // L2: every payload user is visible; the GOV share of the
+        // first GOV user is exactly its seeded fraction of the pair.
         $l2 = app(InvestigationQuery::class)->l2((int) $mapping->id, $start, $end);
         $byUser = collect($l2['rows'])->keyBy('subject_user_id');
         foreach ($expectedUsers as $uid) {
             $this->assertTrue($byUser->has($uid), "L2 lists payload user {$uid}");
         }
-        $this->assertEqualsWithDelta(0.75, (float) $byUser[11]['flow_share'], 0.001);
+        $this->assertEqualsWithDelta(300 / 400, (float) $byUser[$govUsers[0]]['flow_share'], 0.001);
 
         // AMBIGUOUS: an unmapped node resolves to no mapping and is recorded.
-        $resolution = app(EntryMappingResolver::class)->resolve(424242, $winA, 7, 11);
+        $resolution = app(EntryMappingResolver::class)->resolve(424242, $winA, $payloadGeneration, $govUsers[0]);
         $this->assertNull($resolution['mapping']);
         $this->assertSame('no_mapping', $resolution['reason']);
         $this->assertDatabaseHas('log3_ambiguous_entries', ['node_id' => 424242]);

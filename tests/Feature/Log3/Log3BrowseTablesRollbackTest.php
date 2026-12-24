@@ -14,7 +14,13 @@ use Tests\TestCase;
  * by rename ("<table>_arc_20261211000001", numeric suffix when taken)
  * with rows intact and indexes renamed alongside (index names are
  * database-global on SQLite, so leaving them would block a later up()
- * from recreating the live indexes). This replaces the former
+ * from recreating the live indexes). Scope note (F-TP-08-06): this
+ * suite runs on SQLite only; on production MySQL index names are
+ * per-table, so the rename-collision semantics asserted here have no
+ * MySQL coverage — test_driver_scope_is_explicit below makes any
+ * non-SQLite run visibly incomplete instead of silently green, and a
+ * MySQL rollback/re-migrate run remains a separate environment task.
+ * This replaces the former
  * drop-based down() whose six drops carried no migration-guard
  * exemption and kept MigrationDestructiveGuardTest red.
  */
@@ -33,6 +39,78 @@ class Log3BrowseTablesRollbackTest extends TestCase
 
     private const ARCHIVE_SUFFIX = '_arc_20261211000001';
     private const HOUR = 1765756800; // hour aligned
+
+    public function test_driver_scope_is_explicit(): void
+    {
+        if (DB::connection()->getDriverName() !== 'sqlite') {
+            $this->markTestIncomplete(
+                'F-TP-08-06: browse rollback index-rename assertions are SQLite-scoped; '
+                . 'MySQL per-table index namespace semantics need a dedicated MySQL run.'
+            );
+        }
+        $this->assertSame('sqlite', DB::connection()->getDriverName());
+    }
+
+    /**
+     * The full non-primary index inventory the migration defines, per
+     * table. The four tables not named in the original assertions
+     * (F-TP-08-05) define no secondary indexes at all — only their
+     * composite primary keys — so for them the inventory is the
+     * primary key itself (name, columns), asserted verbatim.
+     *
+     * @return array<string, list<array{name: string, columns: list<string>, unique: bool, primary: bool}>>
+     */
+    private function expectedIndexes(string $suffix = ''): array
+    {
+        return [
+            'browse_dests' => [
+                ['name' => 'browse_dests_dest_unique' . $suffix, 'columns' => ['dest'], 'unique' => true, 'primary' => false],
+            ],
+            'browse_facts' => [
+                ['name' => 'browse_facts_dest_hour_idx' . $suffix, 'columns' => ['dest_id', 'hour_ts'], 'unique' => false, 'primary' => false],
+            ],
+            'browse_ingest_log' => [],
+            'browse_stage_parts' => [],
+            'browse_stage_rows' => [],
+            'browse_repair_requests' => [],
+        ];
+    }
+
+    /** @return array<string, list<string>> primary-key columns per table, in key order */
+    private function expectedPrimaryColumns(): array
+    {
+        return [
+            'browse_dests' => ['id'],
+            'browse_facts' => ['user_id', 'hour_ts', 'dest_id'],
+            'browse_ingest_log' => ['node_id', 'hour_ts'],
+            'browse_stage_parts' => ['node_id', 'hour_ts', 'part_no'],
+            'browse_stage_rows' => ['node_id', 'hour_ts', 'user_id', 'dest', 'kind'],
+            'browse_repair_requests' => ['node_id', 'hour_ts'],
+        ];
+    }
+
+    private function assertIndexInventory(string $table, string $base, string $suffix = ''): void
+    {
+        $indexes = collect(Schema::getIndexes($table));
+        $nonPrimary = $indexes->where('primary', false)
+            ->map(fn (array $index): array => [
+                'name' => $index['name'],
+                'columns' => array_values($index['columns']),
+                'unique' => (bool) $index['unique'],
+                'primary' => false,
+            ])->sortBy('name')->values()->all();
+        $expected = collect($this->expectedIndexes($suffix)[$base] ?? [])
+            ->sortBy('name')->values()->all();
+        $this->assertSame($expected, $nonPrimary, $table . ' non-primary index inventory');
+
+        $primary = $indexes->firstWhere('primary', true);
+        $this->assertNotNull($primary, $table . ' primary key present');
+        $this->assertSame(
+            $this->expectedPrimaryColumns()[$base],
+            array_values($primary['columns']),
+            $table . ' primary key columns',
+        );
+    }
 
     private function loadMigration(): object
     {
@@ -130,6 +208,13 @@ class Log3BrowseTablesRollbackTest extends TestCase
         $primary = collect(Schema::getIndexes('browse_facts' . self::ARCHIVE_SUFFIX))
             ->firstWhere('primary', true);
         $this->assertNotNull($primary);
+
+        // F-TP-08-05: the remaining four tables' indexes are asserted
+        // too — their complete inventory (primary key only, per the
+        // migration definition) must survive the archiving rename.
+        foreach (self::TABLES as $table) {
+            $this->assertIndexInventory($table . self::ARCHIVE_SUFFIX, $table, '_arc1');
+        }
     }
 
     public function test_down_is_a_noop_when_tables_are_already_archived(): void
@@ -173,6 +258,12 @@ class Log3BrowseTablesRollbackTest extends TestCase
         $idx = collect(Schema::getIndexes('browse_facts'))
             ->firstWhere('name', 'browse_facts_dest_hour_idx');
         $this->assertNotNull($idx);
+
+        // F-TP-08-05: after up() the full index inventory of all six
+        // live tables matches the migration definition again.
+        foreach (self::TABLES as $table) {
+            $this->assertIndexInventory($table, $table);
+        }
     }
 
     public function test_a_second_rollback_cycle_uses_a_suffixed_archive_name(): void
