@@ -77,6 +77,7 @@ class MoneyQueueFixTest extends EnterpriseTestCase
         ]);
         $user->machine_fulfillment_id = $fulfillment->id;
         $user->save();
+        $this->assertNotNull(Order::find($fulfillment->order_id), 'fulfillment must reference an existing order (F-TP-05-25)');
 
         $order = $this->purchaseAndPay($user); // no kits exist at all → queues
 

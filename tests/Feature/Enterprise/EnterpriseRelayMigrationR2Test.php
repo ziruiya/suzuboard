@@ -290,6 +290,22 @@ class EnterpriseRelayMigrationR2Test extends TestCase
 
     // ----------------------------------------------------------------
 
+    public function test_fake_cloudflare_put_replaces_the_whole_record(): void
+    {
+        // F-TP-05-04: real Cloudflare PUT is full replacement — a field
+        // absent from the PUT body (here: a stale comment) must NOT
+        // survive on the stored record.
+        $this->cfRecords['upd-1'] = [
+            'id' => 'upd-1', 'type' => 'A', 'name' => 'ent-jp-tiktok-001a.example.com',
+            'content' => '192.0.2.1', 'ttl' => 120, 'proxied' => false, 'comment' => 'stale-field',
+        ];
+        $dns = app(EnterpriseRelayDnsService::class);
+        $dns->updateA('upd-1', 'ent-jp-tiktok-001a.example.com', '192.0.2.9');
+        $record = $dns->getRecord('upd-1');
+        $this->assertSame('192.0.2.9', $record['content']);
+        $this->assertArrayNotHasKey('comment', $record, 'PUT must replace, not merge (F-TP-05-04)');
+    }
+
     public function test_role_alias_derivation(): void
     {
         $this->assertSame('ent-jp-tiktok-001a.example.com',
@@ -532,6 +548,8 @@ class EnterpriseRelayMigrationR2Test extends TestCase
                 ->map(fn($s) => [$s->kit_id, $s->server_id, $s->contract_version, $s->dns_alias, $s->entry_address, $s->entry_port, $s->public_key, $s->short_id])->all(),
             'cf' => collect($this->cfRecords)->sortKeys()
                 ->map(fn($r) => [$r['type'] ?? null, $r['name'] ?? null, $r['content'] ?? null])->all(),
+            'machines' => ServerMachine::orderBy('id')->get()
+                ->map(fn($mc) => [$mc->id, $mc->relay_rules_limit, $mc->relay_tier])->all(),
         ];
         // Second full pass.
         $m->phaseCapacity(self::BATCH);
@@ -555,6 +573,8 @@ class EnterpriseRelayMigrationR2Test extends TestCase
                 ->map(fn($s) => [$s->kit_id, $s->server_id, $s->contract_version, $s->dns_alias, $s->entry_address, $s->entry_port, $s->public_key, $s->short_id])->all(),
             'cf' => collect($this->cfRecords)->sortKeys()
                 ->map(fn($r) => [$r['type'] ?? null, $r['name'] ?? null, $r['content'] ?? null])->all(),
+            'machines' => ServerMachine::orderBy('id')->get()
+                ->map(fn($mc) => [$mc->id, $mc->relay_rules_limit, $mc->relay_tier])->all(),
         ];
         $this->assertSame($contentBefore, $contentAfter, 're-entrant second run must keep end-state content, not only counts (F-TP-05-07)');
         $verify = $m->phaseVerify($this->testBaseline());
