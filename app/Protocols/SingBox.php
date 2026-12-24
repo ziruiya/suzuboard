@@ -4,6 +4,7 @@ namespace App\Protocols;
 use App\Utils\Helper;
 use Illuminate\Support\Arr;
 use App\Support\AbstractProtocol;
+use App\Support\AiDomainSplit;
 use App\Models\Server;
 use App\Rules\SingBoxTemplate;
 use Log;
@@ -25,6 +26,9 @@ class SingBox extends AbstractProtocol
         Server::TYPE_HTTP,
     ];
     private $config;
+
+    /** @var array<int, string> Clean-exit node tags for the AI split group. */
+    private array $aiSplitTags = [];
     const CUSTOM_TEMPLATE_FILE = 'resources/rules/custom.sing-box.json';
     const DEFAULT_TEMPLATE_FILE = 'resources/rules/default.sing-box.json';
 
@@ -128,6 +132,7 @@ class SingBox extends AbstractProtocol
     {
         $this->config = $this->loadConfig();
         $this->buildOutbounds();
+        $this->applyAiSplitRouteRules();
         $this->adaptConfigForVersion();
         if (($this->config['route'] ?? null) === []) {
             $this->config['route'] = (object) [];
@@ -239,8 +244,53 @@ class SingBox extends AbstractProtocol
         unset($outbound);
 
         $outbounds = array_merge($outbounds, $proxies);
+
+        // AI domain split (2026-12-24): when the subscription contains
+        // clean-exit nodes (Taiwan/Singapore/US/UK), add a urltest group
+        // from those nodes only; applyAiSplitRouteRules() then steers
+        // the AI domains to it. With no clean-exit node the output is
+        // unchanged. See App\Support\AiDomainSplit.
+        $this->aiSplitTags = AiDomainSplit::cleanNames(array_column($proxies, 'tag'));
+        if ($this->aiSplitTags !== []
+            && !in_array(AiDomainSplit::GROUP_NAME, array_column($outbounds, 'tag'), true)) {
+            $outbounds[] = [
+                'type' => 'urltest',
+                'tag' => AiDomainSplit::GROUP_NAME,
+                'outbounds' => $this->aiSplitTags,
+                'url' => 'http://www.gstatic.com/generate_204',
+                'interval' => '5m',
+                'tolerance' => 50,
+            ];
+        }
+
         $this->config['outbounds'] = $outbounds;
         return $outbounds;
+    }
+
+    /**
+     * Insert the AI split route rules ahead of the generic template
+     * rules (the geosite-cn / private-IP direct rules): the first rule
+     * carrying a rule_set or ip_is_private marks the generic section.
+     * In rule mode the clash_mode entries above do not match, so the
+     * AI rules are the first effective ones; an explicit client global
+     * mode still wins, as a manual override should.
+     */
+    private function applyAiSplitRouteRules(): void
+    {
+        if ($this->aiSplitTags === [] || !isset($this->config['route']['rules'])) {
+            return;
+        }
+
+        $rules = $this->config['route']['rules'];
+        $insertAt = count($rules);
+        foreach ($rules as $i => $rule) {
+            if (isset($rule['rule_set']) || isset($rule['ip_is_private'])) {
+                $insertAt = $i;
+                break;
+            }
+        }
+        array_splice($rules, $insertAt, 0, AiDomainSplit::singBoxRules(AiDomainSplit::GROUP_NAME));
+        $this->config['route']['rules'] = $rules;
     }
 
     /**

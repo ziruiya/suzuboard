@@ -6,6 +6,7 @@ use App\Models\Server;
 use App\Utils\Helper;
 use Symfony\Component\Yaml\Yaml;
 use App\Support\AbstractProtocol;
+use App\Support\AiDomainSplit;
 
 class ClashMeta extends AbstractProtocol
 {
@@ -29,6 +30,9 @@ class ClashMeta extends AbstractProtocol
         Server::TYPE_HTTP,
         Server::TYPE_MIERU,
     ];
+
+    /** AI split group name when this subscription has clean-exit nodes. */
+    private ?string $aiSplitGroup = null;
 
     protected $protocolRequirements = [
         '*.vless.protocol_settings.network' => [
@@ -223,6 +227,23 @@ class ClashMeta extends AbstractProtocol
             return $group['proxies'];
         });
         $config['proxy-groups'] = array_values($config['proxy-groups']);
+
+        // AI domain split (2026-12-24): same behaviour as the Clash
+        // builder — a url-test group of clean-exit nodes only, added
+        // when such nodes exist. See App\Support\AiDomainSplit.
+        $cleanProxies = AiDomainSplit::cleanNames($proxies);
+        if ($cleanProxies !== [] && !collect($config['proxy-groups'])->contains('name', AiDomainSplit::GROUP_NAME)) {
+            $config['proxy-groups'][] = [
+                'name' => AiDomainSplit::GROUP_NAME,
+                'type' => 'url-test',
+                'proxies' => $cleanProxies,
+                'url' => 'http://www.gstatic.com/generate_204',
+                'interval' => 300,
+                'tolerance' => 50,
+            ];
+            $this->aiSplitGroup = AiDomainSplit::GROUP_NAME;
+        }
+
         $config = $this->buildRules($config);
 
         $yaml = Yaml::dump($config, 2, 4, Yaml::DUMP_EMPTY_ARRAY_AS_SEQUENCE);
@@ -239,6 +260,13 @@ class ClashMeta extends AbstractProtocol
      */
     public function buildRules($config)
     {
+        // AI domain split rules go ahead of every generic template rule
+        // (only the subscription-domain DIRECT rule below stays in front).
+        if ($this->aiSplitGroup !== null) {
+            $config['rules'] = $config['rules'] ?? [];
+            array_unshift($config['rules'], ...AiDomainSplit::clashRules($this->aiSplitGroup));
+        }
+
         // Force the current subscription domain to be a direct rule
         $subsDomain = request()->header('Host');
         if ($subsDomain) {
