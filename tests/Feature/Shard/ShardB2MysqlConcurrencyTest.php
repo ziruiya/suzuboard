@@ -12,20 +12,20 @@ use Illuminate\Support\Str;
 use Tests\TestCase;
 
 /**
- * Shard B2 — C15 real-concurrency verification on MySQL 5.7.44.
+ * Shard B2 — C15 real-concurrency verification on MySQL.
  *
  * Formal entry point (coordinator-run, throwaway replica database;
  * the password travels via the process environment only, never the
  * command line of THIS file's invocations — see BUILD-RECORD):
  *
  *   SHARD_B2_MYSQL_CONCURRENCY=1 DB_CONNECTION=mysql DB_HOST=127.0.0.1 \
- *   DB_PORT=<port> DB_DATABASE=panel_test_b2 DB_USERNAME=... DB_PASSWORD=... \
+ *   DB_PORT=<port> DB_DATABASE=<test_db_name> DB_USERNAME=... DB_PASSWORD=... \
  *   APP_ENV=testing php vendor/bin/phpunit --no-configuration \
  *   --bootstrap vendor/autoload.php \
  *   tests/Feature/Shard/ShardB2MysqlConcurrencyTest.php
  *
- * Five C15 elements: same MySQL 5.7.44 + REPEATABLE-READ as
- * production, independent processes/sessions, reproducible barrier
+ * Five C15 elements: same MySQL major version and REPEATABLE-READ
+ * isolation as production, independent processes/sessions, reproducible barrier
  * synchronisation, per-transaction final-state assertions, and
  * lock-timeout failure + recovery.
  *
@@ -182,10 +182,13 @@ class ShardB2MysqlConcurrencyTest extends TestCase
         ], $dir);
         $this->assertSame('lock_timeout', $resTimeout['outcome'],
             'contending open fails clean on lock wait timeout: ' . json_encode($resTimeout));
+        $this->assertSame(1205, $resTimeout['driver_code'] ?? null,
+            'the lock_timeout classification is backed by the MySQL driver code (1205), '
+            . 'not only by the fixture matching the exception message text');
         $this->assertSame(2, (int) DB::table('v2_user')->find($u->id)->shard_kind,
             'the timed-out attempt wrote nothing');
 
-        $this->reap($holder);
+        $this->assertWorkerClean($this->reap($holder), 'lock holder');
         $resRetry = $this->runOne('open', [
             'user_id' => $u->id, 'plan_id' => 3, 'order_id' => $order->id,
         ], $dir);
@@ -210,9 +213,10 @@ class ShardB2MysqlConcurrencyTest extends TestCase
         }
         file_put_contents($dir . '/barrier', 'go');
         foreach ($procs as $i => $proc) {
-            $this->reap($proc);
+            $this->assertWorkerClean($this->reap($proc), "race worker {$i}");
             $this->assertFileExists($results[$i], "worker {$i} produced a result");
             $out[$i] = json_decode((string) file_get_contents($results[$i]), true);
+            $this->assertKnownOutcome($out[$i], "race worker {$i}");
         }
         $this->cleanupDir($dir);
         return $out;
@@ -222,9 +226,11 @@ class ShardB2MysqlConcurrencyTest extends TestCase
     {
         $result = $dir . '/single-' . Str::random(6) . '.json';
         $proc = $this->spawn($result, $op, $params, $dir . '/barrier');
-        $this->reap($proc);
+        $this->assertWorkerClean($this->reap($proc), "worker {$op}");
         $this->assertFileExists($result);
-        return json_decode((string) file_get_contents($result), true);
+        $decoded = json_decode((string) file_get_contents($result), true);
+        $this->assertKnownOutcome($decoded, "worker {$op}");
+        return $decoded;
     }
 
     private function spawn(string $resultFile, string $op, array $params, string $barrier)
@@ -246,23 +252,63 @@ class ShardB2MysqlConcurrencyTest extends TestCase
         $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
         $proc = proc_open($command, $descriptors, $pipes, dirname(__DIR__, 3));
         $this->assertIsResource($proc, 'worker spawned');
-        foreach ($pipes as $pipe) {
-            fclose($pipe);
-        }
-        return $proc;
+        // Only stdin is closed up front: stdout/stderr stay open so a
+        // worker's diagnostics survive until reap() has drained them.
+        fclose($pipes[0]);
+        stream_set_blocking($pipes[1], false);
+        stream_set_blocking($pipes[2], false);
+        return ['proc' => $proc, 'pipes' => $pipes];
     }
 
-    private function reap($proc): void
+    /**
+     * Wait for a worker with a HARD deadline: a worker still running
+     * at the deadline is terminated, never waited on indefinitely.
+     *
+     * @return array{exit: int, stderr: string, timed_out: bool}
+     */
+    private function reap(array $worker): array
     {
+        $proc = $worker['proc'];
+        $stderr = '';
+        $exit = -1;
+        $timedOut = false;
         $deadline = microtime(true) + 60;
-        while (microtime(true) < $deadline) {
+        while (true) {
+            $stderr .= (string) stream_get_contents($worker['pipes'][2]);
             $status = proc_get_status($proc);
             if (!$status['running']) {
+                $exit = (int) $status['exitcode'];
+                break;
+            }
+            if (microtime(true) >= $deadline) {
+                $timedOut = true;
+                proc_terminate($proc, 9);
+                $exit = (int) proc_get_status($proc)['exitcode'];
                 break;
             }
             usleep(50000);
         }
+        $stderr .= (string) stream_get_contents($worker['pipes'][2]);
+        fclose($worker['pipes'][1]);
+        fclose($worker['pipes'][2]);
         proc_close($proc);
+        return ['exit' => $exit, 'stderr' => $stderr, 'timed_out' => $timedOut];
+    }
+
+    private function assertWorkerClean(array $reaped, string $context): void
+    {
+        $this->assertFalse($reaped['timed_out'], $context . ': worker exceeded the 60s deadline and was terminated');
+        $this->assertSame(0, $reaped['exit'],
+            $context . ': worker must exit cleanly; stderr: ' . $reaped['stderr']);
+    }
+
+    private function assertKnownOutcome(array $result, string $context): void
+    {
+        $this->assertContains($result['outcome'] ?? null,
+            ['success', 'shard_exception', 'domain_exception', 'lock_timeout'],
+            $context . ': outcome must come from the closed vocabulary '
+            . '(error/query_error classifications are failures, not outcomes): '
+            . json_encode($result));
     }
 
     private function raceDir(): string

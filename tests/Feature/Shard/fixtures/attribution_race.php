@@ -102,7 +102,9 @@ try {
     $write(['outcome' => 'domain_exception', 'message' => $e->getMessage()]);
 } catch (Illuminate\Database\QueryException $e) {
     $write(['outcome' => str_contains($e->getMessage(), 'Lock wait timeout')
-        ? 'lock_timeout' : 'query_error', 'message' => substr($e->getMessage(), 0, 200)]);
+        ? 'lock_timeout' : 'query_error', 'message' => substr($e->getMessage(), 0, 200),
+        'driver_code' => isset($e->errorInfo[1]) ? (int) $e->errorInfo[1] : null,
+        'sqlstate' => $e->errorInfo[0] ?? null]);
 } catch (Throwable $e) {
     $write(['outcome' => 'error', 'message' => get_class($e) . ': ' . substr($e->getMessage(), 0, 200)]);
 }

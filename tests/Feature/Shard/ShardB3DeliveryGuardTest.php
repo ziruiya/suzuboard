@@ -8,7 +8,6 @@ use App\Models\ServerShard;
 use App\Models\User;
 use App\Services\Plugin\HookManager;
 use App\Services\ServerService;
-use App\Services\Shard\ShardBackfillClassifier;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -62,7 +61,6 @@ class ShardB3DeliveryGuardTest extends TestCase
         $out = $this->subscribe($user);
         $this->assertStringContainsString('b3-alpha', $out);
         $this->assertStringNotContainsString('b3-foreign', $out, 'filter-added cross-shard node must be dropped (INV-01)');
-        unset($mine, $foreign);
     }
 
     // ---------------------------------------------------------------
@@ -72,7 +70,7 @@ class ShardB3DeliveryGuardTest extends TestCase
     public function test_filter_cannot_rewrite_allowed_node_connection_fields(): void
     {
         $this->boundaryOn();
-        $this->server(1, [1], 'b3-beta');
+        $betaId = $this->server(1, [1], 'b3-beta');
         $user = $this->userModel(3, ['group_id' => 1, 'shard_id' => 1, 'shard_kind' => 1]);
 
         HookManager::registerFilter('client.subscribe.servers', function ($servers) {
@@ -87,6 +85,18 @@ class ShardB3DeliveryGuardTest extends TestCase
         $this->assertStringContainsString('b3-beta', $out);
         $this->assertStringNotContainsString('evil.example.invalid', $out,
             'connection fields must be restored from the authorised snapshot');
+        $this->assertStringNotContainsString('9999', $out,
+            'the rewritten port must not survive either');
+        // Positive half of the oracle: the ORIGINAL connection fields
+        // (fixture host h<id>.example.invalid, port 443) are what the
+        // rendered outbound actually carries.
+        $config = json_decode($out, true);
+        $beta = collect($config['outbounds'] ?? [])->firstWhere('tag', 'b3-beta');
+        $this->assertNotNull($beta, 'the allowed node is rendered');
+        $this->assertSame('h' . $betaId . '.example.invalid', $beta['server'] ?? null,
+            'the rendered host is the authorised snapshot host, not any other value');
+        $this->assertSame(443, (int) ($beta['server_port'] ?? 0),
+            'the rendered port is the authorised snapshot port');
     }
 
     // ---------------------------------------------------------------
@@ -143,7 +153,6 @@ class ShardB3DeliveryGuardTest extends TestCase
         $this->assertStringContainsString('b3-ent', $out);
         $this->assertStringNotContainsString('b3-newshard-vip', $out,
             'enterprise branch: filter-added cross-authorisation node must be dropped');
-        unset($newShardVip);
     }
 
     public function test_guard_is_inert_while_boundary_off(): void
@@ -170,10 +179,13 @@ class ShardB3DeliveryGuardTest extends TestCase
 
     public function test_agent_channel_equivalence_for_plugin_nodes(): void
     {
-        $this->assertSame([52, 53, 54, 55], ShardBackfillClassifier::AGENT_INFRA_SERVER_IDS,
-            'plugin-node constant set (修-6/F20); the replica sweep verifies the data side');
-
-        foreach ([52, 53, 54, 55] as $id) {
+        // Synthetic fixture ids only: production plugin-node row ids
+        // are a deployment fingerprint and are not written into the
+        // repo. The agent-channel behaviour under test is profile-based
+        // (ServerService::isAgentDeliverable never consults row ids),
+        // so synthetic ids exercise the same code path.
+        $pluginIds = [9052, 9053, 9054, 9055];
+        foreach ($pluginIds as $id) {
             DB::table('v2_server')->insert([
                 'id' => $id, 'type' => 'http', 'name' => 'b3-plugin-' . $id,
                 'host' => 'plugin' . $id . '.example.invalid', 'port' => '80', 'server_port' => 80,
@@ -181,11 +193,11 @@ class ShardB3DeliveryGuardTest extends TestCase
                 'machine_id' => null, 'shard_id' => null, 'created_at' => now(), 'updated_at' => now(),
             ]);
         }
-        $this->server(1, [2], 'b3-vip');
+        $vipId = $this->server(1, [2], 'b3-vip');
         $vipUser = $this->userModel(5, ['group_id' => 2, 'shard_id' => 1, 'shard_kind' => 1]);
 
-        $snapshot = function () use ($vipUser) {
-            $node = Server::find(52);
+        $snapshot = function () use ($vipUser, $pluginIds) {
+            $node = Server::find($pluginIds[0]);
             return [
                 'deliverable' => ServerService::isAgentDeliverable($node),
                 'agent_users' => ServerService::getAvailableUsers($node)->pluck('id')->map(fn ($i) => (int) $i)->sort()->values()->all(),
@@ -199,7 +211,15 @@ class ShardB3DeliveryGuardTest extends TestCase
 
         $this->assertTrue($off['deliverable'], 'plugin profile stays agent-deliverable (legacy semantics)');
         $this->assertSame($off, $on, 'agent channel results must be identical with the boundary on and off (C11)');
-        $this->assertNotContains(52, $on['subscription_ids'], 'show=0 plugin nodes never enter subscriptions');
+        $this->assertNotContains($pluginIds[0], $on['subscription_ids'], 'show=0 plugin nodes never enter subscriptions');
+        // Absolute expectations, not only on/off self-equivalence: the
+        // agent channel serves exactly the group-2 user set present in
+        // this fixture world, and the subscription set is exactly the
+        // one authorised VIP node.
+        $this->assertSame([$vipUser->id], $on['agent_users'],
+            'absolute: agent_users is exactly the eligible group-2 user');
+        $this->assertSame([$vipId], $on['subscription_ids'],
+            'absolute: the subscription set is exactly the authorised VIP node');
     }
 
     // ---------------------------------------------------------------

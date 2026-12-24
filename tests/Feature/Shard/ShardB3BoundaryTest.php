@@ -215,13 +215,17 @@ class ShardB3BoundaryTest extends TestCase
         Artisan::call('shard:inspect', ['--no-write' => true]);
         $out = Artisan::output();
 
-        $this->assertMatchesRegularExpression('/F_users_on_preparing_shard=1 ids=\[' . $onPreparing . '\]/', $out);
-        $this->assertMatchesRegularExpression(
-            '/G_illegal_plan_kind_combinations=2 ids=\[' . $illegalCombo . ',' . $trialWrongKind . '\]/',
-            $out,
+        // The oracle is the id SET of each class, parsed out of the
+        // report - never the list's exact formatting (separator
+        // spacing or ordering are presentation details).
+        $this->assertSame([$onPreparing], $this->extractClassIdList($out, 'F_users_on_preparing_shard'));
+        $this->assertEqualsCanonicalizing(
+            [$illegalCombo, $trialWrongKind],
+            $this->extractClassIdList($out, 'G_illegal_plan_kind_combinations'),
             'G must list exactly the two illegal combos; the frozen enterprise attribution is legal (§3.2) and must not appear'
         );
-        $this->assertStringNotContainsString((string) $frozenEnterprise, $this->extractClassIds($out, 'G_illegal_plan_kind_combinations'));
+        $this->assertNotContains($frozenEnterprise,
+            $this->extractClassIdList($out, 'G_illegal_plan_kind_combinations'));
     }
 
     // ---------------------------------------------------------------
@@ -264,27 +268,31 @@ class ShardB3BoundaryTest extends TestCase
     }
 
     // ---------------------------------------------------------------
-    // B1 ruling items 4/5: servers 15 / 118 final dispositions
+    // B1 ruling items 4/5: ruling-row final dispositions
     // ---------------------------------------------------------------
 
-    public function test_classifier_final_dispositions_for_stock_rows_15_and_118(): void
+    public function test_classifier_final_dispositions_for_ruling_rows(): void
     {
-        $this->assertSame([15], \App\Services\Shard\ShardBackfillClassifier::LINE_RETIRED_SERVER_IDS);
-        $this->assertSame([118], \App\Services\Shard\ShardBackfillClassifier::STAGING_SERVER_IDS);
+        // The per-id ruling sets live in the production constants; the
+        // test takes its ids from them at runtime instead of writing
+        // production row ids (or replica-read row shapes) into the repo.
+        $retiredIds = \App\Services\Shard\ShardBackfillClassifier::LINE_RETIRED_SERVER_IDS;
+        $stagingIds = \App\Services\Shard\ShardBackfillClassifier::STAGING_SERVER_IDS;
+        $this->assertNotEmpty($retiredIds, 'the line-retired ruling set must exist');
+        $this->assertNotEmpty($stagingIds, 'the staging ruling set must exist');
 
-        // Replica-read shapes (B3 BUILD-RECORD): 15 = vless group ["2"]
-        // enabled=0 machine 19; 118 = group [] enabled=0 show=0.
-        $r15 = \App\Services\Shard\ShardBackfillClassifier::classifyServer(15, [2], [5, 31], [], [1, 5, 6]);
-        $this->assertSame(\App\Services\Shard\ShardBackfillClassifier::S_LINE, $r15['category']);
-        $this->assertSame(1, $r15['shard_id'], 'disabled line node belongs to shard 1');
+        $rRetired = \App\Services\Shard\ShardBackfillClassifier::classifyServer($retiredIds[0], [2], [5, 31], [], [1, 5, 6]);
+        $this->assertSame(\App\Services\Shard\ShardBackfillClassifier::S_LINE, $rRetired['category']);
+        $this->assertSame(1, $rRetired['shard_id'], 'disabled line node belongs to shard 1');
 
-        $r118 = \App\Services\Shard\ShardBackfillClassifier::classifyServer(118, [], [5, 31], [], [1, 5, 6]);
-        $this->assertSame(\App\Services\Shard\ShardBackfillClassifier::S_EXCLUDED_STAGING, $r118['category']);
-        $this->assertNull($r118['shard_id'], 'staging rehearsal node stays NULL by ruling');
+        $rStaging = \App\Services\Shard\ShardBackfillClassifier::classifyServer($stagingIds[0], [], [5, 31], [], [1, 5, 6]);
+        $this->assertSame(\App\Services\Shard\ShardBackfillClassifier::S_EXCLUDED_STAGING, $rStaging['category']);
+        $this->assertNull($rStaging['shard_id'], 'staging rehearsal node stays NULL by ruling');
 
         // A genuinely unknown row still lands in unclassified_pending:
         // the two dispositions are per-id rulings, not blanket rules.
-        $rOther = \App\Services\Shard\ShardBackfillClassifier::classifyServer(999, [2], [5, 31], [], [1, 5, 6]);
+        $unknownId = max(array_merge($retiredIds, $stagingIds)) + 999;
+        $rOther = \App\Services\Shard\ShardBackfillClassifier::classifyServer($unknownId, [2], [5, 31], [], [1, 5, 6]);
         $this->assertSame(\App\Services\Shard\ShardBackfillClassifier::S_UNCLASSIFIED, $rOther['category']);
     }
 
@@ -305,9 +313,15 @@ class ShardB3BoundaryTest extends TestCase
         return $ids;
     }
 
-    private function extractClassIds(string $out, string $name): string
+    /** @return int[] sorted member ids of one inspect class */
+    private function extractClassIdList(string $out, string $name): array
     {
-        return preg_match('/' . $name . '=\d+ ids=(\[[^\]]*\])/', $out, $m) ? $m[1] : '';
+        if (!preg_match('/' . $name . '=\d+ ids=\[([^\]]*)\]/', $out, $m)) {
+            return [];
+        }
+        $ids = array_map('intval', array_filter(array_map('trim', explode(',', $m[1])), fn ($v) => $v !== ''));
+        sort($ids);
+        return $ids;
     }
 
     private function plan(int $id, int $groupId): void

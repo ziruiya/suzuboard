@@ -247,6 +247,9 @@ class ShardB2AttributionTest extends TestCase
         $u = $this->userModel(3, ['shard_id' => 2, 'shard_kind' => 1]);
         $r = $this->service()->ensureAttributionForOpen($u, Plan::find(3), $this->orderRow($u->id, 3), time());
         $this->assertFalse($r['created']);
+        $this->assertSame(2, $r['shard_id'], 'the existing attribution is returned unchanged');
+        $this->assertSame(1, $r['kind']);
+        $this->assertKind($u->id, 2, 1);
     }
 
     public function test_formal_on_disabled_or_missing_shard_throws_group_unavailable(): void
@@ -306,6 +309,8 @@ class ShardB2AttributionTest extends TestCase
         $r = $this->service()->ensureAttributionForOpen($u, Plan::find(6), $this->orderRow($u->id, 6), time());
         $this->assertNull($r);
         $this->assertKind($u->id, 2, 1);
+        $this->assertSame(0, DB::table('v2_user_shard_log')->count(),
+            'enterprise open is a no-op: it must not write an attribution audit row');
     }
 
     // ---------------------------------------------------------------
@@ -468,14 +473,22 @@ class ShardB2AttributionTest extends TestCase
         try {
             $this->service()->changeShardStatus($id, 3, 'admin:1');
             $this->fail('disable with attributed users must be refused');
-        } catch (\DomainException) {
+        } catch (\DomainException $e) {
+            $this->assertStringContainsString('attributed users', $e->getMessage(),
+                'the refusal must be the attributed-users gate, not any other validation');
+            $this->assertSame(1, (int) ServerShard::find($id)->status,
+                'a refused disable leaves the status unchanged');
         }
         $this->service()->changeShardStatus($id, 2, 'admin:1');
         $this->service()->changeShardStatus($id, 1, 'admin:1');
         try {
             $this->service()->changeShardStatus($id, 0, 'admin:1');
             $this->fail('illegal transition must be refused');
-        } catch (\DomainException) {
+        } catch (\DomainException $e) {
+            $this->assertStringContainsString('illegal shard status transition 1 -> 0', $e->getMessage(),
+                'the refusal must be the transition matrix, not any other validation');
+            $this->assertSame(1, (int) ServerShard::find($id)->status,
+                'a refused transition leaves the status unchanged');
         }
     }
 
