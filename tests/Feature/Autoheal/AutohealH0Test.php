@@ -14,6 +14,8 @@ use App\Services\Autoheal\SystemChecks;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 /**
@@ -45,8 +47,10 @@ class AutohealH0Test extends TestCase
         // is valid, as on the real panel. Credential tests mutate it.
         DB::table('v2_user')->insert([
             'id' => (int) config('autoheal.patrol_user_id'), 'email' => 'patrol@example.invalid',
-            'password' => 'x', 'uuid' => '00000000-0000-0000-0000-000000000429',
-            'token' => str_repeat('p', 32), 'banned' => 0, 'expired_at' => 0,
+            // DA-13: credential values are generated per run - no
+            // deterministic credential-shaped literals in the repo.
+            'password' => Hash::make(bin2hex(random_bytes(8))), 'uuid' => (string) Str::uuid(),
+            'token' => bin2hex(random_bytes(16)), 'banned' => 0, 'expired_at' => 0,
             'created_at' => $this->now->timestamp, 'updated_at' => $this->now->timestamp,
         ]);
     }
