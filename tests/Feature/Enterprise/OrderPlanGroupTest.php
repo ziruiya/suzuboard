@@ -4,6 +4,7 @@ namespace Tests\Feature\Enterprise;
 
 use App\Models\EnterpriseOrderIntent;
 use App\Models\MachineFulfillment;
+use App\Models\Order;
 use App\Models\Plan;
 use App\Services\OrderService;
 
@@ -19,6 +20,7 @@ class OrderPlanGroupTest extends EnterpriseTestCase
         $this->assertSame(EnterpriseOrderIntent::STATUS_PAID_WAITING_INVENTORY,
             EnterpriseOrderIntent::where('order_id', $order->id)->firstOrFail()->status);
         $this->assertNull($user->fresh()->group_id);
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $order->fresh()->status);
     }
 
     private function longPlan(bool $machine = false): Plan
@@ -81,7 +83,8 @@ class OrderPlanGroupTest extends EnterpriseTestCase
         $order = OrderService::createFromRequest($user, $plan, Plan::PERIOD_YEARLY, null, null, 'JP');
         $row = MachineFulfillment::where('order_id', $order->id)->firstOrFail();
         $row->status = MachineFulfillment::STATUS_DELIVERED;
-        $row->group_id = 4;
+        $deliveredGroup = $this->makeGroup('机器交付分组');
+        $row->group_id = $deliveredGroup->id;
         $row->save();
         // Isolate the snapshot trigger from the independent region-code trigger.
         $order->machine_region_code = null;
@@ -89,6 +92,8 @@ class OrderPlanGroupTest extends EnterpriseTestCase
         $plan->update(['machine_region_required' => false]);
         $this->assertTrue($order->fresh()->plan_snapshot['machine_region_required']);
         $this->payOrderWithReconciledEvidence($order);
-        $this->assertSame(4, $user->fresh()->group_id);
+        $this->assertSame($deliveredGroup->id, (int) $user->fresh()->group_id);
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $order->fresh()->status);
+        $this->assertSame(MachineFulfillment::STATUS_DELIVERED, $row->fresh()->status);
     }
 }

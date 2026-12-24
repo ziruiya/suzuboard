@@ -47,7 +47,7 @@ class OrderPlanSnapshotTest extends EnterpriseTestCase
             $this->assertSame(5, $user->group_id);
             $this->assertSame(42, $user->speed_limit);
             $this->assertSame(2, $user->device_limit);
-            $this->enterprisePlan->update(['transfer_enable' => 500, 'group_id' => 5, 'device_limit' => 2]);
+            $this->enterprisePlan->update(['transfer_enable' => 500, 'group_id' => 5, 'speed_limit' => 42, 'device_limit' => 2, 'machine_region_required' => false]);
         }
     }
 

@@ -9,6 +9,10 @@ use App\Services\Enterprise\EnterpriseInventoryHealthService;
 use App\Services\Machine\PortRotationService;
 use App\Services\Relay\RelayMachineService;
 use App\Services\Relay\RelayRuleService;
+use App\Http\Controllers\V1\User\EnterpriseLineController;
+use App\Services\UserService;
+use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
 
 class PortRotationInventoryTest extends EnterpriseTestCase
@@ -17,7 +21,7 @@ class PortRotationInventoryTest extends EnterpriseTestCase
     {
         $this->machine->update(['public_address' => '203.0.113.10']);
         $relay = ServerMachine::create([
-            'name' => 'Relay fixture', 'token' => 'test-relay-token', 'is_active' => true,
+            'name' => 'Relay fixture', 'token' => Str::random(40), 'is_active' => true,
             'role' => ServerMachine::ROLE_RELAY, 'relay_tier' => 'small',
         ]);
         app(RelayMachineService::class)->enable($relay);
@@ -40,14 +44,16 @@ class PortRotationInventoryTest extends EnterpriseTestCase
             $user, $this->purpose, $group->id, array_column($servers, 'id')
         );
         $kit->load('nodes');
+        $versionBefore = (int) $kit->fresh()->current_contract_version;
         $results = collect(app(PortRotationService::class)->rotateForUser($user))->keyBy('server_id');
-        $this->assertSame(2, $kit->fresh()->current_contract_version);
+        $this->assertSame($versionBefore + 1, (int) $kit->fresh()->current_contract_version);
 
         foreach ($servers as $server) {
             $result = $results[$server->id];
             $node = $kit->nodes()->where('server_id', $server->id)->sole();
             $contract = EnterpriseKitContractSnapshot::where('kit_id', $kit->id)
                 ->where('server_id', $server->id)->orderBy('contract_version')->get();
+            $this->assertCount(2, $contract);
             $this->assertSame($result['entry_port'], $node->port);
             $this->assertSame($result['new_port'], $node->landing_port);
             $this->assertSame((int) $server->port, $contract[0]->entry_port);

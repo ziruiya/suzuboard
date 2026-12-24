@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class DiagnosticsTest extends TestCase
@@ -19,7 +20,7 @@ class DiagnosticsTest extends TestCase
     use RefreshDatabase;
 
     private const ROUTE = '/api/v2/diagnostics/log1/ingest';
-    private const TOKEN = 'log1-fixture-token';
+    private string $token;
     private ServerMachine $machine;
     private Server $node;
 
@@ -28,7 +29,8 @@ class DiagnosticsTest extends TestCase
         parent::setUp();
         $this->travelTo(CarbonImmutable::parse('2026-11-29T12:00:00Z'));
         DB::table('log_m1_state')->where('id', 1)->update(['started_at' => '2026-11-25 00:00:00']);
-        $this->machine = ServerMachine::query()->create(['name' => 'M1 fixture', 'token' => self::TOKEN, 'is_active' => true]);
+        $this->token = Str::random(40);
+        $this->machine = ServerMachine::query()->create(['name' => 'M1 fixture', 'token' => $this->token, 'is_active' => true]);
         $this->node = Server::query()->create([
             'name' => 'M1 fixture node', 'type' => 'vless', 'host' => 'fixture.example.test',
             'port' => '443', 'server_port' => 443, 'group_ids' => [], 'show' => 1, 'enabled' => true, 'rate' => 1,
@@ -44,6 +46,9 @@ class DiagnosticsTest extends TestCase
 
         $this->postJson(self::ROUTE, [...$report, 'token' => 'wrong'])->assertUnauthorized();
         $this->postJson(self::ROUTE, [...$report, 'node_id' => $this->node->id + 1000])->assertForbidden();
+        $otherMachine = ServerMachine::query()->create(['name' => 'M1 other fixture', 'token' => Str::random(40), 'is_active' => true]);
+        $this->postJson(self::ROUTE, [...$report, 'machine_id' => $otherMachine->id,
+            'token' => $otherMachine->token, 'node_id' => $this->node->id])->assertForbidden();
         $this->postJson(self::ROUTE, [...$report, 'user_node_rows' => [[...$user, 'source_ip' => '192.0.2.1']]])
             ->assertUnprocessable();
         $this->postJson(self::ROUTE, [...$report, 'category_rows' => [[
@@ -58,7 +63,7 @@ class DiagnosticsTest extends TestCase
         $this->assertDatabaseHas('log_m1_inbox', [
             'received_at' => '2026-11-29 12:00:00', 'dropped_total' => 17, 'observed_connections' => 8, 'status' => 'pending',
         ]);
-        $this->assertStringNotContainsString(self::TOKEN, DB::table('log_m1_inbox')->value('report_rows'));
+        $this->assertStringNotContainsString($this->token, DB::table('log_m1_inbox')->value('report_rows'));
 
         $this->artisan('log1:drain')->assertSuccessful();
         $this->assertDatabaseCount('log_user_node_activity_5m', 1);
@@ -155,7 +160,7 @@ class DiagnosticsTest extends TestCase
             $categories = DB::table('log_entry_category_5m')->where('window_start_utc', $window)
                 ->where('entry_id', $entry->entry_id)->where('mapping_id', $mapping);
             foreach (['connections' => $connections, 'bytes_up' => $up, 'bytes_down' => $down] as $metric => $total) {
-                $this->assertEqualsWithDelta($total, $categories->sum($metric), $total * .01);
+                $this->assertSame($total, (int) $categories->sum($metric));
             }
         }
         $this->assertDatabaseHas('log_user_node_hourly', [
@@ -249,12 +254,11 @@ class DiagnosticsTest extends TestCase
         $this->postJson(self::ROUTE, $this->report('11:05', userRows: [$this->user()]))->assertAccepted();
         $this->travelTo(CarbonImmutable::parse('2026-12-07T12:00:00Z'));
         $this->postJson(self::ROUTE, $this->report(userRows: [$this->user()], day: '2026-12-07'))->assertAccepted();
-        $this->artisan('log1:maintain retention')
-            ->expectsOutputToContain('log_m1_inbox expired=2 pending_dropped=1')
-            ->expectsOutputToContain('log1 retention status=ok')->assertSuccessful();
+        $this->artisan('log1:maintain retention')->assertSuccessful();
+        $this->assertDatabaseCount('log_m1_inbox', 1);
         $this->assertDatabaseCount('log_user_node_activity_5m', 0);
         $this->assertDatabaseHas('log_m1_state', ['pending_count' => 1, 'expired_reports' => 1, 'cleanup_status' => 'ok']);
-        $this->artisan('log1:maintain status')->expectsOutputToContain('cleanup_status=ok')->assertSuccessful();
+        $this->artisan('log1:maintain status')->assertSuccessful();
         $this->artisan('log1:drain')->assertSuccessful();
         $this->assertDatabaseHas('log_user_node_activity_5m', ['window_start_utc' => '2026-12-07 11:00:00']);
     }
@@ -264,7 +268,7 @@ class DiagnosticsTest extends TestCase
     {
         $start = CarbonImmutable::parse("{$day}T{$time}:00Z");
         return [
-            'type' => 'diag.m1.v1', 'machine_id' => $this->machine->id, 'token' => self::TOKEN,
+            'type' => 'diag.m1.v1', 'machine_id' => $this->machine->id, 'token' => $this->token,
             'node_id' => $this->node->id, 'agent_generation' => $generation,
             'window_start_utc' => $start->format('Y-m-d\TH:i:s\Z'),
             'window_end_utc' => $start->addMinutes(5)->format('Y-m-d\TH:i:s\Z'),

@@ -295,7 +295,8 @@ class A016GiftCardRedeemMatrixTest extends TestCase
             ->assertJsonPath('data.can_redeem', false);
 
         $this->postJson('/api/v1/user/gift-card/redeem', ['code' => $code->code])
-            ->assertStatus(400);
+            ->assertStatus(400)
+            ->assertJsonPath('message', '企业或机器类套餐暂不支持通过礼品卡兑换');
 
         $code->refresh();
         $user->refresh();
@@ -487,6 +488,10 @@ class A016GiftCardRedeemMatrixTest extends TestCase
 
         $this->assertNull($resA['invite_rewards']);
         $this->assertNull($resB['invite_rewards']);
+        $this->assertSame(300, (int) $userWithoutInviter->fresh()->balance);
+        $this->assertSame(5000, (int) $userWithoutInviter->fresh()->transfer_enable);
+        $this->assertSame(300, (int) $userWithDeletedInviter->fresh()->balance);
+        $this->assertSame(5000, (int) $userWithDeletedInviter->fresh()->transfer_enable);
         $this->assertNull(GiftCardUsage::where('code_id', $codeA->id)->firstOrFail()->invite_rewards);
         $this->assertNull(GiftCardUsage::where('code_id', $codeB->id)->firstOrFail()->invite_rewards);
     }
@@ -593,14 +598,7 @@ class A016GiftCardRedeemMatrixTest extends TestCase
             'invite_reward_rate' => 0.2,
         ]);
 
-        $service = new class($code->code) extends GiftCardService {
-            public function replayBalanceGrant(array $rewards): void
-            {
-                $this->giveRewards($rewards);
-                $this->giveInviteRewards($rewards);
-            }
-        };
-        $service->setUser($user)->redeem();
+        (new GiftCardService($code->code))->setUser($user)->redeem();
 
         $selfKey = sprintf('gift_card_redeem:%d:0:self', $code->id);
         $inviteKey = sprintf('gift_card_redeem:%d:0:invite', $code->id);

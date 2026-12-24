@@ -17,7 +17,6 @@ use App\Services\OrderService;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
-use Illuminate\Support\Str;
 
 /**
  * M13-M10-002 / FI-A01-2: explicit completion-whitelist gate in OrderService::open().
@@ -87,6 +86,10 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $this->assertSame($expectedGroupId, $fresh->group_id);
         $this->assertSame(0, (int) $fresh->expired_at);
         $this->assertSame(0, (int) $fresh->transfer_enable);
+        $this->assertSame(0, (int) $fresh->balance);
+        $this->assertSame(0, (int) $fresh->commission_balance);
+        $this->assertSame(0, (int) $fresh->u);
+        $this->assertSame(0, (int) $fresh->d);
         $this->assertSame(0, TrafficResetLog::where('user_id', $user->id)->count());
     }
 
@@ -381,7 +384,8 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $this->assertSame(EnterpriseOrderIntent::STATUS_RESERVED, $intent->status);
         $this->assertSame(Order::STATUS_COMPLETED, (int) $order->fresh()->status);
         $this->assertSame((int) $kit->stock_group_id, (int) $user->fresh()->group_id);
-        Queue::assertPushed(EnterpriseDeliveryVerifyJob::class);
+        Queue::assertPushedTimes(EnterpriseDeliveryVerifyJob::class, 1);
+        Queue::assertPushed(EnterpriseDeliveryVerifyJob::class, fn (EnterpriseDeliveryVerifyJob $job) => $job->kitId === (int) $kit->id && $job->intentId === (int) $intent->id && $job->attempt === 1);
     }
 
     public function test_e4_enterprise_waiting_inventory_restores_previous_group_and_completes_same_cell(): void
@@ -408,13 +412,14 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $this->assertNull($firstUser->fresh()->group_id);
         $this->assertSame(Order::STATUS_COMPLETED, (int) $firstOrder->fresh()->status);
 
-        // Same-cell verification of M10-003 + M10-002 (existing group 4 preserved, order completed).
-        $existingUser = $this->makeUser(['group_id' => 4]);
+        // Same-cell verification of M10-003 + M10-002 (existing group preserved, order completed).
+        $existingGroup = $this->makeGroup('既有分组-E4');
+        $existingUser = $this->makeUser(['group_id' => $existingGroup->id]);
         $existingOrder = OrderService::createFromRequest($existingUser, $longPlan, Plan::PERIOD_YEARLY, null, 'JP_TIKTOK');
         $this->assertTrue((new OrderService($existingOrder))->paid('CB-' . $existingOrder->trade_no, ['trade_no' => $existingOrder->trade_no, 'paid_amount_cents' => (int) $existingOrder->total_amount + (int) ($existingOrder->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(EnterpriseOrderIntent::STATUS_PAID_WAITING_INVENTORY,
             EnterpriseOrderIntent::where('order_id', $existingOrder->id)->firstOrFail()->status);
-        $this->assertSame(4, $existingUser->fresh()->group_id);
+        $this->assertSame($existingGroup->id, (int) $existingUser->fresh()->group_id);
         $this->assertSame(Order::STATUS_COMPLETED, (int) $existingOrder->fresh()->status);
     }
 
@@ -532,31 +537,32 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         admin_setting(['enterprise_vip_group_id' => $this->vipGroup->id]);
 
         // M-2a: DELIVERED renewal.
+        $restoredGroup = $this->makeGroup('机器恢复分组-M2');
         $userA = $this->makeUser();
         $orderA = OrderService::createFromRequest($userA, $plan, Plan::PERIOD_MONTHLY, null, null, 'JP');
         $fA = MachineFulfillment::where('order_id', $orderA->id)->firstOrFail();
         $fA->status = MachineFulfillment::STATUS_DELIVERED;
-        $fA->group_id = 4;
+        $fA->group_id = $restoredGroup->id;
         $fA->save();
 
         $this->assertTrue((new OrderService($orderA))->paid('CB-' . $orderA->trade_no, ['trade_no' => $orderA->trade_no, 'paid_amount_cents' => (int) $orderA->total_amount + (int) ($orderA->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_COMPLETED, (int) $orderA->fresh()->status);
         $this->assertSame(MachineFulfillment::STATUS_DELIVERED, $fA->fresh()->status);
-        $this->assertSame(4, (int) $userA->fresh()->group_id);
+        $this->assertSame($restoredGroup->id, (int) $userA->fresh()->group_id);
 
         // M-2b: GRACE_HELD WITH group_id -> restored to DELIVERED inside assignWithinOpen().
         $userB = $this->makeUser();
         $orderB = OrderService::createFromRequest($userB, $plan, Plan::PERIOD_MONTHLY, null, null, 'JP');
         $fB = MachineFulfillment::where('order_id', $orderB->id)->firstOrFail();
         $fB->status = MachineFulfillment::STATUS_GRACE_HELD;
-        $fB->group_id = 4;
+        $fB->group_id = $restoredGroup->id;
         $fB->grace_until = now()->addHours(12);
         $fB->save();
 
         $this->assertTrue((new OrderService($orderB))->paid('CB-' . $orderB->trade_no, ['trade_no' => $orderB->trade_no, 'paid_amount_cents' => (int) $orderB->total_amount + (int) ($orderB->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_COMPLETED, (int) $orderB->fresh()->status);
         $this->assertSame(MachineFulfillment::STATUS_DELIVERED, $fB->fresh()->status);
-        $this->assertSame(4, (int) $userB->fresh()->group_id);
+        $this->assertSame($restoredGroup->id, (int) $userB->fresh()->group_id);
     }
 
     public function test_m3_machine_paid_pending_purchase_completes_order(): void
@@ -751,8 +757,9 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
         $this->assertSame(EnterpriseInventoryKit::STATUS_ASSIGNED, $kitA->fresh()->status);
 
         // U-2b: both sides allowed with enterprise waiting -> group restoration behavior preserved + COMPLETED.
-        // Delete kitA's READY siblings? kitA is already ASSIGNED, so no READY kits remain.
-        $userWaitPass = $this->makeUser(['group_id' => 4]);
+        // kitA is ASSIGNED above, so no READY kits remain: this order waits for inventory.
+        $waitGroup = $this->makeGroup('既有分组-U2');
+        $userWaitPass = $this->makeUser(['group_id' => $waitGroup->id]);
         $orderWaitPass = OrderService::createFromRequest($userWaitPass, $dualPlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK', 'JP');
         $this->assertTrue((new OrderService($orderWaitPass))->paid('CB-' . $orderWaitPass->trade_no, ['trade_no' => $orderWaitPass->trade_no, 'paid_amount_cents' => (int) $orderWaitPass->total_amount + (int) ($orderWaitPass->handling_amount ?? 0), 'paid_currency' => 'CNY']));
         $this->assertSame(Order::STATUS_COMPLETED, (int) $orderWaitPass->fresh()->status);
@@ -760,7 +767,7 @@ class OrderOpenCompletionGateTest extends EnterpriseTestCase
             EnterpriseOrderIntent::where('order_id', $orderWaitPass->id)->firstOrFail()->status);
         $this->assertSame(MachineFulfillment::STATUS_PAID_PENDING_PURCHASE,
             MachineFulfillment::where('order_id', $orderWaitPass->id)->firstOrFail()->status);
-        $this->assertSame(4, (int) $userWaitPass->fresh()->group_id);
+        $this->assertSame($waitGroup->id, (int) $userWaitPass->fresh()->group_id);
 
         // U-2c: enterprise allowed (RESERVED via READY kit) + machine rejected (PURCHASE_BLOCKED) -> PROCESSING + full rollback.
         $kitC = $this->buildReadyKit();

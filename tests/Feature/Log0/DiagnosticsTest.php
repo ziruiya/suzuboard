@@ -336,9 +336,8 @@ class DiagnosticsTest extends TestCase
             'log_probe_results', 'log_entry_events', 'log_entry_daily'];
         $forensicTables = ['log_forensic_generations', 'log_forensic_inbox', 'log_forensic_state', 'log_forensic_windows'];
         $log1Tables = [...array_keys(\App\Services\Log1\Schema::PARTITIONS),
-            'log_baseline_quantiles', 'log_m1_inbox', 'log_m1_generations', 'log_m1_state'];
-        array_splice($log1Tables, array_search('log_user_node_hourly', $log1Tables, true), 0,
-            ['log_user_node_forensic_5m']);
+            'log_baseline_quantiles', 'log_m1_inbox', 'log_m1_generations', 'log_m1_state',
+            'log_user_node_forensic_5m'];
         $this->assertEqualsCanonicalizing([...$tables, ...$forensicTables, ...$log1Tables], array_values(array_filter(
             array_column(Schema::getTables(), 'name'), fn (string $table) => str_starts_with($table, 'log_')
         )));
@@ -346,6 +345,13 @@ class DiagnosticsTest extends TestCase
             $this->assertSame([], array_values(array_intersect(Schema::getColumnListing($table), [
                 'source_ip', 'src_ip', 'user_id', 'sni', 'url', 'payload', 'dns_query', 'target_domain', 'target_port',
             ])));
+        }
+        // Forensic + log1 tables: same red-line columns, except user_id, which is a
+        // designed key dimension of the log1/log2 per-user aggregate tables.
+        foreach ([...$forensicTables, ...$log1Tables] as $table) {
+            $this->assertSame([], array_values(array_intersect(Schema::getColumnListing($table), [
+                'source_ip', 'src_ip', 'sni', 'url', 'payload', 'dns_query', 'target_domain', 'target_port',
+            ])), "red-line column present in {$table}");
         }
     }
 
