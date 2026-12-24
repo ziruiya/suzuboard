@@ -29,6 +29,18 @@ return [
     ],
     // Evidence validity: observations older than this never judge (V15).
     'evidence_ttl_seconds' => 600,
+    // Evidence window size for JudgementEngine::validObservations
+    // (F-P-16-24): newest N rows per (object, signal) are examined.
+    'evidence_window_limit' => 300,
+    // Metering ACK alert threshold in seconds (F-P-16-26).
+    'metering_ack_seconds' => 600,
+    // Stock-node name marker for ObjectRegistry classification
+    // (F-P-16-05): deployment naming convention, not source code.
+    'stock_name_marker' => env('AUTOHEAL_STOCK_NAME_MARKER', '[STOCK]'),
+    // User-Agent for PanelSignals subscription reachability probes
+    // (F-P-16-07): a generic probe identity, configurable per
+    // deployment instead of a hard-coded product string.
+    'probe_user_agent' => env('AUTOHEAL_PROBE_UA', 'Mozilla/5.0 (compatible; UptimeProbe/1.0)'),
     'clock_skew_degrade_ms' => 5000,      // >5s: evidence downgraded (SB-LOG v2)
     'clock_skew_healthy_ms' => 2000,
 

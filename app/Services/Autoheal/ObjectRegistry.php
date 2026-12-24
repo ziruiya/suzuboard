@@ -4,6 +4,7 @@ namespace App\Services\Autoheal;
 
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 /**
  * Seven-type object registry + dependency graph (design 1.1 / M-01).
@@ -23,6 +24,19 @@ class ObjectRegistry
     public static function retiredIps(): array
     {
         return array_values(array_filter((array) config('autoheal.retired_ips', [])));
+    }
+
+    /**
+     * F-P-16-05: the stock-node name marker is a deployment naming
+     * convention, not source code - it lives in config
+     * (autoheal.stock_name_marker, env AUTOHEAL_STOCK_NAME_MARKER) so a
+     * naming-convention change is a config change, and the previous
+     * hard-coded marker no longer silently misclassifies nodes.
+     */
+    public static function stockNameMarker(): string
+    {
+        $marker = (string) config('autoheal.stock_name_marker', '[STOCK]');
+        return $marker !== '' ? $marker : '[STOCK]';
     }
 
     public function upsertObject(string $type, string $key, array $attrs = []): int
@@ -52,7 +66,25 @@ class ObjectRegistry
             if ($row['metadata'] === null) {
                 unset($row['metadata']);
             } else {
-                $old = json_decode($existing->metadata ?? 'null', true) ?: [];
+                // F-P-16-06: pre-existing metadata that is not valid
+                // JSON must not be silently treated as an empty array -
+                // collector-written keys would vanish in this merge
+                // without a trace. The merge still proceeds (availability
+                // of the sync beats preserving corrupt data), but the
+                // loss is logged with the object identity.
+                $old = [];
+                if ($existing->metadata !== null && trim((string) $existing->metadata) !== '') {
+                    $decoded = json_decode((string) $existing->metadata, true);
+                    if (is_array($decoded)) {
+                        $old = $decoded;
+                    } else {
+                        Log::warning('autoheal.registry.metadata_invalid_json', [
+                            'object_id' => (int) $existing->id,
+                            'object_type' => $existing->object_type,
+                            'object_key' => $existing->object_key,
+                        ]);
+                    }
+                }
                 $new = json_decode($row['metadata'], true) ?: [];
                 $row['metadata'] = json_encode(array_merge($old, $new));
             }
@@ -140,116 +172,157 @@ class ObjectRegistry
      */
     public function syncFromSources(): array
     {
+        // F-P-16-03: every source table is consumed in bounded chunks
+        // (never an unbounded get() of a whole table), and the
+        // log_entries loop resolves its mappings and backend nodes with
+        // bulk queries per chunk instead of one query per entry. The
+        // sync result is unchanged; only its memory/query profile is
+        // bounded as the source tables grow.
         $counts = ['machine' => 0, 'inbound' => 0, 'relay_rule' => 0, 'leg' => 0, 'entry' => 0];
         $machineObject = [];
-        foreach (DB::table('v2_server_machine')->get() as $m) {
-            $ip = $m->ip ?? $m->host ?? null;
-            $id = $this->upsertObject('machine', 'machine:' . $m->id, [
-                'display_name' => $m->name ?? ('machine ' . $m->id),
-                'machine_id' => (int) $m->id,
-                'metadata' => ['ip' => $ip],
-            ]);
-            // A source machine whose IP is a known retired box is marked
-            // RETIRED on its OWN object (M-05: no duplicate IP identity).
-            if ($ip && in_array($ip, self::retiredIps(), true)) {
-                $this->setLifecycle($id, 'RETIRED', 'registry-seed');
+        DB::table('v2_server_machine')->chunkById(500, function ($machines) use (&$machineObject, &$counts) {
+            foreach ($machines as $m) {
+                $ip = $m->ip ?? $m->host ?? null;
+                $id = $this->upsertObject('machine', 'machine:' . $m->id, [
+                    'display_name' => $m->name ?? ('machine ' . $m->id),
+                    'machine_id' => (int) $m->id,
+                    'metadata' => ['ip' => $ip],
+                ]);
+                // A source machine whose IP is a known retired box is marked
+                // RETIRED on its OWN object (M-05: no duplicate IP identity).
+                if ($ip && in_array($ip, self::retiredIps(), true)) {
+                    $this->setLifecycle($id, 'RETIRED', 'registry-seed');
+                }
+                $machineObject[(int) $m->id] = $id;
+                $counts['machine']++;
             }
-            $machineObject[(int) $m->id] = $id;
-            $counts['machine']++;
-        }
-        foreach (DB::table('v2_server')->get() as $n) {
-            $parent = isset($n->machine_id) && isset($machineObject[(int) $n->machine_id])
-                ? $machineObject[(int) $n->machine_id] : null;
-            $name = $n->name ?? ('node ' . $n->id);
-            $metadata = ['host' => $n->host ?? null, 'port' => $n->port ?? null, 'type' => $n->type ?? null];
-            if (stripos($name, '[STOCK]') !== false) {
-                $metadata += ['stock' => true, 'instance_expected' => false, 'monitoring_profile' => 'stock_no_instance'];
+        });
+        DB::table('v2_server')->chunkById(500, function ($nodes) use ($machineObject, &$counts) {
+            foreach ($nodes as $n) {
+                $parent = isset($n->machine_id) && isset($machineObject[(int) $n->machine_id])
+                    ? $machineObject[(int) $n->machine_id] : null;
+                $name = $n->name ?? ('node ' . $n->id);
+                $metadata = ['host' => $n->host ?? null, 'port' => $n->port ?? null, 'type' => $n->type ?? null];
+                if (stripos($name, self::stockNameMarker()) !== false) {
+                    $metadata += ['stock' => true, 'instance_expected' => false, 'monitoring_profile' => 'stock_no_instance'];
+                }
+                $id = $this->upsertObject('inbound', 'inbound:' . $n->id, [
+                    'display_name' => $name,
+                    'parent_object_id' => $parent,
+                    'machine_id' => $n->machine_id ? (int) $n->machine_id : null,
+                    'node_id' => (int) $n->id,
+                    'metadata' => $metadata,
+                ]);
+                $this->syncEdges($id, $parent ? [[$parent, 'depends_on']] : []);
+                $counts['inbound']++;
             }
-            $id = $this->upsertObject('inbound', 'inbound:' . $n->id, [
-                'display_name' => $name,
-                'parent_object_id' => $parent,
-                'machine_id' => $n->machine_id ? (int) $n->machine_id : null,
-                'node_id' => (int) $n->id,
-                'metadata' => $metadata,
-            ]);
-            $this->syncEdges($id, $parent ? [[$parent, 'depends_on']] : []);
-            $counts['inbound']++;
-        }
+        });
         if (\Illuminate\Support\Facades\Schema::hasTable('suzu_relay_rules')) {
-            foreach (DB::table('suzu_relay_rules')->get() as $r) {
-                $rid = (string) ($r->rule_id ?? $r->id);
-                $ruleObj = $this->upsertObject('relay_rule', 'relay_rule:' . $rid, [
-                    'relay_rule_id' => $rid,
-                    'machine_id' => isset($r->machine_id) ? (int) $r->machine_id : null,
-                    'parent_object_id' => isset($r->machine_id, $machineObject[(int) $r->machine_id]) ? $machineObject[(int) $r->machine_id] : null,
-                ]);
-                $counts['relay_rule']++;
-                $legObj = $this->upsertObject('leg', 'leg:' . $rid, [
-                    'relay_rule_id' => $rid, 'parent_object_id' => $ruleObj,
-                    // M-05-R1/M-07-R1: the leg belongs to the rule's
-                    // machine; ingest ownership checks rely on this.
-                    'machine_id' => isset($r->machine_id) ? (int) $r->machine_id : null,
-                    'metadata' => ['target_port' => $r->target_port ?? null],
-                ]);
-                $this->syncEdges($legObj, [[$ruleObj, 'depends_on']]);
-                $counts['leg']++;
-            }
+            DB::table('suzu_relay_rules')->chunkById(500, function ($rules) use ($machineObject, &$counts) {
+                foreach ($rules as $r) {
+                    $rid = (string) ($r->rule_id ?? $r->id);
+                    $ruleObj = $this->upsertObject('relay_rule', 'relay_rule:' . $rid, [
+                        'relay_rule_id' => $rid,
+                        'machine_id' => isset($r->machine_id) ? (int) $r->machine_id : null,
+                        'parent_object_id' => isset($r->machine_id, $machineObject[(int) $r->machine_id]) ? $machineObject[(int) $r->machine_id] : null,
+                    ]);
+                    $counts['relay_rule']++;
+                    $legObj = $this->upsertObject('leg', 'leg:' . $rid, [
+                        'relay_rule_id' => $rid, 'parent_object_id' => $ruleObj,
+                        // M-05-R1/M-07-R1: the leg belongs to the rule's
+                        // machine; ingest ownership checks rely on this.
+                        'machine_id' => isset($r->machine_id) ? (int) $r->machine_id : null,
+                        'metadata' => ['target_port' => $r->target_port ?? null],
+                    ]);
+                    $this->syncEdges($legObj, [[$ruleObj, 'depends_on']]);
+                    $counts['leg']++;
+                }
+            });
         }
         $inboundByNode = [];
-        foreach (AutohealDb::table('autoheal_objects')->where('object_type', 'inbound')->whereNotNull('node_id')->get() as $o) {
-            $inboundByNode[(int) $o->node_id] = (int) $o->id;
-        }
+        AutohealDb::table('autoheal_objects')->where('object_type', 'inbound')->whereNotNull('node_id')
+            ->chunkById(500, function ($objects) use (&$inboundByNode) {
+                foreach ($objects as $o) {
+                    $inboundByNode[(int) $o->node_id] = (int) $o->id;
+                }
+            });
         if (\Illuminate\Support\Facades\Schema::hasTable('log_entries')) {
-            foreach (DB::table('log_entries')->get() as $e) {
-                // Current mapping drives both the dependency edge and the
-                // mapping_confidence the engine reads (M-05).
-                $mapping = DB::table('log_entry_mappings')->where('entry_id', $e->entry_id)
-                    ->whereNull('valid_to')->orderByDesc('valid_from')->first();
-                $entryId = $this->upsertObject('entry', 'entry:' . $e->entry_id, [
-                    'display_name' => $e->hostname ?? ('entry ' . $e->entry_id),
-                    'metadata' => [
-                        'provider' => $e->provider ?? null, 'kind' => $e->kind ?? null,
-                        'mapping_confidence' => $mapping->mapping_confidence ?? null,
-                        // M-04-R1: the identity probe evidence must match.
-                        'target_identity' => !empty($e->hostname)
-                            ? $e->hostname . ':' . ($e->port ?? '') : null,
-                    ],
-                ]);
-                $desired = [];
-                if ($mapping && isset($inboundByNode[(int) $mapping->backend_node_id])) {
-                    $desired[] = [$inboundByNode[(int) $mapping->backend_node_id], 'depends_on'];
-                }
-                // External resources (M-05-R1): identity is the PROVIDER
-                // dependency itself (provider + kind), shared by every
-                // entry that forwards through it - never per-entry, so a
-                // vendor fault aggregates onto ONE object.
-                if (in_array($e->kind ?? '', ['third_party_forward', 'vx_forward'], true)) {
-                    $extId = $this->upsertObject('external_resource', 'external:' . ($e->provider ?? 'unknown') . ':' . ($e->kind ?? ''), [
-                        'display_name' => 'external ' . ($e->provider ?? '') . ' (' . ($e->kind ?? '') . ')',
-                        'metadata' => ['provider' => $e->provider ?? null, 'kind' => $e->kind ?? null],
-                    ]);
-                    $desired[] = [$extId, 'depends_on_external'];
-                    $counts['external_resource'] = ($counts['external_resource'] ?? 0) + 1;
-                }
-                if (!empty($e->hostname)) {
-                    $aliasAttrs = ['display_name' => $e->hostname];
-                    // Registered expectation (M-06-R2): what the panel
-                    // itself assigned this name to point at - the mapped
-                    // backend node's host when it is an IP literal. This
-                    // is CONFIGURATION, kept strictly separate from the
-                    // authoritative/recursive measurements.
-                    if ($mapping && isset($inboundByNode[(int) $mapping->backend_node_id])) {
-                        $backend = DB::table('v2_server')->find((int) $mapping->backend_node_id);
-                        if ($backend && filter_var($backend->host ?? '', FILTER_VALIDATE_IP)) {
-                            $aliasAttrs['metadata'] = ['registered_expectation' => $backend->host];
-                        }
+            // F-P-16-04: the mappings table gets the same hasTable guard
+            // as the other optional source tables. Previously a schema
+            // with log_entries but no log_entry_mappings threw mid-sync,
+            // after part of the objects were already written.
+            $hasMappings = \Illuminate\Support\Facades\Schema::hasTable('log_entry_mappings');
+            DB::table('log_entries')->chunkById(500, function ($entries) use ($inboundByNode, $hasMappings, &$counts) {
+                // Bulk per chunk (F-P-16-03): current mapping per entry
+                // (latest valid_from among open-ended rows) and every
+                // referenced backend node are fetched with two queries
+                // for the whole chunk, not two queries per entry.
+                $mappings = [];
+                if ($hasMappings) {
+                    $entryIds = $entries->map(fn ($e) => $e->entry_id)->all();
+                    foreach (DB::table('log_entry_mappings')->whereIn('entry_id', $entryIds)
+                        ->whereNull('valid_to')->orderByDesc('valid_from')->get() as $mrow) {
+                        $mappings[(int) $mrow->entry_id] ??= $mrow;
                     }
-                    $aliasId = $this->upsertObject('dns_alias', 'dns_alias:' . $e->hostname, $aliasAttrs);
-                    $desired[] = [$aliasId, 'resolves_via'];
-                    $counts['dns_alias'] = ($counts['dns_alias'] ?? 0) + 1;
                 }
-                $this->syncEdges($entryId, $desired);
-            }
+                $backendIds = [];
+                foreach ($mappings as $mrow) {
+                    if (isset($mrow->backend_node_id)) {
+                        $backendIds[(int) $mrow->backend_node_id] = true;
+                    }
+                }
+                $backends = $backendIds === [] ? collect()
+                    : DB::table('v2_server')->whereIn('id', array_keys($backendIds))->get()->keyBy('id');
+                foreach ($entries as $e) {
+                    // Current mapping drives both the dependency edge and the
+                    // mapping_confidence the engine reads (M-05).
+                    $mapping = $mappings[(int) $e->entry_id] ?? null;
+                    $entryId = $this->upsertObject('entry', 'entry:' . $e->entry_id, [
+                        'display_name' => $e->hostname ?? ('entry ' . $e->entry_id),
+                        'metadata' => [
+                            'provider' => $e->provider ?? null, 'kind' => $e->kind ?? null,
+                            'mapping_confidence' => $mapping->mapping_confidence ?? null,
+                            // M-04-R1: the identity probe evidence must match.
+                            'target_identity' => !empty($e->hostname)
+                                ? $e->hostname . ':' . ($e->port ?? '') : null,
+                        ],
+                    ]);
+                    $desired = [];
+                    if ($mapping && isset($inboundByNode[(int) $mapping->backend_node_id])) {
+                        $desired[] = [$inboundByNode[(int) $mapping->backend_node_id], 'depends_on'];
+                    }
+                    // External resources (M-05-R1): identity is the PROVIDER
+                    // dependency itself (provider + kind), shared by every
+                    // entry that forwards through it - never per-entry, so a
+                    // vendor fault aggregates onto ONE object.
+                    if (in_array($e->kind ?? '', ['third_party_forward', 'vx_forward'], true)) {
+                        $extId = $this->upsertObject('external_resource', 'external:' . ($e->provider ?? 'unknown') . ':' . ($e->kind ?? ''), [
+                            'display_name' => 'external ' . ($e->provider ?? '') . ' (' . ($e->kind ?? '') . ')',
+                            'metadata' => ['provider' => $e->provider ?? null, 'kind' => $e->kind ?? null],
+                        ]);
+                        $desired[] = [$extId, 'depends_on_external'];
+                        $counts['external_resource'] = ($counts['external_resource'] ?? 0) + 1;
+                    }
+                    if (!empty($e->hostname)) {
+                        $aliasAttrs = ['display_name' => $e->hostname];
+                        // Registered expectation (M-06-R2): what the panel
+                        // itself assigned this name to point at - the mapped
+                        // backend node's host when it is an IP literal. This
+                        // is CONFIGURATION, kept strictly separate from the
+                        // authoritative/recursive measurements.
+                        if ($mapping && isset($inboundByNode[(int) $mapping->backend_node_id])) {
+                            $backend = $backends[(int) $mapping->backend_node_id] ?? null;
+                            if ($backend && filter_var($backend->host ?? '', FILTER_VALIDATE_IP)) {
+                                $aliasAttrs['metadata'] = ['registered_expectation' => $backend->host];
+                            }
+                        }
+                        $aliasId = $this->upsertObject('dns_alias', 'dns_alias:' . $e->hostname, $aliasAttrs);
+                        $desired[] = [$aliasId, 'resolves_via'];
+                        $counts['dns_alias'] = ($counts['dns_alias'] ?? 0) + 1;
+                    }
+                    $this->syncEdges($entryId, $desired);
+                }
+            }, 'entry_id');
         }
         // dns_alias objects for node hosts + the subscription domains.
         foreach (DB::table('v2_server')->whereNotNull('host')->distinct()->pluck('host') as $host) {
@@ -274,21 +347,26 @@ class ObjectRegistry
     public function seedRetired(): void
     {
         $sourceIps = [];
-        foreach (DB::table('v2_server_machine')->get() as $m) {
-            $ip = $m->ip ?? $m->host ?? null;
-            if ($ip) {
-                $sourceIps[$ip] = true;
+        DB::table('v2_server_machine')->chunkById(500, function ($machines) use (&$sourceIps) {
+            foreach ($machines as $m) {
+                $ip = $m->ip ?? $m->host ?? null;
+                if ($ip) {
+                    $sourceIps[$ip] = true;
+                }
             }
-        }
+        });
         // Also dedupe against machine objects already carrying the IP in
         // metadata (e.g. learned from another source table): one box,
         // one identity.
-        foreach (AutohealDb::table('autoheal_objects')->where('object_type', 'machine')->get() as $o) {
-            $meta = json_decode($o->metadata ?? 'null', true) ?: [];
-            if (!empty($meta['ip'])) {
-                $sourceIps[$meta['ip']] = true;
-            }
-        }
+        AutohealDb::table('autoheal_objects')->where('object_type', 'machine')
+            ->chunkById(500, function ($objects) use (&$sourceIps) {
+                foreach ($objects as $o) {
+                    $meta = json_decode($o->metadata ?? 'null', true) ?: [];
+                    if (!empty($meta['ip'])) {
+                        $sourceIps[$meta['ip']] = true;
+                    }
+                }
+            });
         foreach (self::retiredIps() as $ip) {
             if (isset($sourceIps[$ip])) {
                 continue;
@@ -308,7 +386,7 @@ class ObjectRegistry
             && ($meta['instance_expected'] ?? null) !== false
             && ($meta['stock'] ?? null) !== true
             && ($meta['monitoring_profile'] ?? null) !== 'stock_no_instance'
-            && stripos($object->display_name ?? '', '[STOCK]') === false;
+            && stripos($object->display_name ?? '', self::stockNameMarker()) === false;
     }
 
     /** RETIRED/DISABLED objects are excluded from availability + action candidates. */

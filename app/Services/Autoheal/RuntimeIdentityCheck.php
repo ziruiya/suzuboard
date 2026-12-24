@@ -59,15 +59,19 @@ class RuntimeIdentityCheck
 
             $currentUser = (string) ($conn->selectOne('SELECT CURRENT_USER() AS u')->u ?? '');
             $detail['current_user'] = $currentUser;
-            $userPart = strstr($currentUser, '@', true);
-            $userPart = $userPart === false ? $currentUser : $userPart;
+            // F-P-16-13: the host part of CURRENT_USER() is part of the
+            // identity - 'user'@'%' and 'user'@'localhost' are different
+            // permission surfaces. It is recorded and judged, never
+            // silently truncated away (see identityMismatch()).
+            $detail['current_user_host'] = self::hostPart($currentUser);
 
             if ($expected === '') {
                 $detail['reason'] = 'AUTOHEAL_DB_USERNAME is not configured; dedicated identity not in effect';
                 return ['status' => self::STATUS_FAIL, 'detail' => $detail];
             }
-            if ($userPart !== $expected) {
-                $detail['reason'] = 'autoheal connection executes as an unexpected user';
+            $mismatch = self::identityMismatch($currentUser, $expected);
+            if ($mismatch !== null) {
+                $detail['reason'] = $mismatch;
                 return ['status' => self::STATUS_FAIL, 'detail' => $detail];
             }
             if ($expected === $defaultUser) {
@@ -108,6 +112,41 @@ class RuntimeIdentityCheck
         }
     }
 
+    /** Username part of a MySQL 'user'@'host' account string. */
+    public static function userPart(string $account): string
+    {
+        $user = strstr($account, '@', true);
+        return $user === false ? $account : $user;
+    }
+
+    /** Host part of a MySQL 'user'@'host' account string ('' when absent). */
+    public static function hostPart(string $account): string
+    {
+        $at = strpos($account, '@');
+        return $at === false ? '' : substr($account, $at + 1);
+    }
+
+    /**
+     * Identity comparison for CURRENT_USER() against the expected
+     * dedicated username, separated for unit testing. Returns a
+     * human-readable mismatch reason, or null when the identity matches.
+     * F-P-16-13: a wildcard host ('%') never matches - the frozen P-09
+     * matrix provisions the runtime identity host-scoped to the app
+     * host (__APP_HOST__ in database/autoheal-p09-grants.sql), so an
+     * account usable from ANY host is a materially broader identity
+     * than the one provisioned, even when the username matches.
+     */
+    public static function identityMismatch(string $currentUser, string $expectedUser): ?string
+    {
+        if (self::userPart($currentUser) !== $expectedUser) {
+            return 'autoheal connection executes as an unexpected user';
+        }
+        if (self::hostPart($currentUser) === '%') {
+            return 'autoheal connection executes as a wildcard-host account; the frozen identity is host-scoped';
+        }
+        return null;
+    }
+
     /**
      * Pure grant-set audit, separated for unit testing.
      * Returns a list of human-readable violations; empty = compliant.
@@ -127,6 +166,16 @@ class RuntimeIdentityCheck
             }
             if (preg_match('/\b(CREATE|ALTER|DROP|INDEX|REFERENCES|CREATE VIEW|TRIGGER|EVENT)\b/', $g)) {
                 $violations[] = 'DDL privilege present';
+            }
+            // F-P-16-14: the frozen matrix grants the runtime identity
+            // SELECT/INSERT/UPDATE on autoheal_* tables only - routine,
+            // execution, lock and server-admin privileges are outside
+            // it and must fail this check, not slip past an incomplete
+            // blacklist. (CREATE/ALTER ROUTINE are also caught by the
+            // DDL pattern above; they are named here so the violation
+            // is reported in matrix terms as well.)
+            if (preg_match('/\b(EXECUTE|CREATE ROUTINE|ALTER ROUTINE|LOCK TABLES|SUPER|CREATE USER)\b/', $g)) {
+                $violations[] = 'routine/execute/lock/admin privilege outside frozen matrix present';
             }
             if (preg_match('/\bDELETE\b/', $g)) {
                 $violations[] = 'DELETE present (runtime identity must never delete)';

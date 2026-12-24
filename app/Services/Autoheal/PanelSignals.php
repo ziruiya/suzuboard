@@ -58,15 +58,12 @@ class PanelSignals
             if (!$domain) {
                 continue;
             }
-            $records = @dns_get_record($domain, DNS_A);
-            $ips = [];
-            if (is_array($records)) {
-                foreach ($records as $r) {
-                    if (!empty($r['ip'])) {
-                        $ips[] = $r['ip'];
-                    }
-                }
-            }
+            // F-P-16-09: AAAA answers count too - a domain that only
+            // publishes AAAA records is resolvable, and judging it
+            // "no recursive answer" made IPv6-only resolution
+            // invisible to this chain.
+            $records = @dns_get_record($domain, DNS_A + DNS_AAAA);
+            $ips = self::extractIps($records);
             sort($ips);
             $meta = json_decode($obj->metadata ?? 'null', true) ?: [];
             $meta['last_recursive'] = $ips;
@@ -116,12 +113,21 @@ class PanelSignals
             $status = null;
             $errorClass = null;
             try {
-                $resp = Http::timeout(5)->withHeaders(['User-Agent' => 'SuzuAutohealReach/1.0'])
+                // F-P-16-07: the probe User-Agent is deployment
+                // configuration (autoheal.probe_user_agent), not a
+                // hard-coded product string stamped into every target
+                // domain's server/CDN logs.
+                $resp = Http::timeout(5)->withHeaders(['User-Agent' => (string) config('autoheal.probe_user_agent')])
                     ->get('https://' . $domain . '/');
                 $status = $resp->status();
-                $ok = $status < 500;
+                // F-P-16-08: only a success/redirect status proves the
+                // subscription endpoint is actually being served. A
+                // 401/403/404 (parked domain, removed path, blocked
+                // client) is NOT reachability - the previous status<500
+                // rule fed exactly those to the engine as ok.
+                $ok = $status >= 200 && $status < 400;
             } catch (\Throwable $e) {
-                $errorClass = str_contains($e->getMessage(), 'timed out') ? 'timeout' : 'connect_error';
+                $errorClass = self::classifyReachError($e);
             }
             $this->engine->recordObservation((int) $panelObj->id, 'panel', 'panel.subscription_reach', [
                 'domain' => $domain, 'ok' => $ok, 'status' => $status,
@@ -174,6 +180,46 @@ class PanelSignals
         return true;
     }
 
+    /**
+     * IP addresses from a dns_get_record() result set: A answers carry
+     * 'ip', AAAA answers carry 'ipv6' (F-P-16-09).
+     *
+     * @param array|false $records
+     * @return string[]
+     */
+    public static function extractIps($records): array
+    {
+        $ips = [];
+        if (is_array($records)) {
+            foreach ($records as $r) {
+                if (!empty($r['ip'])) {
+                    $ips[] = (string) $r['ip'];
+                }
+                if (!empty($r['ipv6'])) {
+                    $ips[] = (string) $r['ipv6'];
+                }
+            }
+        }
+        return $ips;
+    }
+
+    /**
+     * F-P-16-11: timeout classification must not hinge on one English
+     * substring of one HTTP client version. cURL reports timeouts as
+     * error 28 with several wordings ("timed out", "Timeout was
+     * reached", "connection timeout"); all of them are timeouts, and
+     * only genuinely other failures are connect_error.
+     */
+    public static function classifyReachError(\Throwable $e): string
+    {
+        $msg = strtolower($e->getMessage());
+        if (str_contains($msg, 'timed out') || str_contains($msg, 'timeout')
+            || str_contains($msg, 'curl error 28')) {
+            return 'timeout';
+        }
+        return 'connect_error';
+    }
+
     /** Cert registry scan: graded alerts at the TIGHTEST matching tier. */
     public function certScan(CarbonImmutable $now): int
     {
@@ -195,7 +241,10 @@ class PanelSignals
             }
             $obj = AutohealDb::table('autoheal_objects')->where('object_type', 'dns_alias')
                 ->where('object_key', 'dns_alias:' . $row->domain)->first();
-            (new JudgementEngine(config('autoheal')))->alert(
+            // F-P-16-10: use the constructor-injected engine, like
+            // collect() does - a second, config-built engine made cert
+            // alerts ignore the injected configuration/test double.
+            $this->engine->alert(
                 $obj?->id, 'cert_expiry_' . $tier . 'd',
                 "certificate for {$row->domain} expires in {$days} days (manual renewal path)",
                 $tier <= 7 ? 'critical' : 'warning'

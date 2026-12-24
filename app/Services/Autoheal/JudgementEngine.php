@@ -57,9 +57,14 @@ class JudgementEngine
      */
     public function validObservations(int $objectId, string $signal, CarbonImmutable $now, ?string $expectedIdentity = null): array
     {
+        // F-P-16-24: the evidence window limit is configuration
+        // (autoheal.evidence_window_limit), not a hard-coded 60 - with
+        // many probe points the old limit silently evicted older valid
+        // rounds and round quotas could read as unmet while the
+        // evidence existed.
         $rows = $this->currentObservationRows($now)
             ->where('object_id', $objectId)->where('signal', $signal)
-            ->orderByDesc('observed_at')->limit(60)->get();
+            ->orderByDesc('observed_at')->limit((int) ($this->cfg['evidence_window_limit'] ?? 60))->get();
         // Per-point config currency (M-04-R2): once a probe point has
         // reported under a config version, only that version's evidence
         // from THAT point is current - superseded or unversioned rows
@@ -120,7 +125,23 @@ class JudgementEngine
 
     private function clockIsValid(array $value): bool
     {
-        return abs((int) ($value['clock_offset_ms'] ?? 0)) <= (int) $this->cfg['clock_skew_degrade_ms'];
+        // F-P-16-23 (partial, contract conflict registered in the build
+        // report): a clock field that is PRESENT but null / non-numeric
+        // previously collapsed to offset 0 via the ?? 0 + (int) cast and
+        // passed as a healthy clock - that hole is closed here. A field
+        // that is ABSENT stays valid by design: HealthIngest writes
+        // observations without clock_offset_ms whenever the reporting
+        // agent did not report a clock (its $base merge makes the field
+        // optional), and panel-internal signals never carry it - the
+        // V15 rule degrades evidence whose clock is MEASURED skewed,
+        // not evidence whose source reports no clock.
+        if (array_key_exists('clock_offset_ms', $value)) {
+            if (!is_numeric($value['clock_offset_ms'])) {
+                return false;
+            }
+            return abs((int) $value['clock_offset_ms']) <= (int) $this->cfg['clock_skew_degrade_ms'];
+        }
+        return true;
     }
 
     private function latestEvidenceAt(object $object, CarbonImmutable $now): ?string
@@ -403,8 +424,15 @@ class JudgementEngine
     public function backendHealth(object $object, CarbonImmutable $now): string
     {
         $backendTypes = ['machine', 'inbound', 'relay_rule', 'leg'];
+        // F-P-16-21: a truncated dependency walk cannot prove health -
+        // the aggregate over an incomplete set would be a verdict on
+        // evidence that was never examined, so it reads 'unknown'.
+        $walk = $this->dependencyIdsWithTruncation((int) $object->id);
+        if ($walk['truncated']) {
+            return 'unknown';
+        }
         $candidates = [];
-        foreach ($this->dependencyIds((int) $object->id) as $oid) {
+        foreach ($walk['ids'] as $oid) {
             $o = AutohealDb::table('autoheal_objects')->find($oid);
             if ($o && in_array($o->object_type, $backendTypes, true)) {
                 $candidates[] = $oid;
@@ -477,6 +505,20 @@ class JudgementEngine
     /** Dependency set: self + parent chain + edge targets (depends_on*). */
     public function dependencyIds(int $objectId): array
     {
+        return $this->dependencyIdsWithTruncation($objectId)['ids'];
+    }
+
+    /**
+     * F-P-16-21: the BFS guard is a safety bound, not a silent
+     * truncation - when it stops the walk with work still queued, the
+     * result is INCOMPLETE and callers must know. Returns the ids plus
+     * an explicit 'truncated' flag; dependencyIds() keeps the legacy
+     * ids-only shape for existing callers.
+     *
+     * @return array{ids: int[], truncated: bool}
+     */
+    public function dependencyIdsWithTruncation(int $objectId): array
+    {
         $ids = [$objectId => true];
         $queue = [$objectId];
         $guard = 0;
@@ -494,7 +536,7 @@ class JudgementEngine
                 }
             }
         }
-        return array_keys($ids);
+        return ['ids' => array_keys($ids), 'truncated' => $queue !== []];
     }
 
     public function evaluate(int $objectId, CarbonImmutable $now): string
@@ -541,7 +583,10 @@ class JudgementEngine
         }
 
         $metering = $this->validObservations($objectId, 'agent.metering_age', $now);
-        if ($metering && (int) ($metering[0]['value']['seconds'] ?? 0) > 600) {
+        // F-P-16-26: the metering ACK threshold is configuration
+        // (autoheal.metering_ack_seconds), like every other threshold
+        // in this engine - it was the one hard-coded constant left.
+        if ($metering && (int) ($metering[0]['value']['seconds'] ?? 0) > (int) ($this->cfg['metering_ack_seconds'] ?? 600)) {
             $this->alert($objectId, 'metering_ack_timeout', 'metering ACK age exceeds threshold; alert only, never a repoint basis');
         }
 
@@ -557,22 +602,40 @@ class JudgementEngine
         $seenDead = $seenAge !== null && $seenAge > (int) $this->cfg['machine_seen_down_seconds'];
 
         // --- Backend domain (M-03 three-state separation).
+        // F-P-16-20: the three branches below are guarded on the target
+        // state - re-confirming a state the object is already in must
+        // not insert a fresh evaluations row and bump health_states
+        // .version every cycle (unbounded audit/version growth). The
+        // failure moment is still pinned via noteFailure(), the same
+        // mechanism M-11-R3 uses for transition-less failures.
         if ($legDead) {
-            $this->transition($object, $state, 'DOWN', 'BACKEND', 'leg_fail_rounds',
-                ['seen_age' => $seenAge, 'data_plane' => $dataPlane], $now);
+            if ($state->health_state !== 'DOWN') {
+                $this->transition($object, $state, 'DOWN', 'BACKEND', 'leg_fail_rounds',
+                    ['seen_age' => $seenAge, 'data_plane' => $dataPlane], $now);
+            } else {
+                $this->noteFailure($state, $now->toDateTimeString(), 'BACKEND');
+            }
             return 'DOWN';
         }
         // Control-plane split (V02): control channel (instance reports /
         // heartbeat) dead, but the data plane is MEASURED healthy.
         if (($instanceDead || $seenDead) && $dataPlane === 'ok') {
-            $this->transition($object, $state, 'DEGRADED', 'CONTROL_PLANE', 'control_plane_split', ['seen_age' => $seenAge], $now);
+            if ($state->health_state !== 'DEGRADED') {
+                $this->transition($object, $state, 'DEGRADED', 'CONTROL_PLANE', 'control_plane_split', ['seen_age' => $seenAge], $now);
+            } else {
+                $this->noteFailure($state, $now->toDateTimeString(), 'CONTROL_PLANE');
+            }
             $this->alert($objectId, 'control_plane', 'control plane abnormal while data plane measured normal; not judged DOWN', 'warning');
             return 'DEGRADED';
         }
         if ($instanceDead || ($seenDead && $dataPlane === 'fail')) {
-            $this->transition($object, $state, 'DOWN', 'BACKEND',
-                $instanceDead ? 'instance_dead_rounds' : 'seen_age_plus_dataplane_fail',
-                ['seen_age' => $seenAge, 'data_plane' => $dataPlane], $now);
+            if ($state->health_state !== 'DOWN') {
+                $this->transition($object, $state, 'DOWN', 'BACKEND',
+                    $instanceDead ? 'instance_dead_rounds' : 'seen_age_plus_dataplane_fail',
+                    ['seen_age' => $seenAge, 'data_plane' => $dataPlane], $now);
+            } else {
+                $this->noteFailure($state, $now->toDateTimeString(), 'BACKEND');
+            }
             return 'DOWN';
         }
         $machineCycles = $object->object_type === 'machine' ? $this->machineCycles($objectId, $seen, $now) : [];
@@ -1171,6 +1234,13 @@ class JudgementEngine
                     }
                 }
             }
+            // F-P-16-21: same rule for the affected-closure walk - a
+            // guard-truncated closure is flagged in the cycle summary
+            // instead of silently presenting a partial affected set as
+            // complete.
+            if ($queue !== []) {
+                $summary['affected_truncated'] = true;
+            }
             $nodeIds = [];
             foreach ($affected as $oid) {
                 $o = AutohealDb::table('autoheal_objects')->find($oid);
@@ -1273,9 +1343,18 @@ class JudgementEngine
                     'root_event_id' => $eventId, 'object_id' => $oid, 'is_root_cause' => $oid === $rootObjectId,
                 ], 'engine');
             }
-            ShadowAudit::update('autoheal_health_states',
-                (int) AutohealDb::table('autoheal_health_states')->where('object_id', $oid)->value('id'),
-                ['root_event_id' => $eventId], 'engine');
+            // F-P-16-25: a member without a health_states row has no
+            // state row to point at the event - skip the update instead
+            // of casting the missing id to 0 and writing an audit row
+            // for a change that landed nowhere. (ShadowAudit::update
+            // itself now also refuses to audit zero-row updates,
+            // F-P-16-16; this guard keeps the intent explicit here.)
+            $healthStateId = AutohealDb::table('autoheal_health_states')->where('object_id', $oid)->value('id');
+            if ($healthStateId !== null) {
+                ShadowAudit::update('autoheal_health_states',
+                    (int) $healthStateId,
+                    ['root_event_id' => $eventId], 'engine');
+            }
         }
         return $eventId;
     }

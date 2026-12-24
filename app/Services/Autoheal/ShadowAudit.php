@@ -20,9 +20,27 @@ class ShadowAudit
         }
     }
 
+    /**
+     * F-P-16-15: the audit table itself is never a legitimate target of
+     * the audited write facades below (insert / insertIgnore / update /
+     * deleteWhere / record-as-subject) - allowing it would let a caller
+     * holding the maintenance identity erase or rewrite the audit trail
+     * through the very layer meant to record it. This guard is scoped
+     * to the facades, NOT to assertAutohealTable(): AutohealDb::table()
+     * shares that assertion and record() legitimately writes audit rows
+     * through it.
+     */
+    private static function assertNotAuditTable(string $table): void
+    {
+        if ($table === 'autoheal_shadow_audit') {
+            throw new \InvalidArgumentException('shadow audit refuses to operate on the audit table itself');
+        }
+    }
+
     public static function record(string $table, ?int $rowId, string $action, string $actor = 'autoheal'): void
     {
         self::assertAutohealTable($table);
+        self::assertNotAuditTable($table);
         AutohealDb::table('autoheal_shadow_audit')->insert([
             'table_name' => $table,
             'row_id' => $rowId,
@@ -36,6 +54,7 @@ class ShadowAudit
     public static function insert(string $table, array $row, string $actor = 'autoheal'): int
     {
         self::assertAutohealTable($table);
+        self::assertNotAuditTable($table);
         return AutohealDb::transaction(function () use ($table, $row, $actor) {
             $id = (int) AutohealDb::table($table)->insertGetId($row);
             self::record($table, $id, 'insert', $actor);
@@ -53,6 +72,7 @@ class ShadowAudit
     public static function insertIgnore(string $table, array $row, string $actor = 'autoheal'): ?int
     {
         self::assertAutohealTable($table);
+        self::assertNotAuditTable($table);
         return AutohealDb::transaction(function () use ($table, $row, $actor) {
             $inserted = AutohealDb::table($table)->insertOrIgnore($row);
             if (!$inserted) {
@@ -69,9 +89,15 @@ class ShadowAudit
     public static function update(string $table, int $id, array $row, string $actor = 'autoheal'): void
     {
         self::assertAutohealTable($table);
+        self::assertNotAuditTable($table);
         AutohealDb::transaction(function () use ($table, $id, $row, $actor) {
-            AutohealDb::table($table)->where('id', $id)->update($row);
-            self::record($table, $id, 'update', $actor);
+            // F-P-16-16: audit only a change that actually landed. A
+            // zero-row update (id does not exist) writes NO audit row -
+            // the trail must never claim a change that never happened.
+            $affected = AutohealDb::table($table)->where('id', $id)->update($row);
+            if ($affected > 0) {
+                self::record($table, $id, 'update', $actor);
+            }
         });
     }
 
@@ -87,6 +113,7 @@ class ShadowAudit
     public static function deleteWhere(string $table, callable $scope, string $actor = 'autoheal'): int
     {
         self::assertAutohealTable($table);
+        self::assertNotAuditTable($table);
         return AutohealDb::maintenanceTransaction(function () use ($table, $scope, $actor) {
             $q = AutohealDb::maintenanceTable($table);
             $scope($q);

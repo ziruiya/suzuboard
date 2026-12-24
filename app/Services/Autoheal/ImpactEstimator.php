@@ -24,7 +24,14 @@ class ImpactEstimator
     public function estimate(int $rootEventId, array $nodeIds, CarbonImmutable $now): int
     {
         $event = AutohealDb::table('autoheal_root_events')->find($rootEventId);
-        $firstSeen = $event ? CarbonImmutable::parse($event->first_seen_at, 'UTC') : $now;
+        // F-P-16-01: a missing root event row must NOT silently fabricate
+        // a first_seen anchor from $now - the pre-fault window would be
+        // anchored to "yesterday at this moment" instead of the real
+        // fault time and the caller could not tell the anchor was fake.
+        // With no event there is no anchor: the M1 calibers are UNKNOWN
+        // (the assigned caliber below is anchor-independent and is
+        // still computed).
+        $firstSeen = $event ? CarbonImmutable::parse($event->first_seen_at, 'UTC') : null;
 
         $assigned = null;
         if (!empty($nodeIds) && \Illuminate\Support\Facades\Schema::hasTable('v2_server_user')) {
@@ -34,14 +41,20 @@ class ImpactEstimator
         $unknown = false;
         $preFault = $current = null;
         $hasM1 = \Illuminate\Support\Facades\Schema::hasTable('log_user_node_activity_5m');
-        if (!$hasM1 || empty($nodeIds)) {
+        if (!$hasM1 || empty($nodeIds) || $firstSeen === null) {
             $unknown = true;
         } else {
+            // F-P-16-02: ONE pass over the affected nodes computes each
+            // node's latest M1 window; the freshness verdict and the
+            // current caliber both consume that single result set (the
+            // previous code re-ran the identical max() query per node).
             // Per-node freshness: EVERY affected node must have a fresh
             // window of its own, otherwise coverage is incomplete.
+            $latestByNode = [];
             $freshNodes = 0;
             foreach ($nodeIds as $nodeId) {
                 $latest = DB::table('log_user_node_activity_5m')->where('node_id', $nodeId)->max('window_start_utc');
+                $latestByNode[$nodeId] = $latest;
                 if ($latest && CarbonImmutable::parse($latest, 'UTC')->diffInSeconds($now) <= (int) config('autoheal.m1_fresh_seconds')) {
                     $freshNodes++;
                 }
@@ -53,11 +66,6 @@ class ImpactEstimator
                 // ACROSS the affected nodes - one query over each node's
                 // own latest window, counting each user once no matter
                 // how many affected nodes they were active on.
-                $latestByNode = [];
-                foreach ($nodeIds as $nodeId) {
-                    $latestByNode[$nodeId] = DB::table('log_user_node_activity_5m')
-                        ->where('node_id', $nodeId)->max('window_start_utc');
-                }
                 $current = (int) DB::table('log_user_node_activity_5m')
                     ->where(function ($q) use ($latestByNode) {
                         foreach ($latestByNode as $nodeId => $win) {
