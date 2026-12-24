@@ -12,8 +12,28 @@ final class PaymentEvents
 
     public static function digest(array $raw): string
     {
-        ksort($raw);
-        return hash('sha256', json_encode($raw, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+        // R2-P3-070 (F-P-26-12): canonicalise recursively — the old
+        // top-level-only ksort let the same gateway payload digest
+        // differently whenever a nested array's key order changed.
+        // Invalid UTF-8 in a raw payload must not throw inside the
+        // settlement transaction either: substitute the offending
+        // bytes (JSON_INVALID_UTF8_SUBSTITUTE) instead of rolling a
+        // whole settlement back over a digest failure.
+        return hash('sha256', json_encode(self::canonicalise($raw),
+            JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR));
+    }
+
+    private static function canonicalise(mixed $value): mixed
+    {
+        if (!is_array($value)) {
+            return $value;
+        }
+        // Lists keep their order (it is payload semantics); maps are
+        // key-sorted at every depth so key order cannot change the digest.
+        if (!array_is_list($value)) {
+            ksort($value);
+        }
+        return array_map(self::canonicalise(...), $value);
     }
 
     // Append only. MANUAL_PAID and NO_INDEPENDENT_VERIFICATION are event-only.
@@ -25,7 +45,7 @@ final class PaymentEvents
             'verification_id' => (string) Str::uuid(), 'order_id' => $orderId,
             'source' => $source->value, 'verdict' => $verdict,
             'raw_digest' => self::digest($context ?? $detail),
-            'detail' => json_encode($detail, JSON_THROW_ON_ERROR),
+            'detail' => json_encode($detail, JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR),
             'verified_at' => $now, 'created_at' => $now, 'updated_at' => $now,
         ]);
     }

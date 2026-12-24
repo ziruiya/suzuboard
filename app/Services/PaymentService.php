@@ -39,6 +39,14 @@ class PaymentService
             if (!$paymentModel) {
                 throw new ApiException('payment not found');
             }
+            // R2-P3-070 (F-P-26-21): when both selectors are given
+            // they must name the SAME payment row. The uuid branch
+            // used to overwrite the id branch silently, so a caller
+            // passing a mismatched pair got the uuid row with no
+            // trace of the error.
+            if ($id && (int) $paymentModel->id !== (int) $id) {
+                throw new ApiException('payment id and uuid do not match');
+            }
             $payment = $paymentModel->makeVisible('config')->toArray();
         }
 
@@ -73,7 +81,10 @@ class PaymentService
 
     public function supportsIndependentVerification(): bool
     {
-        return $this->payment && $this->payment->supportsIndependentVerification();
+        // R2-P3-070 (F-P-26-18): a 'temp' instance has no plugin
+        // ($this->payment is null); the old expression returned the
+        // null itself and violated the bool return type.
+        return $this->payment !== null && $this->payment->supportsIndependentVerification();
     }
 
     public function queryOrder(string $tradeNo): ?array
@@ -103,6 +114,12 @@ class PaymentService
 
     public function notify($params)
     {
+        // R2-P3-070 (F-P-26-18): a 'temp' instance carries no
+        // config/plugin; fail with the domain exception instead of
+        // dereferencing null.
+        if ($this->payment === null || $this->config === null) {
+            throw new ApiException('payment method is unavailable');
+        }
         // Forms may preview another plugin; callbacks must use the configured verifier.
         if ($this->configuredMethod !== $this->method) {
             throw new ApiException('payment method mismatch');
@@ -114,6 +131,10 @@ class PaymentService
 
     public function pay($order)
     {
+        // R2-P3-070 (F-P-26-18): same 'temp' guard as notify().
+        if ($this->payment === null || $this->config === null) {
+            throw new ApiException('payment method is unavailable');
+        }
         // custom notify domain name
         $notifyUrl = url("/api/v1/guest/payment/notify/{$this->method}/{$this->config['uuid']}");
         if ($this->config['notify_domain']) {
@@ -143,7 +164,10 @@ class PaymentService
             'trade_no' => $order['trade_no'],
             'total_amount' => $order['total_amount'],
             'user_id' => $order['user_id'],
-            'stripe_token' => $order['stripe_token']
+            // R2-P3-070 (F-P-26-20): orders without a stripe_token
+            // key must pass an explicit null, not raise an
+            // undefined-key warning on the way to the plugin.
+            'stripe_token' => $order['stripe_token'] ?? null
         ]);
     }
 
@@ -193,11 +217,33 @@ class PaymentService
                 'label' => $field['label'] ?? '',
                 'placeholder' => $field['placeholder'] ?? '',
                 'description' => $field['description'] ?? '',
-                'value' => $key === 'key' ? '' : ($this->config[$key] ?? $field['default'] ?? ''),
+                'value' => self::isSecretFormField((string) $key) ? '' : ($this->config[$key] ?? $field['default'] ?? ''),
                 'options' => $field['select_options'] ?? $field['options'] ?? []
             ];
         }
         return $result;
+    }
+
+    /**
+     * R2-P3-070 (F-P-26-19): form() echoes current config values
+     * back to the admin UI. Only the field literally named 'key'
+     * used to be blanked, so plugins that keep merchant secrets in
+     * other fields (mgate_app_secret, coinpayments_ipn_secret,
+     * private_key, *_api_key, *_webhook_key, ...) leaked them in
+     * plaintext. A field is secret when its name says so; public
+     * keys are not secrets and keep their echo.
+     */
+    public static function isSecretFormField(string $key): bool
+    {
+        if ($key === 'public_key') {
+            return false;
+        }
+        return $key === 'key'
+            || str_contains($key, 'secret')
+            || str_contains($key, 'private')
+            || str_contains($key, 'password')
+            || str_contains($key, 'token')
+            || str_ends_with($key, '_key');
     }
 
     /**

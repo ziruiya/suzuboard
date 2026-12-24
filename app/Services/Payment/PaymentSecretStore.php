@@ -51,22 +51,42 @@ final class PaymentSecretStore
     public function rotate(mixed $ref, #[\SensitiveParameter] string $key): void
     {
         $path = $this->path($ref);
-        $version = is_file($path) ? $this->read($ref)['version'] + 1 : 1;
-        $json = json_encode(['key' => $key, 'version' => $version, 'rotated_at' => time()]);
-        $tmp = $path . '.' . bin2hex(random_bytes(12));
-        try {
-            if (trim($key) === '' || !$json || !($file = @fopen($tmp, 'xb'))) {
-                $this->fail();
+        // R2-P3-070 (F-P-26-16): serialise rotations of the same ref
+        // under an exclusive advisory lock on a sibling lock file, so
+        // two concurrent rotations cannot both read version N and
+        // have the later rename silently swallow the earlier key
+        // while the version stands still. The version is read only
+        // after the lock is held. fsync before rename orders the new
+        // bytes to storage so a power loss cannot resurrect the old
+        // file under the new name.
+        $lockHandle = @fopen($path . '.lock', 'cb');
+        if ($lockHandle === false || !@flock($lockHandle, LOCK_EX)) {
+            if (is_resource($lockHandle)) {
+                fclose($lockHandle);
             }
-            if (!@chmod($tmp, 0600) || @fwrite($file, $json) !== strlen($json)
-                || !@fflush($file) || !@rename($tmp, $path)) {
-                $this->fail();
+            $this->fail();
+        }
+        try {
+            $version = is_file($path) ? $this->read($ref)['version'] + 1 : 1;
+            $json = json_encode(['key' => $key, 'version' => $version, 'rotated_at' => time()]);
+            $tmp = $path . '.' . bin2hex(random_bytes(12));
+            try {
+                if (trim($key) === '' || !$json || !($file = @fopen($tmp, 'xb'))) {
+                    $this->fail();
+                }
+                if (!@chmod($tmp, 0600) || @fwrite($file, $json) !== strlen($json)
+                    || !@fflush($file) || !@fsync($file) || !@rename($tmp, $path)) {
+                    $this->fail();
+                }
+            } finally {
+                if (isset($file) && is_resource($file)) {
+                    fclose($file);
+                    @unlink($tmp);
+                }
             }
         } finally {
-            if (isset($file) && is_resource($file)) {
-                fclose($file);
-                @unlink($tmp);
-            }
+            @flock($lockHandle, LOCK_UN);
+            fclose($lockHandle);
         }
     }
 

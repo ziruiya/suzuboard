@@ -122,8 +122,15 @@ class OrderService
             // Convert each component at the existing money boundary and add in integer cents.
             $priceCents = \App\Utils\MoneyAmount::priceToCents(optional($plan->prices)[$newPeriod]);
             $surcharge = null;
+            // R2-P3-070 (F-P-26-10): no hardcoded plan-id default.
+            // The deployment's human-service plan comes only from
+            // config/human_service.php; when that config is absent
+            // no plan matches and no surcharge is silently applied
+            // to an arbitrary plan.
+            $humanServicePlanId = config('human_service.plan_id');
             if ($humanService
-                && (int) $plan->id === (int) config('human_service.plan_id', 3)
+                && $humanServicePlanId !== null
+                && (int) $plan->id === (int) $humanServicePlanId
                 && $newPeriod !== Plan::PERIOD_RESET_TRAFFIC) {
                 $surcharge = config('human_service.surcharges')[$newPeriod] ?? null;
             }
@@ -370,6 +377,19 @@ class OrderService
             HookManager::call('order.open.before', $order);
 
             $this->user = User::lockForUpdate()->find($order->user_id);
+            if (!$this->user) {
+                // R2-P3-070 (F-P-26-09): a missing user row used to
+                // surface as an uncaught \Error on the next line,
+                // leaving the order in PROCESSING with no trace in
+                // the fulfilment exception queue. Throwing a
+                // RuntimeException rolls the open back and leaves a
+                // logged, retryable failure instead.
+                Log::error('order.open.user_missing', [
+                    'order_id' => $order->id,
+                    'user_id' => $order->user_id,
+                ]);
+                throw new \RuntimeException('Order user not found.');
+            }
             // SB-MONEY-007 (money side): snapshot the group the customer
             // currently holds before buyByPeriod() overwrites it with
             // the new plan's template group.
@@ -660,8 +680,10 @@ class OrderService
             $stats['processed']++;
             if (self::executeOpenObligation($obligation)) {
                 $stats['done']++;
-            } else {
+            } elseif (self::$lastObligationOutcome === 'failed') {
                 $stats['failed']++;
+            } else {
+                $stats['skipped'] = ($stats['skipped'] ?? 0) + 1;
             }
         }
         return $stats;
@@ -714,8 +736,10 @@ class OrderService
             $stats['processed']++;
             if (self::executeOpenObligation($obligation)) {
                 $stats['done']++;
-            } else {
+            } elseif (self::$lastObligationOutcome === 'failed') {
                 $stats['failed']++;
+            } else {
+                $stats['skipped'] = ($stats['skipped'] ?? 0) + 1;
             }
         }
 
@@ -725,18 +749,28 @@ class OrderService
     /**
      * Execute one durable open obligation under a short per-row mutex.
      */
+    /** Outcome of the most recent executeOpenObligation() call. */
+    public static ?string $lastObligationOutcome = null;
+
     public static function executeOpenObligation(OrderOpenObligation $obligation): bool
     {
         $lock = Cache::lock("order-open-obligation-{$obligation->id}", 60);
         if (!$lock->get()) {
+            // R2-P3-070 (F-P-26-11): lock contention is not a failed
+            // execution — nothing ran and no attempt was consumed.
+            // It is reported via $lastObligationOutcome so drain
+            // statistics can keep it out of the failed count.
+            self::$lastObligationOutcome = 'skipped_locked';
             return false;
         }
+        self::$lastObligationOutcome = null;
 
         try {
             $fresh = OrderOpenObligation::find($obligation->id);
             if (!$fresh
                 || $fresh->status === OrderOpenObligation::STATUS_DONE
                 || (int) $fresh->attempts >= OrderOpenObligation::MAX_ATTEMPTS) {
+                self::$lastObligationOutcome = 'skipped_terminal';
                 return false;
             }
 
@@ -753,6 +787,7 @@ class OrderService
                 $fresh->last_error = null;
                 $fresh->done_at = now();
                 $fresh->save();
+                self::$lastObligationOutcome = 'done';
                 return true;
             } catch (\Throwable $e) {
                 $attempts = (int) $fresh->attempts + 1;
@@ -770,6 +805,7 @@ class OrderService
                     'status' => $fresh->status,
                     'error' => $e->getMessage(),
                 ]);
+                self::$lastObligationOutcome = 'failed';
                 return false;
             }
         } finally {
@@ -1056,21 +1092,41 @@ class OrderService
             $lockedUser = User::where('id', $user->id)
                 ->lockForUpdate()
                 ->first(['transfer_enable', 'u', 'd']);
-            TrafficTopupService::activeAmountBytes($user, currentRead: true);
+            // R2-P3-070 (F-P-26-08): this call is a LOCKING read, not
+            // a discarded computation — with currentRead: true it
+            // takes lockForUpdate() on the user's applied topup rows
+            // inside the surrounding transaction, serialising the
+            // surplus basis against concurrent topup grants. The
+            // returned bytes are intentionally NOT subtracted from
+            // origin_quota_gb (topup bytes never enter that base, see
+            // the TRAFFIC-TOPUP comment above); the value is captured
+            // and asserted so the guarantee has a visible landing
+            // point instead of resting on an invisible side effect.
+            $activeTopupBytes = TrafficTopupService::activeAmountBytes($user, currentRead: true);
+            if ($activeTopupBytes < 0) {
+                throw new \RuntimeException('Traffic topup locking read returned a negative total.');
+            }
 
             $paidTotalAmount = ($lastOneTimeOrder->total_amount + $lastOneTimeOrder->balance_amount);
             if (!$paidTotalAmount)
                 return;
 
-            $trafficUnitPrice = $paidTotalAmount / $originQuotaGb;
             // Approximation: user-level cumulative (u + d) is used as consumed
             // traffic because per-order traffic consumption has no separate ledger.
             $usedBytes = ($lockedUser && !$user->isDirty(['u', 'd']))
                 ? ((int) $lockedUser->u + (int) $lockedUser->d)
                 : ((int) $user->u + (int) $user->d);
-            $notUsedTraffic = max(0, $originQuotaGb - Helper::transferToGB($usedBytes));
-            $result = $trafficUnitPrice * $notUsedTraffic;
-            $order->surplus_amount = (int) ($result > 0 ? $result : 0);
+            // R2-P3-070 (F-P-26-07): integer-cents discipline like the
+            // rest of this file's money paths — surplus is
+            // paidTotal * unusedBytes / quotaBytes computed in
+            // integers (intdiv truncation toward zero, the same
+            // direction as the former (int) cast), never via a float
+            // unit price that loses precision on large amounts.
+            $originQuotaBytesInt = (int) $originQuotaBytes;
+            $notUsedBytes = max(0, $originQuotaBytesInt - $usedBytes);
+            $order->surplus_amount = $originQuotaBytesInt > 0
+                ? intdiv((int) $paidTotalAmount * $notUsedBytes, $originQuotaBytesInt)
+                : 0;
             // TOPUP-PAID-20261212: topup orders are not plan value —
             // they must never be marked discounted by an upgrade, or
             // their (already granted) records would point at a
@@ -1227,7 +1283,13 @@ class OrderService
 
     public function paid(string $callbackNo, ?array $paymentEvidence = null): bool
     {
-        return $this->applyPayment($callbackNo, $paymentEvidence) !== self::PAYMENT_FAILED;
+        // R2-P3-070 (F-P-26-03): "paid" means the money side actually
+        // settled (applied now, a replay of the same callback, or an
+        // earlier verified payment). A CANCELLED result means the
+        // order was cancelled before payment — it must never read as
+        // paid to a caller using paid() as a fulfilment basis.
+        return in_array($this->applyPayment($callbackNo, $paymentEvidence),
+            [self::PAYMENT_APPLIED, self::PAYMENT_REPLAY, self::PAYMENT_ALREADY_PAID], true);
     }
 
     // E2 and E3 have independent trust anchors. Legacy evidence remains
@@ -1255,7 +1317,28 @@ class OrderService
                     && $callbackNo === $order->trade_no
                     && ((int) ($order->balance_amount ?? 0) === 0
                         || $this->balanceDeductionExists($order));
-                $admin = $paymentEvidence === null && trim($manual['note'] ?? '') !== ''
+                // R2-P3-070 (F-P-26-04): the manual path's in-file
+                // credentials are validated, not merely present: the
+                // note must be a non-empty string and admin_id a
+                // positive integer (the caller's authenticated admin
+                // id). Anything else in $manual is discarded — only
+                // the whitelisted fields below may reach the audit
+                // event, so the operator attribution cannot be padded
+                // or reshaped by the caller.
+                $manualNote = $manual['note'] ?? null;
+                $manualAdminId = $manual['admin_id'] ?? null;
+                // admin_id shape: a positive int (the authenticated
+                // admin), or null when the calling admin route could
+                // not resolve a user object (the pinned controller
+                // contract — Admin OrderController is admin-route
+                // guarded; MoneyBatch1FixTest calls it with a bare
+                // request). Any other shape (string/object/negative)
+                // is caller-forged and rejected.
+                $adminIdShapeOk = $manualAdminId === null
+                    || (is_int($manualAdminId) && $manualAdminId > 0);
+                $admin = $paymentEvidence === null && $manual !== null
+                    && is_string($manualNote) && trim($manualNote) !== ''
+                    && $adminIdShapeOk
                     && $callbackNo === 'manual_operation_' . $order->trade_no;
                 $releaseState = app(PaymentReleaseStateService::class)->current(true);
                 if (!$balance && !$admin && in_array($releaseState,
@@ -1295,7 +1378,7 @@ class OrderService
 
                 if ($admin) {
                     PaymentEvents::append($order->id, PaymentSource::RECONCILIATION, 'MANUAL_PAID',
-                        ['kind' => 'manual_paid'] + $manual);
+                        ['kind' => 'manual_paid', 'note' => $manualNote, 'admin_id' => $manualAdminId]);
                 }
                 return [$order, self::PAYMENT_APPLIED];
             });
@@ -1305,7 +1388,11 @@ class OrderService
             if ($result === self::PAYMENT_APPLIED) {
                 OrderHandleJob::dispatchSync($order->trade_no);
             }
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
+            // R2-P3-070 (F-P-26-05): \Error (TypeError/ValueError)
+            // inside the transaction must converge on the same
+            // PAYMENT_FAILED contract as \Exception — the DB
+            // transaction has already rolled back either way.
             Log::error($e);
             return self::PAYMENT_FAILED;
         }
@@ -1413,7 +1500,8 @@ class OrderService
 
             HookManager::call('order.cancel.after', $cancelledOrder);
             return true;
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
+            // R2-P3-070 (F-P-26-05): same convergence as applyPayment().
             Log::error($e);
             return false;
         }
@@ -1540,6 +1628,17 @@ class OrderService
                 break;
             case 1:
                 $this->resetTrafficOrFail();
+                break;
+            default:
+                // R2-P3-070 (F-P-26-06): an unknown configured event
+                // id used to be a silent no-op while the order still
+                // completed — the SB-MONEY-009 comment above makes the
+                // configured event part of "opened" semantics, so a
+                // misconfiguration must at least be visible.
+                Log::warning('order.open_event.unknown', [
+                    'order_id' => $this->order->id ?? null,
+                    'event_id' => (int) $eventId,
+                ]);
                 break;
         }
     }

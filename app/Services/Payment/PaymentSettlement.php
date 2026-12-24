@@ -35,7 +35,17 @@ final class PaymentSettlement
             } elseif ($binding || $receipt || $order->callback_no === $txn) {
                 $result = OrderService::PAYMENT_REPLAY;
             } elseif ($state === State::PAUSED_SAFE) {
+                // R2-P3-070 (F-P-26-17, partial): the caller-facing
+                // result stays PAYMENT_FAILED — that string is the
+                // pinned gateway-retry contract (the notify endpoint
+                // answers non-success while paused so the gateway /
+                // poller retries after the state lifts; see the
+                // release-state tests). The pause is distinguished
+                // in the event ledger via detail.paused/result_kind
+                // and in the alert path via the $paused tuple flag,
+                // never by overloading the result string.
                 $detail['paused'] = true;
+                $detail['result_kind'] = 'paused_safe';
             } elseif ((int) $order->status !== Order::STATUS_PENDING) {
                 // callback_no is the receipt ledger's key: the actual upstream transaction
                 // obtained by query, never a synthesized polling callback identifier.
