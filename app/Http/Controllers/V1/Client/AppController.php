@@ -80,10 +80,13 @@ class AppController extends Controller
 
     public function getVersion(Request $request)
     {
-        if (strpos($request->header('user-agent'), 'tidalab/4.0.0') !== false
-            || strpos($request->header('user-agent'), 'tunnelab/4.0.0') !== false
-        ) {
-            if (strpos($request->header('user-agent'), 'Win64') !== false) {
+        $userAgent = (string) $request->header('user-agent', '');
+        // F-P-03-55: match the client family prefix, not one pinned
+        // version string, so a client version bump does not silently
+        // drop the branch (and a missing UA header is handled by the
+        // (string) cast above, F-P-03-54).
+        if (preg_match('#\b(?:tidalab|tunnelab)/#i', $userAgent) === 1) {
+            if (strpos($userAgent, 'Win64') !== false) {
                 $data = [
                         'version' => admin_setting('windows_version'),
                         'download_url' => admin_setting('windows_download_url')

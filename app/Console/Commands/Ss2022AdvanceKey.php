@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Models\Server;
 use App\Services\ServerKeyResolver;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Log;
 
 /**
  * BF A-route transition tool: advance one node's SS2022 key
@@ -104,11 +105,27 @@ class Ss2022AdvanceKey extends Command
             }
         }
 
-        $fill = ['ss2022_key_stage' => $target];
+        $update = ['ss2022_key_stage' => $target];
         if ($target === ServerKeyResolver::STAGE_DUAL_SUBSCRIPTION_STORED) {
-            $fill['ss2022_stage2_at'] = time();
+            $update['ss2022_stage2_at'] = time();
         }
-        $source->forceFill($fill)->saveQuietly();
+        // F-P-03-06: conditional update on the stage read above — a
+        // concurrent run that already moved the stage makes this write
+        // affect 0 rows instead of silently overwriting its decision.
+        $updated = $source->newQuery()
+            ->where('id', $source->id)
+            ->where('ss2022_key_stage', $source->getAttribute('ss2022_key_stage'))
+            ->update($update);
+        if ($updated !== 1) {
+            $this->error("server {$source->id}: stage changed concurrently (expected {$current}); refusing to overwrite, re-run to re-read the current stage");
+            return self::FAILURE;
+        }
+        $source->forceFill($update);
+        Log::info('ss2022.advance_key', [
+            'server_id' => (int) $source->id,
+            'from_stage' => $current,
+            'to_stage' => $target,
+        ]);
         if ($target === ServerKeyResolver::STAGE_DUAL_SUBSCRIPTION_STORED) {
             $this->info("server {$source->id}: stage 2 — subscription now issues the stored key; the legacy key remains accepted during the refresh window");
         } else {

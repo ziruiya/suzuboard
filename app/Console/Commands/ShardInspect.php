@@ -86,9 +86,9 @@ class ShardInspect extends Command
         // B: users on a disabled shard.
         $disabledIds = ServerShard::query()
             ->where('status', ServerShard::STATUS_DISABLED)->pluck('id')->all();
-        $classB = $disabledIds === [] ? collect() : User::query()
-            ->whereIn('shard_id', $disabledIds)->orderBy('id')->pluck('id');
-        $this->reportClass('B_users_on_disabled_shard', $classB->count(), $classB->take(self::ID_LIST_CAP)->all());
+        $classB = $disabledIds === [] ? User::query()->whereRaw('1 = 0') : User::query()
+            ->whereIn('shard_id', $disabledIds)->orderBy('id');
+        $this->reportClass('B_users_on_disabled_shard', $classB->count(), $classB->limit(self::ID_LIST_CAP)->pluck('id')->all());
 
         // C: users pointing at a shard row that does not exist.
         $existing = ServerShard::query()->pluck('id')->all();
@@ -101,9 +101,9 @@ class ShardInspect extends Command
         // F: users on a preparing (status=0) shard.
         $preparingIds = ServerShard::query()
             ->where('status', ServerShard::STATUS_PREPARING)->pluck('id')->all();
-        $classF = $preparingIds === [] ? collect() : User::query()
-            ->whereIn('shard_id', $preparingIds)->orderBy('id')->pluck('id');
-        $this->reportClass('F_users_on_preparing_shard', $classF->count(), $classF->take(self::ID_LIST_CAP)->all());
+        $classF = $preparingIds === [] ? User::query()->whereRaw('1 = 0') : User::query()
+            ->whereIn('shard_id', $preparingIds)->orderBy('id');
+        $this->reportClass('F_users_on_preparing_shard', $classF->count(), $classF->limit(self::ID_LIST_CAP)->pluck('id')->all());
 
         // G: illegal plan x kind combinations (INV-03). Enterprise
         // plans are excluded on purpose (frozen attribution, §3.2).
@@ -112,11 +112,14 @@ class ShardInspect extends Command
                 $q->where(fn ($w) => $w->whereIn('plan_id', ShardAttributionService::PAID_PLAN_IDS)
                         ->whereIn('shard_kind', [ShardAttributionService::KIND_TEMPORARY, ShardAttributionService::KIND_LEGACY]))
                     ->orWhere(fn ($w) => $w->where('plan_id', 1)
-                        ->where('shard_kind', '!=', ShardAttributionService::KIND_FORMAL))
+                        ->where(fn ($k) => $k->where('shard_kind', '!=', ShardAttributionService::KIND_FORMAL)
+                            ->orWhereNull('shard_kind')))
                     ->orWhere(fn ($w) => $w->where('plan_id', 4)
-                        ->where('shard_kind', '!=', ShardAttributionService::KIND_TEMPORARY))
+                        ->where(fn ($k) => $k->where('shard_kind', '!=', ShardAttributionService::KIND_TEMPORARY)
+                            ->orWhereNull('shard_kind')))
                     ->orWhere(fn ($w) => $w->where('plan_id', 2)
-                        ->where('shard_kind', '!=', ShardAttributionService::KIND_LEGACY));
+                        ->where(fn ($k) => $k->where('shard_kind', '!=', ShardAttributionService::KIND_LEGACY)
+                            ->orWhereNull('shard_kind')));
             })
             ->orderBy('id');
         $this->reportClass('G_illegal_plan_kind_combinations', $classG->count(), $classG->limit(self::ID_LIST_CAP)->pluck('id')->all());
@@ -157,14 +160,15 @@ class ShardInspect extends Command
         }
 
         // E: open exceptions past the 24h SLA.
-        $overdue = ShardFulfillmentException::query()
+        $overdueQuery = ShardFulfillmentException::query()
             ->where('state', ShardFulfillmentException::STATE_OPEN)
             ->where('created_at', '<', $now - 86400)
-            ->orderBy('id')
-            ->pluck('id')->all();
-        $this->info(sprintf('E_open_exceptions_over_24h=%d ids=%s', count($overdue), json_encode($overdue)));
+            ->orderBy('id');
+        $overdueTotal = $overdueQuery->count();
+        $overdue = $overdueQuery->limit(self::ID_LIST_CAP)->pluck('id')->all();
+        $this->info(sprintf('E_open_exceptions_over_24h=%d ids=%s', $overdueTotal, json_encode($overdue)));
         if ($overdue !== []) {
-            Log::warning('shard.inspect.exceptions_over_sla', ['exception_ids' => $overdue]);
+            Log::warning('shard.inspect.exceptions_over_sla', ['count' => $overdueTotal, 'exception_ids' => $overdue]);
         }
 
         // H: move convergence deadlines + failed-move disposition surface.

@@ -39,36 +39,53 @@ class Ss2022BackfillKeys extends Command
         $dryRun = (bool) $this->option('dry-run');
         $written = 0;
         $skipped = 0;
+        $failed = 0;
+        $seenSources = [];
         Server::where('type', Server::TYPE_SHADOWSOCKS)
             ->orderBy('id')
-            ->each(function (Server $server) use (&$written, &$skipped, $dryRun) {
-                $existing = $server->getAttribute('ss2022_key');
+            ->each(function (Server $server) use (&$written, &$skipped, &$failed, $dryRun, &$seenSources) {
+                // F-P-03-07: keys live on the key-source node — a child
+                // node resolves through its parent, so writing the
+                // child would strand orphan key material the resolver
+                // never reads. Normalise first, then dedupe per source.
+                $source = ServerKeyResolver::sourceNode($server);
+                if (isset($seenSources[$source->id])) {
+                    return;
+                }
+                $seenSources[$source->id] = true;
+                if ($source->id !== $server->id) {
+                    $this->info("server {$server->id}: takes its key from parent {$source->id}; processing the parent");
+                }
+                $existing = $source->getAttribute('ss2022_key');
                 if (is_string($existing) && $existing !== '') {
                     $skipped++;
-                    $this->info("server {$server->id}: already keyed, skipped");
+                    $this->info("server {$source->id}: already keyed, skipped");
                     return;
                 }
                 if ($dryRun) {
                     $written++;
-                    $this->info("server {$server->id}: [dry-run] would generate stored key and open dual-accept window (stage 1)");
+                    $this->info("server {$source->id}: [dry-run] would generate stored key and open dual-accept window (stage 1)");
                     return;
                 }
                 // F-BFA-1: the key and stage 1 land in a single
                 // write, so a crash can no longer strand a node at
                 // "key written, stage 0" (see ServerKeyResolver).
-                if (ServerKeyResolver::ensureStoredKey($server, ServerKeyResolver::STAGE_DUAL_SUBSCRIPTION_LEGACY)) {
+                if (ServerKeyResolver::ensureStoredKey($source, ServerKeyResolver::STAGE_DUAL_SUBSCRIPTION_LEGACY)) {
                     $written++;
-                    $this->info("server {$server->id}: stored key generated, dual-accept window opened (stage 1)");
+                    $this->info("server {$source->id}: stored key generated, dual-accept window opened (stage 1)");
                 } else {
-                    $skipped++;
-                    $this->info("server {$server->id}: already keyed, skipped");
+                    // F-P-03-08: the already-keyed case was handled
+                    // above, so a false here is a genuine write failure
+                    // and must not be reported as an idempotent skip.
+                    $failed++;
+                    $this->error("server {$source->id}: failed to write stored key");
                 }
             });
         if ($dryRun) {
             $this->info("ss2022 backfill dry-run done: {$written} would be written, {$skipped} already keyed; nothing was written");
         } else {
-            $this->info("ss2022 backfill done: {$written} written, {$skipped} already keyed");
+            $this->info("ss2022 backfill done: {$written} written, {$skipped} already keyed, {$failed} failed");
         }
-        return self::SUCCESS;
+        return $failed > 0 ? self::FAILURE : self::SUCCESS;
     }
 }

@@ -22,7 +22,7 @@ class ResponseEnum
     const USER_SERVICE_LOGOUT_ERROR = [200203, '退出登录失败'];
     const USER_SERVICE_REGISTER_SUCCESS = [200104, '注册成功'];
     const USER_SERVICE_REGISTER_ERROR = [200105, '注册失败'];
-    const USER_ACCOUNT_REGISTERED = [23001, '账号已注册'];
+    const USER_ACCOUNT_REGISTERED = [200106, '账号已注册'];
 
     /*-------------------------------------------------------------------------------------------*/
     // 300开头的表示服务器重定向,指向的别的地方，客户端浏览器必须采取更多操作来实现请求
@@ -61,7 +61,7 @@ class ResponseEnum
     // 服务端操作错误码：500 ~ 599 开头，后拼接 3 位
     // 500 - 内部服务器错误
     const SYSTEM_ERROR = [500001, '服务器错误'];
-    const SYSTEM_UNAVAILABLE = [500002, '服务器正在维护，暂不可用'];
+    const SYSTEM_UNAVAILABLE = [503002, '服务器正在维护，暂不可用'];
     const SYSTEM_CACHE_CONFIG_ERROR = [500003, '缓存配置错误'];
     const SYSTEM_CACHE_MISSED_ERROR = [500004, '缓存未命中'];
     const SYSTEM_CONFIG_ERROR = [500005, '系统配置错误'];

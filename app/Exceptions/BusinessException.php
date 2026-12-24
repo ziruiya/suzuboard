@@ -13,7 +13,14 @@ class BusinessException extends Exception
      */
     public function __construct(array $codeResponse, $info = '')
     {
-        [$code, $message] = $codeResponse;
+        $code = $codeResponse[0] ?? null;
+        $message = $codeResponse[1] ?? null;
+        if (!is_int($code) || !is_string($message)) {
+            throw new \InvalidArgumentException(
+                'BusinessException expects a [int $code, string $message] pair (ResponseEnum shape); got keys: '
+                . implode(',', array_map('strval', array_keys($codeResponse)))
+            );
+        }
         parent::__construct($info ?: $message, $code);
     }
 }

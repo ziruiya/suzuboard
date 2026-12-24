@@ -59,7 +59,9 @@ class DistributionController extends Controller
         }
 
         $vid = $request->cookie('vid');
-        $isNew = !is_string($vid) || $vid === '';
+        // F-P-03-50: only server-issued vids (16 lowercase hex chars) are
+        // accepted as HRW pinning keys; anything else is re-issued.
+        $isNew = !is_string($vid) || preg_match('/\A[0-9a-f]{16}\z/', $vid) !== 1;
         if ($isNew) {
             // Candidate: secrets.token_hex(8) — 16 hex chars.
             $vid = bin2hex(random_bytes(8));
@@ -77,7 +79,10 @@ class DistributionController extends Controller
         $response->headers->set('Vary', 'Cookie');
         if ($isNew) {
             // G-6: Secure + HttpOnly (SameSite=Lax, Max-Age 30 days kept).
-            $response->withCookie(cookie('vid', $vid, 43200, '/', null, true, true, false, 'lax'));
+            // F-P-03-51: Secure follows the request scheme — forcing it on
+            // a plain-HTTP deployment would make the browser never send
+            // the cookie back and silently break pinning there.
+            $response->withCookie(cookie('vid', $vid, 43200, '/', null, $request->isSecure(), true, false, 'lax'));
         }
         return $response;
     }

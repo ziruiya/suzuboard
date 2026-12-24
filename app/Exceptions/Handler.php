@@ -40,8 +40,13 @@ class Handler extends ExceptionHandler
      * @var array<int, string>
      */
     protected $dontFlash = [
+        'current_password',
         'password',
         'password_confirmation',
+        'token',
+        'secret',
+        'api_key',
+        'access_token',
     ];
 
     /**
@@ -185,10 +190,6 @@ class Handler extends ExceptionHandler
      */
     public function register(): void
     {
-        $this->reportable(function (Throwable $e) {
-            //
-        });
-
         $this->renderable(function (InterceptResponseException $e) {
             return $e->getResponse();
         });

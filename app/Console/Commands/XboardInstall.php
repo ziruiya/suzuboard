@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
 use function Laravel\Prompts\confirm;
+use function Laravel\Prompts\password;
 use function Laravel\Prompts\text;
 use function Laravel\Prompts\note;
 use function Laravel\Prompts\select;
@@ -124,7 +125,7 @@ class XboardInstall extends Command
                 }
                 $envConfig['REDIS_HOST'] = text(label: '请输入Redis地址', default: '127.0.0.1', required: true);
                 $envConfig['REDIS_PORT'] = text(label: '请输入Redis端口', default: '6379', required: true);
-                $envConfig['REDIS_PASSWORD'] = text(label: '请输入redis密码(默认: null)', default: '');
+                $envConfig['REDIS_PASSWORD'] = password(label: '请输入redis密码(默认: null)');
                 $redisConfig = [
                     'client' => 'phpredis',
                     'default' => [
@@ -161,7 +162,6 @@ class XboardInstall extends Command
             ;
             $email = !empty($adminAccount) ? $adminAccount : text(
                 label: '请输入管理员账号',
-                default: 'admin@demo.com',
                 required: true,
                 validate: fn(string $email): ?string => match (true) {
                     !filter_var($email, FILTER_VALIDATE_EMAIL) => '请输入有效的邮箱地址.',
@@ -373,7 +373,8 @@ class XboardInstall extends Command
         if (!file_exists(base_path($sqliteFile))) {
             // 创建空文件
             if (!touch(base_path($sqliteFile))) {
-                $this->info("sqlite创建成功: $sqliteFile");
+                $this->error("sqlite创建失败: $sqliteFile");
+                return null;
             }
         }
 
@@ -413,8 +414,9 @@ class XboardInstall extends Command
      *
      * @return array
      */
-    private function configureMysql(): array
+    private function configureMysql(): ?array
     {
+        $attempts = 0;
         while (true) {
             $envConfig = [
                 'DB_CONNECTION' => 'mysql',
@@ -422,7 +424,7 @@ class XboardInstall extends Command
                 'DB_PORT' => text(label: '请输入MySQL数据库端口', default: '3306', required: true),
                 'DB_DATABASE' => text(label: '请输入MySQL数据库名', default: 'xboard', required: true),
                 'DB_USERNAME' => text(label: '请输入MySQL数据库用户名', default: 'root', required: true),
-                'DB_PASSWORD' => text(label: '请输入MySQL数据库密码', required: false),
+                'DB_PASSWORD' => password(label: '请输入MySQL数据库密码'),
             ];
 
             try {
@@ -436,19 +438,23 @@ class XboardInstall extends Command
                 DB::connection('mysql')->getPdo();
 
                 if (!blank(DB::connection('mysql')->select('SHOW TABLES'))) {
-                    if (confirm(label: '检测到数据库中已经存在数据，是否要清空数据库以便安装新的数据？', default: false, yes: '清空', no: '不清空')) {
+                    if (confirm(label: '检测到数据库中已经存在数据，是否要清空数据库以便安装新的数据？', default: false, yes: '清空', no: '退出安装')) {
                         $this->info('正在清空数据库请稍等');
                         $this->call('db:wipe', ['--force' => true]);
                         $this->info('数据库清空完成');
                         return $envConfig;
                     } else {
-                        continue; // 重新输入配置
+                        return null; // 不清空即退出安装（与 SQLite 路径口径一致）
                     }
                 }
 
                 return $envConfig;
             } catch (\Exception $e) {
                 $this->error("MySQL数据库连接失败：" . $e->getMessage());
+                if (++$attempts >= 3) {
+                    $this->error('MySQL数据库连接多次失败，退出安装。');
+                    return null;
+                }
                 $this->info("请重新输入MySQL数据库配置");
             }
         }
@@ -459,8 +465,9 @@ class XboardInstall extends Command
      *
      * @return array
      */
-    private function configurePostgresql(): array
+    private function configurePostgresql(): ?array
     {
+        $attempts = 0;
         while (true) {
             $envConfig = [
                 'DB_CONNECTION' => 'pgsql',
@@ -468,7 +475,7 @@ class XboardInstall extends Command
                 'DB_PORT' => text(label: '请输入PostgreSQL数据库端口', default: '5432', required: true),
                 'DB_DATABASE' => text(label: '请输入PostgreSQL数据库名', default: 'xboard', required: true),
                 'DB_USERNAME' => text(label: '请输入PostgreSQL数据库用户名', default: 'postgres', required: true),
-                'DB_PASSWORD' => text(label: '请输入PostgreSQL数据库密码', required: false),
+                'DB_PASSWORD' => password(label: '请输入PostgreSQL数据库密码'),
             ];
 
             try {
@@ -484,19 +491,23 @@ class XboardInstall extends Command
                 // 检查PostgreSQL数据库是否有表
                 $tables = DB::connection('pgsql')->select("SELECT tablename FROM pg_tables WHERE schemaname = 'public'");
                 if (!blank($tables)) {
-                    if (confirm(label: '检测到数据库中已经存在数据，是否要清空数据库以便安装新的数据？', default: false, yes: '清空', no: '不清空')) {
+                    if (confirm(label: '检测到数据库中已经存在数据，是否要清空数据库以便安装新的数据？', default: false, yes: '清空', no: '退出安装')) {
                         $this->info('正在清空数据库请稍等');
                         $this->call('db:wipe', ['--force' => true]);
                         $this->info('数据库清空完成');
                         return $envConfig;
                     } else {
-                        continue; // 重新输入配置
+                        return null; // 不清空即退出安装（与 SQLite 路径口径一致）
                     }
                 }
 
                 return $envConfig;
             } catch (\Exception $e) {
                 $this->error("PostgreSQL数据库连接失败：" . $e->getMessage());
+                if (++$attempts >= 3) {
+                    $this->error('PostgreSQL数据库连接多次失败，退出安装。');
+                    return null;
+                }
                 $this->info("请重新输入PostgreSQL数据库配置");
             }
         }

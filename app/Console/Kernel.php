@@ -28,8 +28,13 @@ class Kernel extends ConsoleKernel
      */
     protected function schedule(Schedule $schedule): void
     {
-        Cache::put(CacheKey::get('SCHEDULE_LAST_CHECK_AT', null), time());
-        // statistics
+        // F-P-03-34: defining the schedule must be side-effect free — the
+        // last-check heartbeat is written by a scheduled callback when
+        // the scheduler actually runs, not on every artisan boot.
+        $schedule->call(function () {
+            Cache::put(CacheKey::get('SCHEDULE_LAST_CHECK_AT', null), time());
+        })->everyMinute();
+        // v2board
         $schedule->command('xboard:statistics')->dailyAt('0:10')->onOneServer();
         // Shard B2 (design §4.3): daily shard inspection — illegal
         // attribution combinations, paid-unopened rediscovery
@@ -43,7 +48,7 @@ class Kernel extends ConsoleKernel
         $schedule->command('check:traffic-exceeded')->everyMinute()->onOneServer()->withoutOverlapping(10)->runInBackground();
         // reset
         $schedule->command('reset:traffic')->everyMinute()->onOneServer()->withoutOverlapping(10);
-        $schedule->command('reset:log')->daily()->onOneServer();
+        $schedule->command('reset:log')->daily()->onOneServer()->withoutOverlapping(1440);
         // send
         $schedule->command('send:remindMail', ['--force'])->dailyAt('11:30')->onOneServer();
         // subtoken-grace: daily prev-slot cleanup + audit/aggregate retention
@@ -51,9 +56,9 @@ class Kernel extends ConsoleKernel
         // BF-B: panel-central certificate issuance/renewal for centrally managed (new) nodes
         $schedule->command('certs:central-maintain')->dailyAt('03:35')->onOneServer()->withoutOverlapping(30);
         // horizon metrics
-        $schedule->command('horizon:snapshot')->everyFiveMinutes()->onOneServer();
+        $schedule->command('horizon:snapshot')->everyFiveMinutes()->onOneServer()->withoutOverlapping(10);
         // cleanup stale online_count (GC for Redis TTL expiration)
-        $schedule->command('cleanup:online-status')->everyFiveMinutes()->onOneServer();
+        $schedule->command('cleanup:online-status')->everyFiveMinutes()->onOneServer()->withoutOverlapping(10);
         // SB-ENT-INV-01 enterprise inventory: lifecycle every 10 minutes
         // (hold timeouts, expiry grace, waiting-queue drain/escalation);
         // stock health: light probe every 6h, full probe daily.
@@ -108,14 +113,12 @@ class Kernel extends ConsoleKernel
         // log3.retention_days (default 7); audited, batched by timestamp.
         $schedule->command('log3:purge-retention')->dailyAt('00:50')->timezone('UTC')
             ->onOneServer()->withoutOverlapping(30)->runInBackground();
-        // SB-AUTOHEAL H0 (shadow, observe-only). P-06: staggered + capped.
-// [AUTOHEAL SHADOW STOPPED 2026-12-10 by user order]         $schedule->command('autoheal:sync')->everyFiveMinutes()->onOneServer()->withoutOverlapping(5)->runInBackground();
-// [AUTOHEAL SHADOW STOPPED 2026-12-10 by user order]         $schedule->command('autoheal:evaluate')->everyMinute()->onOneServer()->withoutOverlapping(2)->runInBackground();
-// [AUTOHEAL SHADOW STOPPED 2026-12-10 by user order]         $schedule->command('autoheal:maintain checks')->everyFifteenMinutes()->onOneServer()->withoutOverlapping(5)->runInBackground();
-// [AUTOHEAL SHADOW STOPPED 2026-12-10 by user order]         $schedule->command('autoheal:maintain cert')->dailyAt('01:10')->timezone('Asia/Shanghai')
-// [AUTOHEAL SHADOW STOPPED 2026-12-10 by user order]             ->onOneServer()->withoutOverlapping(10)->runInBackground();
-// [AUTOHEAL SHADOW STOPPED 2026-12-10 by user order]         $schedule->command('autoheal:maintain retention')->dailyAt('01:40')->timezone('Asia/Shanghai')
-// [AUTOHEAL SHADOW STOPPED 2026-12-10 by user order]             ->onOneServer()->withoutOverlapping(10)->runInBackground();
+        // SB-AUTOHEAL H0 shadow schedules were removed from this file
+        // (F-P-03-36): they were stopped on 2026-12-10 by user order and
+        // the commented-out definitions were deleted so the live schedule
+        // surface cannot be misread or accidentally re-enabled by an edit.
+        // The stop order itself stays in force; re-enabling autoheal
+        // requires a new explicit user order.
         // backup Timing
         // if (env('ENABLE_AUTO_BACKUP_AND_UPDATE', false)) {
         //     $schedule->command('backup:database', ['true'])->daily()->onOneServer();

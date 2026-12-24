@@ -26,12 +26,19 @@ class TicketTgReply extends Command
     protected $signature = 'ticket:tg-reply {ticket} {payload}';
     protected $description = 'Reply to a ticket as admin from the Telegram ticket bridge (payload = base64 text)';
 
-    public function handle()
+    /** Maximum decoded reply length (bytes) accepted from the bridge. */
+    private const MAX_MESSAGE_BYTES = 10000;
+
+    public function handle(): int
     {
         $ticketId = (int) $this->argument('ticket');
         $message = base64_decode((string) $this->argument('payload'), true);
         if ($message === false || trim($message) === '') {
             $this->error('bad payload');
+            return 1;
+        }
+        if (strlen($message) > self::MAX_MESSAGE_BYTES) {
+            $this->error('payload too long: ' . strlen($message) . ' bytes (max ' . self::MAX_MESSAGE_BYTES . ')');
             return 1;
         }
         $ticket = Ticket::find($ticketId);
@@ -53,7 +60,12 @@ class TicketTgReply extends Command
             $this->error('no enabled admin user');
             return 1;
         }
-        (new TicketService())->replyByAdmin($ticketId, $message, (int) $adminId);
+        try {
+            (new TicketService())->replyByAdmin($ticketId, $message, (int) $adminId);
+        } catch (\Throwable $e) {
+            $this->error('reply failed: ' . $e->getMessage());
+            return 1;
+        }
         Log::info('ticket.tg_reply.sent', ['ticket_id' => $ticketId, 'as_admin_id' => (int) $adminId]);
         $this->info('OK');
         return 0;

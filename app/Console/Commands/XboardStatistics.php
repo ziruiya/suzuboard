@@ -38,18 +38,42 @@ class XboardStatistics extends Command
      *
      * @return mixed
      */
-    public function handle()
+    public function handle(): int
     {
         $startAt = microtime(true);
-        ini_set('memory_limit', -1);
-        // $this->statUser();
-        // $this->statServer();
-        $this->stat();
-        info('统计任务执行完毕。耗时:' . (microtime(true) - $startAt) / 1000);
+        // F-P-03-30: never lift the memory ceiling unconditionally on a
+        // production host; keep the configured limit and only raise it
+        // to a bounded 512M when the configured value is lower.
+        $currentBytes = self::iniSizeToBytes(ini_get('memory_limit'));
+        if ($currentBytes >= 0 && $currentBytes < 512 * 1024 * 1024) {
+            ini_set('memory_limit', '512M');
+        }
+        $ok = $this->stat();
+        info('统计任务执行完毕。耗时:' . (microtime(true) - $startAt));
+        return $ok ? self::SUCCESS : self::FAILURE;
     }
 
 
-    private function stat()
+    /** Parse a PHP ini size shorthand ('512M', '1G', '-1') into bytes; -1 = unlimited. */
+    private static function iniSizeToBytes(string|false $value): int
+    {
+        if ($value === false) {
+            return -1;
+        }
+        $value = trim($value);
+        if ($value === '' || $value === '-1') {
+            return -1;
+        }
+        $number = (int) $value;
+        return match (strtoupper(substr($value, -1))) {
+            'G' => $number * 1024 * 1024 * 1024,
+            'M' => $number * 1024 * 1024,
+            'K' => $number * 1024,
+            default => $number,
+        };
+    }
+
+    private function stat(): bool
     {
         try {
             $endAt = strtotime(date('Y-m-d'));
@@ -65,11 +89,13 @@ class XboardStatistics extends Command
                 ->first();
             if ($statistic) {
                 $statistic->update($data);
-                return;
+                return true;
             }
             Stat::create($data);
-        } catch (\Exception $e) {
+            return true;
+        } catch (\Throwable $e) {
             Log::error($e->getMessage(), ['exception' => $e]);
+            return false;
         }
     }
 }

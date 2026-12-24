@@ -30,6 +30,15 @@ class Ss2022RollbackKey extends Command
 
     public function handle(): int
     {
+        // F-P-03-10: transition-window expiry self-check. This lever only
+        // exists while the legacy derivation is still accepted; once the
+        // deployment window closes the transition (ss2022.accept_legacy_key
+        // off), rolling back would strand the node on a derivation that is
+        // no longer issued or accepted, so the command disables itself.
+        if (!(bool) config('ss2022.accept_legacy_key', true)) {
+            $this->error('ss2022 transition window is closed (ss2022.accept_legacy_key is off); this rollback tool is expired and must be removed at closeout — refusing to run');
+            return self::FAILURE;
+        }
         $server = Server::find((int) $this->argument('server'));
         if (!$server) {
             $this->error('server not found');

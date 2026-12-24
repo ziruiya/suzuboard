@@ -62,7 +62,12 @@ class XboardUpdate extends Command
         $this->info('默认插件检查完成');
 
         $updateService = new UpdateService();
-        $updateService->updateVersionCache();
+        try {
+            $updateService->updateVersionCache();
+        } catch (\Throwable $e) {
+            $this->error('版本缓存刷新失败：' . $e->getMessage());
+            return self::FAILURE;
+        }
         if (!Cache::has(UpdateService::CACHE_VERSION)) {
             $this->error('版本缓存刷新后读回失败，更新中止。');
             return self::FAILURE;
@@ -79,16 +84,20 @@ class XboardUpdate extends Command
             }
         }
 
+        $queueRestarted = false;
         if (config('queue.default') === 'sync') {
             $this->info('horizon:terminate skipped (sync queue, no workers to terminate).');
         } else {
             try {
                 Artisan::call('horizon:terminate');
+                $queueRestarted = true;
             } catch (\Throwable $e) {
                 $this->warn('horizon:terminate skipped: ' . $e->getMessage());
             }
         }
-        $this->info('更新完毕，队列服务已重启，你无需进行任何操作。');
+        $this->info($queueRestarted
+            ? '更新完毕，队列服务已重启，你无需进行任何操作。'
+            : '更新完毕。注意：队列服务未重启（sync 队列或 horizon:terminate 未执行），如使用队列请手动重启。');
         return self::SUCCESS;
     }
 }

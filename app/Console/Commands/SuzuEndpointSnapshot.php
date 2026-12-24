@@ -23,6 +23,10 @@ class SuzuEndpointSnapshot extends Command
 
     public function handle(SuzuEndpointContractService $service): int
     {
+        if ($this->option('verify') && $this->option('all')) {
+            $this->error('--verify and --all cannot be combined: --verify checks existing contracts, --all snapshots every node; pass exactly one');
+            return self::FAILURE;
+        }
         if ($this->option('verify')) {
             return $this->verifyAll($service);
         }
@@ -42,8 +46,17 @@ class SuzuEndpointSnapshot extends Command
             return self::FAILURE;
         }
 
+        $done = [];
+        $failedNodes = [];
         foreach ($servers as $server) {
-            $result = $service->snapshotFromServer($server);
+            try {
+                $result = $service->snapshotFromServer($server);
+            } catch (\Throwable $e) {
+                $failedNodes[] = (int) $server->id;
+                $this->error("node {$server->id} ({$server->host}): snapshot failed: " . $e->getMessage());
+                continue;
+            }
+            $done[] = (int) $server->id;
             $contract = $result['contract'];
             $line = "node {$server->id} ({$server->host}) -> contract #{$contract->id} v{$contract->version} hash " . substr($contract->contract_hash, 0, 12);
             if ($result['alarm']) {
@@ -53,6 +66,14 @@ class SuzuEndpointSnapshot extends Command
             } else {
                 $this->line($line . ' unchanged');
             }
+        }
+        if ($failedNodes !== []) {
+            $this->error(sprintf(
+                'snapshot batch incomplete: completed nodes=[%s] failed nodes=[%s]',
+                implode(',', $done),
+                implode(',', $failedNodes)
+            ));
+            return self::FAILURE;
         }
         return self::SUCCESS;
     }

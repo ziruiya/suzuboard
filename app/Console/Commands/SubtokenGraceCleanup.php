@@ -17,9 +17,15 @@ class SubtokenGraceCleanup extends Command
     protected $signature = 'suzu:subtoken-grace-cleanup';
     protected $description = '订阅 token 宽限：清理到期 prev 与过期审计/聚合记录';
 
-    public function handle(SubscriptionTokenService $service)
+    public function handle(SubscriptionTokenService $service): int
     {
         $summary = $service->cleanupExpired();
+        foreach (['expired_cleared', 'events_deleted', 'stats_deleted'] as $key) {
+            if (!isset($summary[$key]) || !is_numeric($summary[$key])) {
+                $this->error("subtoken-grace cleanup: summary is missing a numeric '{$key}' count; refusing to report success on a drifted service contract");
+                return self::FAILURE;
+            }
+        }
         $this->info(sprintf(
             'subtoken-grace cleanup: expired_cleared=%d events_deleted=%d stats_deleted=%d',
             $summary['expired_cleared'],
