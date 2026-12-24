@@ -24,8 +24,9 @@ class CommissionWithdrawalController extends Controller
         if ($reference === '') {
             return $this->fail([422, 'reference is required']);
         }
+        $adminId = $request->user()?->id;
         try {
-            $settled = DB::transaction(function () use ($reference) {
+            $settled = DB::transaction(function () use ($reference, $adminId) {
                 $withdrawal = CommissionWithdrawal::where('reference', $reference)
                     ->lockForUpdate()
                     ->first();
@@ -60,10 +61,13 @@ class CommissionWithdrawalController extends Controller
                 if (!$withdrawal->save()) {
                     throw new \RuntimeException('Failed to save withdrawal status.');
                 }
+                // F-P-05-15: record the acting admin so the audit
+                // trail can answer who settled this withdrawal.
                 Log::info('commission withdrawal settled', [
                     'reference' => $reference,
                     'user_id' => $user->id,
                     'amount_cents' => $withdrawal->amount_cents,
+                    'admin_id' => $adminId,
                 ]);
                 return 'settled';
             });
@@ -86,8 +90,9 @@ class CommissionWithdrawalController extends Controller
         if ($reference === '') {
             return $this->fail([422, 'reference is required']);
         }
+        $adminId = $request->user()?->id;
         try {
-            $result = DB::transaction(function () use ($reference) {
+            $result = DB::transaction(function () use ($reference, $adminId) {
                 $withdrawal = CommissionWithdrawal::where('reference', $reference)
                     ->lockForUpdate()
                     ->first();
@@ -101,10 +106,12 @@ class CommissionWithdrawalController extends Controller
                 if (!$withdrawal->save()) {
                     throw new \RuntimeException('Failed to save withdrawal status.');
                 }
+                // F-P-05-15: record the acting admin (see settle()).
                 Log::info('commission withdrawal rejected, freeze released', [
                     'reference' => $reference,
                     'user_id' => $withdrawal->user_id,
                     'amount_cents' => $withdrawal->amount_cents,
+                    'admin_id' => $adminId,
                 ]);
                 return 'rejected';
             });

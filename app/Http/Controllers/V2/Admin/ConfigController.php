@@ -21,18 +21,21 @@ class ConfigController extends Controller
     public function getEmailTemplate()
     {
         $path = resource_path('views/mail/');
+        // F-P-05-18: glob() returns false when the directory is
+        // missing/unreadable; normalise to an empty list.
         $files = array_map(function ($item) use ($path) {
             return str_replace($path, '', $item);
-        }, glob($path . '*'));
+        }, glob($path . '*') ?: []);
         return $this->success($files);
     }
 
     public function getThemeTemplate()
     {
         $path = public_path('theme/');
+        // F-P-05-18: glob() false guard (see getEmailTemplate()).
         $files = array_map(function ($item) use ($path) {
             return str_replace($path, '', $item);
-        }, glob($path . '*'));
+        }, glob($path . '*') ?: []);
         return $this->success($files);
     }
 
@@ -78,9 +81,19 @@ class ConfigController extends Controller
         }
         $hookUrl .= '?' . http_build_query(['access_token' => $webhookSecret]);
         $telegramService = new TelegramService($token);
-        $telegramService->getMe();
-        $telegramService->setWebhook(url: $hookUrl);
-        $telegramService->registerBotCommands();
+        // F-P-05-19: an invalid token or a Telegram-side error must
+        // surface as a business error, not an unhandled framework 500.
+        // Note the webhook secret above is already persisted at this
+        // point; it is generated once and reused, so a retry after
+        // fixing the token continues with the same secret.
+        try {
+            $telegramService->getMe();
+            $telegramService->setWebhook(url: $hookUrl);
+            $telegramService->registerBotCommands();
+        } catch (\Throwable $e) {
+            \Log::warning('setTelegramWebhook failed', ['exception_type' => $e::class]);
+            return $this->fail([502, 'Telegram 服务调用失败，请检查 Bot Token 后重试']);
+        }
         $maskedUrl = strtok($hookUrl, '?') . '?access_token=********';
         return $this->success([
             'success' => true,
@@ -302,6 +315,7 @@ class ConfigController extends Controller
             $intervalOldValue = app(SubscribeUpdateIntervalService::class)->hours();
         }
 
+
         // FIX2-P1 (P2-1): an empty value or the fetch() fingerprint
         // placeholder for a secret key means "unchanged" - it must
         // never overwrite the stored secret.
@@ -326,6 +340,13 @@ class ConfigController extends Controller
             'subscribe_template_surfboard' => 'surfboard',
         ];
 
+        // F-P-05-17: pre-save snapshot for the audit insert below
+        // (taken after secret-placeholder filtering, before any write).
+        $auditOldValues = [];
+        foreach ($data as $auditKey => $auditValue) {
+            $auditOldValues[$auditKey] = admin_setting($auditKey);
+        }
+
         foreach ($data as $k => $v) {
             if (isset($templateKeys[$k])) {
                 SubscribeTemplate::setContent($templateKeys[$k], $v);
@@ -336,6 +357,40 @@ class ConfigController extends Controller
                 $themeService->switch($v);
             }
             admin_setting([$k => $v]);
+        }
+
+        // F-P-05-17: one audit row per save() covering every changed
+        // key with old/new values; secret-bearing keys are fingerprinted.
+        try {
+            $changes = [];
+            foreach ($data as $auditKey => $auditValue) {
+                $old = $auditOldValues[$auditKey] ?? null;
+                if ($old === $auditValue) {
+                    continue;
+                }
+                if (in_array($auditKey, self::SECRET_CONFIG_KEYS, true)) {
+                    $changes[$auditKey] = [
+                        'old_fingerprint' => is_string($old) && $old !== '' ? substr(hash('sha256', $old), 0, 8) : null,
+                        'new_fingerprint' => is_string($auditValue) && $auditValue !== '' ? substr(hash('sha256', (string) $auditValue), 0, 8) : null,
+                    ];
+                } else {
+                    $changes[$auditKey] = ['old_value' => $old, 'new_value' => $auditValue];
+                }
+            }
+            if ($changes !== []) {
+                AdminAuditLog::insert([
+                    'admin_id' => $request->user()?->id,
+                    'action' => 'config.save',
+                    'method' => $request->method(),
+                    'uri' => app(RequestLog::class)->sanitizeUri($request->getRequestUri()),
+                    'request_data' => json_encode(['changes' => $changes], JSON_UNESCAPED_UNICODE),
+                    'ip' => $request->getClientIp(),
+                    'created_at' => time(),
+                    'updated_at' => time(),
+                ]);
+            }
+        } catch (\Throwable $e) {
+            \Log::warning('Config save audit write failed', ['exception_type' => $e::class]);
         }
 
         if ($intervalOldValue !== null) {

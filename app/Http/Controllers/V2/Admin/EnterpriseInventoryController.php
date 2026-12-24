@@ -38,7 +38,14 @@ class EnterpriseInventoryController extends Controller
     public function purposes()
     {
         $evaluator = app(EnterpriseBlueprintEvaluator::class);
-        $purposes = EnterprisePurpose::with('config')->orderBy('sort')->get()->map(function (EnterprisePurpose $p) use ($evaluator) {
+        // F-P-05-26: ready-rule counts for all purposes in one grouped
+        // query instead of one count query per purpose (N+1).
+        $readyCounts = EnterpriseInventoryRule::where('status', EnterpriseInventoryRule::STATUS_READY)
+            ->whereNull('kit_id')
+            ->selectRaw('purpose_id, COUNT(*) as aggregate')
+            ->groupBy('purpose_id')
+            ->pluck('aggregate', 'purpose_id');
+        $purposes = EnterprisePurpose::with('config')->orderBy('sort')->get()->map(function (EnterprisePurpose $p) use ($evaluator, $readyCounts) {
             $structure = $evaluator->evaluate($p)['structure'];
             return [
                 'id' => $p->id,
@@ -59,10 +66,7 @@ class EnterpriseInventoryController extends Controller
                 'blueprint_reasons' => $structure['reasons'],
                 'target_level' => $p->config?->target_level ?? EnterpriseInventoryConfig::DEFAULT_TARGET_LEVEL,
                 'current_level' => $p->config?->current_level ?? 0,
-                'ready_rules' => EnterpriseInventoryRule::where('purpose_id', $p->id)
-                    ->where('status', EnterpriseInventoryRule::STATUS_READY)
-                    ->whereNull('kit_id')
-                    ->count(),
+                'ready_rules' => (int) ($readyCounts[$p->id] ?? 0),
             ];
         });
         return $this->success($purposes);
@@ -96,25 +100,43 @@ class EnterpriseInventoryController extends Controller
             }
 
             try {
+                // F-P-05-24: both branches now run in one transaction
+                // under a row lock, and the target_level write joins
+                // the same transaction - previously the direct branch
+                // wrote the blueprint and the target level in two
+                // separate, unlocked writes that could half-apply.
                 DB::transaction(function () use ($params, $machineId, $purpose) {
                     ServerMachine::where('id', $machineId)->lockForUpdate()->first();
                     MachineExclusivityGuard::assertNotFulfillmentMachine($machineId, 'enterprise purpose');
                     $lockedPurpose = EnterprisePurpose::lockForUpdate()->findOrFail($purpose->id);
                     $lockedPurpose->fill(collect($params)->except(['purpose_id', 'target_level'])->all());
                     $lockedPurpose->save();
+                    if (isset($params['target_level'])) {
+                        EnterpriseInventoryConfig::updateOrCreate(
+                            ['purpose_id' => $lockedPurpose->id],
+                            ['target_level' => $params['target_level']]
+                        );
+                    }
                 });
             } catch (\InvalidArgumentException $e) {
                 return $this->fail([422, $e->getMessage()]);
             }
         } else {
-            $purpose->fill(collect($params)->except(['purpose_id', 'target_level'])->all());
-            $purpose->save();
-        }
-        if (isset($params['target_level'])) {
-            EnterpriseInventoryConfig::updateOrCreate(
-                ['purpose_id' => $purpose->id],
-                ['target_level' => $params['target_level']]
-            );
+            try {
+                DB::transaction(function () use ($params, $purpose) {
+                    $lockedPurpose = EnterprisePurpose::lockForUpdate()->findOrFail($purpose->id);
+                    $lockedPurpose->fill(collect($params)->except(['purpose_id', 'target_level'])->all());
+                    $lockedPurpose->save();
+                    if (isset($params['target_level'])) {
+                        EnterpriseInventoryConfig::updateOrCreate(
+                            ['purpose_id' => $lockedPurpose->id],
+                            ['target_level' => $params['target_level']]
+                        );
+                    }
+                });
+            } catch (\InvalidArgumentException $e) {
+                return $this->fail([422, $e->getMessage()]);
+            }
         }
         return $this->success(true);
     }
@@ -125,6 +147,9 @@ class EnterpriseInventoryController extends Controller
             ->when($request->input('purpose_id'), fn($q) => $q->where('purpose_id', $request->input('purpose_id')))
             ->when($request->input('status'), fn($q) => $q->where('status', $request->input('status')))
             ->orderByDesc('id')
+            // F-P-05-26: bounded like alerts()/intents() (limit 200
+            // there); kits carry eager-loaded relations, cap at 500.
+            ->limit(500)
             ->get()
             ->map(fn(EnterpriseInventoryKit $kit) => $this->presentKit($kit));
         return $this->success($kits);
@@ -384,10 +409,18 @@ class EnterpriseInventoryController extends Controller
         if ($exists) {
             return $this->fail([422, 'a rule for this provider + entry port + role already exists']);
         }
-        $rule = EnterpriseInventoryRule::create([
-            ...$params,
-            'status' => EnterpriseInventoryRule::STATUS_READY,
-        ]);
+        // F-P-05-25: the exists() pre-check is racy; a concurrent
+        // insert that loses the race hits the DB unique index - map
+        // that QueryException to the same 422 business response
+        // instead of an unhandled 500.
+        try {
+            $rule = EnterpriseInventoryRule::create([
+                ...$params,
+                'status' => EnterpriseInventoryRule::STATUS_READY,
+            ]);
+        } catch (\Illuminate\Database\QueryException $e) {
+            return $this->fail([422, 'a rule for this provider + entry port + role already exists']);
+        }
         if ($params['provider'] === EnterprisePurpose::PROVIDER_CSMZZMB) {
             $capacity->evaluate();
         }
@@ -400,6 +433,8 @@ class EnterpriseInventoryController extends Controller
             ->when($request->input('purpose_id'), fn($q) => $q->where('purpose_id', $request->input('purpose_id')))
             ->when($request->input('status'), fn($q) => $q->where('status', $request->input('status')))
             ->orderBy('id')
+            // F-P-05-26: bounded response (see kits()).
+            ->limit(500)
             ->get();
         return $this->success($rules);
     }
@@ -495,10 +530,13 @@ class EnterpriseInventoryController extends Controller
         if (!$alert) {
             return $this->fail([404, 'alert not found']);
         }
-        $alert->status = $request->input('resolve')
+        // F-P-05-27: parse with boolean() - the raw input treats the
+        // string 'false' as truthy and would wrongly resolve alerts.
+        $resolve = $request->boolean('resolve');
+        $alert->status = $resolve
             ? EnterpriseInventoryAlert::STATUS_RESOLVED
             : EnterpriseInventoryAlert::STATUS_ACKED;
-        if ($request->input('resolve')) {
+        if ($resolve) {
             $alert->resolved_at = now();
         }
         $alert->save();

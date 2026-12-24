@@ -47,12 +47,17 @@ class TicketController extends Controller
     public function save(TicketSave $request)
     {
         $ticketService = new TicketService();
-        $ticketService->createTicket(
+        // F-P-05-07: honour the service result - a falsy return means
+        // the ticket was not created and must not read as success.
+        $ticket = $ticketService->createTicket(
             $request->user()->id,
             $request->input('subject'),
             $request->input('level'),
             $request->input('message')
         );
+        if (!$ticket) {
+            return $this->fail([500, __('Ticket creation failed')]);
+        }
         return $this->success(true);
 
     }
@@ -74,8 +79,12 @@ class TicketController extends Controller
         if ($ticket->status) {
             return $this->fail([400, __('The ticket is closed and cannot be replied')]);
         }
-        if ((int) admin_setting('ticket_must_wait_reply', 0) && $request->user()->id == $this->getLastMessage($ticket->id)->user_id) {
-            return $this->fail(codeResponse: [400, __('Please wait for the technical enginneer to reply')]);
+        // F-P-05-06: a ticket with zero messages has no last message;
+        // guard the dereference instead of 500ing on ->user_id of null.
+        $lastMessage = $this->getLastMessage($ticket->id);
+        if ((int) admin_setting('ticket_must_wait_reply', 0) && $lastMessage && $request->user()->id == $lastMessage->user_id) {
+            // F-P-05-08: user-visible spelling corrected.
+            return $this->fail(codeResponse: [400, __('Please wait for the technical engineer to reply')]);
         }
         $ticketService = new TicketService();
         if (

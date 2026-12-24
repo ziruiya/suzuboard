@@ -15,11 +15,9 @@ use App\Services\AuthService;
 use App\Services\Plugin\HookManager;
 use App\Services\SubscriptionTokenService;
 use App\Services\UserService;
-use App\Utils\CacheKey;
 use App\Utils\Helper;
 use Illuminate\Http\Request;
 use Laravel\Sanctum\PersonalAccessToken;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 class UserController extends Controller
@@ -175,19 +173,21 @@ class UserController extends Controller
         // visible to the user at next login, not only via email. (The
         // authenticated user carries the id; the select() above does not.)
         $user['token_notice'] = app(SubscriptionTokenService::class)->adminResetNotice($request->user());
-        // 2026-12-05 migration-card fix: the migration prompt's judgement.
-        // A user still "needs migration" only while no rotation through
-        // SubscriptionTokenService has ever issued their current link
-        // (token_migrated_at empty) AND the account predates the subscribe
-        // address change announced 2026-11-06 13:16:37 JST (epoch
-        // 1793938597) - accounts created after the announcement received
-        // the new address from day one. A missing/zero created_at is
-        // treated as pre-announcement (prompt shows: the safe direction).
+        // Migration-card judgement. A user still "needs migration"
+        // only while no rotation through SubscriptionTokenService has
+        // ever issued their current link (token_migrated_at empty)
+        // AND the account predates the subscribe-address changeover.
+        // F-P-05-10: the changeover instant is deployment configuration
+        // (config/subscribe.php), not a hardcoded epoch constant with
+        // the announcement timestamp embedded in this controller.
+        // A missing/zero created_at is treated as pre-changeover
+        // (prompt shows: the safe direction).
         $migratedAt = $user->token_migrated_at ? (int) $user->token_migrated_at : null;
         $createdRaw = $user->created_at;
         $createdAt = $createdRaw ? (is_numeric($createdRaw) ? (int) $createdRaw : (int) $createdRaw->getTimestamp()) : 0;
+        $changeoverEpoch = (int) config('subscribe.migration_changeover_epoch', 0);
         $user['token_migration'] = [
-            'needed' => $migratedAt === null && $createdAt < 1793938597,
+            'needed' => $migratedAt === null && $createdAt < $changeoverEpoch,
             'migrated_at' => $migratedAt,
         ];
         if ($user->plan_id) {
@@ -282,7 +282,19 @@ class UserController extends Controller
                 }
             });
         } catch (\Exception $e) {
-            return $this->fail([400, $e->getMessage()]);
+            // F-P-05-11: only the known business messages raised inside
+            // the transaction may reach the client; any other (DB /
+            // model layer) exception text is internal and is replaced
+            // with a generic transfer failure.
+            $knownMessages = [
+                __('The user does not exist'),
+                __('Insufficient commission balance'),
+                __('Transfer failed'),
+            ];
+            $message = in_array($e->getMessage(), $knownMessages, true)
+                ? $e->getMessage()
+                : __('Transfer failed');
+            return $this->fail([400, $message]);
         }
         return $this->success(true);
     }
@@ -296,7 +308,24 @@ class UserController extends Controller
             return $this->fail([401, __('Unauthenticated')]);
         }
 
-        $url = $this->loginService->generateQuickLoginUrl($user, $request->input('redirect'), (int) $session->id);
+        // F-P-05-12: the redirect target is converged here, at the
+        // controller layer, to in-app relative targets only. Absolute
+        // URLs, protocol-relative targets, backslash tricks and
+        // scheme payloads are rejected before the service signs a
+        // quick-login URL carrying them.
+        $redirect = $request->input('redirect');
+        if ($redirect !== null && $redirect !== '') {
+            if (!is_string($redirect)
+                || str_contains($redirect, '://')
+                || str_starts_with($redirect, '//')
+                || str_starts_with($redirect, '\\')
+                || str_contains($redirect, '\\')
+                || preg_match('/^[a-zA-Z][a-zA-Z0-9+.-]*:/', $redirect)
+                || preg_match('/[\x00-\x20]/', $redirect)) {
+                return $this->fail([400, __('Invalid redirect')]);
+            }
+        }
+        $url = $this->loginService->generateQuickLoginUrl($user, $redirect, (int) $session->id);
         return $this->success($url);
     }
 }

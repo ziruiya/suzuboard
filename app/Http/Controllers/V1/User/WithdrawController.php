@@ -29,17 +29,18 @@ class WithdrawController extends Controller
         if ((int) admin_setting('withdraw_close_enable', 0)) {
             return $this->fail([400, 'Unsupported withdraw']);
         }
-        if (
-            !in_array(
-                $request->input('withdraw_method'),
-                admin_setting('commission_withdraw_method', Dict::withdrawMethodWhitelistDefault())
-            )
-        ) {
+        // F-P-05-13: strict comparison against the whitelist and the
+        // canonical whitelist entry (not the raw request value) is
+        // what gets stored as the withdrawal method.
+        $withdrawMethods = (array) admin_setting('commission_withdraw_method', Dict::withdrawMethodWhitelistDefault());
+        $withdrawMethodIndex = array_search($request->input('withdraw_method'), $withdrawMethods, true);
+        if ($withdrawMethodIndex === false) {
             return $this->fail([422, __('Unsupported withdrawal method')]);
         }
+        $withdrawMethod = $withdrawMethods[$withdrawMethodIndex];
         $limit = admin_setting('commission_withdraw_limit', 100);
         try {
-            DB::transaction(function () use ($request, $limit) {
+            DB::transaction(function () use ($request, $limit, $withdrawMethod) {
                 $user = User::lockForUpdate()->find($request->user()->id);
                 if (!$user) {
                     throw new ApiException(__('The user does not exist'));
@@ -57,7 +58,7 @@ class WithdrawController extends Controller
                     'user_id' => $user->id,
                     'reference' => 'CW-' . Helper::guid(),
                     'amount_cents' => $available,
-                    'method' => $request->input('withdraw_method'),
+                    'method' => $withdrawMethod,
                     'account' => $request->input('withdraw_account'),
                     'status' => CommissionWithdrawal::STATUS_PENDING,
                 ]);

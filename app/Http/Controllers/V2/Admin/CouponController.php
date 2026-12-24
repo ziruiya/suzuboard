@@ -58,8 +58,14 @@ class CouponController extends Controller
     }
     public function fetch(Request $request)
     {
-        $current = $request->input('current', 1);
-        $pageSize = $request->input('pageSize', 10);
+        // F-P-05-23: bound the pagination parameters; an unchecked
+        // pageSize could pull the whole coupon table in one response.
+        $request->validate([
+            'current' => 'nullable|integer|min:1',
+            'pageSize' => 'nullable|integer|min:1|max:100',
+        ]);
+        $current = (int) $request->input('current', 1);
+        $pageSize = (int) $request->input('pageSize', 10);
         $builder = Coupon::query();
         $this->applyFiltersAndSorts($request, $builder);
         $coupons = $builder
@@ -131,9 +137,16 @@ class CouponController extends Controller
                 return $this->fail([500, '创建失败']);
             }
         } else {
+            // F-P-05-20: a missing coupon id must take the same 400202
+            // business path as show()/drop(), not dereference null
+            // (an \Error the old \Exception catch could not catch).
+            $couponToUpdate = Coupon::find($request->input('id'));
+            if (!$couponToUpdate) {
+                return $this->fail([400202, '优惠券不存在']);
+            }
             try {
-                Coupon::find($request->input('id'))->update($params);
-            } catch (\Exception $e) {
+                $couponToUpdate->update($params);
+            } catch (\Throwable $e) {
                 \Log::error($e);
                 return $this->fail([500, '保存失败']);
             }
@@ -158,11 +171,13 @@ class CouponController extends Controller
             if (
                 !Coupon::insert(array_map(function ($item) use ($coupon) {
                     // format data
+                    // F-P-05-22: encode this row's own fields ($item),
+                    // not the outer template row's ($coupon).
                     if (isset($item['limit_plan_ids']) && is_array($item['limit_plan_ids'])) {
-                        $item['limit_plan_ids'] = json_encode($coupon['limit_plan_ids']);
+                        $item['limit_plan_ids'] = json_encode($item['limit_plan_ids']);
                     }
                     if (isset($item['limit_period']) && is_array($item['limit_period'])) {
-                        $item['limit_period'] = json_encode($coupon['limit_period']);
+                        $item['limit_period'] = json_encode($item['limit_period']);
                     }
                     return $item;
                 }, $coupons))

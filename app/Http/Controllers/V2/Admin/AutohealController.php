@@ -20,20 +20,36 @@ class AutohealController extends Controller
             ->select('o.id', 'o.object_type', 'o.object_key', 'o.display_name', 'o.parent_object_id',
                 'o.lifecycle_state', 'o.fixed_exit_dependency',
                 'h.health_state', 'h.fault_domain', 'h.remediation_state', 'h.root_event_id', 'h.last_evidence_at')
-            ->orderBy('o.object_type')->orderBy('o.id')->get();
+            // F-P-05-14: bounded like the other collections below.
+            ->orderBy('o.object_type')->orderBy('o.id')->limit(1000)->get();
 
-        $edges = DB::table('autoheal_object_edges')->get(['from_object_id', 'to_object_id', 'edge_type']);
+        $edges = DB::table('autoheal_object_edges')->limit(1000)->get(['from_object_id', 'to_object_id', 'edge_type']);
 
         $rootEvents = DB::table('autoheal_root_events as re')
             ->select('re.*')
-            ->orderByDesc('re.id')->limit(50)->get()
-            ->map(function ($e) {
-                $e->objects = DB::table('autoheal_root_event_objects')->where('root_event_id', $e->id)
-                    ->get(['object_id', 'is_root_cause']);
-                $e->impact = DB::table('autoheal_impact_estimates')->where('root_event_id', $e->id)
-                    ->orderByDesc('id')->first();
-                return $e;
-            });
+            ->orderByDesc('re.id')->limit(50)->get();
+        // F-P-05-14: the per-event objects/impact lookups were an N+1
+        // (up to 100 extra queries for 50 events); batch both lookups
+        // once and group in memory. Impact keeps "latest row per event"
+        // semantics (rows arrive id-desc, first per event wins).
+        $eventIds = $rootEvents->pluck('id')->all();
+        $objectsByEvent = $eventIds === [] ? collect() : DB::table('autoheal_root_event_objects')
+            ->whereIn('root_event_id', $eventIds)
+            ->get(['root_event_id', 'object_id', 'is_root_cause'])
+            ->groupBy('root_event_id');
+        $impactByEvent = [];
+        if ($eventIds !== []) {
+            foreach (DB::table('autoheal_impact_estimates')->whereIn('root_event_id', $eventIds)->orderByDesc('id')->get() as $impact) {
+                $impactByEvent[$impact->root_event_id] ??= $impact;
+            }
+        }
+        $rootEvents = $rootEvents->map(function ($e) use ($objectsByEvent, $impactByEvent) {
+            $e->objects = ($objectsByEvent->get($e->id) ?? collect())
+                ->map(fn ($o) => (object) ['object_id' => $o->object_id, 'is_root_cause' => $o->is_root_cause])
+                ->values();
+            $e->impact = $impactByEvent[$e->id] ?? null;
+            return $e;
+        });
 
         return response()->json([
             'shadow_only' => true,
@@ -43,7 +59,7 @@ class AutohealController extends Controller
             'sim_transactions' => DB::table('autoheal_sim_transactions')->orderByDesc('id')->limit(100)->get(),
             'alerts' => DB::table('autoheal_alerts')->orderByDesc('id')->limit(100)->get(),
             'system_checks' => DB::table('autoheal_system_checks')->orderByDesc('id')->limit(20)->get(),
-            'credential_checks' => DB::table('autoheal_credential_checks')->get(),
+            'credential_checks' => DB::table('autoheal_credential_checks')->limit(100)->get(),
         ]);
     }
 }

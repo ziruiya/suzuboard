@@ -9,13 +9,12 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
 
 /**
- * GLOBAL-ENTRY-20261221: same-origin relay for the global-site entry
- * in the user panel sidebar (design §4, approach A).
+ * Same-origin relay for the global-site entry in the user panel
+ * sidebar (approach A).
  *
- * The SPA cannot call browser-api directly - browser-api sends no
- * CORS headers and the panel is served from rotating issuance names,
- * so every panel origin is cross-origin to www.suzu.life. This
- * endpoint performs the ticket call server-side instead:
+ * The SPA cannot call the ticket API directly (no CORS headers on
+ * that API and the panel origin differs), so this endpoint performs
+ * the ticket call server-side instead:
  *
  *   POST /api/v1/user/sso/globalTicket   (user middleware)
  *     -> POST {SSO_BROWSER_API_BASE}/auth/ticket
@@ -28,20 +27,20 @@ use Illuminate\Support\Facades\Http;
  *    request body is read, so the client can never steer the ticket
  *    to another origin (no open redirect, no allowlist bypass).
  *  - The browser's Origin header is NOT forwarded; the loopback call
- *    carries none, which is exactly what browser-api's origin
+ *    carries none, which is exactly what the ticket API's origin
  *    consistency check expects.
  *  - The ticket value and the Authorization header never touch a
  *    log: this route group has no request-logging middleware and
  *    this controller logs nothing.
  *  - Entitlement is not judged here. The relay only ferries the
- *    caller's credential; browser-api verifies it against
- *    /user/info and computes plan_valid itself.
+ *    caller's credential; the ticket API verifies it and computes
+ *    entitlement itself.
  *
- * Error mapping (design §4.3):
- *  - browser-api 401 (invalid_auth) -> 401 "login expired" wording;
- *  - browser-api 503 (store_unavailable) and any transport failure
+ * Error mapping:
+ *  - ticket API 401 (invalid_auth) -> 401 "login expired" wording;
+ *  - ticket API 503 (store_unavailable) and any transport failure
  *    or timeout -> 503 "global site temporarily unavailable";
- *  - any other browser-api error -> its own message is passed
+ *  - any other ticket API error -> its own message is passed
  *    through in the standard fail envelope at its own HTTP status.
  *    A redirect_url is only ever produced from a verified ticket
  *    response - failures never fabricate a jump.

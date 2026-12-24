@@ -14,10 +14,14 @@ class TelegramController extends Controller
     {
         $telegramService = new TelegramService();
         $response = $telegramService->getMe();
-        $data = [
-            'username' => $response->result->username
-        ];
-        return $this->success($data);
+        // F-P-05-05: getMe() may return an error-shaped payload (bot
+        // unconfigured / token invalid / Telegram-side error) with no
+        // result->username; degrade to a business error, not a 500.
+        $username = $response->result->username ?? null;
+        if (!is_string($username) || $username === '') {
+            return $this->fail([503, __('Telegram bot is unavailable')]);
+        }
+        return $this->success(['username' => $username]);
     }
 
     /**
