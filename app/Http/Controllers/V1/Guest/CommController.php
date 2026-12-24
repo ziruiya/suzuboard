@@ -98,8 +98,8 @@ class CommController extends Controller
 
         $global = CacheKey::get('LOCAL_CAPTCHA_GLOBAL_RATE_LIMIT', 'ALL');
         if (!$rateLimit->reserve($global, [
-            $global => 300,
-            CacheKey::get('LOCAL_CAPTCHA_IP_RATE_LIMIT', (string) $request->ip()) => 15,
+            $global => LocalCaptchaService::CHALLENGE_GLOBAL_LIMIT,
+            CacheKey::get('LOCAL_CAPTCHA_IP_RATE_LIMIT', (string) $request->ip()) => LocalCaptchaService::CHALLENGE_IP_LIMIT,
         ], 60)) {
             return $this->fail([429, __('Too many requests')]);
         }

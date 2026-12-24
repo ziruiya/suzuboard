@@ -25,6 +25,10 @@ class LocalCaptchaService
 {
     public const TTL_SECONDS = 300;
 
+    /** Challenge-issuance caps enforced by the guest captcha endpoint. */
+    public const CHALLENGE_GLOBAL_LIMIT = 300;
+    public const CHALLENGE_IP_LIMIT = 15;
+
     // F-P-21-13: 6 characters from the 32-symbol charset (~1.07e9
     // combinations, up from ~1.05e6 at length 4), rendered with
     // per-character scale/shear distortion - see renderPng().

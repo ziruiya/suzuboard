@@ -344,6 +344,35 @@ class MoneyBatch1FixTest extends TestCase
         $this->assertNull($fresh->paid_at);
     }
 
+    public function test_cancelled_receipt_without_amount_via_real_notify_chain_is_not_recorded(): void
+    {
+        // F-TP-13-26: same no-amount branch as the callHandle case
+        // below, but driven through the real EPay notify chain —
+        // signature verification, plugin fact construction from the
+        // gateway query, then the handler. The gateway query response
+        // is stripped of its amount, so no verifiable amount exists.
+        $gateway = $this->makeEpayGateway();
+        $user = $this->makeUser();
+        $plan = $this->makePlan();
+        $order = $this->makeOrder($user, $plan);
+        $this->assertTrue((new OrderService($order))->cancel());
+
+        $callback = $this->epayCallback($order, '29.00', 'EPAY-NOAMT-REAL');
+        $queryResponse = $this->responses['EPAY-NOAMT-REAL'];
+        unset($queryResponse['money']);
+        $this->responses['EPAY-NOAMT-REAL'] = $queryResponse;
+        $this->lastResponse = $queryResponse;
+
+        $response = $this->call('POST', "/api/v1/guest/payment/notify/EPay/{$gateway->uuid}", $callback);
+
+        $response->assertStatus(400);
+        $fresh = Order::findOrFail($order->id);
+        $this->assertSame(Order::STATUS_CANCELLED, $fresh->status);
+        $this->assertNull($fresh->callback_no);
+        $this->assertNull($fresh->paid_at);
+        $this->assertDatabaseMissing('suzu_order_receipts', ['callback_no' => 'EPAY-NOAMT-REAL']);
+    }
+
     public function test_cancelled_receipt_uses_contract_currency(): void
     {
         $order = $this->makeOrder($this->makeUser(), $this->makePlan());

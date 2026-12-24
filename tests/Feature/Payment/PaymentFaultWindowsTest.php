@@ -10,7 +10,7 @@ use App\Services\OrderService;
 use App\Services\Payment\{PaymentEvents, PaymentSource};
 use App\Services\Plugin\HookManager;
 use Illuminate\Queue\Events\JobProcessing;
-use Illuminate\Support\Facades\{Artisan, Event};
+use Illuminate\Support\Facades\{Artisan, DB, Event, Schema};
 
 class PaymentFaultWindowsTest extends VerificationCase
 {
@@ -30,6 +30,13 @@ class PaymentFaultWindowsTest extends VerificationCase
         $expiry = $this->buyer->fresh()->expired_at;
         $this->assertGreaterThan(time(), $expiry);
         $this->assertLessThan(time() + 32 * 86400, $expiry);
+        // F-TP-13-37: pin the exact renewal — the fixture order is
+        // monthly, so expiry must be paid_at + exactly one month.
+        $paidAt = (int) $this->order->fresh()->paid_at;
+        $this->assertSame(
+            \Carbon\Carbon::createFromTimestamp($paidAt)->addMonths(1)->timestamp,
+            (int) $expiry
+        );
         (new OrderHandleJob($this->order->trade_no))->handle();
         $this->assertSame($expiry, $this->buyer->fresh()->expired_at);
         $this->assertDatabaseCount(PaymentEvents::BINDINGS, 1);
@@ -141,6 +148,48 @@ class PaymentFaultWindowsTest extends VerificationCase
         $this->recovered();
     }
 
+    public function test_w6_exhaustion_through_real_queue_worker(): void
+    {
+        // F-TP-13-36: drive the job through the real queue worker —
+        // framework-side tries/backoff bookkeeping and the failed()
+        // callback — instead of hand-calling handle()/failed().
+        // The test schema has no jobs table (only failed_jobs), so
+        // create the standard queue table for this test.
+        Schema::create('jobs', function ($table) {
+            $table->id();
+            $table->string('queue')->index();
+            $table->longText('payload');
+            $table->unsignedTinyInteger('attempts');
+            $table->unsignedInteger('reserved_at')->nullable();
+            $table->unsignedInteger('available_at');
+            $table->unsignedInteger('created_at');
+        });
+        config()->set('queue.default', 'database');
+        $this->payment->update(['payment' => 'unavailable']);
+
+        PollPaymentVerificationJob::dispatch($this->order->id);
+        $this->assertSame(1, DB::table('jobs')->count());
+
+        // Each worker run makes exactly one attempt; travelling past
+        // the backoff (15s, then 60s) makes the job available again.
+        // After the third attempt the framework exhausts the job.
+        for ($i = 0; $i < 3; $i++) {
+            Artisan::call('queue:work', ['--once' => true, '--queue' => 'order_handle', '--sleep' => 0, '--tries' => 3]);
+            $this->travel(61)->seconds();
+        }
+
+        $this->assertSame(0, DB::table('jobs')->count());
+        $this->assertSame(1, DB::table('failed_jobs')->count());
+        $this->assertStringContainsString('[high]', end($this->alerts));
+        $this->assertSame(Order::STATUS_PENDING, $this->order->fresh()->status);
+
+        // Manual rescan still recovers the order afterwards.
+        config()->set('queue.default', 'sync');
+        $this->payment->update(['payment' => 'EPay']);
+        Artisan::call('payment:poll-pending');
+        $this->recovered();
+    }
+
     public function test_w6_permanent_failure_and_manual_rescan(): void
     {
         $job = new PollPaymentVerificationJob($this->order->id);
@@ -153,7 +202,7 @@ class PaymentFaultWindowsTest extends VerificationCase
                 $failures++;
             }
         }
-        $this->assertSame(3, $failures);
+        $this->assertSame($job->tries, $failures);
         $job->failed($e);
         $this->assertStringContainsString('[high]', end($this->alerts));
         $this->assertSame(Order::STATUS_PENDING, $this->order->fresh()->status);

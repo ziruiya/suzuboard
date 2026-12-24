@@ -140,6 +140,14 @@ class EmailVerifyGuardTest extends TestCase
         ], $data);
         $this->travel(91)->seconds();
         $this->assertSame('turnstile', CaptchaService::appCaptchaMode());
+
+        // F-TP-13-09: after the 90s window lapses the anomaly counter
+        // restarts — one more rejected challenge counts as 1 (not 3),
+        // does not flip a second time and writes no second audit row.
+        $this->send('a@one.example')->assertStatus(400);
+        $this->assertSame(1, Cache::get(CacheKey::get('APP_EMAIL_VERIFY_ANOMALY_RATE_LIMIT', 'ALL')));
+        $this->assertSame('turnstile', CaptchaService::appCaptchaMode());
+        $this->assertCount(1, AdminAuditLog::where('action', EmailVerifyGuardService::AUDIT_ACTION_AUTO_FLIP)->get());
     }
 
     public function test_anomaly_tripwire_does_not_flip_when_already_turnstile(): void

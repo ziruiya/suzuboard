@@ -111,6 +111,25 @@ class CommissionPayoutGuardTest extends TestCase
         $this->assertSame(1, (int) Order::findOrFail($order->id)->commission_status);
     }
 
+    public function test_payout_skips_queued_order_that_was_cancelled(): void
+    {
+        $plan = $this->makePlan();
+        $inviter = $this->makeUser('inviter@example.com');
+        $buyer = $this->makeUser('buyer@example.com');
+        // F-TP-13-20: cancelled is a distinct guard branch from
+        // pending — a queued-but-cancelled order must not pay out.
+        $order = $this->makeCommissionOrder($buyer, $inviter, $plan, [
+            'status' => Order::STATUS_CANCELLED,
+            'commission_status' => 1,
+        ]);
+
+        (new CheckCommission())->autoPayCommission();
+
+        $this->assertSame(0, (int) $inviter->fresh()->commission_balance);
+        $this->assertSame(0, CommissionLog::count());
+        $this->assertSame(1, (int) Order::findOrFail($order->id)->commission_status);
+    }
+
     public function test_payout_pays_a_completed_order_exactly_once(): void
     {
         $plan = $this->makePlan();

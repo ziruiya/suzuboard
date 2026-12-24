@@ -100,13 +100,19 @@ class AuthTicketRevocationTest extends TestCase
     {
         // Several routes share the suffix (V1 user routes vs the V2
         // admin surface); the admin one is the route under test.
+        $matches = [];
         foreach (Route::getRoutes() as $route) {
             if (str_ends_with($route->uri(), $suffix)
                 && str_contains((string) $route->getActionName(), 'V2\\Admin\\')) {
-                return '/' . $route->uri();
+                $matches[] = '/' . $route->uri();
             }
         }
-        $this->fail("admin route *{$suffix} is not registered");
+        // F-TP-13-07: the route under test must be unambiguous. If a
+        // second admin route ever registers the same suffix, fail
+        // loudly here instead of silently testing whichever route
+        // happens to be registered first.
+        $this->assertCount(1, $matches, "admin route *{$suffix} must resolve to exactly one route, got: " . implode(', ', $matches));
+        return $matches[0];
     }
 
     // ---------------- TA-012 ----------------
@@ -126,6 +132,15 @@ class AuthTicketRevocationTest extends TestCase
         Cache::swap(new \Illuminate\Cache\Repository($store));
 
         $this->assertNull(app(MailLinkService::class)->handleTokenLogin($ticket));
+
+        // F-TP-13-02: the failed delete must not silently consume the
+        // ticket — its payload is still in the store, and once the
+        // store can delete again the same ticket still redeems.
+        $this->assertNotNull($store->get($key));
+        $working = new \Illuminate\Cache\ArrayStore();
+        $working->put($key, $store->get($key), 60);
+        Cache::swap(new \Illuminate\Cache\Repository($working));
+        $this->assertNotNull(app(MailLinkService::class)->handleTokenLogin($ticket));
     }
 
     public function test_quick_login_ticket_redeems_once_and_dies_with_its_session(): void
@@ -145,7 +160,11 @@ class AuthTicketRevocationTest extends TestCase
         // revoked (the original TA-012 trigger: revoke first, redeem
         // after, inside the ticket's validity window).
         $code2 = $this->quickLoginCode($user->fresh(), $sessionId);
-        $user->tokens()->where('id', $sessionId)->delete();
+        // F-TP-13-03: revoke through the real AuthService revocation
+        // entry (the same call the session-management surface uses),
+        // not by deleting the token row directly.
+        $this->assertTrue((new AuthService($user))->removeSession((string) $sessionId));
+        $this->assertSame(0, $user->fresh()->tokens()->where('id', $sessionId)->count());
         $this->assertNull((new MailLinkService())->handleTokenLogin($code2));
     }
 
@@ -158,8 +177,11 @@ class AuthTicketRevocationTest extends TestCase
         $code = $this->quickLoginCode($user, $sessionId);
 
         // User resets the password (email-code flow).
-        Cache::put(\App\Utils\CacheKey::get('EMAIL_VERIFY_CODE', $user->email), '654321', 300);
-        [$success] = (new LoginService())->resetPassword($user->email, '654321', 'newpassword456');
+        // F-TP-13-05: per-test random code — no fixed one-time-code
+        // literal is left in the repository.
+        $emailCode = (string) random_int(100000, 999999);
+        Cache::put(\App\Utils\CacheKey::get('EMAIL_VERIFY_CODE', $user->email), $emailCode, 300);
+        [$success] = (new LoginService())->resetPassword($user->email, $emailCode, 'newpassword456');
         $this->assertTrue($success);
 
         // The pre-reset ticket must not rebuild a session.
@@ -254,6 +276,18 @@ class AuthTicketRevocationTest extends TestCase
         $denied->assertStatus(403);
     }
 
+    public function test_banned_admin_rejected_on_real_bearer_auth_chain(): void
+    {
+        // F-TP-13-04: a banned admin holding a live bearer token is
+        // rejected through the real Sanctum auth chain (no actingAs).
+        $bannedAdmin = $this->makeUser(['is_admin' => 1, 'banned' => 1]);
+        $plain = $bannedAdmin->createToken('live-device')->plainTextToken;
+
+        $denied = $this->withHeader('Authorization', 'Bearer ' . $plain)
+            ->postJson($this->uriBySuffix('user/fetch'), []);
+        $denied->assertStatus(403);
+    }
+
     public function test_generate_auth_data_refuses_freshly_banned_user(): void
     {
         $user = $this->makeUser();
@@ -262,7 +296,15 @@ class AuthTicketRevocationTest extends TestCase
         // The ban lands after the caller loaded (and checked) its copy.
         DB::table('v2_user')->where('id', $user->id)->update(['banned' => 1]);
 
-        $this->expectException(\App\Exceptions\ApiException::class);
-        (new AuthService($stale))->generateAuthData((int) $stale->auth_version);
+        // F-TP-13-01: the refusal must happen before any auth data is
+        // generated — no new token may be minted as a side effect.
+        $tokensBefore = $user->fresh()->tokens()->count();
+        try {
+            (new AuthService($stale))->generateAuthData((int) $stale->auth_version);
+            $this->fail('generateAuthData must refuse a freshly banned user');
+        } catch (\App\Exceptions\ApiException $e) {
+            $this->assertSame(__('Your account has been suspended'), $e->getMessage());
+        }
+        $this->assertSame($tokensBefore, $user->fresh()->tokens()->count());
     }
 }

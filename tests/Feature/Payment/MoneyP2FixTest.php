@@ -81,7 +81,7 @@ class MoneyP2FixTest extends TestCase
         return User::forceCreate(array_merge([
             'email' => 'p2-' . uniqid() . '@example.com',
             'password' => bcrypt('password'),
-            'uuid' => '00000000-0000-0000-0000-000000000' . random_int(100, 999),
+            'uuid' => '00000000-0000-0000-0000-' . bin2hex(random_bytes(6)),
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0,
             'commission_balance' => 0,
@@ -298,6 +298,8 @@ class MoneyP2FixTest extends TestCase
             OrderService::createFromRequest($user, $plan, Plan::PERIOD_MONTHLY);
             $this->fail('sell=off plan must not be orderable');
         } catch (ApiException $e) {
+            // F-TP-13-33: pin the refusal reason, not just the count.
+            $this->assertSame(__('This subscription has been sold out, please choose another subscription'), $e->getMessage());
             $this->assertSame(0, Order::where('user_id', $user->id)->count());
         }
     }
@@ -314,6 +316,7 @@ class MoneyP2FixTest extends TestCase
             OrderService::createFromRequest($user2, $plan, Plan::PERIOD_MONTHLY);
             $this->fail('the last seat is held by the pending order');
         } catch (ApiException $e) {
+            $this->assertSame(__('Current product is sold out'), $e->getMessage());
             $this->assertSame(1, Order::where('plan_id', $plan->id)->count());
         }
     }
@@ -480,6 +483,7 @@ class MoneyP2FixTest extends TestCase
             (new GiftCardService('P2BROKENCODE'))->setUser($user)->redeem();
             $this->fail('an undeliverable plan reward must abort the redemption');
         } catch (ApiException $e) {
+            $this->assertSame('礼品卡套餐奖励不存在，兑换中止', $e->getMessage());
             $this->assertSame(GiftCardCode::STATUS_UNUSED, (int) $code->fresh()->status);
             $this->assertSame(0, GiftCardUsage::where('code_id', $code->id)->count());
         }
@@ -800,7 +804,15 @@ class MoneyP2FixTest extends TestCase
             'method' => $payment->id,
         ]);
         $request->setUserResolver(fn() => $user);
-        (new UserOrderController())->checkout($request);
+        // F-TP-13-32: the checkout itself must succeed, not merely
+        // record the attempt as a side effect of a failed call.
+        $response = (new UserOrderController())->checkout($request);
+        $this->assertSame(200, $response->getStatusCode());
+        $payload = json_decode((string) $response->getContent(), true);
+        $this->assertIsArray($payload);
+        $this->assertArrayHasKey('type', $payload);
+        $this->assertArrayHasKey('data', $payload);
+        $this->assertNotEmpty($payload['data']);
 
         $attempt = OrderPaymentAttempt::where('order_id', $order->id)->first();
         $this->assertNotNull($attempt);

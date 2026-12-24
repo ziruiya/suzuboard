@@ -77,8 +77,12 @@ class LocalCaptchaFlowTest extends TestCase
         $this->assertNotFalse($png);
         $this->assertStringStartsWith("\x89PNG\r\n\x1a\n", $png);
 
-        // The challenge really was stored server-side (hash only).
-        $this->assertIsString(Cache::get(CacheKey::get('LOCAL_CAPTCHA_CHALLENGE', $id)));
+        // The challenge really was stored server-side (hash only):
+        // F-TP-13-11 pins the stored form to a sha256 hex digest, so
+        // storing the plaintext answer would fail here.
+        $stored = Cache::get(CacheKey::get('LOCAL_CAPTCHA_CHALLENGE', $id));
+        $this->assertIsString($stored);
+        $this->assertMatchesRegularExpression('/\A[0-9a-f]{64}\z/', $stored);
     }
 
     public function test_non_local_mode_skips_challenge_generation(): void
@@ -97,7 +101,7 @@ class LocalCaptchaFlowTest extends TestCase
 
     public function test_capped_source_skips_challenge_generation(): void
     {
-        Cache::put(CacheKey::get('LOCAL_CAPTCHA_IP_RATE_LIMIT', '127.0.0.1'), 15, 60);
+        Cache::put(CacheKey::get('LOCAL_CAPTCHA_IP_RATE_LIMIT', '127.0.0.1'), LocalCaptchaService::CHALLENGE_IP_LIMIT, 60);
         $issuer = $this->mock(LocalCaptchaService::class);
         $issuer->shouldReceive('issue')->andReturn([
             'id' => 'challenge-stub',
@@ -112,7 +116,7 @@ class LocalCaptchaFlowTest extends TestCase
 
     public function test_capped_global_budget_skips_challenge_generation(): void
     {
-        Cache::put(CacheKey::get('LOCAL_CAPTCHA_GLOBAL_RATE_LIMIT', 'ALL'), 300, 60);
+        Cache::put(CacheKey::get('LOCAL_CAPTCHA_GLOBAL_RATE_LIMIT', 'ALL'), LocalCaptchaService::CHALLENGE_GLOBAL_LIMIT, 60);
         $issuer = $this->mock(LocalCaptchaService::class);
         $issuer->shouldReceive('issue')->andReturn([
             'id' => 'challenge-stub',
@@ -252,6 +256,28 @@ class LocalCaptchaFlowTest extends TestCase
         ]);
 
         $response->assertStatus(400);
+        // F-TP-13-12: pin WHY it is a 400 — exempt fell through to the
+        // turnstile flow, whose rejection carries status=fail and no
+        // local-captcha machine code (same signature as turnstile mode).
+        $response->assertJsonPath('status', 'fail');
+        $this->assertEmpty($response->json('data.captcha_error_code'));
+    }
+
+    public function test_send_email_verify_with_real_expired_challenge_reports_captcha_expired(): void
+    {
+        // F-TP-13-14: a genuinely issued challenge that ages past its
+        // TTL (not a never-issued id) must hit the expiry branch.
+        $this->seedChallenge('flow-expired', 'AB3K');
+        $this->travel(LocalCaptchaService::TTL_SECONDS + 1)->seconds();
+
+        $response = $this->appPost('/api/v1/passport/comm/sendEmailVerify', [
+            'email' => 'newapp@example.com',
+            'captcha_id' => 'flow-expired',
+            'captcha_answer' => 'AB3K',
+        ]);
+
+        $response->assertStatus(400);
+        $response->assertJsonPath('data.captcha_error_code', CaptchaService::ERR_CAPTCHA_EXPIRED);
     }
 
     public function test_turnstile_mode_still_rejects_app_requests_without_token(): void
