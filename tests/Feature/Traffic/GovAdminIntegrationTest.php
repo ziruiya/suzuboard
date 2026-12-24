@@ -54,8 +54,10 @@ class GovAdminIntegrationTest extends TestCase
     /** R2/M-04: every exempt plan (1, 6, 7) is individually proven over threshold. */
     public function test_exempt_plans_6_and_7_over_threshold_are_never_limited(): void
     {
-        // Mirrors the production panel.env (SUZU_GOV_EXEMPT_PLAN_IDS=1,6,7,
-        // set 2026-12-08); the code default is plan 1 only.
+        // F-TP-22-09: the exempt set is exercised as a test-local value
+        // only — production deployment configuration must not be quoted
+        // in the repository. The code default is plan 1 only, so plans 6
+        // and 7 are set explicitly here to prove each one individually.
         config()->set('gov.exempt_plan_ids', [1, 6, 7]);
         foreach ([6, 7] as $planId) {
             $user = $this->user($planId);
@@ -218,6 +220,25 @@ class GovAdminIntegrationTest extends TestCase
         Sanctum::actingAs($ordinary);
         $this->getJson($status . '?id=' . $limited->id)->assertForbidden();
         $this->postJson($release, $cycle)->assertForbidden();
+    }
+
+    /** F-TP-22-10: the unauthenticated tier — no Sanctum identity at all. */
+    public function test_gov_endpoints_reject_unauthenticated_requests(): void
+    {
+        $service = app(GovSpeedEnforcementService::class);
+        $limited = $this->limitedUser($service);
+
+        $status = $this->uriBySuffix('user/govStatus');
+        $release = $this->uriBySuffix('user/govRelease');
+        $cycle = ['id' => $limited->id, 'generation' => 1, 'expires_at' => $this->now + 86400];
+
+        // Deliberately no Sanctum::actingAs(): a guest must be rejected
+        // by the auth middleware, not merely fail an is_admin check that
+        // only runs for logged-in users.
+        $this->getJson($status . '?id=' . $limited->id)->assertForbidden();
+        $this->postJson($release, $cycle)->assertForbidden();
+        $this->assertDatabaseHas('suzu_gov_speed_overrides', ['user_id' => $limited->id, 'status' => 'LIMITED']);
+        $this->assertDatabaseMissing('suzu_gov_speed_audit', ['user_id' => $limited->id, 'event' => 'admin_released']);
     }
 
     public function test_admin_release_rejects_a_naturally_released_and_recreated_cycle(): void

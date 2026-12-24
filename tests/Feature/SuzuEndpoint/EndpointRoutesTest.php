@@ -9,20 +9,33 @@ class EndpointRoutesTest extends TestCase
 {
     public function test_suzu_endpoint_admin_routes_are_registered(): void
     {
-        $uris = collect(Route::getRoutes())->map(fn ($route) => $route->uri());
-        foreach ([
-            'suzu/endpoint/contracts',
-            'suzu/endpoint/contract',
-            'suzu/endpoint/snapshot',
-            'suzu/endpoint/binding',
-            'suzu/endpoint/preflight',
-            'suzu/endpoint/cutover',
-            'suzu/endpoint/rollback',
-            'suzu/endpoint/changes',
-        ] as $suffix) {
-            $this->assertTrue(
-                $uris->contains(fn ($uri) => str_ends_with($uri, $suffix)),
-                "route {$suffix} is not registered"
+        $routes = collect(Route::getRoutes());
+        // F-TP-22-07: registration alone is not protection — each of these
+        // high-risk management endpoints must also be bound to its exact
+        // HTTP method and sit behind the admin auth middleware. A route
+        // re-registered on the wrong method or without 'admin' must fail.
+        $expected = [
+            'suzu/endpoint/contracts' => 'GET',
+            'suzu/endpoint/contract' => 'GET',
+            'suzu/endpoint/snapshot' => 'POST',
+            'suzu/endpoint/binding' => 'GET',
+            'suzu/endpoint/preflight' => 'POST',
+            'suzu/endpoint/cutover' => 'POST',
+            'suzu/endpoint/rollback' => 'POST',
+            'suzu/endpoint/changes' => 'GET',
+        ];
+        foreach ($expected as $suffix => $method) {
+            $route = $routes->first(fn ($route) => str_ends_with($route->uri(), $suffix));
+            $this->assertNotNull($route, "route {$suffix} is not registered");
+            $this->assertContains(
+                $method,
+                $route->methods(),
+                "route {$suffix} must be registered for {$method}"
+            );
+            $this->assertContains(
+                'admin',
+                $route->gatherMiddleware(),
+                "route {$suffix} must be behind the admin auth middleware"
             );
         }
     }

@@ -43,9 +43,16 @@ class GovUsageProjectionTest extends TestCase
         foreach ($expected as $uid => $deltas) {
             $this->assertUsage($uid, $now, array_sum(array_column($deltas, 0)), array_sum(array_column($deltas, 1)), count($deltas));
         }
-        $this->artisan('suzu:gov-usage', ['user_id' => $alice])
-            ->expectsOutput('{"bytes_up":30,"bytes_down":52,"bytes_total":82,"event_count":2}')
-            ->assertSuccessful();
+        // F-TP-22-15: decode the JSON payload and assert each field, so
+        // a legitimate serialization change (key order, spacing, extra
+        // fields) does not produce a false failure.
+        $exitCode = Artisan::call('suzu:gov-usage', ['user_id' => $alice]);
+        $this->assertSame(0, $exitCode);
+        $report = json_decode(trim(Artisan::output()), true);
+        $this->assertSame(
+            ['bytes_up' => 30, 'bytes_down' => 52, 'bytes_total' => 82, 'event_count' => 2],
+            array_intersect_key($report ?? [], array_flip(['bytes_up', 'bytes_down', 'bytes_total', 'event_count']))
+        );
         $booked = $this->eventFacts();
         $this->assertCount(4, $booked);
         $this->assertEqualsCanonicalizing([$one->id, $two->id], DB::table('suzu_gov_usage_events')->distinct()->pluck('node_id')->all());
@@ -262,7 +269,10 @@ class GovUsageProjectionTest extends TestCase
         $projector = app(GovUsageProjector::class);
         $summary = $projector->run($now);
         $this->assertSame(1, $summary['missing_time']);
-        Log::shouldHaveReceived('warning')->once()->withArgs(fn ($message) => str_contains($message, 'no collection or receipt timestamp'));
+        // F-TP-22-17: at-least-once — the contract is that the missing-time
+        // warning is emitted, not that the projector's internal call count
+        // is exactly one; extra same-class warnings must not fail here.
+        Log::shouldHaveReceived('warning')->atLeast()->once()->withArgs(fn ($message) => str_contains($message, 'no collection or receipt timestamp'));
         $this->assertUsage($user, $asOf, 20, 28, 2);
         $this->assertSame(1, $projector->run($now + 1)['pruned_events']);
         $this->assertDatabaseMissing('suzu_gov_applied_batches', ['batch_identity' => hash('sha256', 'expire')]);
@@ -655,6 +665,31 @@ class GovUsageProjectionTest extends TestCase
         $this->assertSame([70, 30, GovUsageService::BASIS_RAW], [(int) $rowValid->bytes_up, (int) $rowValid->bytes_down, (int) $rowValid->bytes_basis]);
         $rowInvalid = DB::table('suzu_gov_usage_events')->where('user_id', $invalid)->first();
         $this->assertSame([100, 100, GovUsageService::BASIS_UNVERIFIED], [(int) $rowInvalid->bytes_up, (int) $rowInvalid->bytes_down, (int) $rowInvalid->bytes_basis]);
+    }
+
+    /**
+     * F-TP-22-20: the node report path is exercised through its real
+     * HTTP entry (UniProxy push, 'server' middleware) — a forged
+     * server_token must be rejected before anything is booked, and a
+     * valid report must land in the user's booked usage.
+     */
+    public function test_http_push_rejects_forged_server_token_and_books_valid_report(): void
+    {
+        Queue::fake();
+        admin_setting(['server_token' => 'server-token']);
+        $user = $this->user();
+        $node = $this->node();
+        $url = "/api/v1/server/UniProxy/push?node_id={$node->id}&node_type=vless";
+
+        $this->postJson($url . '&token=forged-token', [$user => [10, 20]])->assertStatus(422);
+        Queue::assertNothingPushed();
+        $this->assertSame(0, (int) DB::table('v2_user')->where('id', $user)->value('u'));
+        $this->assertSame(0, (int) DB::table('v2_user')->where('id', $user)->value('d'));
+
+        $this->postJson($url . '&token=server-token', [$user => [10, 20]])->assertOk();
+        $this->job(TrafficFetchJob::class, 0)->handle();
+        $this->assertSame(10, (int) DB::table('v2_user')->where('id', $user)->value('u'));
+        $this->assertSame(20, (int) DB::table('v2_user')->where('id', $user)->value('d'));
     }
 
     private function countEventUpdates(callable $run): int

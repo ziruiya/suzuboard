@@ -8,6 +8,7 @@ use App\Services\GovSpeedEnforcementService;
 use App\Services\GovUsageService;
 use App\Services\ServerService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
@@ -49,7 +50,13 @@ class GovSpeedEnforcementTest extends TestCase
         $user = $this->user();
         $this->usage($user, $this->now - 60, 21474836481);
 
-        $this->artisan('suzu:gov-enforce')->expectsOutput('{"status":"disabled"}')->assertSuccessful();
+        // F-TP-22-13: decode the JSON payload and assert the field, so a
+        // legitimate change to key order/spacing/extra fields in the
+        // command output does not produce a false failure.
+        $exitCode = Artisan::call('suzu:gov-enforce');
+        $this->assertSame(0, $exitCode);
+        $report = json_decode(trim(Artisan::output()), true);
+        $this->assertSame('disabled', $report['status'] ?? null);
         $this->assertSame(0, DB::table('suzu_gov_speed_overrides')->count());
         $users = ServerService::getAvailableUsers($this->node([$user->group_id ?? 2]));
         $this->assertFalse(isset($users->first()->speed_limit_bps));

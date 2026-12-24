@@ -60,6 +60,22 @@ class EndpointPreflightTest extends TestCase
         $this->assertTrue(ctype_xdigit($user->token));
     }
 
+    /**
+     * F-TP-22-06: a port that is closed right now, allocated by the OS
+     * instead of a fixed high port another process may legitimately be
+     * listening on (which made the closed-port cases environment-coupled).
+     */
+    private function closedPort(): int
+    {
+        $probe = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+        $this->assertNotFalse($probe, $errstr);
+        $name = stream_socket_get_name($probe, false);
+        $port = (int) substr($name, strrpos($name, ':') + 1);
+        fclose($probe);
+
+        return $port;
+    }
+
     private function makeWsNode(int $serverPort): Server
     {
         return Server::create([
@@ -95,7 +111,7 @@ class EndpointPreflightTest extends TestCase
 
     public function test_preflight_fails_when_origin_port_is_closed(): void
     {
-        $server = $this->makeWsNode(59998); // nothing listens here
+        $server = $this->makeWsNode($this->closedPort()); // nothing listens here
         $contract = $this->contracts->snapshotFromServer($server)['contract'];
 
         $result = $this->preflight->run($contract, '127.0.0.1');
@@ -138,7 +154,7 @@ class EndpointPreflightTest extends TestCase
 
     public function test_preflight_fails_on_contract_drift(): void
     {
-        $server = $this->makeWsNode(59997);
+        $server = $this->makeWsNode($this->closedPort());
         $contract = $this->contracts->snapshotFromServer($server)['contract'];
 
         $server->host = 'drifted.example.test';
@@ -152,9 +168,10 @@ class EndpointPreflightTest extends TestCase
 
     public function test_preflight_for_trojan_grpc_fails_on_closed_port(): void
     {
+        $grpcPort = $this->closedPort();
         $server = Server::create([
             'name' => 'B组预检测试', 'type' => Server::TYPE_TROJAN,
-            'host' => 'b1.example.test', 'port' => 59996, 'server_port' => 59996,
+            'host' => 'b1.example.test', 'port' => $grpcPort, 'server_port' => $grpcPort,
             'rate' => '1', 'enabled' => true,
             'protocol_settings' => [
                 'tls' => 1, 'network' => 'grpc',

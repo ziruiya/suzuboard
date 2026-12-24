@@ -88,6 +88,18 @@ class EndpointContractTest extends TestCase
 
         // Audit row written.
         $this->assertSame(1, SuzuEndpointChange::where('contract_id', $contract->id)->where('action', 'snapshot')->count());
+
+        // F-TP-22-02: the "no secrets in the database" claim covers every
+        // row the snapshot writes — the audit row's payload columns and
+        // the binding row must be scanned too, not just the contract row.
+        $change = SuzuEndpointChange::where('contract_id', $contract->id)->where('action', 'snapshot')->first();
+        $this->assertNotNull($change);
+        $changeRaw = json_encode($change->getAttributes());
+        $this->assertStringNotContainsString('DUMMY-PRIVATE-KEY', $changeRaw);
+        $this->assertStringNotContainsString('private_key', $changeRaw);
+        $bindingRaw = json_encode($binding->getAttributes());
+        $this->assertStringNotContainsString('DUMMY-PRIVATE-KEY', $bindingRaw);
+        $this->assertStringNotContainsString('private_key', $bindingRaw);
     }
 
     public function test_snapshot_marks_dns_entry_mode_when_ports_differ_without_relay(): void
@@ -189,9 +201,16 @@ class EndpointContractTest extends TestCase
         $server = $this->makeRealityNode();
         $contract = $this->service->snapshotFromServer($server)['contract'];
 
-        $this->expectException(LogicException::class);
-        $contract->legacy_hostname = 'tampered.example.test';
-        $contract->save();
+        // F-TP-22-03: the exception alone is not proof of immutability —
+        // an implementation that writes first and throws afterwards must
+        // also fail, so the stored value is asserted after the attempt.
+        try {
+            $contract->legacy_hostname = 'tampered.example.test';
+            $contract->save();
+            $this->fail('Expected LogicException when mutating a frozen contract');
+        } catch (LogicException) {
+        }
+        $this->assertSame('a1.example.test', $contract->fresh()->legacy_hostname);
     }
 
     public function test_contract_cannot_be_deleted(): void
@@ -199,8 +218,15 @@ class EndpointContractTest extends TestCase
         $server = $this->makeRealityNode();
         $contract = $this->service->snapshotFromServer($server)['contract'];
 
-        $this->expectException(LogicException::class);
-        $contract->delete();
+        // F-TP-22-04: same side-effect gap as above — after a rejected
+        // delete() the contract row must still exist in the database.
+        try {
+            $contract->delete();
+            $this->fail('Expected LogicException when deleting a frozen contract');
+        } catch (LogicException) {
+        }
+        $this->assertDatabaseHas('suzu_endpoint_contracts', ['id' => $contract->id]);
+        $this->assertSame(1, SuzuEndpointContract::where('id', $contract->id)->count());
     }
 
     public function test_ws_and_grpc_fields_are_captured(): void
