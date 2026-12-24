@@ -43,21 +43,32 @@ class Plan7LaunchCapMysqlRaceTest extends MachineTestCase
         $resultA = $dir . '/a.json';
         $resultB = $dir . '/b.json';
 
+        // F-TP-09-34: child stdout/stderr go to files, not pipes —
+        // unread pipes can fill and deadlock the child, and the
+        // proc_close exit code is asserted for every child.
         $processes = [];
-        foreach ([[$orderA->id, $resultA], [$orderB->id, $resultB]] as [$orderId, $result]) {
+        foreach ([[$orderA->id, $resultA], [$orderB->id, $resultB]] as $i => [$orderId, $result]) {
             $command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($fixture) . ' ' .
                 escapeshellarg($barrier) . ' ' . escapeshellarg((string) $orderId) . ' ' . escapeshellarg($result);
-            $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+            $descriptors = [
+                0 => ['pipe', 'r'],
+                1 => ['file', $dir . '/child-' . $i . '.out', 'a'],
+                2 => ['file', $dir . '/child-' . $i . '.err', 'a'],
+            ];
             $processes[] = proc_open($command, $descriptors, $pipes, dirname(__DIR__, 3));
+            fclose($pipes[0]);
         }
         file_put_contents($barrier, 'go');
 
         $outcomes = [];
         foreach ($processes as $i => $process) {
-            proc_close($process);
+            $exitCode = proc_close($process);
+            $this->assertSame(0, $exitCode, 'race child must exit cleanly; see child-' . $i . '.err in ' . $dir);
             $result = $i === 0 ? $resultA : $resultB;
             $this->assertFileExists($result);
-            $outcomes[] = json_decode((string) file_get_contents($result), true);
+            $outcome = json_decode((string) file_get_contents($result), true);
+            $outcome['order_id'] = $i === 0 ? $orderA->id : $orderB->id;
+            $outcomes[] = $outcome;
         }
 
         $successes = array_values(array_filter($outcomes, fn(array $v) => ($v['outcome'] ?? null) === 'success'));
@@ -67,5 +78,8 @@ class Plan7LaunchCapMysqlRaceTest extends MachineTestCase
         $this->assertCount(1, $rejections);
         $this->assertStringContainsString('同时仅接受一笔订单', $rejections[0]['message']);
         $this->assertSame(1, MachineFulfillment::count());
+        // F-TP-09-35: the surviving fulfilment must belong to the
+        // order the winning child reported as successful.
+        $this->assertSame((int) $successes[0]['order_id'], (int) MachineFulfillment::firstOrFail()->order_id);
     }
 }

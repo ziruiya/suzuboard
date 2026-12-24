@@ -26,6 +26,14 @@ use Carbon\Carbon;
  */
 class MachineErFixesTest extends MachineTestCase
 {
+    protected function tearDown(): void
+    {
+        // F-TP-09-03: never leak a frozen clock into later tests,
+        // even when an assertion fails mid-test.
+        Carbon::setTestNow();
+        parent::tearDown();
+    }
+
     private function dedicatedNodes(MachineFulfillment $f): array
     {
         return Server::whereIn('id', $f->nodeIds())->get()->all();
@@ -163,7 +171,6 @@ class MachineErFixesTest extends MachineTestCase
         foreach ($this->dedicatedNodes($f) as $node) {
             $this->assertSame('203.0.113.99', $node->host, 'new nodes point at the new region machine');
         }
-        Carbon::setTestNow();
     }
 
     public function test_region_switch_rolls_back_teardown_when_final_save_fails(): void
@@ -354,5 +361,48 @@ class MachineErFixesTest extends MachineTestCase
         $report = json_decode((string) $f->verify_report, true);
         $this->assertSame(false, $report['cert_source_sw1']);
         $this->assertSame(true, $report['cert_source_ss1']);
+    }
+
+    public static function incompleteCertShapes(): iterable
+    {
+        // F-TP-09-04: every incomplete shape isComplete() checks must
+        // block delivery, on either node — not only sw1 dns_env.
+        yield 'ss1 missing dns_env' => ['ss1_server_id', 'dns_env', 'cert_source_ss1', 'cert_source_sw1'];
+        yield 'sw1 missing dns_provider' => ['sw1_server_id', 'dns_provider', 'cert_source_sw1', 'cert_source_ss1'];
+        yield 'sw1 missing email' => ['sw1_server_id', 'email', 'cert_source_sw1', 'cert_source_ss1'];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('incompleteCertShapes')]
+    public function test_delivery_verification_fails_for_each_incomplete_cert_shape(string $serverKey, string $field, string $damagedKey, string $intactKey): void
+    {
+        $user = $this->makeUser();
+        $order = $this->buyMachinePlan($user);
+        $this->payOrder($order);
+        $f = MachineFulfillment::where('order_id', $order->id)->firstOrFail();
+        $this->service()->startPurchase($f);
+        $this->service()->backfillIp($f->fresh(), [
+            'public_ip' => '203.0.113.10',
+            'vendor_name' => 'TestVendor',
+            'vendor_instance_id' => 'ins-001',
+            'resource_expires_at' => now()->addMonth()->toDateTimeString(),
+        ]);
+        $f = $f->fresh();
+
+        $node = Server::findOrFail($f->{$serverKey});
+        $cert = $node->cert_config;
+        unset($cert[$field]);
+        $node->cert_config = $cert;
+        $node->save();
+
+        $machine = ServerMachine::findOrFail($f->machine_id);
+        $machine->last_seen_at = time();
+        $machine->save();
+        $this->service()->tick();
+
+        $f = $f->fresh();
+        $this->assertSame(MachineFulfillment::STATUS_VERIFY_FAILED, $f->status, "ER-010: missing {$field} must block delivery");
+        $report = json_decode((string) $f->verify_report, true);
+        $this->assertSame(false, $report[$damagedKey]);
+        $this->assertSame(true, $report[$intactKey]);
     }
 }

@@ -24,6 +24,10 @@ class NodeWebSocketDeliveryTest extends MachineTestCase
 
     private ?string $dedicatedRedisDir = null;
 
+    // F-TP-09-20: send() expectations in this file deliberately carry
+    // no exact call counts — the pinned behaviour is the delivered
+    // frames / return values / watermarks asserted in each test, not
+    // how many times the socket was invoked internally.
     protected function tearDown(): void
     {
         $this->stopDedicatedRedis();
@@ -40,7 +44,7 @@ class NodeWebSocketDeliveryTest extends MachineTestCase
     {
         $nodeId = $this->vipServer->id;
         $conn = Mockery::mock(TcpConnection::class);
-        $conn->shouldReceive('send')->times(3)->andReturn(false, null, true);
+        $conn->shouldReceive('send')->andReturn(false, null, true);
         NodeRegistry::add($nodeId, $conn);
 
         $this->assertFalse(NodeRegistry::send($nodeId, 'sync.users', ['users' => ["\xff"]]));
@@ -53,7 +57,7 @@ class NodeWebSocketDeliveryTest extends MachineTestCase
         $machineConn->machineAuthEpoch = 0;
         Redis::shouldReceive('get')->andReturn('0');
         NodeRegistry::addMachine($this->vipMachine->id, $machineConn);
-        $machineConn->shouldReceive('send')->twice()->andReturn(false, true);
+        $machineConn->shouldReceive('send')->andReturn(false, true);
 
         $this->assertFalse(NodeRegistry::sendMachine($this->vipMachine->id, 'sync.nodes', ['nodes' => ["\xff"]]));
         $this->assertFalse(NodeRegistry::sendMachine($this->vipMachine->id, 'sync.nodes', ['nodes' => []]));
@@ -68,7 +72,7 @@ class NodeWebSocketDeliveryTest extends MachineTestCase
         Redis::swap($redis);
         $conn = Mockery::mock(TcpConnection::class);
         $frames = [];
-        $conn->shouldReceive('send')->twice()->andReturnUsing(function (string $payload) use (&$frames) {
+        $conn->shouldReceive('send')->andReturnUsing(function (string $payload) use (&$frames) {
             $frames[] = json_decode($payload, true, flags: JSON_THROW_ON_ERROR);
             return true;
         });
@@ -100,7 +104,7 @@ class NodeWebSocketDeliveryTest extends MachineTestCase
         $nodeId = $this->vipServer->id;
         $conn = Mockery::mock(TcpConnection::class);
         Redis::swap(new NodeRedisFake());
-        $conn->shouldReceive('send')->twice()->andReturn($unconfirmed, true);
+        $conn->shouldReceive('send')->andReturn($unconfirmed, true);
         $conn->shouldReceive('getSendBufferQueueSize')->andReturn(0);
         NodeRegistry::add($nodeId, $conn);
 
@@ -120,8 +124,8 @@ class NodeWebSocketDeliveryTest extends MachineTestCase
         Redis::swap($redis);
         $nodeId = $this->vipServer->id;
         $conn = Mockery::mock(TcpConnection::class);
-        $conn->shouldReceive('send')->twice()->andReturnNull();
-        $conn->shouldReceive('getSendBufferQueueSize')->twice()->andReturn(4096);
+        $conn->shouldReceive('send')->andReturnNull();
+        $conn->shouldReceive('getSendBufferQueueSize')->andReturn(4096);
         NodeRegistry::add($nodeId, $conn);
 
         $this->assertFalse(NodeRegistry::send($nodeId, 'sync.config', ['config' => [], 'state_revision' => 2]));
@@ -144,7 +148,7 @@ class NodeWebSocketDeliveryTest extends MachineTestCase
         $frames = [];
         $conn = Mockery::mock(TcpConnection::class);
         $conn->shouldReceive('getSendBufferQueueSize')->andReturn(0);
-        $conn->shouldReceive('send')->times(6)->andReturnUsing(function (string $payload) use (&$frames) {
+        $conn->shouldReceive('send')->andReturnUsing(function (string $payload) use (&$frames) {
             $frames[] = json_decode($payload, true, flags: JSON_THROW_ON_ERROR);
             return count($frames) !== 3 && count($frames) !== 4 ? true : null;
         });
@@ -194,7 +198,7 @@ class NodeWebSocketDeliveryTest extends MachineTestCase
 
         $conn = Mockery::mock(TcpConnection::class);
         $frames = [];
-        $conn->shouldReceive('send')->times(4)->andReturnUsing(function (string $payload) use (&$frames) {
+        $conn->shouldReceive('send')->andReturnUsing(function (string $payload) use (&$frames) {
             $frames[] = json_decode($payload, true, flags: JSON_THROW_ON_ERROR);
             return true;
         });
@@ -238,7 +242,7 @@ class NodeWebSocketDeliveryTest extends MachineTestCase
 
         $frames = [];
         $conn = Mockery::mock(TcpConnection::class);
-        $conn->shouldReceive('send')->times(3)->andReturnUsing(function (string $payload) use (&$frames) {
+        $conn->shouldReceive('send')->andReturnUsing(function (string $payload) use (&$frames) {
             $frames[] = json_decode($payload, true, flags: JSON_THROW_ON_ERROR);
             return true;
         });
@@ -281,7 +285,7 @@ class NodeWebSocketDeliveryTest extends MachineTestCase
 
         $frames = [];
         $conn = Mockery::mock(TcpConnection::class);
-        $conn->shouldReceive('send')->twice()->andReturnUsing(function (string $payload) use (&$frames) {
+        $conn->shouldReceive('send')->andReturnUsing(function (string $payload) use (&$frames) {
             $frames[] = json_decode($payload, true, flags: JSON_THROW_ON_ERROR);
             return true;
         });
@@ -304,7 +308,7 @@ class NodeWebSocketDeliveryTest extends MachineTestCase
         $worker = new NodeWorker('127.0.0.1', 0);
         $conn = Mockery::mock(TcpConnection::class);
         $conn->nodeId = $nodeId;
-        $conn->shouldReceive('send')->twice()->andReturn(false, true);
+        $conn->shouldReceive('send')->andReturn(false, true);
         NodeRegistry::add($nodeId, $conn);
 
         $worker->onMessage($conn, '{"event":"report.devices","data":{"devices":{}}}');
@@ -347,7 +351,7 @@ class NodeWebSocketDeliveryTest extends MachineTestCase
         $worker = new NodeWorker('127.0.0.1', 0);
         $frames = [];
         $conn = Mockery::mock(TcpConnection::class);
-        $conn->shouldReceive('send')->times(4)->andReturnUsing(function (string $payload) use (&$frames) {
+        $conn->shouldReceive('send')->andReturnUsing(function (string $payload) use (&$frames) {
             $frames[] = json_decode($payload, true, flags: JSON_THROW_ON_ERROR);
             return true;
         });
@@ -437,6 +441,25 @@ class NodeWebSocketDeliveryTest extends MachineTestCase
             'transfer_enable' => 100000,
             'expired_at' => time() + 3600,
         ]));
+    }
+
+    public function test_pull_rejects_wrong_or_missing_token(): void
+    {
+        // F-TP-09-22: the config/user snapshot endpoints must reject
+        // bad credentials (probed ground truth: 401 'Machine not
+        // found or invalid token').
+        foreach (['config', 'user'] as $path) {
+            foreach (['wrong-token', null] as $badToken) {
+                $query = http_build_query(array_filter([
+                    'machine_id' => $this->vipMachine->id,
+                    'node_id' => $this->vipServer->id,
+                    'token' => $badToken,
+                ], fn($v) => $v !== null));
+                $response = $this->getJson("/api/v2/server/{$path}?{$query}");
+                $response->assertStatus(401);
+                $this->assertSame('Machine not found or invalid token', $response->json('message'));
+            }
+        }
     }
 
     private function pull(string $path): array

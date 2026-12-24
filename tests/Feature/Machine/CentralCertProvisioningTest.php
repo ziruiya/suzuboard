@@ -64,9 +64,19 @@ class CentralCertProvisioningTest extends MachineTestCase
         $f = $f->fresh();
         $this->assertSame(MachineFulfillment::STATUS_DELIVERED, $f->status);
 
-        $cert = Server::findOrFail($f->ss1_server_id)->cert_config;
-        $this->assertSame('dns', $cert['cert_mode']);
-        $this->assertSame('seeded-for-' . $f->ss1_server_id, $cert['dns_env']['CLOUDFLARE_DNS_API_TOKEN']);
-        $this->assertArrayNotHasKey('managed_by', $cert);
+        // F-TP-09-01/02: the disabled shape must hold for BOTH TLS
+        // nodes, and each node's token must be its own ops-seeded token
+        // (D-P1-03 seedOpsCredentialsFor), not any non-empty or
+        // fleet-shared string.
+        $tokens = [];
+        foreach (['ss1' => $f->ss1_server_id, 'sw1' => $f->sw1_server_id] as $role => $serverId) {
+            $cert = Server::findOrFail($serverId)->cert_config;
+            $this->assertSame('dns', $cert['cert_mode'], $role);
+            $token = $cert['dns_env']['CLOUDFLARE_DNS_API_TOKEN'] ?? null;
+            $this->assertSame('seeded-for-' . $serverId, $token, $role . ': token must be the per-node seeded token');
+            $this->assertArrayNotHasKey('managed_by', $cert, $role);
+            $tokens[$role] = $token;
+        }
+        $this->assertNotSame($tokens['ss1'], $tokens['sw1'], 'each node carries its own seeded token');
     }
 }

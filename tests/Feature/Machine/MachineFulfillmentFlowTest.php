@@ -21,6 +21,14 @@ use Carbon\Carbon;
  */
 class MachineFulfillmentFlowTest extends MachineTestCase
 {
+    protected function tearDown(): void
+    {
+        // F-TP-09-08: never leak a frozen clock into later tests,
+        // even when an assertion fails mid-test.
+        Carbon::setTestNow();
+        parent::tearDown();
+    }
+
     /** Region is mandatory: no region → no payable order, no fulfilment. */
     public function test_order_without_region_is_rejected(): void
     {
@@ -183,8 +191,11 @@ class MachineFulfillmentFlowTest extends MachineTestCase
         $order = $this->buyMachinePlan($user);
         $this->payOrder($order);
         $f = MachineFulfillment::where('order_id', $order->id)->firstOrFail();
+        // F-TP-09-07: pinSlaClock() assigns delivery_deadline_at itself,
+        // so asserting it here would only verify the fixture. The
+        // production deadline computation (paid_at + 3h) is pinned by
+        // test_payment_starts_sla_clock above.
         $f = $this->pinSlaClock($f, '2026-11-25 10:00:00');
-        $this->assertSame('2026-11-25 13:00:00', $f->delivery_deadline_at->toDateTimeString());
 
         Carbon::setTestNow('2026-11-25 11:29:00');
         $this->service()->tick();
@@ -362,13 +373,19 @@ class MachineFulfillmentFlowTest extends MachineTestCase
         $this->assertTrue($checklist['entitlement_stopped']['done']);
         $this->assertTrue($checklist['retention_elapsed']['done']);
 
-        // Out-of-order step is refused.
+        // Out-of-order step is refused, with no side effects.
+        // F-TP-09-09: the checklist and status must be exactly as
+        // they were before the refused call.
+        $beforeStatus = $f->fresh()->status;
+        $beforeChecklist = $f->fresh()->reclaim_checklist;
         try {
             $this->service()->reclaimStep($f, 'vps_confirmed_stopped');
             $this->fail('expected out-of-order refusal');
         } catch (\InvalidArgumentException $e) {
-            $this->assertTrue(true);
+            $this->assertNotSame('', $e->getMessage());
         }
+        $this->assertSame($beforeStatus, $f->fresh()->status, 'refused step must not change the status');
+        $this->assertSame($beforeChecklist, $f->fresh()->reclaim_checklist, 'refused step must not change the checklist');
 
         $legacyResults = [];
         foreach ($f->nodeIds() as $nodeId) {

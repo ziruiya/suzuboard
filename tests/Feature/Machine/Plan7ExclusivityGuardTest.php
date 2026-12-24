@@ -31,7 +31,8 @@ class Plan7ExclusivityGuardTest extends MachineTestCase
             $this->service()->resume($f->fresh(), 7);
             $this->fail('resume must reject a status changed before the in-lock check');
         } catch (\InvalidArgumentException $e) {
-            $this->assertInstanceOf(\InvalidArgumentException::class, $e);
+            // F-TP-09-29: the catch clause already guarantees the type;
+            // the substantive assertion is the rejection message.
             $this->assertStringContainsString('expected one of', $e->getMessage());
         }
         $unchanged = $f->fresh();
@@ -219,8 +220,9 @@ class Plan7ExclusivityGuardTest extends MachineTestCase
             $server->machine_id = $this->vipMachine->id;
             $server->save();
         }
+        // F-TP-09-32: the scenario is built by moving the nodes away
+        // (above); the attempt simply uses the fulfilment as-is.
         $adoptionAttempt = $fulfillment->fresh();
-        $adoptionAttempt->machine_id = $fulfillment->machine_id;
 
         try {
             app(MachineNodeProvisioner::class)->provision($adoptionAttempt);

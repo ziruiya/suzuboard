@@ -30,6 +30,14 @@ class P11MachineSurfaceTest extends TestCase
         $this->assertStringContainsString('bba7ad372cd3a7955e7621ee1b1d49a8f5e29117641779762b832db342b29400', $command);
         $this->assertStringContainsString('sha256sum --check', $command);
         $this->assertStringNotContainsString('v1.13/install.sh', $command);
+        // F-TP-09-26: EVERY install.sh reference in the command must
+        // be the pinned commit — any other mutable ref (version tag,
+        // branch, latest) fails, not only the one historical sample.
+        preg_match_all('#/([^/\'"]+)/install\.sh#', $command, $refs);
+        $this->assertNotEmpty($refs[1], 'the command must reference install.sh');
+        foreach ($refs[1] as $ref) {
+            $this->assertSame(MachineNodeProvisioner::INSTALLER_COMMIT, $ref, 'install.sh must be pinned to the immutable commit');
+        }
         $this->assertStringNotContainsString('| sudo bash', $command);
     }
 

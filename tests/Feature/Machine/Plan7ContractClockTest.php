@@ -10,6 +10,14 @@ use Carbon\Carbon;
 
 class Plan7ContractClockTest extends MachineTestCase
 {
+    protected function tearDown(): void
+    {
+        // F-TP-09-28: never leak a frozen clock into later tests,
+        // even when an assertion fails mid-test.
+        Carbon::setTestNow();
+        parent::tearDown();
+    }
+
     public function test_payment_starts_contract_deadline_exactly_72_hours_later(): void
     {
         Carbon::setTestNow('2026-11-01 08:15:30');
@@ -21,7 +29,6 @@ class Plan7ContractClockTest extends MachineTestCase
             $fulfillment->paid_at->copy()->addHours(72)->toDateTimeString(),
             $fulfillment->contract_deadline_at->toDateTimeString()
         );
-        Carbon::setTestNow();
     }
 
     public function test_three_hour_internal_notice_does_not_mark_contract_overdue(): void
@@ -37,7 +44,6 @@ class Plan7ContractClockTest extends MachineTestCase
         $this->assertTrue($fulfillment->sla_overdue);
         $this->assertFalse($fulfillment->contract_overdue);
         $this->assertSame(3, (int) $fulfillment->sla_stage);
-        Carbon::setTestNow();
     }
 
     public function test_contract_deadline_sends_separate_notice_and_high_priority_alert(): void
@@ -68,7 +74,6 @@ class Plan7ContractClockTest extends MachineTestCase
         // user, not merely exist somewhere with a matching subject.
         $mail = MailLog::where('subject', 'like', '%您的独享整机交付进度说明%')->firstOrFail();
         $this->assertSame($user->email, $mail->email);
-        Carbon::setTestNow();
     }
 
     public function test_wait_and_region_switch_choices_preserve_contract_deadline(): void
@@ -113,6 +118,5 @@ class Plan7ContractClockTest extends MachineTestCase
         $this->assertTrue($fulfillment->sla_overdue);
         $this->assertTrue($fulfillment->termination_review);
         $this->assertFalse($fulfillment->contract_overdue);
-        Carbon::setTestNow();
     }
 }
