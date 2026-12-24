@@ -16,7 +16,7 @@ class UserGenerate extends FormRequest
     public function rules()
     {
         return [
-            'generate_count' => 'nullable|integer|max:500',
+            'generate_count' => 'nullable|integer|min:1|max:500',
             'expired_at' => 'nullable|integer',
             'plan_id' => 'nullable|integer',
             'email_prefix' => 'nullable|string',
@@ -50,7 +50,8 @@ class UserGenerate extends FormRequest
         return [
             'generate_count.integer' => '生成数量必须为数字',
             'generate_count.max' => '生成数量最大为500个',
-            'password.min' => '密码长度最小8位'
+            'password.min' => '密码长度最小8位',
+            'generate_count.min' => '生成数量最小为1个'
         ];
     }
 }

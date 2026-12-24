@@ -30,7 +30,7 @@ class UserRoute
             'middleware' => 'user'
         ], function ($router) {
             // User
-            $router->match(['GET', 'POST'], '/resetSecurity', [UserController::class, 'resetSecurity']);
+            $router->post('/resetSecurity', [UserController::class, 'resetSecurity']);
             $router->post('/revokePrevToken', [UserController::class, 'revokePrevToken']);
             $router->get('/info', [UserController::class, 'info']);
             // TRAFFIC-TOPUP-20261208: registered in the V1 map — the
@@ -82,6 +82,7 @@ class UserRoute
             $router->post('/business/choice', [\App\Http\Controllers\V1\User\BusinessController::class, 'choice']);
             // Invite
             $router->get('/invite/save', [InviteController::class, 'save']);
+            $router->post('/invite/save', [InviteController::class, 'save']);
             $router->get('/invite/fetch', [InviteController::class, 'fetch']);
             $router->get('/invite/details', [InviteController::class, 'details']);
             // Notice

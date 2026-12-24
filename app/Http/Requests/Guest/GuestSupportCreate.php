@@ -2,14 +2,16 @@
 
 namespace App\Http\Requests\Guest;
 
+use App\Http\Requests\Concerns\NormalizesEmail;
 use Illuminate\Foundation\Http\FormRequest;
 
 class GuestSupportCreate extends FormRequest
 {
+    use NormalizesEmail;
     public function rules()
     {
         return [
-            'email' => 'required|email|max:191',
+            'email' => 'required|email:strict|max:64',
             // Same shape RegisterService demands of a code.
             'email_code' => 'required|regex:/^\d{6}$/',
             // 2000 characters max (multibyte-aware), fixed in the

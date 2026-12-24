@@ -14,8 +14,9 @@ class PlanUpdate extends FormRequest
     public function rules()
     {
         return [
-            'show' => 'in:0,1',
-            'renew' => 'in:0,1'
+            'id' => 'required|integer|exists:v2_plan,id',
+            'show' => 'sometimes|in:0,1',
+            'renew' => 'sometimes|in:0,1'
         ];
     }
 

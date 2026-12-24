@@ -28,7 +28,7 @@ class AuthForget extends FormRequest
             'email.required' => __('Email can not be empty'),
             'email.email' => __('Email format is incorrect'),
             'password.required' => __('Password can not be empty'),
-            'password.min' => __('Password must be greater than 8 digits'),
+            'password.min' => __('Password must be at least 8 characters'),
             'email_code.required' => __('Email verification code cannot be empty'),
             'email_code.digits' => __('Incorrect email verification code')
         ];

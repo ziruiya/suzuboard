@@ -14,7 +14,8 @@ class PlanSort extends FormRequest
     public function rules()
     {
         return [
-            'plan_ids' => 'required|array'
+            'plan_ids' => 'required|array',
+            'plan_ids.*' => 'required|integer|exists:v2_plan,id'
         ];
     }
 

@@ -26,7 +26,7 @@ class PlanSave extends FormRequest
             'id' => 'nullable|integer',
             'name' => 'required|string|max:255',
             'content' => 'nullable|string',
-            'reset_traffic_method' => 'integer|nullable',
+            'reset_traffic_method' => 'integer|nullable|in:0,1,2,3,4',
             'transfer_enable' => 'integer|required|min:1',
             'prices' => 'nullable|array',
             'prices.*' => 'nullable|numeric|min:0',
@@ -35,6 +35,7 @@ class PlanSave extends FormRequest
             'device_limit' => 'integer|nullable|min:0',
             'capacity_limit' => 'integer|nullable|min:0',
             'tags' => 'array|nullable',
+            'tags.*' => 'nullable|string|max:255',
         ];
     }
 
@@ -102,10 +103,10 @@ class PlanSave extends FormRequest
         $cleanedPrices = [];
 
         foreach ($prices as $period => $price) {
-            // 只保留有效的正数价格
+            // 只保留有效的非负价格（=0 与 rules 的 min:0 及 validatePrices 口径一致）
             if ($price !== null && $price !== '' && is_numeric($price)) {
                 $numericPrice = (float) $price;
-                if ($numericPrice > 0) {
+                if ($numericPrice >= 0) {
                     // 转换为浮点数并保留两位小数
                     $cleanedPrices[$period] = round($numericPrice, 2);
                 }

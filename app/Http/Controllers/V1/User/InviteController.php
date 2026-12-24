@@ -3,7 +3,7 @@
 namespace App\Http\Controllers\V1\User;
 
 use App\Http\Controllers\Controller;
-use App\Http\Resources\ComissionLogResource;
+use App\Http\Resources\CommissionLogResource;
 use App\Http\Resources\InviteCodeResource;
 use App\Models\CommissionLog;
 use App\Models\GuestIdentity;
@@ -58,7 +58,7 @@ class InviteController extends Controller
         $details = $builder->forPage($current, $pageSize)
             ->get();
         return response([
-            'data' => ComissionLogResource::collection($details),
+            'data' => CommissionLogResource::collection($details),
             'total' => $total
         ]);
     }

@@ -2,9 +2,8 @@
 
 namespace App\Http\Resources;
 
-use App\Models\Coupon;
-use App\Services\CouponService;
 use App\Services\PlanService;
+use Illuminate\Support\Arr;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -23,8 +22,15 @@ class CouponResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
+        // Whitelist (F-P-11-33): only the coupon columns that exist at
+        // this batch may leave the API; future model columns stay
+        // internal until they are added here deliberately.
         return [
-            ...$this->resource->toArray(),
+            ...Arr::only($this->resource->toArray(), [
+                'id', 'code', 'name', 'type', 'value', 'show', 'limit_use',
+                'limit_use_with_user', 'started_at', 'ended_at',
+                'created_at', 'updated_at',
+            ]),
             'limit_plan_ids' => empty($this->limit_plan_ids) ? null : collect($this->limit_plan_ids)
                 ->map(fn(mixed $id): string => (string) $id)
                 ->values()

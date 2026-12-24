@@ -53,7 +53,7 @@ class PlanResource extends JsonResource
                 $price = $this->resource['prices'][$newPeriod] ?? null;
                 return [
                     $legacyPeriod => $price !== null
-                        ? (float) $price * self::PRICE_MULTIPLIER
+                        ? (int) round((float) $price * self::PRICE_MULTIPLIER)
                         : null
                 ];
             })

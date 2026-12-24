@@ -113,9 +113,12 @@ class ServerSave extends FormRequest
     {
         return [
             'type' => 'required|in:' . implode(',', Server::VALID_TYPES),
+            'specific_key' => 'nullable|string',
+            // Legacy misspelling kept as an alias: clients that learned
+            // the misspelled contract keep validating under the same rule.
             'spectific_key' => 'nullable|string',
             'code' => 'nullable|string',
-            'show' => '',
+            'show' => 'nullable|boolean',
             'name' => 'required|string',
             'group_ids' => 'nullable|array',
             'route_ids' => 'nullable|array',
@@ -131,7 +134,7 @@ class ServerSave extends FormRequest
             'tags' => 'nullable|array',
             'excludes' => 'nullable|array',
             'ips' => 'nullable|array',
-            'rate' => 'required|numeric',
+            'rate' => 'required|numeric|min:0',
             'rate_time_enable' => 'nullable|boolean',
             'rate_time_ranges' => 'nullable|array',
             'custom_outbounds' => 'nullable|array',
@@ -322,8 +325,7 @@ class ServerSave extends FormRequest
     {
         return [
             'name.required' => '节点名称不能为空',
-            'group_ids.required' => '权限组不能为空',
-            'group_ids.array' => '权限组格式不正确',
+                        'group_ids.array' => '权限组格式不正确',
             'route_ids.array' => '路由组格式不正确',
             'parent_id.integer' => '父ID格式不正确',
             'host.required' => '节点地址不能为空',
@@ -335,11 +337,7 @@ class ServerSave extends FormRequest
             'rate.numeric' => '倍率格式不正确',
             'network.required' => '传输协议不能为空',
             'network.in' => '传输协议格式不正确',
-            'networkSettings.array' => '传输协议配置有误',
-            'ruleSettings.array' => '规则配置有误',
-            'tlsSettings.array' => 'tls配置有误',
-            'dnsSettings.array' => 'dns配置有误',
-            'protocol_settings.*.required' => ':attribute 不能为空',
+                        'protocol_settings.*.required' => ':attribute 不能为空',
             'protocol_settings.*.required_if' => ':attribute 不能为空',
             'protocol_settings.*.string' => ':attribute 必须是字符串',
             'protocol_settings.*.integer' => ':attribute 必须是整数',

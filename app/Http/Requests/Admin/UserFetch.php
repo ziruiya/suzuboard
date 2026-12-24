@@ -14,9 +14,10 @@ class UserFetch extends FormRequest
     public function rules()
     {
         return [
+            'filter' => 'nullable|array|max:50',
             'filter.*.key' => 'required|in:id,email,transfer_enable,d,expired_at,uuid,token,invite_by_email,invite_user_id,plan_id,banned,remarks,is_admin',
             'filter.*.condition' => 'required|in:>,<,=,>=,<=,模糊,!=',
-            'filter.*.value' => 'required'
+            'filter.*.value' => 'required|string|max:255'
         ];
     }
 

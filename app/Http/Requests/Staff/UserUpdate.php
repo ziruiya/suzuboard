@@ -18,14 +18,14 @@ class UserUpdate extends FormRequest
         return [
             'email' => 'required|email:strict|max:64',
             'password' => 'nullable|string|min:8',
-            'transfer_enable' => 'numeric',
+            'transfer_enable' => 'numeric|min:0',
             'expired_at' => 'nullable|integer',
             'banned' => 'required|in:0,1',
             'plan_id' => 'nullable|integer',
             'commission_rate' => 'nullable|integer|min:0|max:100',
             'discount' => 'nullable|integer|min:0|max:100',
-            'u' => 'integer',
-            'd' => 'integer',
+            'u' => 'integer|min:0',
+            'd' => 'integer|min:0',
             'balance' => 'integer',
             'commission_balance' => 'integer'
         ];

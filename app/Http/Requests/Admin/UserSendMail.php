@@ -14,8 +14,8 @@ class UserSendMail extends FormRequest
     public function rules()
     {
         return [
-            'subject' => 'required',
-            'content' => 'required',
+            'subject' => 'required|string|max:255',
+            'content' => 'required|string|max:100000',
         ];
     }
 
