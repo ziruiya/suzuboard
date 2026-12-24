@@ -33,10 +33,14 @@ class PaymentFaultWindowsTest extends VerificationCase
         // F-TP-13-37: pin the exact renewal — the fixture order is
         // monthly, so expiry must be paid_at + exactly one month.
         $paidAt = (int) $this->order->fresh()->paid_at;
-        $this->assertSame(
+        // paid_at and the expiry base are stamped in separate writes,
+        // so allow the one-second boundary between them; any wrong
+        // renewal duration (1d / 7d / 31d) is days away from all three.
+        $this->assertContains((int) $expiry, [
+            \Carbon\Carbon::createFromTimestamp($paidAt - 1)->addMonths(1)->timestamp,
             \Carbon\Carbon::createFromTimestamp($paidAt)->addMonths(1)->timestamp,
-            (int) $expiry
-        );
+            \Carbon\Carbon::createFromTimestamp($paidAt + 1)->addMonths(1)->timestamp,
+        ]);
         (new OrderHandleJob($this->order->trade_no))->handle();
         $this->assertSame($expiry, $this->buyer->fresh()->expired_at);
         $this->assertDatabaseCount(PaymentEvents::BINDINGS, 1);
