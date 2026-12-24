@@ -24,7 +24,10 @@ trait QueryOperators
             'notlike' => 'not like',
             'null' => 'null',
             'notnull' => 'notnull',
-            default => 'like'
+            // F-P-34-22: an unknown operator must fail closed. Silently
+            // degrading a typo to 'like' widens an exact filter into a
+            // fuzzy match the caller never asked for.
+            default => throw new \InvalidArgumentException("Unknown query operator: {$operator}")
         };
     }
 
@@ -38,7 +41,9 @@ trait QueryOperators
     protected function formatQueryValue(string $operator, mixed $value): mixed
     {
         return match (strtolower($operator)) {
-            'like', 'notlike' => "%{$value}%",
+            // F-P-34-23: escape LIKE wildcards in the user-supplied value
+            // so % and _ match literally; only the wrapping % are ours.
+            'like', 'notlike' => '%' . str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], (string) $value) . '%',
             'null', 'notnull' => null,
             default => $value
         };

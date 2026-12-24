@@ -35,6 +35,12 @@ class ProtocolManager
     {
         if (empty($this->protocolClasses)) {
             $files = glob(app_path('Protocols') . '/*.php');
+            if ($files === false) {
+                // F-P-34-14: glob() can fail; an empty protocol list must
+                // be a visible event, not a silent "no protocol matched".
+                \Illuminate\Support\Facades\Log::warning('ProtocolManager: glob() failed while discovering protocol classes');
+                $files = [];
+            }
 
             foreach ($files as $file) {
                 $className = 'App\\Protocols\\' . basename($file, '.php');
@@ -79,8 +85,11 @@ class ProtocolManager
                     // 'flags' is a public property with a default value in AbstractProtocol
                     $instanceForFlags = $reflection->newInstanceWithoutConstructor();
                     return $instanceForFlags->flags;
-                } catch (\ReflectionException $e) {
-                    // Log or handle error if a class is problematic
+                } catch (\Throwable $e) {
+                    // F-P-34-12: reading an uninitialised typed $flags
+                    // property throws Error, not ReflectionException; one
+                    // broken protocol class must not abort the whole
+                    // flags collection.
                     report($e);
                     return [];
                 }
@@ -115,8 +124,11 @@ class ProtocolManager
                 if (collect($flags)->contains(fn($f) => self::flagMatches($flag, (string) $f))) {
                     return $protocolClassString; // 返回类名字符串
                 }
-            } catch (\ReflectionException $e) {
-                report($e); // Consider logging this error
+            } catch (\Throwable $e) {
+                // F-P-34-13: same as getAllFlags() — an Error from an
+                // uninitialised typed property must skip this class, not
+                // crash the subscription request path.
+                report($e);
                 continue;
             }
         }

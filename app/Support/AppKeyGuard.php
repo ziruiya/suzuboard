@@ -19,7 +19,16 @@ use RuntimeException;
  */
 class AppKeyGuard
 {
-    /** The sample APP_KEY that shipped in .env.example up to v1.4.56. */
+    /**
+     * The sample APP_KEY that shipped in .env.example up to v1.4.56.
+     *
+     * F-P-34-03: this value is, by construction, public — it is printed
+     * here so the guard can recognise and reject it. It is compromised
+     * key material: any deployment still using it must rotate
+     * immediately (php artisan key:generate), because anyone who has
+     * read this repository can forge its cookies / sessions / encrypt()
+     * payloads. Never use this constant as an actual key anywhere.
+     */
     public const KNOWN_SAMPLE_KEY = 'base64:PZXk5vTuTinfeEVG5FpYv2l6WEhLsyvGpiWK7IgJJ60=';
 
     /** Commands that must be able to run in order to *fix* a bad key.
@@ -46,6 +55,22 @@ class AppKeyGuard
     public static function assertValid($key, string $environment, bool $runningInConsole, array $argv): void
     {
         if ($environment === 'testing') {
+            // F-P-34-02: the testing bypass exists for the test suite, but
+            // a production deployment misconfigured with APP_ENV=testing
+            // would silently lose this guard (and Laravel's other
+            // testing-mode relaxations). At minimum, leave a loud trace
+            // whenever the bypass coincides with a key that would
+            // otherwise be rejected.
+            if (!is_string($key) || trim($key) === '' || $key === self::KNOWN_SAMPLE_KEY) {
+                try {
+                    \Illuminate\Support\Facades\Log::warning(
+                        'AppKeyGuard bypassed by APP_ENV=testing while APP_KEY is empty or the known sample key; '
+                        . 'if this is not a test run, the deployment is misconfigured and unprotected.'
+                    );
+                } catch (\Throwable) {
+                    // Logging must never break the guard's callers.
+                }
+            }
             return;
         }
 

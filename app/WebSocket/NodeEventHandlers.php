@@ -16,11 +16,20 @@ use Workerman\Connection\TcpConnection;
 class NodeEventHandlers
 {
     /**
+     * F-P-34-35: liveness TTL for node_ws_alive. The server pings every
+     * 55s (NodeWorker::PING_INTERVAL); 86400s (24h) let a node whose
+     * process died without onClose look alive for a full day. 180s
+     * tolerates ~3 missed pings before the node reads as offline.
+     * (Construction-chosen value, pending chief-review confirmation.)
+     */
+    public const ALIVE_TTL = 180;
+
+    /**
      * Handle pong heartbeat
      */
     public static function handlePong(TcpConnection $conn, int $nodeId, array $data = []): void
     {
-        Cache::put("node_ws_alive:{$nodeId}", true, 86400);
+        Cache::put("node_ws_alive:{$nodeId}", true, self::ALIVE_TTL);
     }
 
     /**
@@ -49,6 +58,12 @@ class NodeEventHandlers
         $devices = $data['devices'] ?? array_diff_key($data, ['node_id' => true, 'alive_complete' => true]);
         if (is_array($devices)) {
             ServerService::processAlive($nodeId, $devices, $complete);
+        } else {
+            // F-P-34-34: a malformed report (devices not an array) was
+            // never processed, so it must not be recorded as a confirmed
+            // report driving the next snapshot cycle.
+            Log::warning('[WS] Device report ignored: devices payload is not an array', ['node_id' => $nodeId]);
+            return;
         }
 
         // A report confirms the previous write and queues the next snapshot.

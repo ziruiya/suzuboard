@@ -81,15 +81,30 @@ class Helper
 
     public static function generateOrderNo(): string
     {
-        $randomChar = mt_rand(10000, 99999);
-        return date('YmdHms') . substr(microtime(), 2, 6) . $randomChar;
+        // F-P-34-30: the old suffix was microtime digits + mt_rand(10000,
+        // 99999) — the time part is public knowledge and the random part
+        // was ~17 bits from a non-crypto PRNG, so order numbers were
+        // enumerable. Keep the sortable date prefix and overall shape
+        // (26 chars, fits trade_no varchar(36)) but draw the whole
+        // 12-digit suffix from a CSPRNG (~40 bits).
+        return date('YmdHms') . str_pad((string) random_int(0, 999999999999), 12, '0', STR_PAD_LEFT);
     }
 
     public static function exchange($from, $to)
     {
-        $result = file_get_contents('https://api.exchangerate.host/latest?symbols=' . $to . '&base=' . $from);
-        $result = json_decode($result, true);
-        return $result['rates'][$to];
+        // F-P-34-32: encode the currency codes, bound the wait, and
+        // return null (distinguishable from a real rate) when the
+        // upstream is unreachable or its payload is malformed, instead
+        // of hanging the request or emitting warnings + null implicitly.
+        $url = 'https://api.exchangerate.host/latest?symbols=' . urlencode((string) $to) . '&base=' . urlencode((string) $from);
+        $context = stream_context_create(['http' => ['timeout' => 5]]);
+        $raw = @file_get_contents($url, false, $context);
+        if ($raw === false) {
+            return null;
+        }
+        $result = json_decode($raw, true);
+        $rate = is_array($result) ? ($result['rates'][$to] ?? null) : null;
+        return is_numeric($rate) ? $rate + 0 : null;
     }
 
     public static function randomChar($len, $special = false)
@@ -132,11 +147,13 @@ class Helper
 
     public static function multiPasswordVerify($algo, $salt, $password, $hash)
     {
+        // F-P-34-31: constant-time comparison for every legacy digest
+        // branch, matching TokenMatcher's discipline in this codebase.
         switch($algo) {
-            case 'md5': return md5($password) === $hash;
-            case 'sha256': return hash('sha256', $password) === $hash;
-            case 'md5salt': return md5($password . $salt) === $hash;
-            case 'sha256salt': return hash('sha256', $password . $salt) === $hash;
+            case 'md5': return hash_equals((string) $hash, md5($password));
+            case 'sha256': return hash_equals((string) $hash, hash('sha256', $password));
+            case 'md5salt': return hash_equals((string) $hash, md5($password . $salt));
+            case 'sha256salt': return hash_equals((string) $hash, hash('sha256', $password . $salt));
             default: return password_verify($password, $hash);
         }
     }
@@ -263,6 +280,18 @@ class Helper
         $max = (int) ($portRange[1] ?? $portRange[0] ?? 0);
         if ($min > $max) {
             [$min, $max] = [$max, $min];
+        }
+        // F-P-34-33: clamp to the bindable range and say so — an
+        // out-of-range configured interval used to hand back ports
+        // that can never be bound (or 0) with no trace.
+        $clampedMin = max(1, min(65535, $min));
+        $clampedMax = max(1, min(65535, $max));
+        if ($clampedMin !== $min || $clampedMax !== $max) {
+            \Illuminate\Support\Facades\Log::warning('Helper::randomPort range clamped to 1-65535', ['range' => $range]);
+            [$min, $max] = [$clampedMin, $clampedMax];
+            if ($min > $max) {
+                [$min, $max] = [$max, $min];
+            }
         }
         return random_int($min, $max);
     }

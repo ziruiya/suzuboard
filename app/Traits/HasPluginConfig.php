@@ -41,12 +41,16 @@ trait HasPluginConfig
      */
     protected function getPluginConfig(): array
     {
+        // F-P-34-19: a disabled plugin must not keep serving its cached
+        // config for the rest of the 3600s TTL. isPluginEnabled() is
+        // cached only for this object's lifetime, so this check is one
+        // query per object at most.
+        if (!$this->isPluginEnabled()) {
+            return [];
+        }
+
         if ($this->pluginConfig === null) {
             $pluginCode = $this->getPluginCode();
-
-            \Log::channel('daily')->info('Telegram Login: 获取插件配置', [
-                'plugin_code' => $pluginCode
-            ]);
 
             $this->pluginConfig = Cache::remember(
                 "plugin_config_{$pluginCode}",
@@ -112,7 +116,14 @@ trait HasPluginConfig
      */
     protected function convertToKebabCase(string $string): string
     {
-        return strtolower(preg_replace('/([a-z])([A-Z])/', '$1_$2', $string));
+        // F-P-34-21: also split acronym boundaries (APIKey -> api_key,
+        // OAuthLogin -> o_auth_login) instead of collapsing runs of
+        // capitals into one unsegmented word. (The method name is
+        // historical; the codebase's plugin codes are snake_case, as
+        // the autoDetectPluginCode() example shows.)
+        $spaced = preg_replace('/([A-Z]+)([A-Z][a-z])/', '$1_$2', $string);
+        $spaced = preg_replace('/([a-z0-9])([A-Z])/', '$1_$2', $spaced);
+        return strtolower($spaced);
     }
 
     /**

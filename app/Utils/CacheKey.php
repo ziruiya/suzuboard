@@ -52,22 +52,32 @@ class CacheKey
      */
     public static function get(string $key, mixed $uniqueValue = null): string
     {
+        // F-P-34-26: test for null, not truthiness — a unique value of
+        // 0 or '0' is a real distinguisher and must not collapse into
+        // the un-suffixed key shared by every other subject.
+        $suffix = $uniqueValue !== null && $uniqueValue !== '' ? '_' . $uniqueValue : '';
+
         // 检查是否为核心键
         if (array_key_exists($key, self::CORE_KEYS)) {
-            return $uniqueValue ? $key . '_' . $uniqueValue : $key;
+            return $key . $suffix;
         }
 
         // 检查是否匹配允许的模式
         if (self::matchesPattern($key)) {
-            return $uniqueValue ? $key . '_' . $uniqueValue : $key;
+            return $key . $suffix;
         }
 
-        // 开发环境下记录警告，生产环境允许通过
-        if (app()->environment('local', 'development')) {
-            logger()->warning("Unknown cache key used: {$key}");
+        // F-P-34-25: CORE_KEYS / ALLOWED_PATTERNS are the registry of
+        // sanctioned key shapes. An unregistered key is a programming
+        // error (typo or ad-hoc invention); fail closed in production
+        // instead of silently minting a real cache key, and warn in
+        // every environment so the mistake is visible during development.
+        logger()->warning("Unknown cache key used: {$key}");
+        if (!app()->environment('local', 'development')) {
+            throw new \InvalidArgumentException("Unregistered cache key: {$key}");
         }
 
-        return $uniqueValue ? $key . '_' . $uniqueValue : $key;
+        return $key . $suffix;
     }
 
     /**

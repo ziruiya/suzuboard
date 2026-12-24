@@ -37,8 +37,18 @@ class Setting
      */
     public function save(array $settings): bool
     {
-        foreach ($settings as $key => $value) {
-            SettingModel::createOrUpdate(strtolower($key), $value);
+        // F-P-34-17: wrap the batch in a transaction and flush the cache
+        // even on failure, so a mid-batch exception cannot leave a
+        // half-written mix of old/new settings behind a stale cache.
+        try {
+            \Illuminate\Support\Facades\DB::transaction(function () use ($settings) {
+                foreach ($settings as $key => $value) {
+                    SettingModel::createOrUpdate(strtolower($key), $value);
+                }
+            });
+        } catch (\Throwable $e) {
+            $this->flush();
+            throw $e;
         }
         $this->flush();
         return true;
@@ -49,7 +59,9 @@ class Setting
      */
     public function remove(string $key): bool
     {
-        SettingModel::where('name', $key)->delete();
+        // F-P-34-15: every other accessor lowercases the key; remove()
+        // must do the same or remove('Foo_Bar') silently deletes nothing.
+        SettingModel::where('name', strtolower($key))->delete();
         $this->flush();
         return true;
     }
@@ -115,7 +127,13 @@ class Setting
         foreach ($settings as $key => $value) {
             if (is_string($value)) {
                 $decoded = json_decode($value, true);
-                if (json_last_error() === JSON_ERROR_NONE) {
+                // F-P-34-16: only JSON objects/arrays are structured
+                // settings (createOrUpdate json_encodes arrays only).
+                // A plain-text value that merely *parses* as a JSON
+                // scalar ("123", "true", "null", "\"x\"") must keep its
+                // stored string type — above all "null", which used to
+                // decode to null and make get() fall back to defaults.
+                if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
                     $settings[$key] = $decoded;
                 }
             }
@@ -131,7 +149,15 @@ class Setting
 
     private function loadFromDatabase(): array
     {
-        return array_change_key_case(SettingModel::pluck('value', 'name')->toArray(), CASE_LOWER);
+        // F-P-34-16 (cont.): read the raw stored text. The model's
+        // value accessor (getContentValue) pre-decodes JSON scalars
+        // before load() ever sees them, so pluck('value') would hand
+        // back bool/null for the stored strings "true"/"null".
+        $settings = [];
+        foreach (SettingModel::query()->get(['name', 'value']) as $row) {
+            $settings[strtolower((string) $row->name)] = $row->getRawOriginal('value');
+        }
+        return $settings;
     }
 
     /**

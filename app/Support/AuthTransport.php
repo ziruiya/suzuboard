@@ -4,6 +4,22 @@ namespace App\Support;
 
 use Illuminate\Http\Request;
 
+/**
+ * Transport reconciliation for machine/node credentials.
+ *
+ * F-P-34-04 / F-P-34-05: resolve() only reconciles the *same* credential
+ * arriving over two transports (dedicated headers vs legacy body/query
+ * fields). It is NOT an authentication check: a non-null return value
+ * means "the transports agree", never "the credential is valid".
+ * Callers MUST still verify the returned credential against the stored
+ * secret (e.g. TokenMatcher against the machine/node token). Two
+ * deliberate legacy behaviours follow from that contract:
+ *  - with no transport headers at all, the legacy fields are returned
+ *    as-is (the pre-header channel, kept for old nodes);
+ *  - with allowPartial, legacy fields that have no header counterpart
+ *    are carried through uncrosschecked.
+ * Both are safe only because verification happens downstream.
+ */
 final class AuthTransport
 {
     public const HEADERS = [

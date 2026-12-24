@@ -41,7 +41,7 @@ class NodeWorker
     {
         $this->worker = new Worker("websocket://{$host}:{$port}");
         $this->worker->count = 1;
-        $this->worker->name = 'xboard-ws-server';
+        $this->worker->name = 'ws-node-server'; // F-P-34-40: neutral name, was 'xboard-ws-server' (product fingerprint in process lists)
     }
 
     public function run(): void
@@ -55,10 +55,10 @@ class NodeWorker
     {
         $logPath = storage_path('logs');
         if (!is_dir($logPath)) {
-            mkdir($logPath, 0777, true);
+            mkdir($logPath, 0755, true); // F-P-34-39: was 0777 (world-writable log/pid directory)
         }
-        Worker::$logFile = $logPath . '/xboard-ws-server.log';
-        Worker::$pidFile = $logPath . '/xboard-ws-server.pid';
+        Worker::$logFile = $logPath . '/ws-node-server.log'; // F-P-34-40: renamed from xboard-ws-server.log
+        Worker::$pidFile = $logPath . '/ws-node-server.pid'; // F-P-34-40: renamed from xboard-ws-server.pid
     }
 
     private function setupCallbacks(): void
@@ -288,6 +288,14 @@ class NodeWorker
         $conn->machineAuthEpoch = $machine->auth_epoch;
         $conn->machineNodeIds = [];
         if (!MachineAuthEpoch::allows($conn)) {
+            // F-P-34-37: onWebSocketConnect already cancelled the auth
+            // timeout timer, so merely returning would leave a revoked
+            // machine's connection hanging unauthenticated forever.
+            // Close it, mirroring the invalid-credentials path above.
+            $conn->close(json_encode([
+                'event' => 'error',
+                'data' => ['message' => 'machine authorization revoked'],
+            ]));
             return;
         }
 
@@ -301,7 +309,7 @@ class NodeWorker
         $deviceService = app(DeviceStateService::class);
         foreach ($nodes as $node) {
             NodeRegistry::add($node->id, $conn);
-            Cache::put("node_ws_alive:{$node->id}", true, 86400);
+            Cache::put("node_ws_alive:{$node->id}", true, NodeEventHandlers::ALIVE_TTL);
             $deviceService->clearAllNodeDevices($node->id);
             $nodeIds[] = $node->id;
         }
@@ -351,7 +359,7 @@ class NodeWorker
 
             if ($event === 'pong') {
                 foreach ($conn->machineNodeIds as $nid) {
-                    Cache::put("node_ws_alive:{$nid}", true, 86400);
+                    Cache::put("node_ws_alive:{$nid}", true, NodeEventHandlers::ALIVE_TTL);
                 }
                 return;
             }
@@ -362,7 +370,14 @@ class NodeWorker
             }
             if (isset($this->handlers[$event])) {
                 $handler = $this->handlers[$event];
-                $handler($conn, $nodeId, $msg['data'] ?? []);
+                // F-P-34-38: a scalar 'data' payload must not TypeError
+                // the message loop; normalise and contain handler errors.
+                $payload = is_array($msg['data'] ?? null) ? $msg['data'] : [];
+                try {
+                    $handler($conn, $nodeId, $payload);
+                } catch (\Throwable $e) {
+                    Log::warning('[WS] Message handler failed', ['event' => $event, 'error' => $e->getMessage()]);
+                }
             }
             return;
         }
@@ -371,7 +386,13 @@ class NodeWorker
         $nodeId = $conn->nodeId ?? null;
         if (isset($this->handlers[$event]) && $nodeId) {
             $handler = $this->handlers[$event];
-            $handler($conn, $nodeId, $msg['data'] ?? []);
+            // F-P-34-38: same guard as the machine-connection branch.
+            $payload = is_array($msg['data'] ?? null) ? $msg['data'] : [];
+            try {
+                $handler($conn, $nodeId, $payload);
+            } catch (\Throwable $e) {
+                Log::warning('[WS] Message handler failed', ['event' => $event, 'error' => $e->getMessage()]);
+            }
         }
     }
 

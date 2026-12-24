@@ -27,6 +27,15 @@ class Log3Reason
         if (preg_match('/%(?![0-9A-Fa-f]{2})/', $value)) {
             return $value;
         }
-        return rawurldecode($value);
+        $decoded = rawurldecode($value);
+        // F-P-34-10: percent-decoding can manufacture CR / LF / NUL and
+        // other control bytes (%0D%0A, %00, ...) out of a header-safe
+        // string. The decoded reason is written to single-line logs and
+        // echoed in responses, so strip C0/DEL control characters at
+        // this decoding gate instead of letting every consumer defend
+        // itself. (F-P-34-09's ambiguity — a legacy plain-text reason
+        // that happens to be well-formed percent-encoding is decoded —
+        // is inherent to the marker-less wire format and is unchanged.)
+        return preg_replace('/[\x00-\x1F\x7F]/', '', $decoded) ?? $decoded;
     }
 }
