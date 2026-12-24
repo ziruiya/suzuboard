@@ -13,11 +13,20 @@ use Illuminate\Queue\SerializesModels;
 class OrderHandleJob implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
-    protected $order;
+    // R2-P3-056 (F-P-12-11): the upstream `protected $order` property was
+    // removed — it was never read or written (handle() uses a local $order).
     protected $tradeNo;
 
     public $tries = 3;
-    public $timeout = 5;
+    // R2-P3-056 (F-P-12-12): the timeout was 5s while OrderService::open()
+    // runs a full fulfilment transaction; a worker killed mid-open left
+    // the retry to re-enter open() against a half-finished first pass.
+    // open() itself is re-entry safe (it re-locks the order row
+    // lockForUpdate() under the STATUS_PROCESSING predicate inside its
+    // transaction, so a second pass after the status moved on is a
+    // no-op), and the timeout is raised to 30s so the normal path is not
+    // killed mid-transaction in the first place.
+    public $timeout = 30;
     /**
      * Create a new job instance.
      *

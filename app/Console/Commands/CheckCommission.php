@@ -175,7 +175,8 @@ class CheckCommission extends Command
                 DB::rollBack();
                 return false;
             }
-            CommissionLog::create([
+            // R2-P3-056 (F-P-12-26): CommissionLog is mass-assignment closed; forceCreate with a server-built set.
+            CommissionLog::forceCreate([
                 'invite_user_id' => $inviteUserId,
                 'user_id' => $order->user_id,
                 'trade_no' => $order->trade_no,

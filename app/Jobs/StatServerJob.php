@@ -66,6 +66,15 @@ class StatServerJob implements ShouldQueue
 
         $u = $d = 0;
         foreach ($this->data as $traffic) {
+            // R2-P3-056 (F-P-12-17): a malformed row (missing/null leg)
+            // must be visible, not silently counted as zero traffic.
+            if (!is_array($traffic) || !isset($traffic[0]) || !isset($traffic[1])) {
+                Log::warning('StatServerJob: malformed traffic row skipped', [
+                    'server_id' => (int) ($this->server['id'] ?? 0),
+                    'row' => $traffic,
+                ]);
+                continue;
+            }
             $u += $traffic[0];
             $d += $traffic[1];
         }
@@ -90,7 +99,10 @@ class StatServerJob implements ShouldQueue
                 $this->updateServerTraffic($u, $d);
             });
         } catch (\Exception $e) {
-            Log::error('StatServerJob failed for server ' . $this->server['id'] . ': ' . $e->getMessage());
+            // R2-P3-056 (F-P-12-18): ?? guard like lines above — without
+            // it a missing server id made the catch block itself throw
+            // and masked the original exception.
+            Log::error('StatServerJob failed for server ' . ($this->server['id'] ?? 'unknown') . ': ' . $e->getMessage());
             throw $e;
         }
 

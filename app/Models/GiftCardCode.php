@@ -243,7 +243,10 @@ class GiftCardCode extends Model
      */
     public static function batchGenerate(int $templateId, int $count, array $options = []): string
     {
-        $batchId = uniqid('batch_');
+        // R2-P3-056 (F-P-12-39): uniqid() is microtime-based and
+        // predictable; a batch id enumerates a whole batch of unused
+        // codes via getByBatchId(), so it must be unguessable.
+        $batchId = 'batch_' . bin2hex(random_bytes(16));
         $prefix = $options['prefix'] ?? 'GC';
         $expiresAt = $options['expires_at'] ?? null;
         $maxUsage = $options['max_usage'] ?? 1;
@@ -281,7 +284,10 @@ class GiftCardCode extends Model
      */
     public function getActualRewards(): array
     {
-        return $this->actual_rewards ?? $this->template->rewards ?? [];
+        // R2-P3-056 (F-P-12-40): the template relation may be missing
+        // (template deleted / orphaned template_id); dereferencing it on
+        // null was a hard Error. Fall back to no rewards.
+        return $this->actual_rewards ?? $this->template?->rewards ?? [];
     }
 
     /**
@@ -309,14 +315,12 @@ class GiftCardCode extends Model
      */
     public static function cleanupExpired(): int
     {
-        $count = self::where('status', self::STATUS_UNUSED)
-            ->where('expires_at', '<', time())
-            ->count();
-
-        self::where('status', self::STATUS_UNUSED)
+        // R2-P3-056 (F-P-12-41): count-then-update in two steps let rows
+        // redeemed or changed in between make the reported count differ
+        // from the rows actually expired. Update first and return the
+        // affected-row count, so the report is the write's own result.
+        return self::where('status', self::STATUS_UNUSED)
             ->where('expires_at', '<', time())
             ->update(['status' => self::STATUS_EXPIRED]);
-
-        return $count;
     }
 }

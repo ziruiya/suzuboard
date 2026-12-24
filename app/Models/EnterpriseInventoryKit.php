@@ -58,6 +58,18 @@ class EnterpriseInventoryKit extends Model
      */
     public static bool $statusGuardBypassed = false;
 
+    /**
+     * R2-P3-056 (F-P-12-30): kits whose status change is authorised for
+     * the currently executing withoutStatusGuard() callback, keyed by
+     * object id. The previous process-wide boolean let ANY kit changed
+     * inside the callback window pass the guard — including kits a
+     * nested service happened to touch. The bypass is now scoped to the
+     * kits the transition layer explicitly registers for its own save.
+     *
+     * @var array<int, true>
+     */
+    public static array $statusGuardBypassedKitIds = [];
+
     public static function withoutStatusGuard(callable $fn): mixed
     {
         $previous = self::$statusGuardBypassed;
@@ -69,15 +81,44 @@ class EnterpriseInventoryKit extends Model
         }
     }
 
+    /**
+     * Register one kit instance as bypass-authorised (used by
+     * EnterpriseInventoryService around its own status saves).
+     */
+    public static function bypassStatusGuardFor(self $kit): void
+    {
+        self::$statusGuardBypassedKitIds[spl_object_id($kit)] = true;
+    }
+
+    public static function clearStatusGuardBypassFor(self $kit): void
+    {
+        unset(self::$statusGuardBypassedKitIds[spl_object_id($kit)]);
+    }
+
     protected static function booted(): void
     {
         static::updating(function (self $kit) {
-            if ($kit->isDirty('status') && !self::$statusGuardBypassed) {
+            if (!$kit->isDirty('status')) {
+                return;
+            }
+            // Legacy unscoped bypass (no kit registered): kept working
+            // for callers that wrap a save of a kit they hold but do not
+            // register; registered scope takes precedence when present.
+            $authorised = isset(self::$statusGuardBypassedKitIds[spl_object_id($kit)])
+                || (self::$statusGuardBypassed && self::$statusGuardBypassedKitIds === []);
+            if (!$authorised) {
                 throw new \RuntimeException(
                     'Enterprise kit status may only change through EnterpriseInventoryService transitions (ENT-R1 guard)'
                 );
             }
         });
+        // NOTE (R2-P3-056 / F-P-12-30): creation is deliberately NOT
+        // hooked — EnterpriseAssignmentService legitimately creates kits
+        // directly in ASSIGNED_LEGACY for legacy assignments, so a
+        // BUILDING-only creation rule would break a live path. The
+        // residual surface (create-in-arbitrary-status and query-builder
+        // updates, which fire no model events) is recorded in the batch
+        // build note for the chief reviewer rather than papered over.
     }
 
     public function hasOpenRecoveryEpisode(): bool

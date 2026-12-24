@@ -34,7 +34,18 @@ class PollPaymentVerificationJob implements ShouldQueue
         if (!$attempt) {
             return;
         }
-        $payment = Payment::findOrFail($attempt->payment_id);
+        // R2-P3-056 (F-P-12-13): a missing payment row is a data
+        // inconsistency, not polling exhaustion. Returning quietly here
+        // keeps failed() — and its high-severity "Polling exhausted"
+        // security alert — reserved for genuine verification failures
+        // after all retries, instead of firing it on the first attempt
+        // for a dangling payment_id.
+        $payment = Payment::find($attempt->payment_id);
+        if (!$payment) {
+            PaymentEvents::append($order->id, $this->source, 'PAYMENT_RECORD_MISSING',
+                ['kind' => 'data_inconsistency'], ['provider_id' => $attempt->payment_id]);
+            return;
+        }
         $gateway = new PaymentService($payment->payment, $payment->id);
         if (!$gateway->supportsIndependentVerification()) {
             PaymentEvents::append($order->id, $this->source, 'NO_INDEPENDENT_VERIFICATION',

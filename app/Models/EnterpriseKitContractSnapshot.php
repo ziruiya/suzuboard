@@ -36,6 +36,22 @@ class EnterpriseKitContractSnapshot extends Model
         $this->attributes['uuid'] = hash('sha256', $value);
     }
 
+
+    // R2-P3-056 (F-P-12-32): the class docblock promises an immutable
+    // snapshot; enforce it at the model layer like
+    // EnterpriseInventoryKit enforces its status guard — updates and
+    // deletes through the model are rejected, so "immutable" is a
+    // mechanism, not a comment. (Query-builder deletes do not fire model
+    // events and remain available to operator tooling.)
+    protected static function booted(): void
+    {
+        static::updating(function () {
+            throw new \RuntimeException('EnterpriseKitContractSnapshot rows are immutable (R2-P3-056 / F-P-12-32)');
+        });
+        static::deleting(function () {
+            throw new \RuntimeException('EnterpriseKitContractSnapshot rows cannot be deleted via the model (R2-P3-056 / F-P-12-32)');
+        });
+    }
     protected $casts = [
         'kit_id' => 'integer',
         'server_id' => 'integer',

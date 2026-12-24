@@ -67,7 +67,9 @@ class TotpController extends Controller
             if (!$credential || $credential->enabled || !$this->totp->verify($credential, $params['code'])) {
                 return $this->fail([400, __('Invalid code or setup')]);
             }
-            $credential->update(['enabled' => true, 'confirmed_at' => now()->timestamp]);
+            // R2-P3-056 (F-P-12-24): AdminTotpCredential is mass-assignment
+            // closed; this post-verification server-side write uses forceFill.
+            $credential->forceFill(['enabled' => true, 'confirmed_at' => now()->timestamp])->save();
             return $this->success(['recovery_codes' => $this->totp->generateSet($user)]);
         });
     }

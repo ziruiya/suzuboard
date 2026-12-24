@@ -9,6 +9,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
+use Illuminate\Support\Facades\Log;
 
 class NodeUserSyncJob implements ShouldQueue
 {
@@ -48,6 +49,13 @@ class NodeUserSyncJob implements ShouldQueue
             }
             if ($user) {
                 NodeSyncService::notifyUserChanged($user);
+            } elseif (!$this->oldGroupId) {
+                // R2-P3-056 (F-P-12-10): the user is already gone and no
+                // old group was recorded, so — exactly like the 'deleted'
+                // branch below — the uuid may sit in any node group:
+                // converge by removing it from all of them instead of
+                // silently leaving stale node-side state behind.
+                NodeSyncService::notifyUserRemovedFromAllGroups($this->userId);
             }
         } elseif ($this->action === 'deleted') {
             if ($this->oldGroupId) {
@@ -57,6 +65,14 @@ class NodeUserSyncJob implements ShouldQueue
                 // uuid may sit in any node group: remove it from all of them.
                 NodeSyncService::notifyUserRemovedFromAllGroups($this->userId);
             }
+        } else {
+            // R2-P3-056 (F-P-12-10): an action outside the known set must
+            // never fall through silently — a producer typo would
+            // otherwise drop the sync forever with no trace.
+            Log::warning('NodeUserSyncJob: unknown action dropped', [
+                'user_id' => $this->userId,
+                'action' => $this->action,
+            ]);
         }
     }
 }

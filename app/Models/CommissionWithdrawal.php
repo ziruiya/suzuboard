@@ -38,6 +38,8 @@ class CommissionWithdrawal extends Model
 
     public static function availableCommission(User $user): int
     {
-        return (int) $user->commission_balance - self::frozenAmountForUser((int) $user->id);
+        // R2-P3-056 (F-P-12-27): frozen > balance (data inconsistency or a
+        // concurrent settle) must not surface as a negative availability.
+        return max(0, (int) $user->commission_balance - self::frozenAmountForUser((int) $user->id));
     }
 }

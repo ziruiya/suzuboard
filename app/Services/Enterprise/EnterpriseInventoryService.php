@@ -101,10 +101,18 @@ class EnterpriseInventoryService
             }
         }
         $from = $kit->status;
-        EnterpriseInventoryKit::withoutStatusGuard(function () use ($kit, $to) {
-            $kit->status = $to;
-            $kit->save();
-        });
+        // R2-P3-056 (F-P-12-30): register THIS kit for the bypass so the
+        // guard window no longer authorises unrelated kits changed by
+        // nested calls inside the save.
+        EnterpriseInventoryKit::bypassStatusGuardFor($kit);
+        try {
+            EnterpriseInventoryKit::withoutStatusGuard(function () use ($kit, $to) {
+                $kit->status = $to;
+                $kit->save();
+            });
+        } finally {
+            EnterpriseInventoryKit::clearStatusGuardBypassFor($kit);
+        }
         EnterpriseInventoryLog::record($kit->id, $event, $detail ?? "{$from} -> {$to}", $actorType, $actorId);
         return $kit;
     }

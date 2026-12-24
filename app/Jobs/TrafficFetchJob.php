@@ -138,8 +138,13 @@ class TrafficFetchJob implements ShouldQueue
                 User::where('id', $uid)
                     ->incrementEach(
                         [
-                            'u' => $v[0] * $this->server['rate'],
-                            'd' => $v[1] * $this->server['rate'],
+                            // R2-P3-056 (F-P-12-21): truncate to int like
+                            // StatUserJob does, so the booked counters and
+                            // the statistics side share one rounding rule
+                            // instead of drifting by fractional amounts
+                            // depending on the driver's float handling.
+                            'u' => intval($v[0] * $this->server['rate']),
+                            'd' => intval($v[1] * $this->server['rate']),
                         ],
                         ['t' => time()]
                     );
@@ -187,8 +192,22 @@ class TrafficFetchJob implements ShouldQueue
             // short-circuits on the batch claim above and never
             // re-attempted the write. Inside the transaction the event
             // exists exactly when the increments exist.
-            if (!empty($userIds)) {
-                \App\Models\TrafficPendingCheck::recordForUsers($userIds);
+            // R2-P3-056 (F-P-12-22): only users actually charged in this
+            // transaction belong in the over-quota check set. Previously
+            // every id in the batch was recorded — including previous-
+            // period skips and (under captureApplied) ids with no user
+            // row — so the check set disagreed with the booked set.
+            $chargedIds = array_values(array_filter($userIds, function ($uid) use ($skipUids, $captureApplied, $before) {
+                if (in_array($uid, $skipUids, true)) {
+                    return false;
+                }
+                if ($captureApplied && !$before->has($uid)) {
+                    return false;
+                }
+                return true;
+            }));
+            if (!empty($chargedIds)) {
+                \App\Models\TrafficPendingCheck::recordForUsers($chargedIds);
             }
 
             return true;

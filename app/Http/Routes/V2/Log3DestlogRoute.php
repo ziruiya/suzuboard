@@ -12,7 +12,18 @@ class Log3DestlogRoute
         // R-3 rename dual-accept: destlog renamed to dest; the old prefix
         // stays live for un-upgraded fleet nodes. Both prefixes use the
         // same machine-auth middleware and controller.
-        foreach (['diagnostics/destlog', 'diagnostics/dest'] as $prefix) {
+        //
+        // @deprecated R2-P3-056 (F-P-12-03): the legacy prefix
+        // 'diagnostics/destlog' (including the commands pull and the ack
+        // write endpoint) is deprecated. It is registered only while
+        // config('log3.legacy_prefixes_enabled') is true; operators retire
+        // it fleet-wide by setting LOG3_LEGACY_PREFIXES=false once every
+        // node has upgraded to 'diagnostics/dest'.
+        $prefixes = ['diagnostics/dest'];
+        if (config('log3.legacy_prefixes_enabled', true)) {
+            array_unshift($prefixes, 'diagnostics/destlog');
+        }
+        foreach ($prefixes as $prefix) {
             $router->group([
                 'prefix' => $prefix,
                 'middleware' => \App\Http\Middleware\Log3DestlogMachineAuth::class,

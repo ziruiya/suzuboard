@@ -20,12 +20,17 @@ class TotpService
         foreach (str_split($this->bits(random_bytes(20)), 5) as $chunk) {
             $secret .= self::BASE32[bindec($chunk)];
         }
-        AdminTotpCredential::updateOrCreate(['user_id' => $user->id], [
+        // R2-P3-056 (F-P-12-24): AdminTotpCredential is mass-assignment
+        // closed, so the updateOrCreate() this replaces is spelled out
+        // with forceFill on the server-built attribute set (user_id is
+        // unique; setup() must stay an upsert).
+        $credential = AdminTotpCredential::whereUserId($user->id)->first() ?? new AdminTotpCredential();
+        $credential->forceFill(['user_id' => $user->id] + [
             'secret_encrypted' => Crypt::encryptString($secret),
             'enabled' => false,
             'confirmed_at' => null,
             'last_used_step' => null,
-        ]);
+        ])->save();
 
         $issuer = rawurlencode(admin_setting('app_name') ?: 'Suzu');
         $account = rawurlencode($user->email);
@@ -88,7 +93,8 @@ class TotpService
                 $codes[$raw] = substr($raw, 0, 5) . '-' . substr($raw, 5);
             }
             foreach ($codes as $raw => $formatted) {
-                AdminTotpRecoveryCode::create(['user_id' => $user->id, 'code_hash' => hash('sha256', (string) $raw)]);
+                // R2-P3-056 (F-P-12-25): mass assignment closed on the model; forceCreate with a server-built set.
+                AdminTotpRecoveryCode::forceCreate(['user_id' => $user->id, 'code_hash' => hash('sha256', (string) $raw)]);
             }
             return array_values($codes);
         });

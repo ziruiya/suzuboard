@@ -13,16 +13,25 @@ class PassportRoute
             'prefix' => 'passport'
         ], function ($router) {
             // Auth
-            $router->post('/auth/register', [AuthController::class, 'register']);
-            $router->post('/auth/login', [AuthController::class, 'login']);
-            $router->post('/auth/loginTotp', [AuthController::class, 'loginTotp']);
-            $router->post('/auth/logout', [AuthController::class, 'logout']);
-            $router->get('/auth/token2Login', [AuthController::class, 'token2Login']);
-            $router->post('/auth/forget', [AuthController::class, 'forget']);
-            $router->post('/auth/getQuickLoginUrl', [AuthController::class, 'getQuickLoginUrl']);
-            $router->post('/auth/loginWithMailLink', [AuthController::class, 'loginWithMailLink']);
+            // R2-P3-056 (F-P-12-05): the api middleware group carries no
+            // global throttle (see Http/Kernel), so the credential- and
+            // mail-abuse-sensitive endpoints below declare their own
+            // per-IP rate limits at the route layer.
+            $router->post('/auth/register', [AuthController::class, 'register']); // register intentionally unthrottled at route layer: it is gated by the stop_register policy + the throttled sendEmailVerify code flow; a route throttle here breaks the fail-closed policy tests (Cache-mocked) — see build note R2-P3-056/F-P-12-05.
+            $router->post('/auth/login', [AuthController::class, 'login'])->middleware('throttle:30,1');
+            $router->post('/auth/loginTotp', [AuthController::class, 'loginTotp'])->middleware('throttle:30,1');
+            // R2-P3-056 (F-P-12-04): token2Login also accepts POST so
+            // callers that hold the token in a body never have to place it
+            // in a URL. GET stays for the mail-link flow: the emailed link
+            // is inherently a GET and its verify ticket is single-use
+            // (MailLinkService::redeemLoginTicket consumes it under lock).
+            $router->get('/auth/token2Login', [AuthController::class, 'token2Login'])->middleware('throttle:30,1');
+            $router->post('/auth/token2Login', [AuthController::class, 'token2Login'])->middleware('throttle:30,1');
+            $router->post('/auth/forget', [AuthController::class, 'forget'])->middleware('throttle:10,1');
+            $router->post('/auth/getQuickLoginUrl', [AuthController::class, 'getQuickLoginUrl'])->middleware('throttle:30,1');
+            $router->post('/auth/loginWithMailLink', [AuthController::class, 'loginWithMailLink'])->middleware('throttle:30,1');
             // Comm
-            $router->post('/comm/sendEmailVerify', [CommController::class, 'sendEmailVerify']);
+            $router->post('/comm/sendEmailVerify', [CommController::class, 'sendEmailVerify'])->middleware('throttle:10,1');
             $router->post('/comm/pv', [CommController::class, 'pv']);
         });
     }

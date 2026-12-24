@@ -30,6 +30,26 @@ class StatUserJob implements ShouldQueue
     public $maxExceptions = 3;
 
     /**
+     * R2-P3-056 (F-P-12-20): the server rate with an explicit default.
+     * Every stat path below read the rate bare; a server
+     * array without a rate key failed the whole batch (rollback, retries
+     * exhausted, the batch's user stats lost). A missing rate now means
+     * the unscaled rate 1 — the same meaning as a rate of 1 in the
+     * counters — and the gap is logged so it stays visible.
+     */
+    protected function serverRate(): float
+    {
+        $rate = $this->server['rate'] ?? null;
+        if ($rate === null) {
+            Log::warning('StatUserJob: server rate missing, defaulting to 1', [
+                'server_id' => (int) ($this->server['id'] ?? 0),
+            ]);
+            return 1.0;
+        }
+        return (float) $rate;
+    }
+
+    /**
      * Calculate the number of seconds to wait before retrying the job.
      */
     public function backoff(): array
@@ -96,7 +116,16 @@ class StatUserJob implements ShouldQueue
                     try {
                         $this->processPluginStat((int) $uid, $v, $recordAt);
                     } catch (\Exception $e) {
+                        // R2-P3-056 (F-P-12-19): the mirror write is part
+                        // of this batch's accounting. Swallowing its
+                        // failure while the outer transaction committed
+                        // and the batch was marked processed left
+                        // v2_stat_plugin permanently missing this batch
+                        // with no retry or compensation. Rethrow so the
+                        // whole chunk (claim included) rolls back and the
+                        // job retry re-runs the batch exactly once.
                         Log::error('StatPlugin mirror failed for user ' . $uid . ': ' . $e->getMessage());
+                        throw $e;
                     }
                 }
             }
@@ -116,8 +145,8 @@ class StatUserJob implements ShouldQueue
                 'server_id' => (int) ($this->server['id'] ?? 0),
                 'record_at' => $recordAt,
                 'record_type' => $this->recordType,
-                'u' => intval($v[0] * $this->server['rate']),
-                'd' => intval($v[1] * $this->server['rate']),
+                'u' => intval($v[0] * $this->serverRate()),
+                'd' => intval($v[1] * $this->serverRate()),
                 'created_at' => time(),
                 'updated_at' => time(),
             ],
@@ -147,25 +176,25 @@ class StatUserJob implements ShouldQueue
         DB::transaction(function () use ($uid, $v, $recordAt) {
             $existingRecord = StatUser::where([
                 'user_id' => $uid,
-                'server_rate' => $this->server['rate'],
+                'server_rate' => $this->serverRate(),
                 'record_at' => $recordAt,
                 'record_type' => $this->recordType,
             ])->first();
 
             if ($existingRecord) {
                 $existingRecord->update([
-                    'u' => $existingRecord->u + intval($v[0] * $this->server['rate']),
-                    'd' => $existingRecord->d + intval($v[1] * $this->server['rate']),
+                    'u' => $existingRecord->u + intval($v[0] * $this->serverRate()),
+                    'd' => $existingRecord->d + intval($v[1] * $this->serverRate()),
                     'updated_at' => time(),
                 ]);
             } else {
                 StatUser::create([
                     'user_id' => $uid,
-                    'server_rate' => $this->server['rate'],
+                    'server_rate' => $this->serverRate(),
                     'record_at' => $recordAt,
                     'record_type' => $this->recordType,
-                    'u' => intval($v[0] * $this->server['rate']),
-                    'd' => intval($v[1] * $this->server['rate']),
+                    'u' => intval($v[0] * $this->serverRate()),
+                    'd' => intval($v[1] * $this->serverRate()),
                     'created_at' => time(),
                     'updated_at' => time(),
                 ]);
@@ -178,11 +207,11 @@ class StatUserJob implements ShouldQueue
         StatUser::upsert(
             [
                 'user_id' => $uid,
-                'server_rate' => $this->server['rate'],
+                'server_rate' => $this->serverRate(),
                 'record_at' => $recordAt,
                 'record_type' => $this->recordType,
-                'u' => intval($v[0] * $this->server['rate']),
-                'd' => intval($v[1] * $this->server['rate']),
+                'u' => intval($v[0] * $this->serverRate()),
+                'd' => intval($v[1] * $this->serverRate()),
                 'created_at' => time(),
                 'updated_at' => time(),
             ],
@@ -202,8 +231,8 @@ class StatUserJob implements ShouldQueue
     {
         $table = (new StatUser())->getTable();
         $now = time();
-        $u = intval($v[0] * $this->server['rate']);
-        $d = intval($v[1] * $this->server['rate']);
+        $u = intval($v[0] * $this->serverRate());
+        $d = intval($v[1] * $this->serverRate());
 
         $sql = "INSERT INTO {$table} (user_id, server_rate, record_at, record_type, u, d, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -215,7 +244,7 @@ class StatUserJob implements ShouldQueue
 
         DB::statement($sql, [
             $uid,
-            $this->server['rate'],
+            $this->serverRate(),
             $recordAt,
             $this->recordType,
             $u,

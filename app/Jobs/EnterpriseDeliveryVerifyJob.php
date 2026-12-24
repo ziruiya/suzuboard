@@ -107,7 +107,7 @@ class EnterpriseDeliveryVerifyJob implements ShouldQueue
                 return;
             }
 
-            if ($result['ok']) {
+            if (($result['ok'] ?? false) === true) {
                 $intent->status = EnterpriseOrderIntent::STATUS_DELIVERED;
                 $intent->save();
                 return;

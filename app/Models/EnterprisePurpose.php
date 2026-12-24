@@ -45,7 +45,17 @@ class EnterprisePurpose extends Model
 
     public function blueprintComplete(): bool
     {
-        return app(EnterpriseBlueprintEvaluator::class)->evaluate($this)['structure']['verdict'] === EnterpriseBlueprintEvaluator::COMPLETE;
+        // R2-P3-056 (F-P-12-35): a malformed evaluator result is a
+        // contract breach, not a business "incomplete" verdict — fail
+        // loudly instead of silently converting it via an undefined-key
+        // warning into a false business conclusion.
+        $result = app(EnterpriseBlueprintEvaluator::class)->evaluate($this);
+        if (!isset($result['structure']['verdict'])) {
+            throw new \UnexpectedValueException(
+                'EnterpriseBlueprintEvaluator result is missing [structure][verdict] (R2-P3-056 / F-P-12-35)'
+            );
+        }
+        return $result['structure']['verdict'] === EnterpriseBlueprintEvaluator::COMPLETE;
     }
 
     /** Model A region code (JP/HK); falls back to parsing the SKU code. */

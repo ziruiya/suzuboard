@@ -26,6 +26,12 @@ return [
     // BrowseLog (browse_facts/browse_ingest_log/browse_dests/browse_stage_*)
     // is purged by the same command under this same key (design v2 SS7).
     'retention_days' => (int) env('LOG3_RETENTION_DAYS', 30),
+    // R2-P3-056 (F-P-12-02 / F-P-12-03): the R-3 rename left the legacy
+    // prefixes diagnostics/browse-log and diagnostics/destlog dual-accepted
+    // with no retirement path. They are now formally deprecated: set
+    // LOG3_LEGACY_PREFIXES=false to stop registering them once the fleet
+    // has upgraded. Default stays enabled so un-upgraded nodes keep working.
+    'legacy_prefixes_enabled' => (bool) env('LOG3_LEGACY_PREFIXES', true),
     // Hours a pulled evidence slice stays on the panel before log3:cleanup
     // removes it. Always far below the retention ceiling.
     'evidence_ttl_hours' => (int) env('LOG3_EVIDENCE_TTL_HOURS', 24),
