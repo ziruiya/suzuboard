@@ -31,6 +31,21 @@ class MoneyAmountTest extends TestCase
         $this->assertNull(MoneyAmount::majorToCents(['29.00']));
     }
 
+    public function test_ambiguous_major_amount_forms_have_pinned_outcomes(): void
+    {
+        // F-TP-26-37: parser-ambiguous shapes are pinned one by one so
+        // any widening or narrowing of the grammar turns this red.
+        // Surrounding whitespace is trimmed by design and accepted:
+        $this->assertSame(2900, MoneyAmount::majorToCents(' 29.00'));
+        $this->assertSame(2900, MoneyAmount::majorToCents('29.00 '));
+        // Sign, dangling/leading decimal point and grouping commas are
+        // not amounts:
+        $this->assertNull(MoneyAmount::majorToCents('+29.00'));
+        $this->assertNull(MoneyAmount::majorToCents('29.'));
+        $this->assertNull(MoneyAmount::majorToCents('.5'));
+        $this->assertNull(MoneyAmount::majorToCents('1,000.00'));
+    }
+
     public function test_cents_parse_only_accepts_integer_literals(): void
     {
         $this->assertSame(2900, MoneyAmount::cents('2900'));

@@ -49,11 +49,19 @@ class EmailIdentityTest extends TestCase
     {
         // D-P1-12: createUser must not default the password to the
         // (publicly known) email address any more.
-        $this->expectException(\InvalidArgumentException::class);
+        // F-TP-26-03: the rejection must be side-effect free - no user
+        // row may be persisted on the way to the exception.
+        try {
+            app(UserService::class)->createUser([
+                'email' => 'Admin@EXAMPLE.COM',
+            ]);
+            $this->fail('Expected createUser without a password to be rejected.');
+        } catch (\InvalidArgumentException) {
+            $this->addToAssertionCount(1);
+        }
 
-        app(UserService::class)->createUser([
-            'email' => 'Admin@EXAMPLE.COM',
-        ]);
+        $this->assertSame(0, User::count());
+        $this->assertNull(User::byEmail('admin@example.com')->first());
     }
 
     public function test_system_generated_user_gets_an_unknown_random_placeholder_password(): void
@@ -142,10 +150,19 @@ class EmailIdentityTest extends TestCase
 
     public function test_database_unique_index_rejects_equivalent_unicode_email_identities(): void
     {
-        $this->createUser('José@example.com');
+        $original = $this->createUser('José@example.com');
 
-        $this->expectException(QueryException::class);
-        $this->createUser("Jose\u{0301}@EXAMPLE.COM");
+        // F-TP-26-04: the rejection must leave exactly the original
+        // user, with its stored email untouched.
+        try {
+            $this->createUser("Jose\u{0301}@EXAMPLE.COM");
+            $this->fail('Expected the unique index to reject the equivalent email.');
+        } catch (QueryException) {
+            $this->addToAssertionCount(1);
+        }
+
+        $this->assertSame(1, User::count());
+        $this->assertSame('josé@example.com', $original->fresh()->email);
     }
 
     public function test_email_lookup_uses_the_same_normalization_as_storage(): void
@@ -238,8 +255,22 @@ class EmailIdentityTest extends TestCase
 
         $migration = require base_path('database/migrations/2026_11_02_000001_normalize_user_email_identity.php');
 
-        $this->expectException(\RuntimeException::class);
-        $migration->up();
+        // F-TP-26-05: "refuses to merge" must be atomic - after the
+        // failed migration both rows keep their exact pre-migration
+        // values (no partial rewrite of the first row).
+        try {
+            $migration->up();
+            $this->fail('Expected the migration to refuse merging collisions.');
+        } catch (\RuntimeException) {
+            $this->addToAssertionCount(1);
+        }
+
+        $emails = \Illuminate\Support\Facades\DB::table('v2_user')
+            ->whereIn('id', [$first->id, $second->id])
+            ->orderBy('id')
+            ->pluck('email')
+            ->all();
+        $this->assertSame(['José@example.com', "Jose\u{0301}@example.com"], $emails);
     }
 
     private function createUser(string $email, string $password = 'password123'): User

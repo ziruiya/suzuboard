@@ -48,6 +48,15 @@ class AppRateLimitServiceTest extends TestCase
         $this->assertTrue($service->attempt('APP_EMAIL_VERIFY_IP_RATE_LIMIT', '203.0.113.7', 1));
     }
 
+    /**
+     * F-TP-26-01: the hourly register cap is a product contract. It is
+     * pinned ONCE here as the independent baseline; the loop and the
+     * rejection assertion both derive from this single value, so a
+     * production change to the cap must be a deliberate, visible test
+     * change - and an accidental production change turns this red.
+     */
+    private const REGISTER_LIMIT_PER_HOUR = 50;
+
     public function test_register_validation_is_rate_limited_per_ip_per_hour(): void
     {
         admin_setting([
@@ -68,13 +77,27 @@ class AppRateLimitServiceTest extends TestCase
             ], [], [], ['REMOTE_ADDR' => '203.0.113.9']);
         };
 
-        for ($i = 1; $i <= 50; $i++) {
+        for ($i = 1; $i <= self::REGISTER_LIMIT_PER_HOUR; $i++) {
             [$success, $result] = $service->validateRegister($makeRequest($i));
             $this->assertTrue($success, "attempt {$i} should validate, got: " . json_encode($result));
         }
 
-        [$success, $result] = $service->validateRegister($makeRequest(51));
+        [$success, $result] = $service->validateRegister($makeRequest(self::REGISTER_LIMIT_PER_HOUR + 1));
         $this->assertFalse($success);
         $this->assertSame(429, $result[0]);
+    }
+
+    public function test_attempt_budget_is_released_after_the_window_expires(): void
+    {
+        // F-TP-26-01: the fixed window must actually expire - after the
+        // decay passes, the same bucket/IP pair is allowed again.
+        $service = app(AppRateLimitService::class);
+
+        $this->assertTrue($service->attempt('APP_REGISTER_IP_RATE_LIMIT', '203.0.113.10', 1, 1));
+        $this->assertFalse($service->attempt('APP_REGISTER_IP_RATE_LIMIT', '203.0.113.10', 1, 1));
+
+        sleep(2);
+
+        $this->assertTrue($service->attempt('APP_REGISTER_IP_RATE_LIMIT', '203.0.113.10', 1, 1));
     }
 }

@@ -135,9 +135,98 @@ class LocalCaptchaServiceTest extends TestCase
         $png = $this->service->renderPng('Z9QX');
 
         $this->assertStringStartsWith("\x89PNG\r\n\x1a\n", $png);
+        // F-TP-26-14: the expected size is read from the service's own
+        // configured dimensions, not re-hardcoded here - a deliberate
+        // size change updates both sides, a rendering regression that
+        // emits any other size still fails.
+        $width = (new \ReflectionClass(LocalCaptchaService::class))->getConstant('IMAGE_WIDTH');
+        $height = (new \ReflectionClass(LocalCaptchaService::class))->getConstant('IMAGE_HEIGHT');
         // IHDR width/height are big-endian uint32 at byte offsets 16 and 20.
-        $this->assertSame(140, unpack('N', substr($png, 16, 4))[1]);
-        $this->assertSame(52, unpack('N', substr($png, 20, 4))[1]);
+        $this->assertSame($width, unpack('N', substr($png, 16, 4))[1]);
+        $this->assertSame($height, unpack('N', substr($png, 20, 4))[1]);
+    }
+
+    public function test_issued_challenge_verifies_with_the_code_rendered_in_its_image(): void
+    {
+        // F-TP-26-13: full issue() -> verify() round trip. The expected
+        // answer is decoded from the issued PNG itself (glyph matching
+        // against the service's embedded font), so the stored hash is
+        // proven to belong to the code the image actually shows - a
+        // hash of anything else fails verify() here.
+        $challenge = $this->service->issue();
+        $png = base64_decode(substr($challenge['image'], strlen('data:image/png;base64,')), true);
+        $this->assertNotFalse($png);
+
+        $code = $this->decodeRenderedCode($png);
+        $this->assertSame(LocalCaptchaService::CODE_LENGTH, strlen($code));
+
+        $stored = Cache::get(CacheKey::get('LOCAL_CAPTCHA_CHALLENGE', $challenge['id']));
+        $this->assertSame(hash('sha256', strtoupper($code)), $stored);
+        $this->assertSame(LocalCaptchaService::RESULT_OK, $this->service->verify($challenge['id'], strtolower($code)));
+    }
+
+    /**
+     * Decode the captcha text from PNG bytes produced by
+     * LocalCaptchaService::renderPng(): rows are filter-0 RGB, glyphs
+     * are the embedded 5x7 font at 4x scale with +/-3px vertical
+     * jitter. Ink pixels are the saturated/dark pen colours; noise and
+     * background are light greys (r=g=b, >= 140) and never count.
+     */
+    private function decodeRenderedCode(string $png): string
+    {
+        $width = unpack('N', substr($png, 16, 4))[1];
+        $height = unpack('N', substr($png, 20, 4))[1];
+
+        $idat = '';
+        $pos = 8;
+        while ($pos + 8 <= strlen($png)) {
+            $len = unpack('N', substr($png, $pos, 4))[1];
+            if (substr($png, $pos + 4, 4) === 'IDAT') {
+                $idat .= substr($png, $pos + 8, $len);
+            }
+            $pos += 12 + $len;
+        }
+        $raw = gzuncompress($idat);
+        $stride = $width * 3 + 1;
+        $ink = function (int $x, int $y) use ($raw, $stride): bool {
+            $o = $y * $stride + 1 + $x * 3;
+            $r = ord($raw[$o]); $g = ord($raw[$o + 1]); $b = ord($raw[$o + 2]);
+            return !($r === $g && $g === $b && $r >= 140);
+        };
+
+        $font = (new \ReflectionClass(LocalCaptchaService::class))->getConstant('FONT');
+        $scale = 4;
+        $glyphWidth = 5 * $scale;
+        $glyphHeight = 7 * $scale;
+        $spacing = 7;
+        $count = LocalCaptchaService::CODE_LENGTH;
+        $originX = intdiv($width - ($count * $glyphWidth + ($count - 1) * $spacing), 2);
+        $originY = intdiv($height - $glyphHeight, 2);
+
+        $code = '';
+        for ($i = 0; $i < $count; $i++) {
+            $baseX = $originX + $i * ($glyphWidth + $spacing);
+            $best = ''; $bestScore = -1;
+            foreach ($font as $char => $rows) {
+                for ($dy = -3; $dy <= 3; $dy++) {
+                    $score = 0;
+                    foreach ($rows as $row => $line) {
+                        foreach (str_split($line) as $col => $bit) {
+                            $sample = $ink($baseX + $col * $scale + 2, $originY + $dy + $row * $scale + 2);
+                            if ($sample === ($bit === '#')) {
+                                $score++;
+                            }
+                        }
+                    }
+                    if ($score > $bestScore) {
+                        $bestScore = $score; $best = $char;
+                    }
+                }
+            }
+            $this->assertGreaterThanOrEqual(28, $bestScore, "glyph {$i} must decode unambiguously");
+            $code .= $best;
+        }
+        return $code;
     }
 
     public function test_code_length_gives_at_least_a_billion_combinations(): void

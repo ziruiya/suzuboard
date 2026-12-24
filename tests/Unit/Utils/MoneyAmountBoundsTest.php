@@ -40,6 +40,19 @@ class MoneyAmountBoundsTest extends TestCase
         $this->assertSame(0, MoneyAmount::cents(0));
     }
 
+    public function test_adjacent_overflow_boundaries(): void
+    {
+        // F-TP-26-36: the tight neighbours of the maxima, not only
+        // far-out 20-digit values - an off-by-one in the overflow
+        // comparison passes the far tests and fails only here.
+        $this->assertNull(MoneyAmount::cents('9223372036854775808')); // PHP_INT_MAX + 1
+
+        $maxMajor = intdiv(PHP_INT_MAX - 99, 100);
+        $this->assertSame($maxMajor * 100, MoneyAmount::majorToCents((string) $maxMajor));
+        $this->assertNull(MoneyAmount::majorToCents((string) ($maxMajor + 1)));
+        $this->assertNull(MoneyAmount::majorToCents($maxMajor + 1));
+    }
+
     public function test_price_to_cents_is_decimal_exact(): void
     {
         // The motivating defect: (int)(19.99 * 100) === 1998.

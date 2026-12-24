@@ -49,9 +49,12 @@ class LoginServiceTest extends TestCase
     public function test_reset_password_accepts_matching_cached_email_code(): void
     {
         $user = $this->createUser('user@example.com', 'old-password');
-        Cache::put(CacheKey::get('EMAIL_VERIFY_CODE', $user->email), 123456, 300);
+        // F-TP-26-07: never seed a fixed, guessable verification code;
+        // every test draws its own random six-digit code.
+        $code = random_int(100000, 999999);
+        Cache::put(CacheKey::get('EMAIL_VERIFY_CODE', $user->email), $code, 300);
 
-        [$success, $result] = $this->service->resetPassword($user->email, '123456', 'new-password');
+        [$success, $result] = $this->service->resetPassword($user->email, (string) $code, 'new-password');
 
         $this->assertTrue($success);
         $this->assertTrue($result);
@@ -65,9 +68,10 @@ class LoginServiceTest extends TestCase
     {
         $user = $this->createUser('José@example.com', 'old-password');
         $email = "JOSE\u{0301}@EXAMPLE.COM";
-        Cache::put(CacheKey::get('EMAIL_VERIFY_CODE', User::normalizeEmail($email)), 123456, 300);
+        $code = random_int(100000, 999999);
+        Cache::put(CacheKey::get('EMAIL_VERIFY_CODE', User::normalizeEmail($email)), $code, 300);
 
-        [$success, $result] = $this->service->resetPassword($email, '123456', 'new-password');
+        [$success, $result] = $this->service->resetPassword($email, (string) $code, 'new-password');
 
         $this->assertTrue($success);
         $this->assertTrue($result);
@@ -171,9 +175,10 @@ class LoginServiceTest extends TestCase
     public function test_reset_reserves_budget_before_successful_validation(): void
     {
         $user = $this->createUser('reserve@example.com', 'old-password');
-        Cache::put(CacheKey::get('EMAIL_VERIFY_CODE', $user->email), 123456, 300);
+        $code = random_int(100000, 999999);
+        Cache::put(CacheKey::get('EMAIL_VERIFY_CODE', $user->email), $code, 300);
 
-        $this->assertSame([true, true], $this->service->resetPassword($user->email, '123456', 'new-password'));
+        $this->assertSame([true, true], $this->service->resetPassword($user->email, (string) $code, 'new-password'));
         // F-P-15-16 (R2-P3-059): the reset budget is keyed email+IP (no IP
         // argument here, so the 'unknown' bucket), not by email alone.
         $this->assertSame(1, Cache::get(CacheKey::get('FORGET_REQUEST_LIMIT', $user->email . '|unknown')));

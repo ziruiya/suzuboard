@@ -247,6 +247,9 @@ class RegisterServiceTest extends TestCase
 
         $this->assertFalse($success);
         $this->assertSame(400, $result[0]);
+        // F-TP-26-09: the 400 must be the Gmail-alias rejection itself,
+        // not any other validation path that happens to fail.
+        $this->assertSame(__('Gmail alias is not supported'), $result[1]);
     }
 
     public function test_b06_googlemail_plus_alias_is_rejected(): void
@@ -259,6 +262,7 @@ class RegisterServiceTest extends TestCase
 
         $this->assertFalse($success);
         $this->assertSame(400, $result[0]);
+        $this->assertSame(__('Gmail alias is not supported'), $result[1]);
     }
 
     public function test_b06_qq_dot_address_is_allowed(): void
@@ -319,6 +323,7 @@ class RegisterServiceTest extends TestCase
 
         $this->assertFalse($success);
         $this->assertSame(400, $result[0]);
+        $this->assertSame(__('Gmail alias is not supported'), $result[1]);
     }
 
     public function test_b06_gmail_subdomain_is_not_treated_as_gmail(): void

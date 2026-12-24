@@ -30,9 +30,32 @@ class TotpServiceTest extends TotpTestCase
         $service = new TotpService();
         $user = $this->makeUser();
         $codes = $service->generateSet($user);
+        // F-TP-26-24: the set size itself is pinned, not only the
+        // unique count (11 distinct codes must fail here).
+        $this->assertCount(10, $codes);
         $this->assertCount(10, array_unique($codes));
-        $this->assertMatchesRegularExpression('/^[A-Z2-9]{5}-[A-Z2-9]{5}$/', $codes[0]);
+        // F-TP-26-25: EVERY code must be well-formed, not just the first.
+        foreach ($codes as $code) {
+            $this->assertMatchesRegularExpression('/^[A-Z2-9]{5}-[A-Z2-9]{5}$/', $code);
+        }
         $this->assertTrue($service->consume($user, strtolower(str_replace('-', ' ', $codes[0]))));
         $this->assertFalse($service->consume($user, $codes[0]));
+    }
+
+    public function test_failed_recovery_attempt_consumes_nothing(): void
+    {
+        // F-TP-26-25: a wrong recovery code must fail AND must not burn
+        // any real code - the whole set stays usable afterwards.
+        $service = new TotpService();
+        $user = $this->makeUser();
+        $codes = $service->generateSet($user);
+
+        $wrong = 'ZZZZZ-ZZZZZ';
+        $this->assertNotContains($wrong, $codes);
+        $this->assertFalse($service->consume($user, $wrong));
+        $this->assertFalse($service->consume($user, 'not-a-code'));
+
+        $this->assertTrue($service->consume($user, $codes[1]));
+        $this->assertFalse($service->consume($user, $codes[1]));
     }
 }

@@ -56,12 +56,14 @@ class ShardBackfillClassifierTest extends TestCase
 
     public function test_special_form_enterprise_group_with_non_enterprise_plan(): void
     {
-        $ent = [5, 6, 7, 8, 31];
-        $this->assertTrue(C::isEnterpriseGroupNonEnterprisePlan(null, 8, $ent));
-        $this->assertTrue(C::isEnterpriseGroupNonEnterprisePlan(3, 8, $ent));
-        $this->assertFalse(C::isEnterpriseGroupNonEnterprisePlan(6, 8, $ent));
-        $this->assertFalse(C::isEnterpriseGroupNonEnterprisePlan(7, 31, $ent));
-        $this->assertFalse(C::isEnterpriseGroupNonEnterprisePlan(3, 1, $ent));
+        // F-TP-26-28: group ids are synthetic (9xx/1xx space), never the
+        // production enterprise-group numbering.
+        $ent = [105, 106, 107, 108, 131];
+        $this->assertTrue(C::isEnterpriseGroupNonEnterprisePlan(null, 108, $ent));
+        $this->assertTrue(C::isEnterpriseGroupNonEnterprisePlan(3, 108, $ent));
+        $this->assertFalse(C::isEnterpriseGroupNonEnterprisePlan(6, 108, $ent));
+        $this->assertFalse(C::isEnterpriseGroupNonEnterprisePlan(7, 131, $ent));
+        $this->assertFalse(C::isEnterpriseGroupNonEnterprisePlan(3, 101, $ent));
         $this->assertFalse(C::isEnterpriseGroupNonEnterprisePlan(3, null, $ent));
         // plan still decides: plan 3 in group 8 is formal, group untouched
         $this->assertSame(1, C::classifyUser(3)['kind']);
@@ -76,14 +78,17 @@ class ShardBackfillClassifierTest extends TestCase
 
     public function test_server_classification(): void
     {
-        $ent = [6, 7, 8];
-        $entNodes = [61];
-        $lines = [1, 2, 26];
-        $this->assertSame('line_shard_1', C::classifyServer(1, ['3', '2', '1'], $ent, $entNodes, $lines)['category']);
-        $this->assertSame(1, C::classifyServer(26, ['2'], $ent, $entNodes, $lines)['shard_id']);
-        $this->assertSame('enterprise_exclusive', C::classifyServer(70, ['8'], $ent, $entNodes, $lines)['category']);
-        $this->assertSame('enterprise_exclusive', C::classifyServer(61, ['99'], $ent, $entNodes, $lines)['category']);
-        $this->assertNull(C::classifyServer(70, ['8'], $ent, $entNodes, $lines)['shard_id']);
+        // F-TP-26-28: server/group/line ids are synthetic; the only
+        // production-keyed ids are read from the classifier's own
+        // constants (agent / retired / staging sets), never re-typed.
+        $ent = [106, 107, 108];
+        $entNodes = [161];
+        $lines = [101, 102, 126];
+        $this->assertSame(C::S_LINE, C::classifyServer(101, ['103', '102', '101'], $ent, $entNodes, $lines)['category']);
+        $this->assertSame(1, C::classifyServer(126, ['2'], $ent, $entNodes, $lines)['shard_id']);
+        $this->assertSame(C::S_ENTERPRISE, C::classifyServer(970, ['108'], $ent, $entNodes, $lines)['category']);
+        $this->assertSame(C::S_ENTERPRISE, C::classifyServer(161, ['99'], $ent, $entNodes, $lines)['category']);
+        $this->assertNull(C::classifyServer(970, ['108'], $ent, $entNodes, $lines)['shard_id']);
         // F-TP-26-27: the foreach below iterates the implementation's own
         // constant, so it would execute zero assertions if the list were
         // emptied and would silently follow any wrong edit of the list.
@@ -97,40 +102,44 @@ class ShardBackfillClassifierTest extends TestCase
             $this->assertNull($c['shard_id']);
         }
         // B3 per-row final dispositions (chief-review-b1 items 4/5,
-        // discharged in B3): 15 is a retired line node -> shard 1;
-        // 118 is the BF-STAGING rehearsal node -> excluded by ruling.
-        $c15 = C::classifyServer(15, ['2'], $ent, $entNodes, $lines);
-        $this->assertSame('line_shard_1', $c15['category']);
+        // discharged in B3): the retired line node -> shard 1; the
+        // BF-STAGING rehearsal node -> excluded by ruling. Both ids are
+        // production-keyed sets, so they are taken from the constants.
+        $c15 = C::classifyServer(C::LINE_RETIRED_SERVER_IDS[0], ['2'], $ent, $entNodes, $lines);
+        $this->assertSame(C::S_LINE, $c15['category']);
         $this->assertSame(1, $c15['shard_id']);
-        $c118 = C::classifyServer(118, [], $ent, $entNodes, $lines);
-        $this->assertSame('excluded_staging', $c118['category']);
+        $c118 = C::classifyServer(C::STAGING_SERVER_IDS[0], [], $ent, $entNodes, $lines);
+        $this->assertSame(C::S_EXCLUDED_STAGING, $c118['category']);
         $this->assertNull($c118['shard_id']);
-        $this->assertSame('unclassified_pending', C::classifyServer(119, null, $ent, $entNodes, $lines)['category']);
+        $this->assertSame(C::S_UNCLASSIFIED, C::classifyServer(919, null, $ent, $entNodes, $lines)['category']);
     }
 
     public function test_line_set_conflicting_with_enterprise_or_agent_is_refused(): void
     {
         try {
-            C::classifyServer(70, ['8'], [8], [], [70]);
+            C::classifyServer(970, ['108'], [108], [], [970]);
             $this->fail('enterprise server in line set must be refused');
         } catch (\DomainException) {
             $this->addToAssertionCount(1);
         }
         $this->expectException(\DomainException::class);
-        C::classifyServer(52, ['2'], [8], [], [52]);
+        $agentId = C::AGENT_INFRA_SERVER_IDS[0];
+        C::classifyServer($agentId, ['2'], [108], [], [$agentId]);
     }
 
     public function test_machine_carries_enterprise(): void
     {
-        $cat = [1 => 'line_shard_1', 61 => 'enterprise_exclusive', 62 => 'enterprise_exclusive', 52 => 'agent_infrastructure', 15 => 'unclassified_pending'];
-        $this->assertSame(['carries_enterprise' => 1, 'enterprise_server_ids' => [61, 62]], C::classifyMachine([62, 1, 61], $cat));
-        $this->assertSame(['carries_enterprise' => 0, 'enterprise_server_ids' => []], C::classifyMachine([1, 52, 15], $cat));
+        $agentId = C::AGENT_INFRA_SERVER_IDS[0];
+        $retiredId = C::LINE_RETIRED_SERVER_IDS[0];
+        $cat = [101 => C::S_LINE, 161 => C::S_ENTERPRISE, 162 => C::S_ENTERPRISE, $agentId => C::S_AGENT_INFRA, $retiredId => C::S_UNCLASSIFIED];
+        $this->assertSame(['carries_enterprise' => 1, 'enterprise_server_ids' => [161, 162]], C::classifyMachine([162, 101, 161], $cat));
+        $this->assertSame(['carries_enterprise' => 0, 'enterprise_server_ids' => []], C::classifyMachine([101, $agentId, $retiredId], $cat));
         $this->assertSame(['carries_enterprise' => 0, 'enterprise_server_ids' => []], C::classifyMachine([], $cat));
     }
 
     public function test_parse_line_ids(): void
     {
-        $this->assertSame([1, 2, 26], C::parseLineIds("# 429 pull\n26, 2\n1 2\n"));
+        $this->assertSame([101, 102, 126], C::parseLineIds("# 429 pull\n126, 102\n101 102\n"));
         $this->expectException(\InvalidArgumentException::class);
         C::parseLineIds("1,abc");
     }

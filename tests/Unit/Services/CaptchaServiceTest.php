@@ -145,5 +145,13 @@ class CaptchaServiceTest extends TestCase
 
         $this->assertSame('turnstile', CaptchaService::appCaptchaMode());
         $this->assertFalse(CaptchaService::isAppCaptchaExempt($this->makeRequest(true)));
+
+        // F-TP-26-11: the fallback must be behavioural, not just a mode
+        // label - verify() itself follows the turnstile path and rejects
+        // a tokenless request.
+        [$valid, $error] = $this->service->verify($this->makeRequest(true));
+
+        $this->assertFalse($valid);
+        $this->assertSame(400, $error[0]);
     }
 }

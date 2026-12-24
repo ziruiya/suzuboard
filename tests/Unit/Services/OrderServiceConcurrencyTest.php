@@ -37,7 +37,11 @@ class OrderServiceConcurrencyTest extends TestCase
             'delta' => -100,
             'balance_after' => 0,
             'source_type' => BalanceLog::SOURCE_UNREGISTERED_CALLER,
-            'source_ref' => 'App\\Services\\OrderService::handleUserBalance:1540',
+            // F-TP-26-18: no source line number baked into the fixture -
+            // the production evidence lookup matches on the caller name
+            // ('%handleUserBalance%'), and a pinned line number silently
+            // rots as OrderService is edited.
+            'source_ref' => 'App\\Services\\OrderService::handleUserBalance',
             'idempotency_key' => 'auto:legacy-evidence-unit',
             'created_at' => (int) $order->getRawOriginal('created_at'),
         ]);
@@ -76,7 +80,11 @@ class OrderServiceConcurrencyTest extends TestCase
         $user->refresh();
         $this->assertSame(1, $user->reset_count);
         $this->assertSame(Order::STATUS_COMPLETED, Order::findOrFail($order->id)->status);
-        $this->assertLessThan($before + (45 * 86400), $user->expired_at);
+        // F-TP-26-15: a monthly period must grant one calendar month
+        // (28-31 days from the open), not merely "less than 45 days" -
+        // +1d/+10d under-grants and +44d over-grants both fail this.
+        $this->assertGreaterThanOrEqual($before + 28 * 86400, $user->expired_at);
+        $this->assertLessThanOrEqual(time() + 31 * 86400, $user->expired_at);
     }
 
     public function test_gift_card_redeem_only_grants_rewards_once_for_stale_code_models(): void
