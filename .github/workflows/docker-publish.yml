@@ -1,4 +1,4 @@
-name: SuzuBoard image
+name: Container image
 on:
   pull_request:
     branches: [main]
@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-24.04
     services:
       redis:
-        image: redis:7-alpine
+        image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
         options: --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 2s --health-retries 15
         ports:
           - 6379:6379
@@ -38,9 +38,9 @@ jobs:
           test ! -e public/assets/admin/.git
           grep -q 'COPY . /www/' Dockerfile
           ! grep -q 'git clone' Dockerfile
-      - name: PHP syntax check (changed application sources)
+      - name: PHP syntax check (all shipped sources)
         run: |
-          docker run --rm -v "$PWD:/src:ro" -w /src php:8.2-cli-alpine sh -c 'find app database/migrations -name "*.php" -print0 | xargs -0 -n1 php -l >/dev/null'
+          docker run --rm -v "$PWD:/src:ro" -w /src php:8.2-cli-alpine sh -c 'find app bootstrap config routes database -name "*.php" -print0 | xargs -0 -n1 php -l >/dev/null'
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
         with:
           php-version: '8.2'  # F-O-01-05: match the production runtime (Dockerfile php8.2); tests must prove the version that ships

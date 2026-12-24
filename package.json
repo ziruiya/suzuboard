@@ -1,6 +1,13 @@
 {
+  "name": "storefront-work",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Node dependencies for the jsdom-based DOM tests under tests/js/ and tests/storefront/ (run with node directly; see the header of each test file). chokidar has no in-repo JS consumer (grep-verified); it is retained, pinned to the exact locked version, pending a separate removal decision.",
+  "scripts": {
+    "test:js": "node tests/js/suzu-global.dom.test.js && node tests/js/suzu-home-download.dom.test.js && node tests/js/admin-ext.dom.test.js && node tests/js/admin-noticket.dom.test.js"
+  },
   "dependencies": {
-    "chokidar": "^4.0.3"
+    "chokidar": "4.0.3"
   },
   "devDependencies": {
     "jsdom": "26.1.0"

@@ -12,8 +12,14 @@ TMPD=$(mktemp -d)
 chmod 700 "$TMPD"
 cleanup(){ rm -rf "$TMPD"; rm -f /tmp/j.yaml /tmp/d.yaml /tmp/jf /tmp/df /tmp/tb; }
 trap cleanup EXIT
-chmod 755 /root/jump-layer-staging/neutral /root/jump-layer-staging/app-static
-chmod 644 /root/jump-layer-staging/neutral/* /root/jump-layer-staging/app-static/*
+# F-O-01-26: no blanket chmod of the staging static roots (it silently widened
+# any non-public file dropped into them). Verify the nginx worker can traverse
+# and read what it serves; fail loudly listing offenders so permissions are
+# fixed per file instead.
+for d in /root/jump-layer-staging/neutral /root/jump-layer-staging/app-static; do
+  bad=$(find "$d" \( -type d ! -perm -o=x \) -o \( -type f ! -perm -o=r \) -print 2>/dev/null)
+  if [ -n "$bad" ]; then echo "run-tests2: not world-readable/traversable under $d:" >&2; echo "$bad" >&2; exit 1; fi
+done
 docker exec jump-layer-staging nginx -s reload 2>/dev/null || docker restart jump-layer-staging >/dev/null
 sleep 2
 PW=$(grep MYSQL_ROOT_PASSWORD /opt/suzuboard-staging/mysql.env | cut -d= -f2)

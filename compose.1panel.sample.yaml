@@ -1,7 +1,14 @@
 # Deployment for 1Panel users.
 #
+# WARNING (F-O-01-30): joining the external `1panel-network` gives this
+# container network reachability to every other service on that network
+# (1Panel-managed MySQL/Redis and any other panel-hosted containers), not
+# just the database and cache it needs. If the panel container is ever
+# compromised, that whole service group is reachable from it. Only use
+# this sample when that trade-off is acceptable.
+#
 # 1Panel runs MySQL/Redis as separate containers on a Docker network named
-# `1panel-network`. To let Xboard reach them by their container hostname
+# `1panel-network`. To let the panel reach them by their container hostname
 # (e.g. `1Panel-mysql-xxxx`), this compose file joins that external network
 # in addition to publishing port 7001 for 1Panel's reverse proxy / website.
 #

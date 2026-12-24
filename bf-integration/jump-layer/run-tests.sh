@@ -1,10 +1,13 @@
 #!/bin/bash
 # Jump-layer staging acceptance battery. Runs on UMIDORI. Secrets stay in shell vars only.
+# F-O-01-22: fail fast. Any failed step (curl/docker/mysql/python) aborts the
+# battery instead of letting empty results flow into the report as passes.
 # STAGING GUARD (R2-P1-08): this script writes the DB; it refuses to run unless
 # STAGING_OK=1 confirms the staging-only target (staging-mysql / suzuboard_staging).
 # Subscription bodies are written only into a private mktemp dir (0700, umask 077)
 # that is deleted on exit via trap; MySQL password goes via MYSQL_PWD, never -p.
-set -u
+set -eu
+set -o pipefail
 : "${STAGING_OK:?refusing to run: set STAGING_OK=1 to confirm the staging-only target (container staging-mysql, database suzuboard_staging)}"
 umask 077
 TMPD=$(mktemp -d)

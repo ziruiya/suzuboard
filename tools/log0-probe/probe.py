@@ -350,7 +350,7 @@ class State:
 
 
 def validate_config(config):
-    if config["point"] not in POINTS or not config["key"]:
+    if config["point"] not in POINTS or len(config.get("key") or "") < 16:
         raise ValueError()
     for url in (config["ingest_url"], config["canary_url"]):
         if urlsplit(url).scheme != "https" or not urlsplit(url).hostname:

@@ -63,7 +63,6 @@ ARG VCS_REF=unknown
 # time; accepting it as a build arg would only leak it into build history,
 # BuildKit cache and image metadata. Supply APP_KEY at runtime via .env.
 LABEL org.opencontainers.image.title="SuzuBoard" \
-      org.opencontainers.image.source="https://github.com/ziruiya/suzuboard" \
       org.opencontainers.image.revision="${VCS_REF}"
 
 # F-O-01-13: the entrypoint and supervisord must start as root (chown of
@@ -88,7 +87,7 @@ RUN test -f /www/composer.json && \
 
 COPY .docker/supervisor/supervisord.conf /etc/supervisor/conf.d/supervisord.conf
 COPY .docker/caddy/Caddyfile /etc/caddy/Caddyfile
-COPY .docker/php/zz-xboard.ini /usr/local/etc/php/conf.d/zz-xboard.ini
+COPY .docker/php/zz-suzuboard.ini /usr/local/etc/php/conf.d/zz-suzuboard.ini
 ENV ENABLE_WEB=true ENABLE_HORIZON=true ENABLE_REDIS=true ENABLE_WS_SERVER=true ENABLE_CADDY=true
 EXPOSE 7001
 COPY .docker/entrypoint.sh /entrypoint.sh

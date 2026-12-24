@@ -6,7 +6,9 @@
 #   - nopei.com literals
 #   - bare suzu.life / suzu.party domain literals
 #   - IPv4 literals
-# Exclusions: generated artifacts, public/umi.js, this gate's whitelist,
+# Exclusions: generated artifacts, the single generated bundle at
+# public/umi.js (exact path only - F-O-01-46: a umi.js at any other path is scanned,
+# so a same-named file elsewhere cannot smuggle literals past the gate),
 # and the registry template file itself (config/ops-registry.php; since
 # FIX-F1 it holds structure only - the real registry values live in the
 # untracked deployment file storage/ops-registry.local.json).
@@ -39,7 +41,6 @@ is_excluded_path() {
     config/ops-registry.php) return 0 ;;
     public/runtime-config.js) return 0 ;;
     public/umi.js) return 0 ;;
-    */umi.js) return 0 ;;
     *) return 1 ;;
   esac
 }

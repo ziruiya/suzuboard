@@ -1,12 +1,10 @@
 {
     "name": "ziruiya/suzuboard",
     "type": "project",
-    "description": "SuzuBoard is a proxy protocol management panel.",
+    "description": "SuzuBoard panel application.",
     "keywords": [
-        "v2ray",
-        "shadowsocks",
-        "trojan",
-        "laravel"
+        "laravel",
+        "panel"
     ],
     "license": "MIT",
     "require": {

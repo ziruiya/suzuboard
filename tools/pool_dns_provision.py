@@ -6,9 +6,8 @@ Reads a labels JSON exported by `php artisan pool:labels-export`, creates
 one CNAME per label in the Cloudflare zone pointing at the pool Pull
 Zone edge name, and writes a refs JSON for `pool:labels-import-refs`.
 
-Credential: POOL_CF_API_TOKEN env if set, otherwise the registered
-custom.cloudflare connector surrogate (Muse VM only). The token value
-is never printed or written to disk.
+Credential: POOL_CF_API_TOKEN env (required). The token value is never
+printed or written to disk.
 
 Usage:
   pool_dns_provision.py write  --labels labels.json --zone-id <id> --target <edge.b-cdn.net> --out refs.json --yes [--dry-run] [--max-records N]
@@ -29,9 +28,7 @@ def call(method, path, body=None, token=None):
     if token:
         req.add_header("Authorization", "Bearer " + token)
     else:
-        sys.path.insert(0, "/opt/muse/skills/custom-connector-setup/bin")
-        from dynamic_credentials import add_surrogate_to_request
-        add_surrogate_to_request(req, "custom.cloudflare", allowed_hosts=["api.cloudflare.com"])
+        raise SystemExit("POOL_CF_API_TOKEN is not set; refusing to call the Cloudflare API without a credential")
     try:
         with make_opener().open(req, timeout=30) as resp:
             return json.loads(resp.read().decode())

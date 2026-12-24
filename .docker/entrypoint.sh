@@ -86,7 +86,8 @@ MEM_MIB=$(detect_mem_mib)
 case "$RESOURCE_PROFILE" in
     minimal)     RESERVED_MIB=200; SLOT_MIB=100; OCT_NUM=1; OCT_DEN=1; OCT_FORCE=1; auto_horizon_mem=128; auto_octane_gc=64 ;;
     performance) RESERVED_MIB=400; SLOT_MIB=70;  OCT_NUM=1; OCT_DEN=3; OCT_FORCE=0; auto_horizon_mem=384; auto_octane_gc=256 ;;
-    balanced|auto|*) RESERVED_MIB=300; SLOT_MIB=80;  OCT_NUM=1; OCT_DEN=4; OCT_FORCE=0; auto_horizon_mem=256; auto_octane_gc=128 ;;
+    balanced|auto) RESERVED_MIB=300; SLOT_MIB=80;  OCT_NUM=1; OCT_DEN=4; OCT_FORCE=0; auto_horizon_mem=256; auto_octane_gc=128 ;;
+    *) echo "[entrypoint] Unknown RESOURCE_PROFILE: '${RESOURCE_PROFILE}' (expected: minimal|balanced|performance|auto)" >&2; exit 1 ;;
 esac
 
 BUDGET=$(( MEM_MIB - RESERVED_MIB ))
@@ -163,7 +164,7 @@ for arg do
     if [ "$arg" = xboard:install ]; then install=true; fi
 done
 if [ ! -s /www/.env ] || ! grep -qE '^INSTALLED=(1|true)$' /www/.env || [ "$install" = true ]; then
-    echo "[entrypoint] Skipping xboard:update (not yet installed or running xboard:install)."
+    echo "[entrypoint] Skipping panel update (not yet installed or running panel install)."
 else
     # Read effective Laravel configuration, including cached config and REDIS_URL.
     config='
@@ -283,13 +284,13 @@ $publish = static function (bool $ok, int $end) use ($proof, $release, $boot) {
     }
 };
 $publish(false, PHP_INT_MAX);
-echo "[entrypoint] Running xboard:update\n";
+echo "[entrypoint] Running panel update\n";
 $child = proc_open(['php', '/www/artisan', 'xboard:update', '--no-interaction'],
     [0 => ['file', '/dev/null', 'r'], 1 => ['file', 'php://stdout', 'w'], 2 => ['file', 'php://stderr', 'w'], 3 => $lock], $pipes);
 $status = proc_close($child);
 $publish($status === 0, hrtime(true));
 if ($status !== 0) {
-    file_put_contents('php://stderr', "[entrypoint] xboard:update failed ($status); aborting.\n");
+    file_put_contents('php://stderr', "[entrypoint] panel update failed ($status); aborting.\n");
     exit(1);
 }
 PHP
