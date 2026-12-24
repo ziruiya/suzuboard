@@ -180,17 +180,37 @@ class GiftCardTemplate extends Model
         // 处理盲盒随机奖励
         if ($this->type === self::TYPE_MYSTERY && isset($this->rewards['random_rewards'])) {
             $randomRewards = $this->rewards['random_rewards'];
-            $totalWeight = array_sum(array_column($randomRewards, 'weight'));
-            $random = mt_rand(1, $totalWeight);
-            $currentWeight = 0;
-
-            foreach ($randomRewards as $reward) {
-                $currentWeight += $reward['weight'];
-                if ($random <= $currentWeight) {
-                    $actualRewards = array_merge($actualRewards, $reward);
-                    unset($actualRewards['weight']);
-                    break;
+            // F-P-13-05: validate the draw configuration before drawing.
+            // Entries without a positive numeric weight are unusable, and
+            // an empty/all-invalid configuration (total weight 0) made
+            // mt_rand(1, 0) throw ValueError on PHP 8, crashing the whole
+            // redemption path. Invalid configurations now grant no random
+            // reward instead of crashing.
+            $validRewards = [];
+            $totalWeight = 0.0;
+            foreach (is_array($randomRewards) ? $randomRewards : [] as $reward) {
+                if (!is_array($reward) || !isset($reward['weight']) || !is_numeric($reward['weight']) || $reward['weight'] <= 0) {
+                    continue;
                 }
+                $validRewards[] = $reward;
+                $totalWeight += (float) $reward['weight'];
+            }
+
+            if ($validRewards !== [] && $totalWeight > 0) {
+                $random = $totalWeight * (mt_rand(0, 1000000) / 1000000);
+                $currentWeight = 0.0;
+                $picked = $validRewards[count($validRewards) - 1];
+
+                foreach ($validRewards as $reward) {
+                    $currentWeight += (float) $reward['weight'];
+                    if ($random <= $currentWeight) {
+                        $picked = $reward;
+                        break;
+                    }
+                }
+
+                $actualRewards = array_merge($actualRewards, $picked);
+                unset($actualRewards['weight']);
             }
         }
 
@@ -248,7 +268,16 @@ class GiftCardTemplate extends Model
                 ->first();
 
             if ($lastUsage && isset($lastUsage->created_at)) {
-                $cooldownTime = $lastUsage->created_at + ($limits['cooldown_hours'] * 3600);
+                // F-P-13-04: do not add an int directly to created_at:
+                // if it is ever returned as a Carbon instance (cast
+                // change, in-memory attribute), PHP 8 throws TypeError
+                // and the cooldown leg crashes. Normalise to a unix
+                // timestamp before the cooldown arithmetic.
+                $createdAt = $lastUsage->created_at;
+                $lastUsedAt = $createdAt instanceof \DateTimeInterface
+                    ? $createdAt->getTimestamp()
+                    : (int) $createdAt;
+                $cooldownTime = $lastUsedAt + ($limits['cooldown_hours'] * 3600);
                 if (time() < $cooldownTime) {
                     return false;
                 }

@@ -205,7 +205,7 @@ class PluginManager
             $plugin = $this->loadPlugin($pluginCode);
 
             // 注册到数据库
-            Plugin::create([
+            Plugin::forceCreate([
                 'code' => $pluginCode,
                 'name' => $config['name'],
                 'version' => $config['version'],

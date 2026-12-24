@@ -339,7 +339,7 @@ namespace Tests\Feature\Payment {
                 'access_token' => 'fake-access-token-2f3',
                 'password' => 'fake-gateway-password-8a5',
             ];
-            Payment::create([
+            Payment::forceCreate([
                 'uuid' => 'p4fetchuuid0000000000000000001',
                 'payment' => 'EPay',
                 'name' => 'P4 fetch redaction',

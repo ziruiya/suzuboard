@@ -35,14 +35,14 @@ trait QueriesTestPayments
     {
         $payment = $paymentId ? Payment::findOrFail($paymentId) : Payment::first();
         if (!$payment) {
-            $payment = Payment::create(['uuid' => 'fixture', 'payment' => 'EPay', 'enable' => true, 'name' => 'Test', 'config' => []]);
+            $payment = Payment::forceCreate(['uuid' => 'fixture', 'payment' => 'EPay', 'enable' => true, 'name' => 'Test', 'config' => []]);
         }
         $payment->config = ['pid' => '1001', 'type' => 'alipay', 'url' => 'https://example.test', 'key' => 'fiction'];
         $payment->save();
         OrderPaymentAttempt::firstOrCreate(['order_id' => $order->id, 'payment_id' => $payment->id],
             ['payable_cents' => $order->total_amount + $order->handling_amount]);
         if (!$this->queryFaked) {
-            Plugin::create(['name' => 'EPay', 'code' => 'epay', 'version' => '1.0.0',
+            Plugin::forceCreate(['name' => 'EPay', 'code' => 'epay', 'version' => '1.0.0',
                 'is_enabled' => true, 'type' => Plugin::TYPE_PAYMENT]);
             $manager = app(PluginManager::class);
             (new \ReflectionProperty($manager, 'pluginsInitialized'))->setValue($manager, false);

@@ -39,10 +39,15 @@ class Plugin extends Model
         'telegram',       // Telegram
     ];
 
-    protected $guarded = [
-        'id',
-        'created_at',
-        'updated_at',
+    // D-P1-19 (same standard as Order): only descriptive metadata is
+    // fillable. code, type, config (gateway parameters) and is_enabled
+    // are written by the plugin service layer (PluginManager /
+    // PluginConfigService) via forceFill()/forceCreate() or query
+    // builder updates, never by mass assignment.
+    protected $fillable = [
+        'name',
+        'version',
+        'installed_at',
     ];
 
     protected $casts = [

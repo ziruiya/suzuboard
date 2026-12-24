@@ -103,7 +103,7 @@ class MoneyBatch1FixTest extends TestCase
 
     private function makeEpayGateway(): Payment
     {
-        Plugin::create([
+        Plugin::forceCreate([
             'name' => 'EPay',
             'code' => 'epay',
             'version' => '1.0.0',
@@ -115,7 +115,7 @@ class MoneyBatch1FixTest extends TestCase
         $initialized->setAccessible(true);
         $initialized->setValue($manager, false);
 
-        return Payment::create([
+        return Payment::forceCreate([
             'uuid' => 'money1uuid00000000000000000001',
             'payment' => 'EPay',
             'name' => '易支付测试',

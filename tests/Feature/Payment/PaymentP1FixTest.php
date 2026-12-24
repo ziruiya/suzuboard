@@ -157,7 +157,7 @@ namespace Tests\Feature\Payment {
 
         private function makeEpayGateway(): Payment
         {
-            Plugin::create([
+            Plugin::forceCreate([
                 'name' => 'EPay',
                 'code' => 'epay',
                 'version' => '1.0.0',
@@ -169,7 +169,7 @@ namespace Tests\Feature\Payment {
             $initialized->setAccessible(true);
             $initialized->setValue($manager, false);
 
-            return Payment::create([
+            return Payment::forceCreate([
                 'uuid' => 'p1payuuid000000000000000000001',
                 'payment' => 'EPay',
                 'name' => '易支付P1测试',
@@ -344,7 +344,7 @@ namespace Tests\Feature\Payment {
             // Current quote is 3100 (2900 + 200 handling); an earlier
             // checkout attempt quoted 3000 and is what was paid.
             $order = $this->makeOrder($user, $plan, ['handling_amount' => 200]);
-            $payment = Payment::create([
+            $payment = Payment::forceCreate([
                 'uuid' => 'p1attemptuuid00000000000000001', 'payment' => 'EPay', 'name' => 'A', 'enable' => 1,
                 'config' => '{}', 'created_at' => time(), 'updated_at' => time(),
             ]);

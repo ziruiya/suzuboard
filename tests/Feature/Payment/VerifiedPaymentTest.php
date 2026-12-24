@@ -96,7 +96,7 @@ class VerifiedPaymentTest extends VerificationCase
         $fact = $this->fact();
         $this->assertSame($latest->id, $fact->attempt_id);
         $this->assertSame(2, $fact->detail['ambiguous_attempts']);
-        $this->payment->update(['config' => ['pid' => 'changed']]);
+        $this->payment->forceFill(['config' => ['pid' => 'changed']])->save();
         $this->assertSame(OrderService::PAYMENT_FAILED, (new OrderService($this->order))->applyVerifiedPayment($fact));
         $this->assertDatabaseHas(PaymentEvents::TABLE, ['verdict' => 'REJECTED_MERCHANT']);
     }

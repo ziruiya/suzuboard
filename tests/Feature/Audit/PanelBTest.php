@@ -159,8 +159,8 @@ class PanelBTest extends TestCase
     #[DataProvider('sortableRecords')]
     public function test_missing_final_sort_id_rolls_back_prior_writes(string $endpoint, string $model, array $attributes): void
     {
-        $first = $model::create($attributes + ['sort' => 10]);
-        $second = $model::create($attributes + ['sort' => 20]);
+        $first = $model::forceCreate($attributes + ['sort' => 10]);
+        $second = $model::forceCreate($attributes + ['sort' => 20]);
         $before = [$first->refresh()->getRawOriginal(), $second->refresh()->getRawOriginal()];
         $writes = [];
         Event::listen('eloquent.updated: ' . $model, static function ($record) use (&$writes) {

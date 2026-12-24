@@ -23,13 +23,13 @@ class PaymentGovernanceTest extends VerificationCase
         };
         $manager = app(PluginManager::class);
         (new \ReflectionProperty($manager, 'loadedPlugins'))->setValue($manager, ['epay' => $plugin]);
-        $this->payment->update(['enable' => false]);
+        $this->payment->forceFill(['enable' => false])->save();
         // DB-08: payment admin endpoints via the real admin route +
         // 'admin' middleware with a Sanctum administrator (created by
         // actingAdmin() below); direct controller calls are gone.
         $this->actingAdmin();
         $this->assertSame(400, $this->postJson($this->adminPath('/payment/show'), ['id' => $this->payment->id])->getStatusCode());
-        $this->payment->update(['config' => ['verification_review_ref' => 'review-1']]);
+        $this->payment->forceFill(['config' => ['verification_review_ref' => 'review-1']])->save();
         $this->assertSame(200, $this->postJson($this->adminPath('/payment/show'), ['id' => $this->payment->id])->getStatusCode());
         $this->notifyGateway()->assertStatus(400);
         Http::assertNothingSent();
@@ -41,7 +41,7 @@ class PaymentGovernanceTest extends VerificationCase
 
     public function test_reference_missing_never_falls_back(): void
     {
-        $this->payment->update(['config' => ['key_secret_ref' => '../unknown', 'key' => 'old-test-value']]);
+        $this->payment->forceFill(['config' => ['key_secret_ref' => '../unknown', 'key' => 'old-test-value']])->save();
         try {
             new PaymentService('EPay', $this->payment->id);
             $this->fail('Reference must fail closed');

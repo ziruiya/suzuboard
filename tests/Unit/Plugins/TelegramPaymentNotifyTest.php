@@ -40,7 +40,7 @@ class TelegramPaymentNotifyTest extends TestCase
             'created_at' => time(),
             'updated_at' => time(),
         ]);
-        $payment = Payment::create([
+        $payment = Payment::forceCreate([
             'uuid' => '00000000000000000000000000000201',
             'config' => '{}',
             'payment' => 'EPay',
@@ -105,7 +105,7 @@ class TelegramPaymentNotifyTest extends TestCase
 
     public function test_payment_notify_skips_when_user_missing(): void
     {
-        $payment = Payment::create([
+        $payment = Payment::forceCreate([
             'uuid' => '00000000000000000000000000000201',
             'config' => '{}',
             'payment' => 'EPay',
@@ -162,7 +162,7 @@ class TelegramPaymentNotifyTest extends TestCase
             'created_at' => time(),
             'updated_at' => time(),
         ]);
-        $payment = Payment::create([
+        $payment = Payment::forceCreate([
             'uuid' => '00000000000000000000000000000202',
             'config' => '{}',
             'payment' => 'EPay',

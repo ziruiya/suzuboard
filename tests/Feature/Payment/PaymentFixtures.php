@@ -85,7 +85,7 @@ trait PaymentFixtures
 
     protected function makeEpayGateway(): Payment
     {
-        Plugin::create([
+        Plugin::forceCreate([
             'name' => 'EPay',
             'code' => 'epay',
             'version' => '1.0.0',
@@ -101,7 +101,7 @@ trait PaymentFixtures
         $initialized->setAccessible(true);
         $initialized->setValue($manager, false);
 
-        return Payment::create([
+        return Payment::forceCreate([
             'uuid' => 'paytestuuid00000000000000000001',
             'payment' => 'EPay',
             'name' => '易支付测试',

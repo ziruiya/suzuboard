@@ -225,7 +225,15 @@ class PaymentController extends Controller
         }
         $params['config'] = $config;
         try {
-            $saved = $payment->fill($params)->save();
+            $payment->fill($params);
+            // D-P1-19: config (gateway credentials), enable and uuid are
+            // not mass-assignable on Payment; this admin save path is
+            // their service layer, so write them via forceFill.
+            $sensitive = ['config' => $params['config'], 'enable' => $params['enable']];
+            if (isset($params['uuid'])) {
+                $sensitive['uuid'] = $params['uuid'];
+            }
+            $saved = $payment->forceFill($sensitive)->save();
         } catch (\Throwable $e) {
             Log::error('Payment config persistence failed', ['payment_id' => $payment->id, 'exception' => $e::class]);
             $saved = false;

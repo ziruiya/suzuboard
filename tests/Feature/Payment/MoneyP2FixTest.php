@@ -599,12 +599,12 @@ class MoneyP2FixTest extends TestCase
     {
         $user = $this->makeUser();
         $plan = $this->makePlan();
-        $paymentA = Payment::create([
+        $paymentA = Payment::forceCreate([
             'uuid' => 'p2attempt-a', 'payment' => 'EPay', 'name' => 'A', 'enable' => 1,
             'config' => '{}',
             'handling_fee_fixed' => 100, 'created_at' => time(), 'updated_at' => time(),
         ]);
-        $paymentB = Payment::create([
+        $paymentB = Payment::forceCreate([
             'uuid' => 'p2attempt-b', 'payment' => 'EPay', 'name' => 'B', 'enable' => 1,
             'config' => '{}',
             'handling_fee_fixed' => 200, 'created_at' => time(), 'updated_at' => time(),
@@ -760,7 +760,7 @@ class MoneyP2FixTest extends TestCase
 
     public function test_checkout_records_payment_attempt(): void
     {
-        Plugin::create([
+        Plugin::forceCreate([
             'name' => 'EPay',
             'code' => 'epay',
             'version' => '1.0.0',
@@ -776,7 +776,7 @@ class MoneyP2FixTest extends TestCase
         $initialized->setAccessible(true);
         $initialized->setValue($manager, false);
         $manager->initializeEnabledPlugins();
-        $payment = Payment::create([
+        $payment = Payment::forceCreate([
             'uuid' => 'p2checkout00000000000000000001',
             'payment' => 'EPay',
             'name' => '易支付测试',

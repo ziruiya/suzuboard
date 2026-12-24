@@ -291,7 +291,7 @@ class PaymentReturnUrlTest extends TestCase
     public function test_return_landing_with_another_payments_uuid_falls_back_to_the_arrival_host(): void
     {
         $gateway = $this->makeEpayGateway();
-        $other = Payment::create([
+        $other = Payment::forceCreate([
             'uuid' => 'paytestuuid00000000000000000002',
             'payment' => 'EPay',
             'name' => '易支付测试B',
