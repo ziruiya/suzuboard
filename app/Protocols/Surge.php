@@ -4,6 +4,7 @@ namespace App\Protocols;
 
 use App\Utils\Helper;
 use App\Support\AbstractProtocol;
+use App\Support\AiDomainSplit;
 use App\Models\Server;
 
 class Surge extends AbstractProtocol
@@ -111,6 +112,12 @@ class Surge extends AbstractProtocol
         $expireDate = $user['expired_at'] === NULL ? '长期有效' : date('Y-m-d H:i:s', $user['expired_at']);
         $subscribeInfo = "title={$appName}订阅信息, content=上传流量：{$upload}GB\\n下载流量：{$download}GB\\n剩余流量：{$unusedTraffic}GB\\n套餐流量：{$totalTraffic}GB\\n到期时间：{$expireDate}";
         $config = str_replace('$subscribe_info', $subscribeInfo, $config);
+
+        // AI domain split (2026-12-24): add the clean-exit url-test
+        // group and the AI lead rules to the text config. No clean
+        // node (or a template without the section anchors) leaves
+        // the config byte-identical. See AiDomainSplit.
+        $config = AiDomainSplit::injectTextConfig($config, $proxyGroup);
 
         return response($config, 200)
             ->header('content-type', 'application/octet-stream')

@@ -6,6 +6,9 @@ use App\Models\Server;
 use App\Protocols\Clash;
 use App\Protocols\ClashMeta;
 use App\Protocols\SingBox;
+use App\Protocols\Stash;
+use App\Protocols\Surfboard;
+use App\Protocols\Surge;
 use App\Support\AiDomainSplit;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
@@ -107,8 +110,11 @@ class AiDomainSplitTest extends TestCase
         $this->assertCount(2, $aiIndexes, 'expected exact-domain and suffix AI rules');
         $this->assertContains('gemini.google.com', $rules[$aiIndexes[0]]['domain']);
         $this->assertContains('oauthaccountmanager.googleapis.com', $rules[$aiIndexes[0]]['domain']);
+        $this->assertContains('aisandbox-pa.googleapis.com', $rules[$aiIndexes[0]]['domain']);
         $this->assertContains('openai.com', $rules[$aiIndexes[1]]['domain_suffix']);
         $this->assertContains('anthropic.com', $rules[$aiIndexes[1]]['domain_suffix']);
+        $this->assertContains('bard.google.com', $rules[$aiIndexes[1]]['domain_suffix']);
+        $this->assertContains('proactivebackend-pa.googleapis.com', $rules[$aiIndexes[1]]['domain_suffix']);
         // AI rules must sit ahead of the generic geosite-cn direct rule.
         $this->assertNotNull($geositeIndex);
         $this->assertLessThan($geositeIndex, max($aiIndexes));
@@ -138,10 +144,131 @@ class AiDomainSplitTest extends TestCase
      * template rule; non-AI rules keep their relative order and the
      * MATCH fallback stays last.
      */
+    public function test_stash_steers_ai_domains_to_clean_group(): void
+    {
+        $yaml = (new Stash($this->user(), $this->mixedServers()))->handle()->getContent();
+        $config = Yaml::parse($yaml);
+
+        $group = $this->groupByName($config, AiDomainSplit::GROUP_NAME);
+        $this->assertNotNull($group, 'AI split group must exist');
+        $this->assertSame('url-test', $group['type']);
+        $this->assertSame(self::CLEAN, $group['proxies']);
+
+        // The subscription-domain DIRECT rule stays first, the AI
+        // rules follow immediately, ahead of every generic rule.
+        $this->assertMatchesRegularExpression('/^DOMAIN,[^,]+,DIRECT$/', (string) $config['rules'][0]);
+        $aiRules = AiDomainSplit::clashRules(AiDomainSplit::GROUP_NAME);
+        $this->assertSame($aiRules, array_slice($config['rules'], 1, count($aiRules)));
+    }
+
+    public function test_stash_without_clean_nodes_is_unchanged(): void
+    {
+        $yaml = (new Stash($this->user(), $this->dirtyServers()))->handle()->getContent();
+        $config = Yaml::parse($yaml);
+
+        $this->assertNull($this->groupByName($config, AiDomainSplit::GROUP_NAME));
+        $this->assertStringNotContainsString(AiDomainSplit::GROUP_NAME, $yaml);
+    }
+
+    public function test_surge_steers_ai_domains_to_clean_group(): void
+    {
+        admin_setting(['subscribe_url' => 'https://subs.example.test']);
+        $config = (new Surge($this->user(), $this->mixedServers()))->handle()->getContent();
+
+        $this->assertTextConfigSplit($config);
+    }
+
+    public function test_surfboard_steers_ai_domains_to_clean_group(): void
+    {
+        admin_setting(['subscribe_url' => 'https://subs.example.test']);
+        $config = (new Surfboard($this->user(), $this->mixedServers()))->handle()->getContent();
+
+        $this->assertTextConfigSplit($config);
+    }
+
+    public function test_surge_without_clean_nodes_is_unchanged(): void
+    {
+        admin_setting(['subscribe_url' => 'https://subs.example.test']);
+        $config = (new Surge($this->user(), $this->dirtyServers()))->handle()->getContent();
+
+        $this->assertStringNotContainsString(AiDomainSplit::GROUP_NAME, $config);
+    }
+
+    public function test_surfboard_without_clean_nodes_is_unchanged(): void
+    {
+        admin_setting(['subscribe_url' => 'https://subs.example.test']);
+        $config = (new Surfboard($this->user(), $this->dirtyServers()))->handle()->getContent();
+
+        $this->assertStringNotContainsString(AiDomainSplit::GROUP_NAME, $config);
+    }
+
+    public function test_text_config_injection_fails_safe(): void
+    {
+        // No section anchors at all: byte-identical.
+        $plain = "[General]\nfoo = bar\n";
+        $this->assertSame($plain, AiDomainSplit::injectTextConfig($plain, self::CLEAN));
+
+        // Anchors present but no clean node: byte-identical.
+        $template = "[Proxy Group]\nProxy = select, A-日本1\n\n[Rule]\nFINAL,Proxy\n";
+        $this->assertSame($template, AiDomainSplit::injectTextConfig($template, self::DIRTY));
+
+        // A pre-existing group with our name is not duplicated, but
+        // the rules are still injected ahead of the first real rule.
+        $existing = "[Proxy Group]\n" . AiDomainSplit::GROUP_NAME . " = url-test, A-台湾1, url=http://www.gstatic.com/generate_204, interval=300\n\n[Rule]\nFINAL,Proxy\n";
+        $out = AiDomainSplit::injectTextConfig($existing, self::CLEAN);
+        $this->assertSame(1, substr_count($out, AiDomainSplit::GROUP_NAME . ' = url-test'));
+        $this->assertStringContainsString('DOMAIN,gemini.google.com,' . AiDomainSplit::GROUP_NAME, $out);
+        $this->assertLessThan(strpos($out, 'FINAL,Proxy'), strpos($out, 'DOMAIN,gemini.google.com'));
+    }
+
+    /**
+     * Shared assertions for the Surge-family text configs: the group
+     * line sits inside [Proxy Group] and names exactly the clean
+     * exits; every AI rule is present, follows the subscribe-domain
+     * DIRECT rule, and precedes the generic google keyword rule.
+     */
+    private function assertTextConfigSplit(string $config): void
+    {
+        $groupPos = strpos($config, '[Proxy Group]');
+        $rulePos = strpos($config, '[Rule]');
+        $this->assertNotFalse($groupPos);
+        $this->assertNotFalse($rulePos);
+
+        $expectedLine = AiDomainSplit::GROUP_NAME . ' = url-test, ' . implode(', ', self::CLEAN)
+            . ', url=http://www.gstatic.com/generate_204, interval=300';
+        $linePos = strpos($config, $expectedLine);
+        $this->assertNotFalse($linePos, 'AI split group line must exist verbatim');
+        $this->assertGreaterThan($groupPos, $linePos);
+        $this->assertLessThan($rulePos, $linePos);
+
+        $firstAi = null;
+        foreach (AiDomainSplit::surgeRules(AiDomainSplit::GROUP_NAME) as $rule) {
+            $pos = strpos($config, $rule);
+            $this->assertNotFalse($pos, "AI rule missing: {$rule}");
+            $firstAi = $firstAi === null ? $pos : min($firstAi, $pos);
+        }
+        // The subscribe-domain DIRECT rule survives (its position
+        // relative to the AI block differs by template: Surge leads
+        // its [Rule] section with it, Surfboard does not — either
+        // way the AI rules sit ahead of every generic rule below).
+        $this->assertSame(1, preg_match('/^DOMAIN,[^,]+,DIRECT$/m', $config));
+
+        $googleKeyword = strpos($config, 'DOMAIN-KEYWORD,google,');
+        if ($googleKeyword !== false) {
+            $this->assertLessThan($googleKeyword, $firstAi, 'AI rules must precede the generic google keyword rule');
+        }
+        $final = strpos($config, 'FINAL,');
+        $this->assertNotFalse($final);
+        $this->assertLessThan($final, $firstAi);
+    }
+
     private function assertAiRulesLead(array $rules): void
     {
         $expected = AiDomainSplit::clashRules(AiDomainSplit::GROUP_NAME);
-        $this->assertCount(12, $expected);
+        $this->assertCount(
+            count(AiDomainSplit::EXACT_DOMAINS) + count(AiDomainSplit::SUFFIX_DOMAINS),
+            $expected
+        );
         foreach ($expected as $rule) {
             $this->assertContains($rule, $rules);
         }
@@ -192,7 +319,7 @@ class AiDomainSplitTest extends TestCase
 
     private function user(): array
     {
-        return ['uuid' => 'test-uuid', 'u' => 0, 'd' => 0, 'transfer_enable' => 0, 'expired_at' => null];
+        return ['uuid' => 'test-uuid', 'token' => 'test-token', 'u' => 0, 'd' => 0, 'transfer_enable' => 0, 'expired_at' => null];
     }
 
     private function mixedServers(): array

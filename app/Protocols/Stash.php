@@ -5,6 +5,7 @@ namespace App\Protocols;
 use Symfony\Component\Yaml\Yaml;
 use App\Utils\Helper;
 use App\Support\AbstractProtocol;
+use App\Support\AiDomainSplit;
 use App\Models\Server;
 
 class Stash extends AbstractProtocol
@@ -168,6 +169,33 @@ class Stash extends AbstractProtocol
         $subsDomain = request()->header('Host');
         if ($subsDomain) {
             array_unshift($config['rules'], "DOMAIN,{$subsDomain},DIRECT");
+        }
+
+        // AI domain split (2026-12-24): add a url-test group holding
+        // only the clean-exit nodes and lead the rule list with the
+        // AI rules, right behind the subscription-domain rule above.
+        // With no clean node the config stays byte-identical.
+        $cleanNames = AiDomainSplit::cleanNames($proxies);
+        if ($cleanNames !== [] && is_array($config['rules'] ?? null)) {
+            $hasAiGroup = false;
+            foreach ($config['proxy-groups'] as $group) {
+                if (($group['name'] ?? null) === AiDomainSplit::GROUP_NAME) {
+                    $hasAiGroup = true;
+                    break;
+                }
+            }
+            if (!$hasAiGroup) {
+                $config['proxy-groups'][] = [
+                    'name' => AiDomainSplit::GROUP_NAME,
+                    'type' => 'url-test',
+                    'proxies' => $cleanNames,
+                    'url' => 'http://www.gstatic.com/generate_204',
+                    'interval' => 300,
+                    'tolerance' => 50,
+                ];
+            }
+            $insertAt = ($subsDomain && ($config['rules'][0] ?? null) === "DOMAIN,{$subsDomain},DIRECT") ? 1 : 0;
+            array_splice($config['rules'], $insertAt, 0, AiDomainSplit::clashRules(AiDomainSplit::GROUP_NAME));
         }
 
         $yaml = Yaml::dump($config, 2, 4, Yaml::DUMP_EMPTY_ARRAY_AS_SEQUENCE);
