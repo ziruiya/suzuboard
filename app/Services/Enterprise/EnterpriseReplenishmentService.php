@@ -18,6 +18,9 @@ use Illuminate\Support\Facades\DB;
  */
 class EnterpriseReplenishmentService
 {
+    /** Per-purpose replenishment lock TTL (seconds). */
+    public const LOCK_TTL_SECONDS = 300;
+
     public function __construct(
         private EnterpriseInventoryService $inventory,
         private EnterpriseKitBuilderService $builder,
@@ -36,13 +39,6 @@ class EnterpriseReplenishmentService
                 EnterpriseBlueprintEvaluator::summary($purpose, $gate));
             return null;
         }
-        // Capacity guardrail surfacing (D06 §6.3): replenishment runs are a
-        // natural checkpoint for the csmzzmb occupancy alerts. Read-only —
-        // building consumes registered rules and never changes occupancy.
-        if ($purpose->entry_provider === EnterprisePurpose::PROVIDER_CSMZZMB
-            && !EnterpriseBlueprintEvaluator::purposeMigrated($purpose)) {
-            ($this->capacity ?? app(EnterpriseCapacityService::class))->evaluate();
-        }
         // ENT-R1-R1 M-6: the gap check and the build it triggers are
         // serialized per purpose. Without this lock two concurrent
         // replenishers (assignment event + patrol backstop) could both
@@ -51,24 +47,39 @@ class EnterpriseReplenishmentService
         // BUILDING row the build creates at its start keeps counting
         // as in-flight supply for any later reader, so the guarded
         // window is exactly the check-to-create race.
-        $lock = Cache::lock("enterprise-replenish-{$purpose->id}", 300);
+        $lock = Cache::lock("enterprise-replenish-{$purpose->id}", self::LOCK_TTL_SECONDS);
         if (!$lock->acquire()) {
             return null; // another replenishment for this purpose is in flight
         }
         try {
+            // Capacity guardrail surfacing (D06 §6.3): replenishment runs are a
+            // natural checkpoint for the csmzzmb occupancy alerts. Read-only —
+            // building consumes registered rules and never changes occupancy.
+            // R2-P3-064 F-P-20-13: this evaluation (with its occupancy
+            // alerts) runs INSIDE the per-purpose lock — before this
+            // fix it ran before acquisition, so concurrent callers all
+            // re-ran the full evaluation and its alert side effects.
+            if ($purpose->entry_provider === EnterprisePurpose::PROVIDER_CSMZZMB
+                && !EnterpriseBlueprintEvaluator::purposeMigrated($purpose)) {
+                ($this->capacity ?? app(EnterpriseCapacityService::class))->evaluate();
+            }
             $kit = $this->replenishUnderLock($purpose);
+            // R2-P3-064 F-P-20-15: advancement runs while the lock is
+            // still held. It used to run after release, so once the
+            // TTL expired a second replenisher could overlap the
+            // first one's advance and double-advance the kit.
+            if ($kit && EnterpriseEntryBinding::where('kit_id', $kit->id)
+                ->whereNotIn('status', [EnterpriseEntryBinding::STATUS_COMPLETE, EnterpriseEntryBinding::STATUS_FAILED])->exists()) {
+                try {
+                    app(EnterpriseRelayKitBuilderService::class)->advanceKit($kit);
+                } catch (\Throwable $e) {
+                    EnterpriseInventoryLog::record($kit->id, 'kit.advance_error', $e->getMessage());
+                }
+            }
+            return $kit;
         } finally {
             $lock->release();
         }
-        if ($kit && EnterpriseEntryBinding::where('kit_id', $kit->id)
-            ->whereNotIn('status', [EnterpriseEntryBinding::STATUS_COMPLETE, EnterpriseEntryBinding::STATUS_FAILED])->exists()) {
-            try {
-                app(EnterpriseRelayKitBuilderService::class)->advanceKit($kit);
-            } catch (\Throwable $e) {
-                EnterpriseInventoryLog::record($kit->id, 'kit.advance_error', $e->getMessage());
-            }
-        }
-        return $kit;
     }
 
     private function replenishUnderLock(EnterprisePurpose $purpose): ?EnterpriseInventoryKit
@@ -80,10 +91,35 @@ class EnterpriseReplenishmentService
         // executors that both observed gap = 1 cannot both build,
         // because the second one's gap re-check runs only after the
         // first one's BUILDING row has committed.
-        return DB::transaction(fn() => $this->replenishSerialized($purpose));
+        //
+        // R2-P3-064 F-P-20-14: only the DECISION runs inside that
+        // row-lock transaction. buildKit() itself — which can perform
+        // relay/DNS external writes that no DB rollback can undo —
+        // runs after the transaction commits, still under the
+        // per-purpose cache lock held by replenishIfNeeded(). Holding
+        // the purpose row lock across the whole build both blocked
+        // unrelated purpose transactions for the build's duration and
+        // pretended external side effects were transactional.
+        $decision = DB::transaction(fn() => $this->replenishDecision($purpose));
+        if ($decision === null) {
+            return null;
+        }
+        [$target] = $decision;
+        try {
+            $kit = $this->builder->buildKit($purpose, 'replenish');
+        } catch (\Throwable $e) {
+            EnterpriseInventoryAlert::raise($purpose->id, null, EnterpriseInventoryAlert::TYPE_STOCK_LOW, "Replenishment failed for {$purpose->code}: {$e->getMessage()}");
+            return null;
+        }
+        $ready = $this->inventory->refreshLevel($purpose->id);
+        if ($ready < $target) {
+            EnterpriseInventoryAlert::raise($purpose->id, $kit->id, EnterpriseInventoryAlert::TYPE_STOCK_LOW, "Purpose {$purpose->code} READY level {$ready} below target {$target}");
+        }
+        return $kit;
     }
 
-    private function replenishSerialized(EnterprisePurpose $purpose): ?EnterpriseInventoryKit
+    /** @return array{0: int}|null [target] when a build should proceed, null to skip */
+    private function replenishDecision(EnterprisePurpose $purpose): ?array
     {
         EnterprisePurpose::whereKey($purpose->id)->lockForUpdate()->first();
         $target = $this->inventory->targetLevel($purpose->id);
@@ -105,26 +141,27 @@ class EnterpriseReplenishmentService
                 return null;
             }
         }
-        try {
-            $kit = $this->builder->buildKit($purpose, 'replenish');
-        } catch (\Throwable $e) {
-            EnterpriseInventoryAlert::raise($purpose->id, null, EnterpriseInventoryAlert::TYPE_STOCK_LOW, "Replenishment failed for {$purpose->code}: {$e->getMessage()}");
-            return null;
-        }
-        $ready = $this->inventory->refreshLevel($purpose->id);
-        if ($ready < $target) {
-            EnterpriseInventoryAlert::raise($purpose->id, $kit->id, EnterpriseInventoryAlert::TYPE_STOCK_LOW, "Purpose {$purpose->code} READY level {$ready} below target {$target}");
-        }
-        return $kit;
+        return [$target];
     }
 
     /** @return array<int, EnterpriseInventoryKit|null> purpose_id => kit */
     public function replenishAll(): array
     {
+        // R2-P3-064 F-P-20-16: stream the purposes in chunks and
+        // isolate failures per purpose — one purpose throwing must
+        // not abort the round and silently skip every later purpose.
         $result = [];
-        foreach (EnterprisePurpose::where('is_active', true)->get() as $purpose) {
-            $result[$purpose->id] = $this->replenishIfNeeded($purpose);
-        }
+        EnterprisePurpose::where('is_active', true)->chunkById(50, function ($purposes) use (&$result) {
+            foreach ($purposes as $purpose) {
+                try {
+                    $result[$purpose->id] = $this->replenishIfNeeded($purpose);
+                } catch (\Throwable $e) {
+                    $result[$purpose->id] = null;
+                    EnterpriseInventoryAlert::raise($purpose->id, null, EnterpriseInventoryAlert::TYPE_STOCK_LOW,
+                        "Replenishment round failed for purpose {$purpose->id}: {$e->getMessage()}");
+                }
+            }
+        });
         return $result;
     }
 }

@@ -94,7 +94,12 @@ class GiftCardService
             ];
         }
 
-        $targetPlanId = $this->template->rewards['plan_id'] ?? null;
+        // R2-P3-064 F-P-20-23: eligibility must judge the plan that
+        // redeem() will actually grant — calculateActualRewards()
+        // output (e.g. a mystery draw) — not the template's declared
+        // rewards, or validate() can pass a user whom redeem() then
+        // aborts inside the transaction.
+        $targetPlanId = $this->template->calculateActualRewards($this->user)['plan_id'] ?? null;
         if ($targetPlanId) {
             $plan = Plan::find($targetPlanId);
             if ($plan && ($plan->enterprise_purpose_required || $plan->machine_region_required)) {
@@ -128,9 +133,18 @@ class GiftCardService
                 ->first()
                 ?? throw new ApiException('该礼品卡类型不存在');
 
-            $this->user = User::whereKey($this->user->id)
-                ->lockForUpdate()
-                ->first()
+            // R2-P3-064 F-P-20-24 🔴: lock the redeemer and the
+            // inviter in canonical ascending-id order. Locking the
+            // redeemer first and the inviter second (inside
+            // giveInviteRewards) deadlocks whenever two users who
+            // invited each other redeem concurrently (A→B vs B→A).
+            $lockIds = collect([$this->user->id, $this->user->invite_user_id])
+                ->filter(fn($id) => $id !== null)->unique()->sort()->values();
+            $lockedUsers = [];
+            foreach ($lockIds as $lockId) {
+                $lockedUsers[$lockId] = User::whereKey($lockId)->lockForUpdate()->first();
+            }
+            $this->user = $lockedUsers[$this->user->id]
                 ?? throw new ApiException('用户信息未提供');
 
             $this->validate();
@@ -318,12 +332,23 @@ class GiftCardService
         $festivalConfig = $this->template->special_config ?? [];
         $now = time();
 
-        if (
-            isset($festivalConfig['start_time'], $festivalConfig['end_time']) &&
-            $now >= $festivalConfig['start_time'] &&
-            $now <= $festivalConfig['end_time']
-        ) {
-            return $festivalConfig['festival_bonus'] ?? 1.0;
+        // R2-P3-064 F-P-20-25 🔴: this multiplier scales granted
+        // rewards, so dirty template config must never reach the
+        // comparison or the return value — non-numeric window bounds
+        // disable the bonus (previously a TypeError mid-transaction)
+        // and a non-numeric / out-of-range bonus is clamped to a
+        // sane multiplier instead of passing through raw.
+        $start = $festivalConfig['start_time'] ?? null;
+        $end = $festivalConfig['end_time'] ?? null;
+        if (!is_numeric($start) || !is_numeric($end)) {
+            return 1.0;
+        }
+        if ($now >= (float) $start && $now <= (float) $end) {
+            $bonus = $festivalConfig['festival_bonus'] ?? 1.0;
+            if (!is_numeric($bonus)) {
+                return 1.0;
+            }
+            return max(0.0, min((float) $bonus, 10.0));
         }
 
         return 1.0;
@@ -352,7 +377,12 @@ class GiftCardService
             'max_usage' => $this->code->max_usage,
         ];
         if ($this->template->type === GiftCardTemplate::TYPE_PLAN) {
-            $plan = Plan::find($this->code->template->rewards['plan_id']);
+            // R2-P3-064 F-P-20-26: read the locked/refreshed template
+            // ($this->template, as everywhere else in this service),
+            // not the constructor-time $this->code->template, and
+            // tolerate a rewards array without a plan_id key.
+            $planId = $this->template->rewards['plan_id'] ?? null;
+            $plan = $planId ? Plan::find($planId) : null;
             if ($plan) {
                 $info['plan_info'] = PlanResource::make($plan)->toArray(request());
             }

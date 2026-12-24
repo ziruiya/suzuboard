@@ -122,6 +122,17 @@ class EnterpriseRelayMigrationService
     /** Production panel baselines the migration must not move. */
     public const PROD_BASELINE = ['users' => 188, 'orders' => 385, 'servers' => 97, 'machines' => 13, 'plan6_hidden' => true];
 
+    /**
+     * R2-P3-064 F-P-20-10: the default verify baseline. The frozen
+     * PROD_BASELINE counters are exact counts from migration day —
+     * natural growth (new users/orders) would make a default verify
+     * report phantom problems forever, so the default skips the
+     * volatile counters (null = skip) and keeps only the plan-6
+     * red line. Callers that need the frozen comparison pass
+     * PROD_BASELINE explicitly.
+     */
+    public const VERIFY_DEFAULT_BASELINE = ['users' => null, 'orders' => null, 'servers' => null, 'machines' => null, 'plan6_hidden' => true];
+
     /** @var int[] kit ids this executor instance operates on */
     private array $kitIds;
 
@@ -222,23 +233,46 @@ class EnterpriseRelayMigrationService
         if ($dry) {
             return;
         }
-        $attempt = (int) EnterpriseMigrationStep::where('batch', $batch)
-            ->where('phase', $phase)
-            ->where('subject_type', $subjectType)
-            ->where('subject_id', $subjectId)
-            ->max('attempt_no') + 1;
-        EnterpriseMigrationStep::create([
-            'batch' => $batch,
-            'phase' => $phase,
-            'subject_type' => $subjectType,
-            'subject_id' => $subjectId,
-            'attempt_no' => $attempt,
-            'old_value' => $old === null ? null : json_encode($old, JSON_UNESCAPED_SLASHES),
-            'new_value' => $new === null ? null : json_encode($new, JSON_UNESCAPED_SLASHES),
-            'result' => $result,
-            'detail' => $detail,
-            'recovery_action' => $recovery,
-        ]);
+        // R2-P3-064 F-P-20-05: a failed encode (e.g. invalid UTF-8 in a
+        // protocol_settings blob) must abort loudly — writing the
+        // false/empty value would silently destroy the original value
+        // the data-level undo path depends on.
+        $encode = static function (?array $value, string $field) use ($batch, $phase, $subjectType, $subjectId): ?string {
+            if ($value === null) {
+                return null;
+            }
+            $json = json_encode($value, JSON_UNESCAPED_SLASHES);
+            if ($json === false) {
+                throw new RuntimeException("migration step {$field} is not JSON-encodable for {$batch}/{$phase}/{$subjectType}#{$subjectId}: " . json_last_error_msg());
+            }
+            return $json;
+        };
+        $oldJson = $encode($old, 'old_value');
+        $newJson = $encode($new, 'new_value');
+        // R2-P3-064 F-P-20-04: attempt_no is allocated inside a
+        // transaction that locks the subject's existing ledger rows,
+        // so two concurrent executors cannot read the same max and
+        // mint duplicate attempt numbers for the append-only ledger.
+        DB::transaction(function () use ($batch, $phase, $subjectType, $subjectId, $oldJson, $newJson, $result, $detail, $recovery) {
+            $attempt = (int) EnterpriseMigrationStep::where('batch', $batch)
+                ->where('phase', $phase)
+                ->where('subject_type', $subjectType)
+                ->where('subject_id', $subjectId)
+                ->lockForUpdate()
+                ->max('attempt_no') + 1;
+            EnterpriseMigrationStep::create([
+                'batch' => $batch,
+                'phase' => $phase,
+                'subject_type' => $subjectType,
+                'subject_id' => $subjectId,
+                'attempt_no' => $attempt,
+                'old_value' => $oldJson,
+                'new_value' => $newJson,
+                'result' => $result,
+                'detail' => $detail,
+                'recovery_action' => $recovery,
+            ]);
+        });
     }
 
     public static function ingressPort(int $kitId): int
@@ -246,9 +280,18 @@ class EnterpriseRelayMigrationService
         return self::PORT_BASE + $kitId;
     }
 
+    /** R2-P3-064 F-P-20-06: roles are a closed set — anything else is a caller bug, never "backup". */
+    private static function assertKnownRole(string $role): void
+    {
+        if (!in_array($role, [EnterpriseInventoryNode::ROLE_PRIMARY, EnterpriseInventoryNode::ROLE_BACKUP], true)) {
+            throw new RuntimeException("unknown relay role '{$role}'; refusing to fall back to the backup identity");
+        }
+    }
+
     /** ent-<region>-<purpose>-NNN.<zone> -> ...NNNa.<zone> (primary) / ...NNNb.<zone> (backup) */
     public static function roleAlias(string $baseAlias, string $suffix, string $role): string
     {
+        self::assertKnownRole($role);
         $tail = '.' . $suffix;
         if (!str_ends_with($baseAlias, $tail)) {
             throw new RuntimeException("alias {$baseAlias} does not end with expected suffix {$suffix}");
@@ -259,11 +302,13 @@ class EnterpriseRelayMigrationService
 
     public function machineIdForRole(string $role): int
     {
+        self::assertKnownRole($role);
         return $role === EnterpriseInventoryNode::ROLE_PRIMARY ? self::PRIMARY_MACHINE_ID : self::BACKUP_MACHINE_ID;
     }
 
     public function ipForRole(string $role): string
     {
+        self::assertKnownRole($role);
         return $role === EnterpriseInventoryNode::ROLE_PRIMARY ? self::primaryIp() : self::backupIp();
     }
 
@@ -374,10 +419,19 @@ class EnterpriseRelayMigrationService
         $out = [];
         foreach ($kits as $kit) {
             $purpose = EnterprisePurpose::find($kit->purpose_id);
+            // R2-P3-064 F-P-20-07: fail closed — a missing purpose /
+            // node / rule must stop derivation, not mint a descriptor
+            // with null/0 identities that looks legitimate downstream.
+            if (!$purpose) {
+                throw new RuntimeException("deriveBindings: kit {$kit->id} has no purpose (purpose_id {$kit->purpose_id}); refusing to derive bindings");
+            }
             $suffix = (string) $purpose->dns_alias_suffix;
             foreach ([EnterpriseInventoryNode::ROLE_PRIMARY, EnterpriseInventoryNode::ROLE_BACKUP] as $role) {
                 $node = EnterpriseInventoryNode::where('kit_id', $kit->id)->where('node_role', $role)->first();
                 $rule = EnterpriseInventoryRule::where('kit_id', $kit->id)->where('node_role', $role)->first();
+                if (!$node || !$rule) {
+                    throw new RuntimeException("deriveBindings: kit {$kit->id} {$role} is missing its inventory " . (!$node ? 'node' : 'rule') . '; refusing to derive bindings');
+                }
                 $existing = EnterpriseEntryBinding::where('kit_id', $kit->id)->where('node_role', $role)->first();
                 // The base alias freezes with the binding: after sync
                 // the node's dns_alias IS the role alias, so deriving
@@ -484,6 +538,10 @@ class EnterpriseRelayMigrationService
                 continue;
             }
             if (!$dry) {
+                // R2-P3-064 F-P-20-03: setTier publishes relay config —
+                // it is an external write and takes the same
+                // lock-ownership re-verification as rules/DNS writes.
+                $this->guardExternalWrite('relay machine tier/capacity write for machine ' . $machineId);
                 $this->machines->setTier(
                     $machine,
                     (string) $machine->relay_tier,
@@ -493,8 +551,22 @@ class EnterpriseRelayMigrationService
                     'system',
                     null
                 );
+                // R2-P3-064 F-P-20-08: read the machine back — the
+                // ledger must record the limit that actually took
+                // effect, not the requested target.
+                $fresh = ServerMachine::find($machineId);
+                $effective = $fresh ? $fresh->relayRulesLimit() : null;
+                if ($effective === null || $effective < $target) {
+                    $this->step($batch, 'capacity', 'server_machine', $machineId, $old,
+                        ['relay_tier' => $machine->relay_tier, 'relay_rules_limit' => $fresh?->relay_rules_limit, 'effective_rules_limit' => $effective],
+                        EnterpriseMigrationStep::RESULT_FAILED,
+                        "capacity write did not take effect: effective limit {$effective} < frozen target {$target} after setTier",
+                        'restore relay_rules_limit to ' . var_export($old['relay_rules_limit'], true) . ' via RelayMachineService::setTier', $dry);
+                    throw new RuntimeException("capacity write for machine {$machineId} did not take effect: effective limit {$effective} < target {$target}");
+                }
+                $machine = $fresh;
             }
-            $new = ['relay_tier' => $machine->relay_tier, 'relay_rules_limit' => $target, 'effective_rules_limit' => $target];
+            $new = ['relay_tier' => $machine->relay_tier, 'relay_rules_limit' => $target, 'effective_rules_limit' => $dry ? $target : $machine->relayRulesLimit()];
             $this->step($batch, 'capacity', 'server_machine', $machineId, $old, $new, EnterpriseMigrationStep::RESULT_OK,
                 'E-01 capacity provisioning: rules-limit override raised to the frozen post-migration count; tier class and tcp/udp limits unchanged',
                 'restore relay_rules_limit to ' . var_export($old['relay_rules_limit'], true) . ' via RelayMachineService::setTier', $dry);
@@ -578,20 +650,30 @@ class EnterpriseRelayMigrationService
             // Adopt a rule left by an interrupted run ONLY when its full
             // identity matches the frozen expectation (M-05) — never on
             // a partial target match.
-            $orphan = RelayRule::where('machine_id', $machine->id)
+            // R2-P3-064 F-P-20-09: examine EVERY candidate on this
+            // machine+port+target, not an arbitrary first() — a
+            // non-matching first row must not mask the true orphan,
+            // and multiple full matches are ambiguous, never a coin
+            // flip.
+            $candidates = RelayRule::where('machine_id', $machine->id)
                 ->where('listen_port', $binding->ingress_port)
                 ->where('target_type', RelayRule::TARGET_NODE)
                 ->where('target_node_id', $binding->server_id)
-                ->first();
+                ->orderBy('id')
+                ->get();
+            $matches = $candidates->filter(fn($candidate) => $candidate->name === $this->ruleName($kit, $binding->node_role)
+                && (string) $candidate->listen_ip === '0.0.0.0'
+                && (string) $candidate->transport === 'tcp'
+                && (string) $candidate->target_host === (string) $invRule->target_ip
+                && (int) $candidate->target_port === (int) $invRule->target_port)->values();
+            if ($matches->count() > 1) {
+                throw new RuntimeException("binding {$binding->id}: {$matches->count()} rules on machine {$machine->id} port {$binding->ingress_port} fully match the frozen expectation; refusing to adopt an arbitrary one");
+            }
+            $orphan = $matches->first();
+            if (!$orphan && $candidates->isNotEmpty()) {
+                throw new RuntimeException("binding {$binding->id}: a rule occupies machine {$machine->id} port {$binding->ingress_port} but its identity does not match the frozen expectation; refusing to adopt");
+            }
             if ($orphan) {
-                $identityOk = $orphan->name === $this->ruleName($kit, $binding->node_role)
-                    && (string) $orphan->listen_ip === '0.0.0.0'
-                    && (string) $orphan->transport === 'tcp'
-                    && (string) $orphan->target_host === (string) $invRule->target_ip
-                    && (int) $orphan->target_port === (int) $invRule->target_port;
-                if (!$identityOk) {
-                    throw new RuntimeException("binding {$binding->id}: a rule occupies machine {$machine->id} port {$binding->ingress_port} but its identity does not match the frozen expectation; refusing to adopt");
-                }
                 $binding->forceFill(['relay_rule_id' => $orphan->id, 'status' => EnterpriseEntryBinding::STATUS_RULE_CREATED])->save();
                 $this->step($batch, 'rules', 'entry_binding', $binding->id, null,
                     ['relay_rule_id' => $orphan->id, 'rule_code' => $orphan->rule_code], EnterpriseMigrationStep::RESULT_OK,
@@ -1229,7 +1311,7 @@ class EnterpriseRelayMigrationService
     /**
      * @param array $baseline expected panel counters; null values skip a check
      */
-    public function phaseVerify(array $baseline = self::PROD_BASELINE): array
+    public function phaseVerify(array $baseline = self::VERIFY_DEFAULT_BASELINE): array
     {
         $checks = [];
         $problems = [];

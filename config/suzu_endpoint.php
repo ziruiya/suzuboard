@@ -125,5 +125,9 @@ return [
         // Reachability + exit-IP checks performed through the probed node.
         'http_check_url' => env('SUZU_ENDPOINT_HTTP_CHECK_URL', 'https://www.gstatic.com/generate_204'),
         'ip_echo_url' => env('SUZU_ENDPOINT_IP_ECHO_URL', 'https://api.ipify.org'),
+        // R2-P3-064 F-P-20-21: probe fingerprints are deployment
+        // configuration, not source constants.
+        'user_agent' => env('SUZU_ENDPOINT_PROBE_USER_AGENT', 'enterprise-kit-probe'),
+        'ws_fallback_path' => env('SUZU_ENDPOINT_PROBE_WS_FALLBACK_PATH', '/SuzuWebSocket'),
     ],
 ];

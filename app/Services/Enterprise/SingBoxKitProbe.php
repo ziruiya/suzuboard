@@ -170,6 +170,30 @@ class SingBoxKitProbe implements KitProbe
 
     public function probeThroughNode(EnterpriseInventoryKit $kit, int $serverId, User $probeUser): array
     {
+        // R2-P3-064 F-P-20-19: freePort() releases the port before
+        // sing-box binds it (classic TOCTOU) — another process can
+        // steal it in between. A stolen port shows up as sing-box
+        // failing to start or its inbound never coming up, so retry
+        // the whole attempt with a fresh port instead of reporting
+        // an unreliable one-shot failure.
+        $result = null;
+        for ($attempt = 1; $attempt <= 3; $attempt++) {
+            $result = $this->probeThroughNodeOnce($kit, $serverId, $probeUser);
+            if ($result['ok'] || $attempt === 3) {
+                return $result;
+            }
+            $error = (string) ($result['error'] ?? '');
+            if (!str_starts_with($error, 'sing-box exited early')
+                && !str_starts_with($error, 'sing-box inbound did not come up')
+                && !str_starts_with($error, 'failed to start sing-box')) {
+                return $result;
+            }
+        }
+        return $result;
+    }
+
+    private function probeThroughNodeOnce(EnterpriseInventoryKit $kit, int $serverId, User $probeUser): array
+    {
         $binary = (string) config('suzu_endpoint.probe.singbox_binary', '/usr/local/bin/sing-box');
         if (!is_file($binary) || !is_executable($binary)) {
             return ['ok' => false, 'exit_ip' => null, 'status' => null, 'error' => 'sing-box binary not available'];
@@ -299,6 +323,12 @@ class SingBoxKitProbe implements KitProbe
             }
             [$echoCode, $echoBody] = $this->httpThroughProxy($port, $echoUrl);
             $exitIp = $echoCode === 200 ? trim((string) $echoBody) : null;
+            // R2-P3-064 F-P-20-20: a 200 from the echo service is not
+            // proof the body is an IP — an error page or hijacked
+            // response must never be reported as the exit IP.
+            if ($exitIp !== null && filter_var($exitIp, FILTER_VALIDATE_IP) === false) {
+                return ['ok' => false, 'exit_ip' => null, 'status' => 204, 'error' => 'exit IP echo returned a non-IP body'];
+            }
             return ['ok' => true, 'exit_ip' => $exitIp, 'status' => 204, 'error' => null];
         } finally {
             if (is_resource($process)) {
@@ -326,7 +356,10 @@ class SingBoxKitProbe implements KitProbe
             ];
             $outbound['transport'] = [
                 'type' => 'ws',
-                'path' => $settings['network_settings']['path'] ?? '/SuzuWebSocket',
+                // R2-P3-064 F-P-20-21: the fallback WS path is a
+                // deployment fingerprint — it comes from config, not
+                // a hard-coded brand string in source.
+                'path' => $settings['network_settings']['path'] ?? (string) config('suzu_endpoint.probe.ws_fallback_path', '/SuzuWebSocket'),
                 'headers' => ['Host' => $settings['network_settings']['headers']['Host'] ?? $invNode->dns_alias],
             ];
             return $outbound;
@@ -338,9 +371,17 @@ class SingBoxKitProbe implements KitProbe
         if (!empty($settings['flow'])) {
             $outbound['flow'] = $settings['flow'];
         }
+        // R2-P3-064 F-P-20-22: a Reality probe without a server_name
+        // cannot succeed — fail here with the real cause instead of
+        // letting sing-box reject the config and reporting a generic
+        // "node unreachable" false negative.
+        $realityServerName = $reality['server_name'] ?? null;
+        if (!is_string($realityServerName) || trim($realityServerName) === '') {
+            throw new \RuntimeException('kit node reality server_name is missing; cannot build a Reality probe');
+        }
         $outbound['tls'] = [
             'enabled' => true,
-            'server_name' => $reality['server_name'] ?? null,
+            'server_name' => $realityServerName,
             'utls' => ['enabled' => true, 'fingerprint' => $settings['utls']['fingerprint'] ?? 'chrome'],
             'reality' => [
                 'enabled' => true,
@@ -363,7 +404,10 @@ class SingBoxKitProbe implements KitProbe
             CURLOPT_CONNECTTIMEOUT => 5,
             CURLOPT_TIMEOUT => 15,
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_USERAGENT => 'suzu-enterprise-probe',
+            // R2-P3-064 F-P-20-21: probe User-Agent is config-driven
+            // (see config/suzu_endpoint.php) instead of a hard-coded
+            // brand fingerprint in source.
+            CURLOPT_USERAGENT => (string) config('suzu_endpoint.probe.user_agent', 'enterprise-kit-probe'),
         ]);
         $body = curl_exec($ch);
         $code = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
