@@ -129,7 +129,32 @@ class R2P3060P16AutohealTest extends TestCase
     public function test_f03_sync_resolves_mapping_and_backend_in_bulk(): void
     {
         [$entryId, $node] = $this->seedEntryWithMapping();
+        // Two more mapped entries: per-entry querying would show up as
+        // one mappings select per entry in the query log.
+        foreach ([2, 3] as $n) {
+            $eid = DB::table('log_entries')->insertGetId([
+                'provider' => 'prov', 'entry_key' => 'entry-' . $n, 'hostname' => 'entry' . $n . '.example.test',
+                'kind' => 'direct', 'shared_flag' => 'dedicated', 'config_version' => 1, 'note' => null,
+                'created_at' => $this->now->toDateTimeString(), 'updated_at' => $this->now->toDateTimeString(),
+            ], 'entry_id');
+            DB::table('log_entry_mappings')->insert([
+                'entry_id' => $eid, 'entry_ip' => '10.0.0.' . $n, 'ingress_port' => 443,
+                'relay_rule_id' => null, 'backend_node_id' => $node->id, 'backend_port' => 443,
+                'valid_from' => $this->now->subDay()->toDateTimeString(), 'valid_to' => null,
+                'provenance' => 'manual_check', 'mapping_confidence' => 'MAPPED_UNIQUE',
+                'created_by' => 'test', 'created_at' => $this->now->toDateTimeString(),
+            ]);
+        }
+        $mappingSelects = 0;
+        DB::listen(function ($query) use (&$mappingSelects) {
+            if (str_starts_with($query->sql, 'select') && str_contains($query->sql, 'log_entry_mappings')) {
+                $mappingSelects++;
+            }
+        });
         $this->registry->syncFromSources();
+        // Bulk per chunk: exactly ONE mappings select for all 3 entries
+        // (the per-entry code this replaces issued one per entry).
+        $this->assertSame(1, $mappingSelects);
         $entryObj = DB::table('autoheal_objects')->where('object_key', 'entry:' . $entryId)->first();
         $this->assertNotNull($entryObj);
         $meta = json_decode($entryObj->metadata, true);
