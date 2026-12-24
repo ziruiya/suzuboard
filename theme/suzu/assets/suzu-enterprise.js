@@ -1,4 +1,4 @@
-/* Enterprise lines and business fulfillment for the Xboard member center. */
+/* Enterprise lines and business fulfillment for the member center. */
 (function () {
   if (window.__suzuBusiness || !window.fetch) return;
   window.__suzuBusiness = true;
@@ -249,8 +249,16 @@
     return { message: unavailable };
   }
 
+  var regionPromise = null;
+
   function chooseRegion(regions, signal) {
-    if (cancelRegionStep || (signal && signal.aborted)) return Promise.resolve(null);
+    if (signal && signal.aborted) return Promise.resolve(null);
+    // A dialog is already pending: queue behind it instead of
+    // resolving null, which the caller would report as a user
+    // cancellation the user never made.
+    if (regionPromise) {
+      return regionPromise.then(function () { return chooseRegion(regions, signal); });
+    }
     if (!regionStep) {
       regionStep = document.createElement('div');
       regionStep.id = 'suzu-region-step';
@@ -272,12 +280,13 @@
     var back = regionStep.querySelector('#suzu-region-back');
     var previousFocus = document.activeElement;
     error.textContent = '';
-    return new Promise(function (resolve) {
+    var promise = new Promise(function (resolve) {
       var settled = false;
       function finish(region) {
         if (settled) return;
         settled = true;
         cancelRegionStep = null;
+        if (regionPromise === promise) regionPromise = null;
         document.removeEventListener('keydown', onKey, true);
         if (signal) signal.removeEventListener('abort', cancel);
         regionStep.remove();
@@ -290,6 +299,25 @@
           event.preventDefault();
           event.stopPropagation();
           cancel();
+          return;
+        }
+        if (event.key === 'Tab') {
+          // Focus trap: aria-modal promises the background page is
+          // inert, so Tab must cycle inside the dialog panel.
+          var focusable = Array.from(regionStep.querySelectorAll('input, button'));
+          if (!focusable.length) return;
+          var first = focusable[0];
+          var last = focusable[focusable.length - 1];
+          if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last.focus();
+          } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first.focus();
+          } else if (!regionStep.contains(document.activeElement)) {
+            event.preventDefault();
+            first.focus();
+          }
         }
       }
       cancelRegionStep = cancel;
@@ -304,6 +332,8 @@
       document.body.appendChild(regionStep);
       (regionStep.querySelector('input') || back).focus();
     });
+    regionPromise = promise;
+    return promise;
   }
 
   function orderFailure(message) {
@@ -387,8 +417,10 @@
 
     function abortUnsent(xhr, details) {
       abort.call(xhr);
-      // The native request was opened but never sent, so it has no abort events.
-      Object.defineProperty(xhr, 'readyState', { configurable: true, value: XMLHttpRequest.UNSENT });
+      // The native request was opened but never sent, so it has no abort
+      // events. Do not forge readyState on the instance: the SPA/framework
+      // must keep reading the native state, and a leftover own property
+      // would corrupt later requests on the same instance.
       details.unsent = true;
       xhr.dispatchEvent(new ProgressEvent('abort'));
       xhr.dispatchEvent(new ProgressEvent('loadend'));
@@ -397,7 +429,6 @@
     XMLHttpRequest.prototype.open = function (method, url, async) {
       var previous = xhrRequests.get(this);
       if (previous && previous.pending) this.abort();
-      if (previous && previous.unsent) delete this.readyState;
       var result = open.apply(this, arguments);
       xhrRequests.set(this, { method: String(method).toUpperCase(), path: apiPath(url), async: async !== false });
       return result;
@@ -414,7 +445,15 @@
       var xhr = this;
       var details = xhrRequests.get(xhr);
       if (!details || !details.async || xhr.readyState !== 1) return send.apply(xhr, arguments);
-      if (details.pending) throw new DOMException('Request is already pending', 'InvalidStateError');
+      if (details.pending) {
+        // A second send while an intercepted order is pending must not
+        // throw synchronously into the SPA's retry/error handling;
+        // surface it through the same feedback + abort path as a
+        // duplicate order instead.
+        xhrFeedback(duplicate);
+        abortUnsent(xhr, details);
+        return;
+      }
       if (details.method === 'GET' && isPageData(details.path)) {
         var token = sessionToken();
         function capture() {
@@ -513,7 +552,7 @@
     var d = new Date(Number(ts) * 1000);
     return isNaN(d.getTime()) ? '-' : d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   }
-  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 
   function renderLines() {
     if (!linesData || !linesData.has_enterprise) return;
@@ -795,11 +834,18 @@
     restorePrices(edits);
   }
 
+  function removePeriodNotes() {
+    Array.from(document.querySelectorAll('.suzu-period-note')).forEach(function (note) {
+      note.remove();
+    });
+  }
+
   function removeCards() {
     ['suzu-ent-card', 'suzu-biz-card'].forEach(function (id) {
       var card = document.getElementById(id);
       if (card) card.remove();
     });
+    removePeriodNotes();
   }
 
   function current(context) {
@@ -900,8 +946,24 @@
     renderPeriodNotes();
   }
 
+  var syncScheduled = false;
+
+  function scheduleSync() {
+    // Coalesce mutation bursts: sync() rescans the page, and its own
+    // text rewrites feed back into characterData observations, so an
+    // unthrottled observer would rescan the whole tree per mutation.
+    if (syncScheduled) return;
+    syncScheduled = true;
+    var run = function () {
+      syncScheduled = false;
+      try { sync(); } catch (e) { /* observer-driven sync must never break the host page */ }
+    };
+    if (typeof queueMicrotask === 'function') queueMicrotask(run);
+    else setTimeout(run, 0);
+  }
+
   function start() {
-    new MutationObserver(sync).observe(document.body, {
+    new MutationObserver(scheduleSync).observe(document.body, {
       childList: true, subtree: true, characterData: true, attributes: true,
       attributeFilter: ['class', 'aria-checked', 'checked']
     });

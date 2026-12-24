@@ -24,7 +24,9 @@
 .suzu-home-drawer {
   position: fixed;
   inset: 0;
-  z-index: 2147483000;
+  /* Keep the drawer above page content but well below the range
+     where it would blanket every host dialog/confirmation layer. */
+  z-index: 1000;
 }
 
 .suzu-home-mask {
@@ -132,4 +134,31 @@
   text-align: left;
   text-decoration: none;
   cursor: pointer;
+}
+
+.suzu-home-close:focus-visible,
+.suzu-home-content .suzu-dl-btn:focus-visible {
+  outline: 2px solid #a16500;
+  outline-offset: 2px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .suzu-home-panel {
+    background: #18181b;
+    color: #f4f4f5;
+  }
+
+  .suzu-home-header {
+    border-bottom-color: #27272a;
+  }
+
+  .suzu-home-content a {
+    color: #e8b33c;
+  }
+
+  .suzu-home-content .suzu-dl-btn {
+    border-color: #3f3f46;
+    background: #27272a;
+    color: #f4f4f5;
+  }
 }

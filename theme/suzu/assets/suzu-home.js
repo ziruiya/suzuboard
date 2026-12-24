@@ -2,9 +2,9 @@
   'use strict';
 
   const TRY_HOURS = 2;
-  // BRC Phase 1 (spec A4-3): download URLs come from the ops registry
-  // public config (window.__SUZU_OPS__, loaded from /runtime-config.js
-  // before this script). No addresses are inlined here any more: when
+  // Download URLs come from the ops registry public config
+  // (window.__SUZU_OPS__, loaded from /runtime-config.js before this
+  // script). No addresses are inlined here any more: when
   // __SUZU_OPS__ or a key is missing, the entry stays linkless (empty
   // table / manual options without URLs) and a warning is logged.
   const OPS_DOWNLOADS = (function () {
@@ -87,7 +87,7 @@
       .map(part => String(part).padStart(2, '0')).join(':');
   }
 
-  // URL policy for markdown links/images (M-01/M-01-R1): validate the raw
+  // URL policy for markdown links/images: validate the raw
   // URL string first (no trimming — leading/trailing whitespace or any
   // control character or backslash rejects outright), then confirm
   // absolute URLs with the standard URL parser: only http:/https: with a
@@ -321,7 +321,7 @@
     if (state.active && timer == null) timer = setInterval(() => updateTrial(info), 1000);
   }
 
-  // Info cache (M-02/M-03): a successful response is only trusted for
+  // Info cache: a successful response is only trusted for
   // INFO_TTL_MS, so a purchase inside the same SPA session is picked up
   // when the dashboard is re-entered / syncs after the TTL. Failures get
   // a real scheduled retry (cancelled on token change / route leave),
@@ -329,8 +329,7 @@
   const INFO_TTL_MS = 30000;
   let retryTimer = null;
 
-  // Dashboard lifecycle generation (M-02-R2 / M-03-R2 / M-06-R1, one
-  // shared mechanism): entering the dashboard starts a new generation;
+  // Dashboard lifecycle generation: entering the dashboard starts a new generation;
   // leaving it, or a token change, ends the generation. Every request
   // captures the lifecycle generation plus a per-entry request
   // generation. A completion whose generations no longer match is
@@ -338,8 +337,8 @@
   // retry, or touch the page. Entering while a request is still in
   // flight starts a NEW request (bumping the request generation),
   // so a stale pre-purchase response can never land and re-arm the
-  // TTL (M-02-R2); a failure that lands after the user left belongs
-  // to a dead generation and creates no retry task (M-03-R2).
+  // TTL; a failure that lands after the user left belongs
+  // to a dead generation and creates no retry task.
   let dashGen = 0;
 
   function clearRetry() {
@@ -350,7 +349,7 @@
   function loadInfo(token, force, supersede) {
     const cached = infoByToken.get(token);
     // Pending dedupe applies to ordinary syncs and to same-lifecycle
-    // retries (M-03-R3-B); only a lifecycle edge (dashboard entry or
+    // retries; only a lifecycle edge (dashboard entry or
     // token change) may supersede an in-flight request.
     if (cached && cached.pending && !supersede) return;
     if (cached && !force) {
@@ -384,19 +383,19 @@
         retryTimer = null;
         if (sessionToken() === token && dashGen === gen && currentRoute() === '/dashboard') {
           // A retry is not a lifecycle edge: it must not supersede a
-          // request a normal sync started in the meantime (M-03-R3-B).
+          // request a normal sync started in the meantime.
           loadInfo(token, true, false);
         }
       }, 5000);
     });
   }
 
-  // Drawer focus management (M-05): focus moves into the dialog on open,
+  // Drawer focus management: focus moves into the dialog on open,
   // Tab is trapped inside the panel, Escape closes, and focus returns to
   // the element that opened the drawer.
   let drawerLastFocus = null;
 
-  // M-05-R1: if focus escapes the drawer (async SPA rendering, a
+  //: if focus escapes the drawer (async SPA rendering, a
   // background component grabbing focus, ...), pull it back inside.
   function drawerFocusIn(event) {
     if (!drawer || drawer.contains(event.target)) return;
@@ -428,10 +427,10 @@
     }
   }
 
-  // Android coexistence with suzu-subreset (M-06 three-state model): a
+  // Android coexistence with the subscription-reset extension: a
   // legacy account that still owes the subscription-token migration
   // must keep the native step-3 behaviour — the migration guide is
-  // swapped into the import list by suzu-subreset when the panel opens.
+  // swapped into the import list by the subscription-reset extension when the panel opens.
   // States: 'needed' and 'unknown' (not yet loaded, loading, or failed)
   // both preserve the native behaviour; only a server-confirmed
   // 'not_needed' applies the Android step-3 rules. Failures are NOT
@@ -474,11 +473,11 @@
       if (entry.reqGen !== reqGen) return;
       entry.pending = false;
       if (!isCurrent()) return;
-      // M-06-R1: a failed refresh marks the entry failed; migState then
+      //: a failed refresh marks the entry failed; migState then
       // reports 'unknown' instead of trusting a stale cached value.
       entry.failed = true;
       entry.retryAt = Date.now() + 5000;
-      // M-06-R2: reflect the failure on the page immediately — the
+      //: reflect the failure on the page immediately — the
       // internal state must not diverge from what is displayed while
       // waiting for an unrelated DOM mutation. The retryAt above
       // keeps this sync from immediately re-issuing the query.
@@ -490,7 +489,7 @@
     if (platform !== 'android') return 'not_needed';
     const entry = migByToken.get(token);
     if (!entry || !('needed' in entry)) return 'unknown';
-    // M-06-R2: strict three-state semantics as frozen — a request in
+    //: strict three-state semantics as frozen — a request in
     // flight or a failed latest attempt is 'unknown', and a cached
     // value only governs when it is the success of the current
     // dashboard lifecycle. The native step-3 behaviour is the safe
@@ -606,21 +605,34 @@
     }
   }
 
+  let step2Poll = null;
+
+  function clearStep2Poll() {
+    if (step2Poll != null) clearInterval(step2Poll);
+    step2Poll = null;
+  }
+
   function doStep2() {
     if (platform === 'windows' || platform === 'macos' || platform === 'android' || platform === 'ios') {
       showDownloadDrawer(platform);
     } else {
-      // M-04: unsupported platforms keep the SPA's native fallback —
+      // Unsupported platforms keep the SPA's native fallback —
       // go to the knowledge page and jump to the download category,
-      // mirroring the stock handler's behaviour.
+      // mirroring the stock handler's behaviour. The poll is bound
+      // to this navigation: it dies when the user leaves the
+      // knowledge page or the dashboard lifecycle ends, so a stale
+      // timer can never call another page's same-named jump helper.
       location.hash = '#/knowledge';
+      clearStep2Poll();
       let tries = 0;
-      const poll = setInterval(() => {
-        if (typeof window.jump === 'function') {
-          clearInterval(poll);
+      step2Poll = setInterval(() => {
+        if (currentRoute() !== '/knowledge') {
+          clearStep2Poll();
+        } else if (typeof window.jump === 'function') {
+          clearStep2Poll();
           window.jump(2);
         } else if (++tries > 50) {
-          clearInterval(poll);
+          clearStep2Poll();
         }
       }, 120);
     }
@@ -637,7 +649,7 @@
   };
 
   // Click interception is anchored to the real steps card only
-  // (M-07): a step is resolved exclusively through findSteps() — the
+  //: a step is resolved exclusively through findSteps() — the
   // four rows of the actual steps container — plus a contains() check
   // on the clicked node. Text elsewhere on the page that merely
   // mentions a step title can never trigger a step action. Clicks
@@ -650,7 +662,10 @@
     if (!match) return;
     const steps = match.steps;
     const inRow = index => steps[index].row.contains(event.target);
-    const download = inRow(1) && Boolean(DOWNLOADS[platform]);
+    // Gate on the choices actually offered for this platform, not a
+    // single DOWNLOADS key: macOS may only have the Intel build
+    // configured, and platformChoices still yields a drawer then.
+    const download = inRow(1) && platform !== 'ios' && platformChoices(platform).length > 0;
     const iosDownload = inRow(1) && platform === 'ios';
     const androidImport = inRow(2) && platform === 'android' && migState(authHeader) === 'not_needed';
     const tutorial = inRow(3) && Boolean(tutorialTitles[platform]);
@@ -659,14 +674,22 @@
     event.preventDefault();
     event.stopPropagation();
     if (download || iosDownload) doStep2();
+    else if (androidImport) showAndroidImportHint();
     else if (tutorial) showTutorial(tutorialTitles[platform]);
+  }
+
+  function showAndroidImportHint() {
+    const content = openDrawer('导入订阅');
+    const note = document.createElement('p');
+    note.textContent = '在软件中登录本站账号即可使用：打开安卓客户端，使用本站账号登录后订阅会自动导入。';
+    content.append(note);
   }
 
   let onDashboard = false;
 
   function sync() {
     const token = sessionToken();
-    // M-03-R3-A: a token change is a lifecycle edge just like a
+    //: a token change is a lifecycle edge just like a
     // dashboard entry — it must force a refresh of the new identity,
     // never reuse the target token's cache from a previous lifecycle
     // or sit behind its stale pending request.
@@ -675,25 +698,33 @@
       authHeader = token;
       dashGen++;
       clearRetry();
+      clearStep2Poll();
+      // Per-token caches must not outlive the identity that produced
+      // them: a previous account's info/migration entries (keyed by
+      // its token) would otherwise sit in memory for the whole page
+      // lifetime and stay readable to any same-page script.
+      infoByToken.clear();
+      migByToken.clear();
       removeTrial();
       closeDrawer();
     }
     if (currentRoute() !== '/dashboard') {
-      // Leaving ends the dashboard lifecycle (M-03-R2): in-flight
+      // Leaving ends the dashboard lifecycle: in-flight
       // completions from this generation are discarded wholesale.
       if (onDashboard) dashGen++;
       onDashboard = false;
       restore();
       clearRetry();
+      clearStep2Poll();
       removeTrial();
       if (drawer) closeDrawer();
       return;
     }
-    // M-02-R1: re-entering the dashboard forces one refresh; the TTL
+    //: re-entering the dashboard forces one refresh; the TTL
     // remains the in-stay policy. The same edge refreshes the Android
-    // migration fact (M-06). Entering also opens a new lifecycle
+    // migration fact. Entering also opens a new lifecycle
     // generation, and a forced load supersedes any in-flight request
-    // from the previous generation (M-02-R2).
+    // from the previous generation.
     const entering = !onDashboard;
     if (entering) dashGen++;
     onDashboard = true;
@@ -744,8 +775,24 @@
     showTrial(steps[0].row, entry && entry.data);
   }
 
+  let syncScheduled = false;
+
+  function scheduleSync() {
+    // Coalesce mutation bursts: sync() rescans the whole document,
+    // and its own text rewrites feed back into characterData
+    // observations, so an unthrottled observer rescans per mutation.
+    if (syncScheduled) return;
+    syncScheduled = true;
+    const run = () => {
+      syncScheduled = false;
+      try { sync(); } catch (e) { /* observer-driven sync must never break the host page */ }
+    };
+    if (typeof queueMicrotask === 'function') queueMicrotask(run);
+    else setTimeout(run, 0);
+  }
+
   function start() {
-    new MutationObserver(sync).observe(document.body, { childList: true, subtree: true, characterData: true });
+    new MutationObserver(scheduleSync).observe(document.body, { childList: true, subtree: true, characterData: true });
     document.addEventListener('click', handleClick, true);
     window.addEventListener('hashchange', sync);
     window.addEventListener('popstate', sync);

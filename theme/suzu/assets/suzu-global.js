@@ -1,38 +1,22 @@
 /*
- * Suzu theme extension — the global-site entry in the user sidebar
- * (GLOBAL-ENTRY-20261221; G2 rework 2026-12-21 after the G3 live-DOM
- * finding).
+ * Theme extension — the global-site entry in the user sidebar.
  *
- * The compiled SPA bundle in this codebase is never modified; UI
- * changes ship as theme extensions (same as suzu-home / suzu-topup /
- * suzu-noticket). What this file does:
+ * The compiled SPA bundle is never modified; UI changes ship as
+ * theme extensions. What this file does:
  *   - clones the sidebar's 「流量明细」 (Traffic route) menu item,
  *     relabels it 「全球站」 with the mdi-earth icon, and inserts the
- *     clone immediately below the original — the last item of the
- *     「用户」 group, exactly where the operator asked for it;
- *   - on click, asks the same-origin relay
- *     POST /api/v1/user/sso/globalTicket for a one-time ticket URL
- *     and navigates the whole page to it. The global site consumes
- *     the ticket, establishes its own session, and unlocks member
- *     content iff the account holds an unexpired plan (that verdict
- *     is computed by browser-api / the global site, never here).
+ *     clone immediately below the original;
+ *   - on click, asks a same-origin relay endpoint for a one-time
+ *     ticket URL and navigates the whole page to it.
  *
- * Why the relay: browser-api sends no CORS headers and the panel is
- * served from rotating issuance names, so the SPA cannot call it
- * directly. The relay forwards the caller's own credential
- * server-side with a server-side target origin.
- *
- * Locating the Traffic item (rework): the live sidebar is a Naive UI
- * div menu (.n-menu > .n-menu-item > .n-menu-item-content) — there
- * are no <li>/<a> elements in it at all, which is why the first
- * version (an a[href="#/traffic"] + closest('li') matcher) never
- * matched and silently did nothing. The item is now identified by
+ * Locating the Traffic item: the live sidebar is a Naive UI div
+ * menu (.n-menu > .n-menu-item > .n-menu-item-content) — there are
+ * no <li>/<a> elements in it at all. The item is identified by
  * structural features, in this order:
  *   1. the rendered single-path SVG whose parsed absolute
  *      geometry is the mdi:poll glyph (serialisation-blind — see
  *      pathGeometryKey below), or an icon reference naming
- *      mdi:poll should a renderer ever emit one (the iconify
- *      renderer used by the bundle emits no data-icon attribute);
+ *      mdi:poll should a renderer ever emit one;
  *   2. only if the icon route finds nothing, the item's header text
  *      in one of the panel's known languages (the label varies with
  *      the UI language, so text is never the primary anchor).
@@ -42,10 +26,10 @@
  * Discipline (shared with the other extension scripts):
  *   - exception isolation: any failure here only costs the entry
  *     itself; the native panel keeps working untouched;
- *   - M-08 (suzu-topup): the session token is captured at send time
- *     and the response is dropped whole if the session has changed
- *     by the time it lands — user A's jump must never land in user
- *     B's page after an account switch;
+ *   - the session token is captured at send time and the response
+ *     is dropped whole if the session has changed by the time it
+ *     lands — one account's jump must never land in another
+ *     account's page after an account switch;
  *   - the ticket value is never stored, logged or reused by this
  *     script; it exists only inside the navigation URL.
  */
@@ -55,8 +39,8 @@
   /* ---- pure helpers (unit-tested in node) ---- */
 
   // The stored SPA session envelope -> the Authorization header
-  // value, or null when absent/expired/malformed. Mirrors
-  // suzu-topup's sessionToken(), with the clock injected for tests.
+  // value, or null when absent/expired/malformed, with the clock
+  // injected for tests.
   function parseSessionToken(raw, now) {
     try {
       var session = JSON.parse(raw);
@@ -347,7 +331,11 @@
 
   // The clone must not inherit the original's selected state:
   // Naive marks it with --selected / --child-active /
-  // --parent-active modifier classes (plus aria state).
+  // --parent-active modifier classes (plus aria state). Bare
+  // active/selected/current classes are only stripped on the menu
+  // item surface itself (root / n-menu-item-content / header):
+  // deeper descendants may carry unrelated classes with the same
+  // names that are not selection state.
   function stripSelectedState(root) {
     var all = [root];
     var descendants = root.querySelectorAll('*');
@@ -356,9 +344,11 @@
       if (!el.getAttribute) return;
       var cls = el.getAttribute('class');
       if (cls) {
+        var isMenuSurface = el === root || /n-menu-item/.test(cls);
         var kept = cls.split(/\s+/).filter(function (t) {
-          return t && !/--(selected|child-active|parent-active)$/.test(t)
-            && !/^(active|selected|current)$/i.test(t);
+          if (t && /--(selected|child-active|parent-active)$/.test(t)) return false;
+          if (isMenuSurface && /^(active|selected|current)$/i.test(t)) return false;
+          return !!t;
         });
         if (kept.length) el.setAttribute('class', kept.join(' '));
         else el.removeAttribute('class');
@@ -382,6 +372,22 @@
       anchors[j].removeAttribute('href');
       anchors[j].removeAttribute('target');
     }
+
+    // The clone must not carry executable or routable leftovers of
+    // the original item: inline on* handlers would fire the original
+    // item's action alongside goGlobal, and routing data attributes
+    // could re-attach the original route under SPA delegation.
+    var cloneAll = [clone];
+    var cloneDesc = clone.querySelectorAll('*');
+    for (var k = 0; k < cloneDesc.length; k++) cloneAll.push(cloneDesc[k]);
+    cloneAll.forEach(function (el) {
+      if (!el.getAttributeNames) return;
+      el.getAttributeNames().forEach(function (name) {
+        if (/^on/i.test(name) || /^(data-route|data-path|data-href|data-url|data-to)$/i.test(name)) {
+          el.removeAttribute(name);
+        }
+      });
+    });
 
     swapIcon(clone);
     if (!relabel(clone)) return null;
@@ -429,7 +435,10 @@
   function goGlobal(el) {
     if (inFlight) return;
     var ticket = sessionToken();
-    if (!ticket) return;
+    if (!ticket) {
+      notify('请先登录后再访问全球站');
+      return;
+    }
     setBusy(el, true);
 
     var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
@@ -444,8 +453,8 @@
       return r.json().then(function (body) { return { status: r.status, body: body }; });
     }).then(function (res) {
       if (timer) clearTimeout(timer);
-      // M-08: if the session changed while the request flew, the
-      // answer belongs to a dead session - drop it whole.
+      // If the session changed while the request flew, the answer
+      // belongs to a dead session - drop it whole.
       if (sessionToken() !== ticket) { setBusy(el, false); return; }
       var url = res.body && res.body.data && res.body.data.redirect_url;
       if (res.status === 200 && res.body && res.body.status === 'success'
@@ -467,9 +476,24 @@
 
   /* ---- wiring ---- */
 
+  var ensureScheduled = false;
+
+  function scheduleEnsure() {
+    // Coalesce mutation bursts: ensureEntry rescans the whole menu,
+    // and menus re-render frequently while the SPA is busy.
+    if (ensureScheduled) return;
+    ensureScheduled = true;
+    var run = function () {
+      ensureScheduled = false;
+      ensureEntry();
+    };
+    if (typeof queueMicrotask === 'function') queueMicrotask(run);
+    else setTimeout(run, 0);
+  }
+
   function start() {
     ensureEntry();
-    new MutationObserver(ensureEntry).observe(document.body, { childList: true, subtree: true });
+    new MutationObserver(scheduleEnsure).observe(document.body, { childList: true, subtree: true });
     window.addEventListener('hashchange', ensureEntry);
   }
 
