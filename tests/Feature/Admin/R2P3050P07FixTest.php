@@ -322,6 +322,84 @@ class R2P3050P07FixTest extends TestCase
         $this->assertSame(['u' => 10, 'd' => 5], $ruleRows[0]['traffic_today']);
     }
 
+    public function test_relay_rule_fields_exactly_match_service_validate_key_set(): void
+    {
+        // F-P-07-29 completeness: derive the expected key set from the
+        // service body itself, not from a hand-copied list. Every key
+        // validateAndNormalize reads out of $data must be in RULE_FIELDS
+        // and vice versa (set equality), and RULE_FIELDS order must
+        // follow the order of the normalised candidate array that
+        // validateAndNormalize returns (derived keys excluded).
+        $serviceSrc = $this->src('app/Services/Relay/RelayRuleService.php');
+        $start = strpos($serviceSrc, 'function validateAndNormalize');
+        $end = strpos($serviceSrc, 'function assertNoLoop');
+        $this->assertNotFalse($start);
+        $this->assertNotFalse($end);
+        $body = substr($serviceSrc, $start, $end - $start);
+        preg_match_all('/\\$data\[\'([a-z_]+)\'\]/', $body, $m);
+        $readKeys = array_values(array_unique($m[1]));
+        preg_match_all('/array_key_exists\(\'([a-z_]+)\', \\$data\)/', $body, $m2);
+        $readKeys = array_values(array_unique(array_merge($readKeys, $m2[1])));
+        $this->assertCount(20, $readKeys, 'validateAndNormalize key-set drift: ' . implode(',', $readKeys));
+
+        $fields = (new \ReflectionClass(RelayController::class))->getConstant('RULE_FIELDS');
+        $sortedRead = $readKeys;
+        sort($sortedRead);
+        $sortedFields = $fields;
+        sort($sortedFields);
+        $this->assertSame($sortedRead, $sortedFields, 'RULE_FIELDS must equal the validateAndNormalize read set');
+
+        // Order: keys of the $candidate array validateAndNormalize
+        // returns, minus the three server-derived keys it adds itself.
+        $cStart = strpos($body, '$candidate = [');
+        $cEnd = strpos($body, '];', $cStart);
+        $candidateSrc = substr($body, $cStart, $cEnd - $cStart);
+        preg_match_all("/'([a-z_]+)' =>/", $candidateSrc, $cm);
+        $derived = ['target_contract_hash', 'target_snapshot_host', 'target_snapshot_port'];
+        $candidateKeys = array_values(array_diff($cm[1], $derived));
+        $this->assertSame($candidateKeys, $fields, 'RULE_FIELDS order must follow validateAndNormalize candidate order');
+    }
+
+    public function test_relay_rule_create_and_update_persist_buffer_and_timeouts(): void
+    {
+        // F-P-07-29 behaviour: non-default values for the three keys the
+        // whitelist previously dropped must survive controller create
+        // (persisted, not defaulted) and controller update (not ignored).
+        $machine = ServerMachine::create([
+            'name' => '中继机', 'token' => Str::random(40), 'is_active' => true,
+            'relay_tier' => 'small', 'role' => ServerMachine::ROLE_RELAY,
+        ]);
+        $machine->forceFill(['public_address' => '203.0.113.99'])->save();
+        $machine = app(\App\Services\Relay\RelayMachineService::class)->enable($machine->fresh());
+        $admin = $this->makeUser();
+        $c = new RelayController();
+        $payload = [
+            'confirm' => true, 'machine_id' => $machine->id,
+            'name' => '三键规则', 'transport' => 'tcp', 'listen_ip' => '0.0.0.0',
+            'listen_port' => 20031, 'target_type' => 'MANUAL',
+            'target_host' => '203.0.113.10', 'target_port' => 8443,
+            'allowlist_cidrs' => ['0.0.0.0/0'], 'allowlist_approved' => true,
+            'buffer_bytes' => 65536, 'drain_timeout_sec' => 123, 'udp_idle_timeout_sec' => 45,
+        ];
+        $resp = $c->createRule($this->req($payload, $admin), app(\App\Services\Relay\RelayRuleService::class));
+        $this->assertSame(200, $resp->getStatusCode(), json_encode($resp->getData(true)));
+        $rule = RelayRule::where('name', '三键规则')->firstOrFail();
+        // Defaults are 32768 / 300 / 60: these are none of them.
+        $this->assertSame(65536, (int) $rule->buffer_bytes);
+        $this->assertSame(123, (int) $rule->drain_timeout_sec);
+        $this->assertSame(45, (int) $rule->udp_idle_timeout_sec);
+
+        $resp2 = $c->updateRule($this->req([
+            'confirm' => true, 'id' => $rule->id,
+            'buffer_bytes' => 131072, 'drain_timeout_sec' => 222, 'udp_idle_timeout_sec' => 33,
+        ], $admin), app(\App\Services\Relay\RelayRuleService::class));
+        $this->assertSame(200, $resp2->getStatusCode(), json_encode($resp2->getData(true)));
+        $fresh = $rule->fresh();
+        $this->assertSame(131072, (int) $fresh->buffer_bytes);
+        $this->assertSame(222, (int) $fresh->drain_timeout_sec);
+        $this->assertSame(33, (int) $fresh->udp_idle_timeout_sec);
+    }
+
     public function test_relay_rollback_signature_and_rule_whitelist(): void
     {
         $rm = new \ReflectionMethod(RelayController::class, 'rollback');

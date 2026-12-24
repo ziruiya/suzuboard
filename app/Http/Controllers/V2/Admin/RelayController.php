@@ -36,7 +36,8 @@ class RelayController extends Controller
         'name', 'transport', 'listen_ip', 'listen_port', 'target_type',
         'target_node_id', 'target_host', 'target_port', 'target_resolve_mode',
         'allowlist_cidrs', 'allowlist_approved', 'max_connections',
-        'udp_max_sessions', 'rate_in_bps', 'rate_out_bps', 'burst_bytes',
+        'udp_max_sessions', 'udp_idle_timeout_sec', 'drain_timeout_sec',
+        'buffer_bytes', 'rate_in_bps', 'rate_out_bps', 'burst_bytes',
         'enabled',
     ];
 
