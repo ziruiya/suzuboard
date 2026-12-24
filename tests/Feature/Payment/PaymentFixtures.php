@@ -36,10 +36,17 @@ trait PaymentFixtures
 
     protected function makeUser(array $overrides = []): User
     {
+        // F-TP-14-03: the unique columns (email/uuid/token) receive a
+        // fresh variant on every call unless the caller pins them via
+        // overrides, so a single test may create several users without
+        // hand-writing overrides at every call site. (The old all-fixed
+        // defaults made a second bare makeUser() call collide with the
+        // unique indexes, silently limiting fixtures to one user.)
+        $variant = bin2hex(random_bytes(6));
         return User::forceCreate(array_merge([
-            'email' => 'pay-test@example.com',
+            'email' => "pay-test-{$variant}@example.com",
             'password' => 'password',
-            'uuid' => '00000000-0000-0000-0000-000000000301',
+            'uuid' => '00000000-0000-0000-0000-' . $variant,
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0,
             'commission_balance' => 0,

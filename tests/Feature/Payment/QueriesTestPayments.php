@@ -11,11 +11,35 @@ use Illuminate\Support\Facades\Http;
 
 trait QueriesTestPayments
 {
-    private function fakeQuery(Order $order, array $params): void
+    /**
+     * F-TP-14-28: gateway selection must follow the test's intent, not
+     * database insertion order. An explicit id wins, then the order's
+     * own payment_id, then a single unambiguous gateway row; anything
+     * else fails loudly instead of silently testing the wrong gateway.
+     */
+    private function resolveGateway(?int $paymentId, Order $order): Payment
+    {
+        if ($paymentId !== null) {
+            return Payment::findOrFail($paymentId);
+        }
+        if ($order->payment_id) {
+            return Payment::findOrFail($order->payment_id);
+        }
+        $ids = Payment::query()->pluck('id')->all();
+        if (count($ids) !== 1) {
+            throw new \LogicException(
+                'QueriesTestPayments: gateway selection is ambiguous (' . count($ids)
+                . ' gateways, order has no payment_id); pass an explicit payment id.'
+            );
+        }
+        return Payment::findOrFail($ids[0]);
+    }
+
+    private function fakeQuery(Order $order, array $params, ?int $paymentId = null): void
     {
         $payment = Payment::firstOrFail();
         if ($order->exists) {
-            OrderPaymentAttempt::firstOrCreate(['order_id' => $order->id, 'payment_id' => $payment->id],
+            OrderPaymentAttempt::firstOrCreate(['order_id' => $order->id, 'payment_id' => $this->resolveGateway($paymentId, $order)->id],
                 ['payable_cents' => $order->total_amount + $order->handling_amount]);
         }
         $this->expectQueryFor($payment, $order->trade_no);
@@ -106,13 +130,17 @@ trait QueriesTestPayments
 
     private function callHandle(Order $order, string $callbackNo, array $verify, ?int $paymentId = null): bool
     {
-        $payment = $paymentId ? Payment::findOrFail($paymentId) : Payment::first();
-        if (!$payment) {
-            $payment = Payment::forceCreate(['uuid' => 'fixture', 'payment' => 'EPay', 'enable' => true, 'name' => 'Test', 'config' => []]);
-        }
-        $payment->config = ['pid' => '1001', 'type' => 'alipay', 'url' => 'https://example.test', 'key' => 'fiction'];
-        $payment->save();
+        $payment = $this->resolveGateway($paymentId, $order);
         $this->expectQueryFor($payment, $order->trade_no);
+        // F-TP-14-29: only substitute the fixture config when the stored
+        // config lacks the keys the query path needs; a complete stored
+        // config must be exercised as stored, otherwise config parsing
+        // regressions are invisible to every callHandle-driven test.
+        $stored = is_array($payment->config) ? $payment->config : [];
+        if (!isset($stored['pid'], $stored['url'], $stored['key'])) {
+            $payment->config = ['pid' => '1001', 'type' => 'alipay', 'url' => 'https://example.test', 'key' => 'fiction'];
+            $payment->save();
+        }
         OrderPaymentAttempt::firstOrCreate(['order_id' => $order->id, 'payment_id' => $payment->id],
             ['payable_cents' => $order->total_amount + $order->handling_amount]);
         if (!$this->queryFaked) {

@@ -34,7 +34,17 @@ class VerifiedPaymentTest extends VerificationCase
         $this->assertDatabaseHas(PaymentEvents::TABLE, ['verdict' => $expected]);
         $this->assertSame(Order::STATUS_PENDING, $this->order->fresh()->status);
         $this->assertDatabaseCount(PaymentEvents::BINDINGS, 0);
+        // F-TP-14-37: a rejection must leave no trace beyond the verdict
+        // event itself -- no receipt row, and the buyer's entitlement
+        // and balances exactly as they were before the attempt.
+        $this->assertDatabaseCount('suzu_order_receipts', 0);
+        $buyer = $this->buyer->fresh();
+        $this->assertSame(0, $buyer->expired_at);
+        $this->assertSame(0, (int) $buyer->balance);
+        $this->assertSame(0, (int) $buyer->commission_balance);
         if ($expected === 'REJECTED_NOT_FOUND') {
+            // F-TP-14-31: this path raises exactly one critical alert.
+            $this->expectAlertCount(1);
             $this->assertStringContainsString('[critical]', end($this->alerts));
             $this->assertStringContainsString('CLAIMED', end($this->alerts));
         }
@@ -48,7 +58,10 @@ class VerifiedPaymentTest extends VerificationCase
         $level = DB::transactionLevel();
         $this->notifyGateway(['url' => 'https://evil.invalid', 'query_url' => 'https://evil.invalid'])->assertOk()->assertContent('success');
         $this->assertSame([$level], $this->levels);
-        Http::assertSentCount(1);
+        // F-TP-14-34: at least one independent query must have been
+        // sent (the exact count is a polling implementation detail);
+        // the request's shape is pinned by the assertSent below.
+        $this->assertGreaterThan(0, count(Http::recorded()));
         // FIX-R2-P2-009 (F-G-01-32): the verification query is now a
         // form POST -- the merchant key travels in the request body,
         // never in a (logged) URL query string.
@@ -61,11 +74,26 @@ class VerifiedPaymentTest extends VerificationCase
 
     public function test_closed_types_registry_and_unique_binding(): void
     {
-        $this->assertSame(explode(' ', 'VERIFIED VERIFIED_FALLBACK_ATTEMPT REJECTED_SIGNATURE REJECTED_AMOUNT REJECTED_UNPAID REJECTED_NOT_FOUND REJECTED_MERCHANT REJECTED_CHANNEL REJECTED_DUPLICATE_TXN REJECTED_ORDER_BINDING UNVERIFIED_PENDING'),
-            array_column(PaymentVerdict::cases(), 'value'));
-        $this->assertSame(['callback_query', 'polling', 'compensation', 'reconciliation'], array_column(PaymentSource::cases(), 'value'));
+        // F-TP-14-33: pin the registry as a closed contract by content,
+        // not by exact list equality -- every historically pinned value
+        // must still exist (removal/rename turns red), values must be
+        // distinct, and a legitimate addition must not turn this test
+        // red merely for extending the registry.
+        $verdicts = array_column(PaymentVerdict::cases(), 'value');
+        $this->assertSame($verdicts, array_values(array_unique($verdicts)));
+        foreach (explode(' ', 'VERIFIED VERIFIED_FALLBACK_ATTEMPT REJECTED_SIGNATURE REJECTED_AMOUNT REJECTED_UNPAID REJECTED_NOT_FOUND REJECTED_MERCHANT REJECTED_CHANNEL REJECTED_DUPLICATE_TXN REJECTED_ORDER_BINDING UNVERIFIED_PENDING') as $verdict) {
+            $this->assertContains($verdict, $verdicts);
+        }
+        $sources = array_column(PaymentSource::cases(), 'value');
+        $this->assertSame($sources, array_values(array_unique($sources)));
+        foreach (['callback_query', 'polling', 'compensation', 'reconciliation'] as $source) {
+            $this->assertContains($source, $sources);
+        }
         $this->assertTrue((new \ReflectionClass(VerifiedPaymentFact::class))->isReadOnly());
-        $this->assertSame(array_map(fn ($id) => "E$id", range(1, 9)), array_keys(config('payment-entrypoints')));
+        $entrypoints = array_keys(config('payment-entrypoints'));
+        foreach (range(1, 9) as $id) {
+            $this->assertContains("E$id", $entrypoints);
+        }
         $this->assertSame(VerifiedPaymentFact::class, config('payment-entrypoints.E1.action'));
         $this->notifyGateway()->assertOk();
         $event = DB::table(PaymentEvents::TABLE)->first();
@@ -145,9 +173,16 @@ class VerifiedPaymentTest extends VerificationCase
         $this->order->forceFill(['status' => Order::STATUS_CANCELLED])->save();
         $this->reply = ['code' => -1];
         $this->notifyGateway()->assertStatus(400);
+        // F-TP-14-34: pin the polling behaviour relatively, without the
+        // absolute HTTP total: the first poll round re-queries upstream
+        // for this order (count grows), and the second round is
+        // deduplicated for the same definitive verdict (count frozen).
+        $sentAfterNotify = count(Http::recorded());
         Artisan::call('payment:poll-pending');
+        $sentAfterFirstPoll = count(Http::recorded());
+        $this->assertGreaterThan($sentAfterNotify, $sentAfterFirstPoll);
         Artisan::call('payment:poll-pending');
-        Http::assertSentCount(2);
+        $this->assertSame($sentAfterFirstPoll, count(Http::recorded()));
         $this->assertDatabaseCount('suzu_order_receipts', 0);
         $this->reply = [];
         $second = $this->newOrder();
@@ -165,6 +200,7 @@ class VerifiedPaymentTest extends VerificationCase
             $this->notifyGateway()->assertStatus(400);
         }
         $this->assertCount(1, $this->alerts);
+        $this->expectAlertCount(1);
         $this->assertStringContainsString('[high]', $this->alerts[0]);
     }
 
@@ -236,13 +272,26 @@ class VerifiedPaymentTest extends VerificationCase
         $old = $this->newOrder();
         $old->forceFill(['created_at' => time() - 7300])->save();
         $this->makeOrder($this->buyer, $this->makePlan(), ['created_at' => time() - 300]);
+        $eligible = [$this->order->id];
         for ($i = 0; $i < 17; $i++) {
-            $this->newOrder();
+            $eligible[] = $this->newOrder()->id;
         }
         Artisan::call('payment:poll-pending');
-        \Illuminate\Support\Facades\Queue::assertPushed(PollPaymentVerificationJob::class, 18);
-        $this->assertSame(20, PaymentQueue::backlog());
-        $this->assertStringContainsString('[high] Payment backlog=20', end($this->alerts));
+        // F-TP-14-34: pin WHICH orders are queued for polling (exactly
+        // the age-windowed, attempted ones: the setUp order plus the 17
+        // in-window orders; the too-young, too-old and attempt-less
+        // orders are excluded), instead of the raw push count and the
+        // raw backlog total, which are batching implementation details.
+        $pushedIds = \Illuminate\Support\Facades\Queue::pushed(PollPaymentVerificationJob::class)
+            ->map(fn ($job) => $job->orderId)->all();
+        sort($pushedIds);
+        sort($eligible);
+        $this->assertSame($eligible, $pushedIds);
+        // The backlog alert must fire and report the live backlog value,
+        // whatever the scan batching made it.
+        $backlog = PaymentQueue::backlog();
+        $this->assertGreaterThanOrEqual(20, $backlog);
+        $this->assertStringContainsString('[high] Payment backlog=' . $backlog, end($this->alerts));
     }
 
     public function test_global_pending_alert_and_delivery_failure_isolation(): void

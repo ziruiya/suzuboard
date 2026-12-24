@@ -3,7 +3,7 @@
 namespace Tests\Feature\Payment;
 
 use App\Http\Controllers\V2\Admin\{OrderController, PaymentController};
-use App\Models\{Order, OrderPaymentAttempt, Payment};
+use App\Models\{Order, OrderPaymentAttempt, Payment, User};
 use App\Services\Payment\{PaymentEvents, PaymentSecretException, PaymentSecretStore};
 use App\Services\PaymentService;
 use App\Services\Plugin\{AbstractPlugin, PluginManager};
@@ -66,6 +66,7 @@ class PaymentGovernanceTest extends VerificationCase
             $this->assertStringNotContainsString($this->epayGatewayKey(), $fetch);
             $this->assertStringContainsString(substr(hash('sha256', $this->epayGatewayKey()), 0, 8), $fetch);
             $this->assertSame('', (new PaymentService('EPay', $this->payment->id))->form()['key']['value']);
+            $versionAfterFirstSave = null;
             foreach (['fictional-new', '', 'fictional-rotated'] as $key) {
                 $res = $this->postJson($this->adminPath('/payment/save'), [
                     'id' => $this->payment->id, 'payment' => 'EPay', 'name' => 'test',
@@ -73,10 +74,24 @@ class PaymentGovernanceTest extends VerificationCase
                 ]);
                 $this->assertSame(200, $res->getStatusCode());
                 $this->assertArrayNotHasKey('key', $this->payment->fresh()->config);
+                // F-TP-14-06: pin the rotation semantics relatively --
+                // a non-empty save rotates exactly once, an empty save
+                // keeps the stored key and does not rotate -- instead of
+                // the absolute version number, whose starting value is a
+                // secret-store counting detail.
+                $stored = app(PaymentSecretStore::class)->read('demo');
+                if ($key === 'fictional-new') {
+                    $versionAfterFirstSave = $stored['version'];
+                } elseif ($key === '') {
+                    $this->assertSame('fictional-new', $stored['key']);
+                    $this->assertSame($versionAfterFirstSave, $stored['version']);
+                } else {
+                    $this->assertSame('fictional-rotated', $stored['key']);
+                    $this->assertSame($versionAfterFirstSave + 1, $stored['version']);
+                }
             }
             $path = storage_path('secrets/fiction.json');
             $this->assertSame(0600, fileperms($path) & 0777);
-            $this->assertSame(2, app(PaymentSecretStore::class)->read('demo')['version']);
             $fetch = $this->getJson($this->adminPath('/payment/fetch'))->assertOk()->getContent();
             $this->assertStringNotContainsString('fictional-rotated', $fetch);
             $this->assertStringContainsString(substr(hash('sha256', 'fictional-rotated'), 0, 8), $fetch);
@@ -154,7 +169,37 @@ class PaymentGovernanceTest extends VerificationCase
         Artisan::call('payment:monthly-report ' . date('Y-m'));
         $output = Artisan::output();
         $this->assertStringContainsString('test reconciliation', $output);
-        $this->assertStringContainsString('VERIFIED,VERIFIED_FALLBACK_ATTEMPT,MANUAL_PAID,E3', $output);
-        $this->assertStringContainsString('1,1,1,1,0', $output);
+        // F-TP-14-05: decode the totals through the report's own header
+        // row instead of pinning the two literal CSV lines. Column order
+        // and additional columns are presentation details; the per-verdict
+        // counts are the reconciliation semantics being pinned.
+        $lines = array_values(array_filter(array_map('trim', explode("\n", $output))));
+        $totals = [];
+        foreach ($lines as $i => $line) {
+            $cells = str_getcsv($line);
+            if (in_array('VERIFIED', $cells, true) && in_array('MANUAL_PAID', $cells, true)) {
+                $counts = str_getcsv($lines[$i + 1] ?? '');
+                $totals = array_combine($cells, array_map('intval', $counts));
+                break;
+            }
+        }
+        $expected = ['VERIFIED' => 1, 'VERIFIED_FALLBACK_ATTEMPT' => 1, 'MANUAL_PAID' => 1, 'E3' => 1, 'UNKNOWN' => 0];
+        $actual = array_intersect_key($totals, $expected);
+        ksort($actual);
+        ksort($expected);
+        $this->assertSame($expected, $actual);
+    }
+
+    public function test_fixture_make_user_creates_distinct_users_without_overrides(): void
+    {
+        // F-TP-14-03 regression: setUp already created one bare user
+        // ($this->buyer); two more bare calls must not collide on the
+        // unique email/uuid/token columns.
+        $a = $this->makeUser();
+        $b = $this->makeUser();
+        $this->assertNotSame($a->email, $b->email);
+        $this->assertNotSame($a->uuid, $b->uuid);
+        $this->assertNotSame($a->token, $b->token);
+        $this->assertSame(3, User::count());
     }
 }

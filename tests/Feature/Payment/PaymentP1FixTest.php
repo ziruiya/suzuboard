@@ -56,6 +56,7 @@ namespace Tests\Feature\Payment {
     use Tests\TestCase;
 
     use const Plugin\Coinbase\CURLOPT_HTTPHEADER;
+    use const Plugin\Coinbase\CURLOPT_URL;
     use const Plugin\Coinbase\CURLOPT_POSTFIELDS;
 
     require_once __DIR__ . '/../../../plugins-core/Coinbase/Plugin.php';
@@ -76,7 +77,7 @@ namespace Tests\Feature\Payment {
      */
     class PaymentP1FixTest extends TestCase
     {
-        use RefreshDatabase, QueriesTestPayments;
+        use RefreshDatabase, QueriesTestPayments, PaymentFixtures;
 
         protected function tearDown(): void
         {
@@ -92,113 +93,16 @@ namespace Tests\Feature\Payment {
             app()->forgetInstance(\App\Support\Setting::class);
         }
 
-        // ---------------- fixtures (mirroring PaymentNotifyReconciliationTest) ----------------
-
-        private function makeUser(array $overrides = []): User
-        {
-            return User::forceCreate(array_merge([
-                'email' => 'p1pay@example.com',
-                'password' => 'password',
-                'uuid' => '00000000-0000-0000-0000-000000000401',
-                'token' => bin2hex(random_bytes(16)),
-                'balance' => 0,
-                'commission_balance' => 0,
-                'transfer_enable' => 0,
-                'u' => 0,
-                'd' => 0,
-                'banned' => 0,
-                'is_admin' => 0,
-                'is_staff' => 0,
-                'expired_at' => 0,
-                'remind_expire' => 1,
-                'remind_traffic' => 1,
-                'created_at' => time(),
-                'updated_at' => time(),
-            ], $overrides));
-        }
-
-        private function makePlan(array $overrides = []): Plan
-        {
-            return Plan::create(array_merge([
-                'group_id' => null,
-                'transfer_enable' => 200,
-                'name' => 'P1 Pay Plan',
-                'speed_limit' => null,
-                'show' => 1,
-                'sort' => 0,
-                'renew' => 1,
-                'prices' => [Plan::PERIOD_MONTHLY => 29, Plan::PERIOD_QUARTERLY => 79],
-                'reset_traffic_method' => Plan::RESET_TRAFFIC_MONTHLY,
-                'capacity_limit' => null,
-                'sell' => 1,
-                'device_limit' => null,
-                'created_at' => time(),
-                'updated_at' => time(),
-            ], $overrides));
-        }
-
-        private function makeOrder(User $user, Plan $plan, array $overrides = []): Order
-        {
-            return Order::forceCreate(array_merge([
-                'user_id' => $user->id,
-                'plan_id' => $plan->id,
-                'type' => Order::TYPE_NEW_PURCHASE,
-                'period' => Plan::PERIOD_MONTHLY,
-                'trade_no' => 'P1PAY' . uniqid(),
-                'total_amount' => 2900,
-                'balance_amount' => 0,
-                'status' => Order::STATUS_PENDING,
-                'commission_status' => 0,
-                'commission_balance' => 0,
-                'created_at' => time(),
-                'updated_at' => time(),
-            ], $overrides));
-        }
-
-        private function makeEpayGateway(): Payment
-        {
-            Plugin::forceCreate([
-                'name' => 'EPay',
-                'code' => 'epay',
-                'version' => '1.0.0',
-                'is_enabled' => true,
-                'type' => Plugin::TYPE_PAYMENT,
-            ]);
-            $manager = app(\App\Services\Plugin\PluginManager::class);
-            $initialized = new \ReflectionProperty($manager, 'pluginsInitialized');
-            $initialized->setAccessible(true);
-            $initialized->setValue($manager, false);
-
-            return Payment::forceCreate([
-                'uuid' => 'p1payuuid000000000000000000001',
-                'payment' => 'EPay',
-                'name' => '易支付P1测试',
-                'enable' => 1,
-                'config' => json_encode([
-                    'url' => 'https://pay.example.com',
-                    'pid' => '1001',
-                    'key' => $this->epayKey(),
-                    'type' => 'alipay',
-                ]),
-                'created_at' => time(),
-                'updated_at' => time(),
-            ]);
-        }
-
-        private ?string $epayKey = null;
-
-        /** DA-14: per-instance generated gateway key (config + signing share it). */
-        private function epayKey(): string
-        {
-            return $this->epayKey ??= 'test-epay-key-' . bin2hex(random_bytes(6));
-        }
+        // F-TP-14-11: fixtures come from the shared PaymentFixtures
+        // trait (single source); this file previously carried a full
+        // mirrored copy that drifted independently.
 
         private function epaySigned(array $params): array
         {
             $signParams = $params;
             unset($signParams['sign_type']);
             ksort($signParams);
-            $params['sign'] = md5(stripslashes(urldecode(http_build_query($signParams))) . $this->epayKey());
+            $params['sign'] = md5(stripslashes(urldecode(http_build_query($signParams))) . $this->epayGatewayKey());
             return $params;
         }
 
@@ -438,11 +342,26 @@ namespace Tests\Feature\Payment {
                 'data' => ['hosted_url' => 'https://commerce.coinbase.com/charges/ABC'],
             ]);
 
-            $this->expectException(ApiException::class);
-            $this->coinbasePlugin()->pay([
-                'trade_no' => 'CB-ORDER-2',
-                'total_amount' => 2900,
-            ]);
+            // F-TP-14-14: pin the rejection itself, not only its type.
+            // All pay() rejection branches raise the same generic
+            // message (a production limitation registered in the build
+            // note), so case isolation comes from the fixture -- only
+            // the named defect is present in the canned response -- and
+            // from proof that the request reached the Coinbase API call
+            // before being rejected.
+            try {
+                $this->coinbasePlugin()->pay([
+                    'trade_no' => 'CB-ORDER-2',
+                    'total_amount' => 2900,
+                ]);
+                $this->fail('Coinbase pay() must reject a response without local pricing');
+            } catch (ApiException $e) {
+                $this->assertSame('error!', $e->getMessage());
+                $this->assertSame(
+                    'https://api.commerce.coinbase.com/charges',
+                    $GLOBALS['__p1_coinbase_curl']['options'][CURLOPT_URL] ?? null
+                );
+            }
         }
 
         public function test_coinbase_pay_rejects_response_with_wrong_amount(): void
@@ -456,11 +375,26 @@ namespace Tests\Feature\Payment {
                 ],
             ]);
 
-            $this->expectException(ApiException::class);
-            $this->coinbasePlugin()->pay([
-                'trade_no' => 'CB-ORDER-3',
-                'total_amount' => 2900,
-            ]);
+            // F-TP-14-14: pin the rejection itself, not only its type.
+            // All pay() rejection branches raise the same generic
+            // message (a production limitation registered in the build
+            // note), so case isolation comes from the fixture -- only
+            // the named defect is present in the canned response -- and
+            // from proof that the request reached the Coinbase API call
+            // before being rejected.
+            try {
+                $this->coinbasePlugin()->pay([
+                    'trade_no' => 'CB-ORDER-3',
+                    'total_amount' => 2900,
+                ]);
+                $this->fail('Coinbase pay() must reject a response whose amount differs from the order total');
+            } catch (ApiException $e) {
+                $this->assertSame('error!', $e->getMessage());
+                $this->assertSame(
+                    'https://api.commerce.coinbase.com/charges',
+                    $GLOBALS['__p1_coinbase_curl']['options'][CURLOPT_URL] ?? null
+                );
+            }
         }
 
         public function test_coinbase_pay_rejects_response_with_wrong_currency(): void
@@ -472,11 +406,26 @@ namespace Tests\Feature\Payment {
                 ],
             ]);
 
-            $this->expectException(ApiException::class);
-            $this->coinbasePlugin()->pay([
-                'trade_no' => 'CB-ORDER-4',
-                'total_amount' => 2900,
-            ]);
+            // F-TP-14-14: pin the rejection itself, not only its type.
+            // All pay() rejection branches raise the same generic
+            // message (a production limitation registered in the build
+            // note), so case isolation comes from the fixture -- only
+            // the named defect is present in the canned response -- and
+            // from proof that the request reached the Coinbase API call
+            // before being rejected.
+            try {
+                $this->coinbasePlugin()->pay([
+                    'trade_no' => 'CB-ORDER-4',
+                    'total_amount' => 2900,
+                ]);
+                $this->fail('Coinbase pay() must reject a response whose currency differs from the order currency');
+            } catch (ApiException $e) {
+                $this->assertSame('error!', $e->getMessage());
+                $this->assertSame(
+                    'https://api.commerce.coinbase.com/charges',
+                    $GLOBALS['__p1_coinbase_curl']['options'][CURLOPT_URL] ?? null
+                );
+            }
         }
 
         // ---------------- D-P1-14: AlipayF2f app_id / seller_id ----------------

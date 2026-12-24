@@ -106,6 +106,7 @@ class PaymentVerificationTablesRollbackTest extends TestCase
     public function test_down_is_a_noop_when_tables_are_already_archived(): void
     {
         $this->insertEvent('TRADE-A');
+        $this->insertBinding('TRADE-A');
         $migration = $this->loadMigration();
 
         $migration->down();
@@ -117,6 +118,19 @@ class PaymentVerificationTablesRollbackTest extends TestCase
 
         $this->assertTrue(Schema::hasTable(self::EVENTS_ARCHIVE));
         $this->assertSame(1, DB::table(self::EVENTS_ARCHIVE)->count());
+        // F-TP-14-26: the no-op promise covers BOTH archives and the
+        // archived rows' content, not only the events row count.
+        $this->assertTrue(Schema::hasTable(self::BINDINGS_ARCHIVE));
+        $this->assertSame(1, DB::table(self::BINDINGS_ARCHIVE)->count());
+        $event = DB::table(self::EVENTS_ARCHIVE)->first();
+        $this->assertSame('TRADE-A', $event->upstream_trade_no);
+        $this->assertSame('VERIFIED_PAID', $event->verdict);
+        $this->assertSame(2900, (int) $event->amount_cents);
+        $this->assertSame('CNY', $event->currency_contract);
+        $binding = DB::table(self::BINDINGS_ARCHIVE)->first();
+        $this->assertSame('3:1002', $binding->namespace);
+        $this->assertSame('TRADE-A', $binding->upstream_trade_no);
+        $this->assertSame(101, (int) $binding->order_id);
     }
 
     public function test_up_recreates_live_tables_after_an_archiving_down(): void
@@ -143,9 +157,11 @@ class PaymentVerificationTablesRollbackTest extends TestCase
         $migration = $this->loadMigration();
 
         $this->insertEvent('TRADE-FIRST');
+        $this->insertBinding('TRADE-FIRST');
         $migration->down();
         $migration->up();
         $this->insertEvent('TRADE-SECOND');
+        $this->insertBinding('TRADE-SECOND');
         $migration->down();
 
         $this->assertFalse(Schema::hasTable(self::EVENTS));
@@ -153,5 +169,17 @@ class PaymentVerificationTablesRollbackTest extends TestCase
         $second = DB::table(self::EVENTS_ARCHIVE . '_2')->pluck('upstream_trade_no')->all();
         $this->assertSame(['TRADE-FIRST'], $first);
         $this->assertSame(['TRADE-SECOND'], $second);
+        // F-TP-14-25: the second cycle must archive the bindings table
+        // under its own suffixed name too, rows intact, with the unique
+        // index renamed alongside ("_arc2" for the second cycle).
+        $this->assertFalse(Schema::hasTable(self::BINDINGS));
+        $bindingsFirst = DB::table(self::BINDINGS_ARCHIVE)->pluck('upstream_trade_no')->all();
+        $bindingsSecond = DB::table(self::BINDINGS_ARCHIVE . '_2')->pluck('upstream_trade_no')->all();
+        $this->assertSame(['TRADE-FIRST'], $bindingsFirst);
+        $this->assertSame(['TRADE-SECOND'], $bindingsSecond);
+        $unique = collect(Schema::getIndexes(self::BINDINGS_ARCHIVE . '_2'))
+            ->firstWhere('name', 'payment_namespace_txn_arc2');
+        $this->assertNotNull($unique);
+        $this->assertTrue($unique['unique']);
     }
 }

@@ -114,6 +114,9 @@ class PaymentReturnUrlTest extends TestCase
 
     public function test_return_landing_grants_nothing(): void
     {
+        // F-TP-14-24: the endpoint's own availability is pinned with an
+        // explicit status assertion in the grants-nothing tests below,
+        // separate from the page-copy and entitlement assertions.
         $user = $this->makeUser();
         $plan = $this->makePlan();
         $order = $this->makeOrder($user, $plan);
@@ -127,6 +130,7 @@ class PaymentReturnUrlTest extends TestCase
             . '?pid=1001&trade_no=FORGED&trade_status=TRADE_SUCCESS&money=29.00&sign=forged&sign_type=MD5'
         );
 
+        $response->assertOk();
         $response->assertSee('正在确认付款结果');
         $response->assertDontSee('付款成功');
         $fresh = Order::findOrFail($order->id);
@@ -300,7 +304,9 @@ class PaymentReturnUrlTest extends TestCase
             'config' => json_encode([
                 'url' => 'https://pay.example.com',
                 'pid' => '1002',
-                'key' => 'epay-secret-b',
+                // F-TP-14-23: generated per run; no fixed credential-shaped
+                // string for this gateway is kept in the repository.
+                'key' => 'test-gateway-b-key-' . bin2hex(random_bytes(6)),
                 'type' => 'wxpay',
             ]),
             'created_at' => time(),
@@ -355,10 +361,59 @@ class PaymentReturnUrlTest extends TestCase
             . '?pid=1001&trade_no=FORGED&trade_status=TRADE_SUCCESS&money=29.00&sign=forged&sign_type=MD5'
         );
 
+        $response->assertOk();
         $response->assertSee('正在确认付款结果');
         $response->assertDontSee('付款成功');
         $fresh = Order::findOrFail($order->id);
         $this->assertSame(Order::STATUS_PENDING, $fresh->status);
         $this->assertSame(0, (int) $fresh->user->balance);
+    }
+
+    public function test_return_landing_ignores_malformed_recorded_origin_shapes(): void
+    {
+        // F-TP-14-22: the strict origin shape check must reject every
+        // malformed family, not only a value carrying a path/query:
+        // protocol-relative, userinfo, a non-http(s) scheme, an
+        // out-of-range port and a backslash path all fall back to the
+        // arrival host.
+        $gateway = $this->makeEpayGateway();
+        $shapes = [
+            'protocol-relative' => '//evil.example',
+            'userinfo' => 'https://user@evil.example',
+            'non-http scheme' => 'ftp://evil.example',
+            'out-of-range port' => 'https://dist.example.com:99999',
+            'backslash path' => 'https://dist.example.com\\evil',
+        ];
+        foreach ($shapes as $label => $origin) {
+            $order = $this->makeOrder($this->makeUser(), $this->makePlan());
+            $this->makeAttempt($order, $gateway, $origin);
+            $response = $this->call(
+                'GET',
+                "https://s1.example.com/api/v1/guest/payment/return/EPay/{$gateway->uuid}/{$order->trade_no}"
+            );
+            $response->assertOk();
+            $response->assertSee('href="https://s1.example.com/"', false);
+            $response->assertDontSee('evil.example', false);
+            $response->assertDontSee('href="https://dist.example.com/"', false);
+            $this->assertSame(Order::STATUS_PENDING, Order::findOrFail($order->id)->status, "shape: {$label}");
+        }
+    }
+
+    public function test_return_landing_uses_a_recorded_origin_with_a_valid_port(): void
+    {
+        // F-TP-14-22 (contract side): a port inside the valid range is
+        // part of the current origin contract and must be honoured,
+        // not rejected -- only out-of-range ports fall back.
+        $gateway = $this->makeEpayGateway();
+        $order = $this->makeOrder($this->makeUser(), $this->makePlan());
+        $this->makeAttempt($order, $gateway, 'https://dist.example.com:8443');
+
+        $response = $this->call(
+            'GET',
+            "https://s1.example.com/api/v1/guest/payment/return/EPay/{$gateway->uuid}/{$order->trade_no}"
+        );
+
+        $response->assertOk();
+        $response->assertSee('href="https://dist.example.com:8443/"', false);
     }
 }

@@ -276,11 +276,14 @@ namespace Tests\Feature\Payment {
             $this->app->instance('request', \Illuminate\Http\Request::create('/notify', 'POST', [], [], [], [], $request));
             // Whichever getallheaders() double is active (this file's
             // lazy one or PaymentClosureTest's) reads one of these two
-            // globals; populate both so either sees the HMAC header.
+            // global names. F-TP-14-18: both names must denote ONE
+            // storage slot, so the second name is bound by reference
+            // instead of receiving an independently mutable copy --
+            // the two doubles can no longer observe divergent headers.
             $GLOBALS['__p4_coinpayments_headers'] = [
                 'Hmac' => hash_hmac('sha512', $request, 'fake-cp-ipn-secret'),
             ];
-            $GLOBALS['__coinpayments_headers'] = $GLOBALS['__p4_coinpayments_headers'];
+            $GLOBALS['__coinpayments_headers'] = &$GLOBALS['__p4_coinpayments_headers'];
             $plugin = new \Plugin\CoinPayments\Plugin('CoinPayments');
             $plugin->setConfig([
                 'coinpayments_merchant_id' => 'fake-merchant-1',
@@ -314,32 +317,49 @@ namespace Tests\Feature\Payment {
 
         public function test_coinpayments_currency_mismatch_still_fails_closed(): void
         {
-            $this->expectException(ApiException::class);
-            $this->coinPaymentsNotify('USD', [
-                'merchant' => 'fake-merchant-1',
-                'item_number' => 'P4-ORDER-USD',
-                'txn_id' => 'CP-TX-USDT-1',
-                'status' => '100',
-                'currency1' => 'USDT',
-                'amount1' => '4.10',
-            ]);
+            // F-TP-14-19: pin the rejection REASON, not only the type --
+            // an exception raised for a bad HMAC or a wrong merchant id
+            // must not satisfy this test. notify() either returns the
+            // verification array or throws, so the try/fail path also
+            // proves no verification result was produced.
+            try {
+                $this->coinPaymentsNotify('USD', [
+                    'merchant' => 'fake-merchant-1',
+                    'item_number' => 'P4-ORDER-USD',
+                    'txn_id' => 'CP-TX-USDT-1',
+                    'status' => '100',
+                    'currency1' => 'USDT',
+                    'amount1' => '4.10',
+                ]);
+                $this->fail('CoinPayments notify() must fail closed on a currency mismatch');
+            } catch (ApiException $e) {
+                $this->assertSame(
+                    'CoinPayments IPN amount cannot be reconciled to the configured currency',
+                    $e->getMessage()
+                );
+            }
         }
 
         // ---------------- F-P-06-101: fetch redacts all secret fields ----------------
 
         public function test_payment_fetch_never_returns_secret_fields_in_plaintext(): void
         {
+            // F-TP-14-20: the credential-shaped values are generated
+            // per run, so no fixed credential-format string for any
+            // gateway is kept in the repository; the redaction oracle
+            // below still checks each generated value verbatim.
             $secrets = [
-                'key' => 'fake-epay-key-9f2',
-                'private_key' => 'fake-alipay-private-7a1',
-                'coinpayments_ipn_secret' => 'fake-ipn-secret-3b8',
-                'coinbase_api_key' => 'fake-coinbase-api-5c4',
-                'coinbase_webhook_key' => 'fake-coinbase-wh-6d9',
-                'mgate_app_secret' => 'fake-mgate-secret-1e7',
-                'access_token' => 'fake-access-token-2f3',
-                'password' => 'fake-gateway-password-8a5',
+                'key' => 'fake-epay-key-' . bin2hex(random_bytes(6)),
+                'private_key' => 'fake-alipay-private-' . bin2hex(random_bytes(6)),
+                'coinpayments_ipn_secret' => 'fake-ipn-secret-' . bin2hex(random_bytes(6)),
+                'coinbase_api_key' => 'fake-coinbase-api-' . bin2hex(random_bytes(6)),
+                'coinbase_webhook_key' => 'fake-coinbase-wh-' . bin2hex(random_bytes(6)),
+                'mgate_app_secret' => 'fake-mgate-secret-' . bin2hex(random_bytes(6)),
+                'access_token' => 'fake-access-token-' . bin2hex(random_bytes(6)),
+                'password' => 'fake-gateway-password-' . bin2hex(random_bytes(6)),
             ];
-            Payment::forceCreate([
+            $nestedSecret = 'fake-nested-secret-' . bin2hex(random_bytes(6));
+            Payment::create([
                 'uuid' => 'p4fetchuuid0000000000000000001',
                 'payment' => 'EPay',
                 'name' => 'P4 fetch redaction',
@@ -348,7 +368,7 @@ namespace Tests\Feature\Payment {
                     'url' => 'https://pay.example.com',
                     'pid' => '1001',
                     'type' => 'alipay',
-                    'credentials' => ['api_secret' => 'fake-nested-secret-4b6'],
+                    'credentials' => ['api_secret' => $nestedSecret],
                 ])),
                 'created_at' => time(),
                 'updated_at' => time(),
@@ -359,7 +379,7 @@ namespace Tests\Feature\Payment {
             foreach ($secrets as $value) {
                 $this->assertStringNotContainsString($value, $content);
             }
-            $this->assertStringNotContainsString('fake-nested-secret-4b6', $content);
+            $this->assertStringNotContainsString($nestedSecret, $content);
             // Non-secret configuration stays visible for the admin UI,
             // and the derived fingerprint for 'key' is still exposed.
             $this->assertStringContainsString('pay.example.com', $content);

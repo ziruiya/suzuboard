@@ -22,6 +22,26 @@ abstract class VerificationCase extends TestCase
     protected ?int $httpError = null;
     protected array $alerts = [];
     protected array $levels = [];
+    protected ?int $expectedAlertCount = null;
+
+    /**
+     * F-TP-14-31: the base Telegram mock records every alert in
+     * $this->alerts; a test that knows its expected alert count pins it
+     * with expectAlertCount() and tearDown enforces it, so a missing or
+     * duplicated payment alert cannot pass silently in those tests.
+     */
+    protected function expectAlertCount(int $count): void
+    {
+        $this->expectedAlertCount = $count;
+    }
+
+    protected function tearDown(): void
+    {
+        if ($this->expectedAlertCount !== null) {
+            $this->assertCount($this->expectedAlertCount, $this->alerts, 'Telegram alert count differs from the pinned expectation');
+        }
+        parent::tearDown();
+    }
 
     protected function setUp(): void
     {

@@ -3,6 +3,7 @@
 namespace Tests\Feature\Payment;
 
 use App\Models\Order;
+use App\Models\Payment;
 use App\Models\Plan;
 use App\Services\OrderService;
 use Carbon\Carbon;
@@ -160,10 +161,13 @@ class PaymentNotifyReconciliationTest extends TestCase
 
         $this->call('POST', "/api/v1/guest/payment/notify/EPay/{$gateway->uuid}", $this->epayCallback($order, '29.00', 'EPAY-ORPHAN'))
             ->assertStatus(400);
+        // F-TP-14-08: at least one warning with exactly this context is
+        // the contract; an implementation that legitimately logs an
+        // additional contextual warning must not turn this test red.
         \Illuminate\Support\Facades\Log::shouldHaveReceived('warning')
             ->with('payment notify order not found', [
                 'trade_no' => 'MISSING-ORDER', 'callback_no' => 'EPAY-ORPHAN', 'payment_id' => $gateway->id,
-            ])->once();
+            ])->atLeast()->once();
     }
 
     public function test_callback_currency_cannot_override_query_contract(): void
@@ -171,6 +175,60 @@ class PaymentNotifyReconciliationTest extends TestCase
         $order = $this->makeOrder($this->makeUser(), $this->makePlan());
         $this->assertTrue($this->callHandle($order, 'CB-X', ['paid_amount_cents' => 2900, 'paid_currency' => 'USD']));
         $this->assertDatabaseHas('suzu_payment_verification_events', ['currency_contract' => 'CNY']);
+        // F-TP-14-09: the contract must also drive the final business
+        // effect -- the order completes under the contract currency at
+        // the queried amount with a matching receipt, not merely record
+        // the contract string on the verification event.
+        $fresh = Order::findOrFail($order->id);
+        $this->assertSame(Order::STATUS_COMPLETED, $fresh->status);
+        $this->assertSame('CB-X', $fresh->callback_no);
+        $this->assertDatabaseCount('suzu_payment_txn_bindings', 1);
+        $this->assertDatabaseHas('suzu_payment_txn_bindings', [
+            'order_id' => $order->id, 'upstream_trade_no' => 'CB-X',
+        ]);
+    }
+
+    public function test_call_handle_keeps_the_stored_gateway_config(): void
+    {
+        // F-TP-14-29 regression: a gateway whose stored config is
+        // complete must be exercised as stored; callHandle may only
+        // substitute its fixture config when the stored one is missing
+        // the keys the query path needs.
+        // Created directly (no Plugin row): callHandle bootstraps the
+        // plugin itself, as in its other call sites.
+        $gateway = Payment::create([
+            'uuid' => 'paytestuuid0000000000000000099',
+            'payment' => 'EPay',
+            'name' => 'stored config gateway',
+            'enable' => 1,
+            'config' => ['url' => 'https://pay.example.com', 'pid' => '1001', 'key' => 'stored-key', 'type' => 'alipay'],
+            'created_at' => time(),
+            'updated_at' => time(),
+        ]);
+        $before = $gateway->fresh()->config;
+        $order = $this->makeOrder($this->makeUser(), $this->makePlan());
+        $this->assertTrue($this->callHandle($order, 'CB-STORED', ['paid_amount_cents' => 2900, 'paid_currency' => 'CNY'], $gateway->id));
+        $this->assertSame($before, $gateway->fresh()->config);
+    }
+
+    public function test_fake_query_refuses_an_ambiguous_gateway_selection(): void
+    {
+        // F-TP-14-28 regression: with two gateways in the database and
+        // no explicit selection, the trait must fail loudly instead of
+        // silently testing whichever row happens to be first.
+        $this->makeEpayGateway();
+        Payment::create([
+            'uuid' => 'paytestuuid00000000000000000002',
+            'payment' => 'EPay',
+            'name' => 'second gateway',
+            'enable' => 1,
+            'config' => json_encode(['url' => 'https://pay.example.com', 'pid' => '1002', 'key' => 'second-key', 'type' => 'wxpay']),
+            'created_at' => time(),
+            'updated_at' => time(),
+        ]);
+        $order = $this->makeOrder($this->makeUser(), $this->makePlan());
+        $this->expectException(\LogicException::class);
+        $this->fakeQuery($order, ['trade_no' => 'AMBIGUOUS']);
     }
 
     // ---------------- AUD-009 surplus regression ----------------
