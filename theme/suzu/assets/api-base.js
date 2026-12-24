@@ -60,6 +60,14 @@
     return value + '/';
   }
 
+  // Only https (or same-origin relative) bases may be probed and
+  // selected: an http:// base would carry API traffic - auth headers
+  // included - in cleartext, so it is never a failover candidate.
+  function isSecureProbeBase(url) {
+    var value = normalizeApiBaseUrl(url);
+    return /^https:\/\//i.test(value) || value.charAt(0) === '/';
+  }
+
   function getApiConfig(settings) {
     return (settings && settings.api) || {};
   }
@@ -133,7 +141,7 @@
     var stored = readStored(storage);
     if (stored && urls.indexOf(stored) !== -1) return false;
     if (stored) clearStored(storage);
-    return urls.some(function (u) { return /^https?:\/\//i.test(u) || u.charAt(0) === '/'; });
+    return urls.some(isSecureProbeBase);
   }
 
   function checkSingleApi(baseUrl, deps) {
@@ -153,11 +161,23 @@
       });
     }
 
+    if (!isSecureProbeBase(base)) {
+      return Promise.resolve({
+        url: base, ok: false, status: 0, latency: 0,
+        message: 'insecure http base skipped'
+      });
+    }
+
+    var abortCtor = deps.abortControllerImpl ||
+      (typeof global.AbortController === 'function' ? global.AbortController : null);
+    var controller = abortCtor ? new abortCtor() : null;
+
     var probe = Promise.resolve()
       .then(function () {
         return fetchImpl(checkUrl, {
           method: 'GET',
-          headers: { Accept: 'application/json' }
+          headers: { Accept: 'application/json' },
+          signal: controller ? controller.signal : undefined
         });
       })
       .then(function (response) {
@@ -193,8 +213,12 @@
         };
       });
 
+    var timeoutId = null;
     var timeout = new Promise(function (resolve) {
-      setTimeout(function () {
+      timeoutId = setTimeout(function () {
+        // Cancel the underlying probe instead of letting it run to
+        // completion in the background after the race is lost.
+        if (controller) { try { controller.abort(); } catch (e) { /* ignore */ } }
         resolve({
           url: base, ok: false, status: 0,
           latency: Math.round(nowImpl() - startedAt),
@@ -203,7 +227,12 @@
       }, timeoutMs);
     });
 
-    return Promise.race([probe, timeout]);
+    return Promise.race([probe, timeout]).then(function (result) {
+      // The probe settled first: the timer must not linger until the
+      // default timeout expires.
+      if (timeoutId !== null) clearTimeout(timeoutId);
+      return result;
+    });
   }
 
   // Probe every configured base in parallel and pick the fastest healthy
@@ -289,12 +318,22 @@
     });
   }
 
-  // Manual re-check (availability-check hook): forget the cached winner and
-  // probe again, applying the result exactly like bootstrap does.
+  function clearReloadGuard(storage) {
+    if (!storage) return;
+    try {
+      storage.removeItem(RELOAD_GUARD_KEY);
+    } catch (e) { /* ignore */ }
+  }
+
+  // Manual re-check (availability-check hook): forget the cached winner
+  // and the one-shot reload guard, then probe again, applying the result
+  // exactly like bootstrap does. Clearing the guard lets a recheck whose
+  // in-use base turns out dead perform the guarded reload again.
   function recheck(win, deps) {
     deps = deps || {};
     var storage = deps.storage || safeStorage(win || global);
     clearStored(storage);
+    clearReloadGuard(storage);
     return bootstrap(win, deps);
   }
 
@@ -309,6 +348,7 @@
     getApiCheckPath: getApiCheckPath,
     buildApiCheckUrl: buildApiCheckUrl,
     getAvailableApiUrl: getAvailableApiUrl,
+    isSecureProbeBase: isSecureProbeBase,
     shouldCheckApiAvailability: shouldCheckApiAvailability,
     checkSingleApi: checkSingleApi,
     selectAvailableApiBase: selectAvailableApiBase,

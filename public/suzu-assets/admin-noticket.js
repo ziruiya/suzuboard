@@ -3,8 +3,8 @@
  * surface from the compiled admin SPA (the dist bundle is never
  * modified; see admin-ext.js for the sibling integration contract).
  *
- * The admin ticket backend (routes + controller) was deleted in
- * v1.4.57, so the native pages behind these entries are dead. This
+ * The admin ticket backend (routes + controller) was deleted, so
+ * the native pages behind these entries are dead. This
  * file only hides the dead ends and bounces direct visits:
  *   - hides sidebar anchors pointing at #/user/ticket,
  *   - hides the dashboard "pending tickets" stat card,
@@ -111,9 +111,22 @@
     } catch (e) { /* never break the console */ }
   }
 
+  /* SPA DOM churn can fire the observer in bursts; coalesce pending
+     sweeps into one scheduled run instead of a full-page scan per
+     mutation batch. The 100ms window is a coalescing delay only: the
+     initial sweep and hash changes still run immediately. */
+  var sweepTimer = null;
+  function scheduleSweep() {
+    if (sweepTimer !== null) return;
+    sweepTimer = setTimeout(function () {
+      sweepTimer = null;
+      sweep();
+    }, 100);
+  }
+
   function start() {
     try {
-      new MutationObserver(sweep).observe(document.body, { childList: true, subtree: true });
+      new MutationObserver(scheduleSweep).observe(document.body, { childList: true, subtree: true });
     } catch (e) { /* observer is best-effort */ }
     window.addEventListener('hashchange', sweep);
     sweep();

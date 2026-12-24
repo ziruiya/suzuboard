@@ -248,8 +248,38 @@
       }
       return p;
     };
-    wrapped.__suzuNodesHook = true;
     return wrapped;
+  }
+
+  /* The native-refresh hook (browser section below) records its
+     uninstaller here instead of marking the wrapped fetch / XHR
+     prototype with an expando flag: the hook leaves no detectable
+     marker on the global request channel, chained wrappers installed
+     later are never mistaken for ours, and the originals can be
+     restored exactly. */
+  var nativeHookUninstaller = null;
+  function uninstallNativeRefreshHook() {
+    var fn = nativeHookUninstaller;
+    nativeHookUninstaller = null;
+    if (fn) fn();
+  }
+
+  /* Static icon markup is parsed into DOM nodes instead of being
+     assigned through innerHTML: the ICONS strings are compile-time
+     constants with no user data, and keeping them out of innerHTML
+     removes the DOM-XSS-shaped pattern for good. */
+  function setIcon(box, svg) {
+    try {
+      var doc = new DOMParser().parseFromString(svg, 'image/svg+xml');
+      var node = doc && doc.documentElement;
+      if (node && node.nodeName === 'svg') {
+        box.appendChild(document.importNode(node, true));
+        return;
+      }
+    } catch (e) { /* fall through to the fragment parser */ }
+    var range = document.createRange();
+    range.selectNodeContents(box);
+    box.appendChild(range.createContextualFragment(svg));
   }
 
   if (typeof module !== 'undefined' && module.exports) {
@@ -267,6 +297,8 @@
       rowVisible: rowVisible,
       createFetchOwnership: createFetchOwnership,
       wrapNodesFetch: wrapNodesFetch,
+      uninstallNativeRefreshHook: uninstallNativeRefreshHook,
+      setIcon: setIcon,
       parseDialogUserId, resolveDialogUserId,
       validateGovStatusPayload,
       govStateView, fmtGovTs
@@ -312,12 +344,12 @@
       btn.className = 'inline-flex items-center whitespace-nowrap text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0 hover:bg-accent hover:text-accent-foreground h-12 justify-start text-wrap rounded-none px-6 w-full';
       var iconBox = document.createElement('div');
       iconBox.className = 'mr-2';
-      iconBox.innerHTML = ICONS.gauge;
+      setIcon(iconBox, ICONS.gauge);
       btn.appendChild(iconBox);
       btn.appendChild(document.createTextNode('运维管理'));
       var chevBox = document.createElement('div');
       chevBox.className = 'ml-auto';
-      chevBox.innerHTML = ICONS.chev;
+      setIcon(chevBox, ICONS.chev);
       btn.appendChild(chevBox);
 
       var listWrap = document.createElement('div');
@@ -333,7 +365,7 @@
         ab.className = 'inline-flex items-center whitespace-nowrap text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0 hover:bg-accent hover:text-accent-foreground h-10 justify-start text-wrap rounded-none px-2 w-full border-l border-l-slate-500';
         var ib = document.createElement('div');
         ib.className = 'mr-2';
-        ib.innerHTML = ICONS[it.icon];
+        setIcon(ib, ICONS[it.icon]);
         ab.appendChild(ib);
         ab.appendChild(document.createTextNode(it.label));
         a.appendChild(ab);
@@ -614,17 +646,25 @@
         catch (e) { return false; }
       }
 
+      var installedNodesFetch = null;
+      var installedNodesXhr = null;
+
       function installNativeRefreshHook() {
+        var origFetch = null;
+        var origOpen = null;
+        var origSend = null;
         try {
-          if (typeof window.fetch === 'function' && !window.fetch.__suzuNodesHook) {
-            window.fetch = wrapNodesFetch(window.fetch, nm.ownership, isNodesUrl, onNativeNodesFetch);
+          if (typeof window.fetch === 'function' && window.fetch !== installedNodesFetch) {
+            origFetch = window.fetch;
+            installedNodesFetch = wrapNodesFetch(window.fetch, nm.ownership, isNodesUrl, onNativeNodesFetch);
+            window.fetch = installedNodesFetch;
           }
         } catch (e) { /* observation only; never break the native channel */ }
         try {
           var XHR = window.XMLHttpRequest;
-          if (XHR && XHR.prototype && !XHR.prototype.__suzuNodesHook) {
-            var origOpen = XHR.prototype.open;
-            var origSend = XHR.prototype.send;
+          if (XHR && XHR.prototype && installedNodesXhr !== XHR) {
+            origOpen = XHR.prototype.open;
+            origSend = XHR.prototype.send;
             XHR.prototype.open = function (m, u) {
               try { this.__suzuNodesUrl = isNodesUrl(u); } catch (e) {}
               return origOpen.apply(this, arguments);
@@ -637,9 +677,24 @@
               } catch (e) {}
               return origSend.apply(this, arguments);
             };
-            XHR.prototype.__suzuNodesHook = true;
+            installedNodesXhr = XHR;
           }
         } catch (e) { /* as above */ }
+        // Record how to put the global channel back exactly as found;
+        // reachable through the module export uninstallNativeRefreshHook.
+        nativeHookUninstaller = function () {
+          try {
+            if (origFetch && window.fetch === installedNodesFetch) window.fetch = origFetch;
+          } catch (e) { /* ignore */ }
+          try {
+            if (installedNodesXhr) {
+              if (origOpen) installedNodesXhr.prototype.open = origOpen;
+              if (origSend) installedNodesXhr.prototype.send = origSend;
+            }
+          } catch (e) { /* ignore */ }
+          installedNodesFetch = null;
+          installedNodesXhr = null;
+        };
       }
 
       function ensureTabStyle() {

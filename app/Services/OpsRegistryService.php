@@ -841,7 +841,12 @@ class OpsRegistryService
             'logo_url' => $config['brand']['logo_url'],
             'site_name' => $config['brand']['site_name'],
             'subscribe_title' => $config['brand']['subscribe_title'],
-            'download_urls' => $config['download_urls'],
+            // Unfilled download slots (null / empty) are not published:
+            // the public artifact must not enumerate placeholder keys.
+            'download_urls' => array_filter(
+                $config['download_urls'],
+                fn ($v) => is_string($v) && $v !== ''
+            ),
         ];
     }
 
