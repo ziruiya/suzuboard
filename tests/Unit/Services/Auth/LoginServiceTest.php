@@ -174,7 +174,9 @@ class LoginServiceTest extends TestCase
         Cache::put(CacheKey::get('EMAIL_VERIFY_CODE', $user->email), 123456, 300);
 
         $this->assertSame([true, true], $this->service->resetPassword($user->email, '123456', 'new-password'));
-        $this->assertSame(1, Cache::get(CacheKey::get('FORGET_REQUEST_LIMIT', $user->email)));
+        // F-P-15-16 (R2-P3-059): the reset budget is keyed email+IP (no IP
+        // argument here, so the 'unknown' bucket), not by email alone.
+        $this->assertSame(1, Cache::get(CacheKey::get('FORGET_REQUEST_LIMIT', $user->email . '|unknown')));
     }
 
     private function createUser(string $email, string $password): User

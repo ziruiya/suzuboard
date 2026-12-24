@@ -26,6 +26,7 @@ class SafeZipExtractor
             throw new RuntimeException('Invalid package installation root');
         }
         File::ensureDirectoryExists($installRoot);
+        $this->sweepStaleStages($installRoot);
         $stage = $installRoot . '/.upload-' . bin2hex(random_bytes(16));
         if (!mkdir($stage, 0700)) {
             throw new RuntimeException('Cannot create package staging directory');
@@ -94,6 +95,27 @@ class SafeZipExtractor
             File::deleteDirectory($backup);
         }
         return true;
+    }
+
+    /**
+     * F-P-15-14: stage() deliberately keeps a staging directory whose
+     * 'previous' copy could not be restored, so a failed upgrade stays
+     * recoverable. That retention had no reaper: repeated failures would
+     * accumulate full package copies under the install root forever.
+     * Stages older than the retention window are swept opportunistically
+     * on the next stage() call; fresh stages (possibly in use by a
+     * concurrent upload) are never touched.
+     */
+    private const STAGE_RETENTION_SECONDS = 86400;
+
+    private function sweepStaleStages(string $installRoot): void
+    {
+        $cutoff = time() - self::STAGE_RETENTION_SECONDS;
+        foreach (glob($installRoot . '/.upload-*') ?: [] as $dir) {
+            if (is_dir($dir) && !is_link($dir) && filemtime($dir) < $cutoff) {
+                File::deleteDirectory($dir);
+            }
+        }
     }
 
     private function extract(string $archivePath, string $destination): array

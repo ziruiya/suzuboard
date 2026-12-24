@@ -13,6 +13,14 @@ use Illuminate\Support\Facades\Cache;
 class LoginService
 {
     /**
+     * F-P-15-15: bcrypt hash of a throwaway string, verified (and always
+     * rejected) on the unknown-email path so both login failure paths pay
+     * a comparable password-hash cost and response timing does not reveal
+     * whether the email is registered.
+     */
+    private const DUMMY_PASSWORD_HASH = '$2y$12$h31sWr0qdQhsZ7ceUxuDPu4/41SvrJY6ccoDyBxzSaqkfDLo32AP6';
+
+    /**
      * 处理用户登录
      *
      * @param string $email 用户邮箱
@@ -56,6 +64,7 @@ class LoginService
         // 查找用户
         $user = User::byEmail($email)->first();
         if (!$user) {
+            Helper::multiPasswordVerify(null, null, $password, self::DUMMY_PASSWORD_HASH);
             $recordFailure();
             return [false, [400, __('Incorrect email or password')]];
         }
@@ -104,12 +113,25 @@ class LoginService
      * @param string $password 新密码
      * @return array [成功状态, 结果或错误信息]
      */
-    public function resetPassword(string $email, string $emailCode, string $password): array
+    public function resetPassword(string $email, string $emailCode, string $password, ?string $ip = null): array
     {
         $email = User::normalizeEmail($email);
+        $ip = $ip !== null && $ip !== '' ? $ip : 'unknown';
 
-        // 检查重置请求限制
-        if (!app(AppRateLimitService::class)->attempt('FORGET_REQUEST_LIMIT', $email, 3, 300)) {
+        // F-P-15-16: the reset budget follows the login() principle stated
+        // above (never lock an account by email alone): the tight budget
+        // is keyed by email+IP, with a coarse per-IP cap against spraying
+        // one source across many accounts. Previously the key was the
+        // email alone, so anyone knowing a victim's email could exhaust
+        // the victim's reset budget from anywhere.
+        $emailIpKey = CacheKey::get('FORGET_REQUEST_LIMIT', $email . '|' . $ip);
+        $ipKey = CacheKey::get('FORGET_REQUEST_LIMIT_IP', $ip);
+        $reserved = app(AppRateLimitService::class)->reserve(
+            'FORGET_REQUEST_LIMIT:' . hash('sha256', $email . '|' . $ip),
+            [$emailIpKey => 3, $ipKey => 30],
+            300
+        );
+        if (!$reserved) {
             return [false, [429, __('Reset failed, Please try again later')]];
         }
 
@@ -138,10 +160,12 @@ class LoginService
             return [false, [500, __('Reset failed')]];
         }
 
-        HookManager::call('user.password.reset.after', $user->refresh());
-
-        // 清除邮箱验证码
+        // F-P-15-17: consume the verification code at the commit point,
+        // before the after-hook runs - a throwing hook listener must not
+        // leave a still-valid code behind for a second reset.
         Cache::forget(CacheKey::get('EMAIL_VERIFY_CODE', $email));
+
+        HookManager::call('user.password.reset.after', $user->refresh());
 
         return [true, true];
     }

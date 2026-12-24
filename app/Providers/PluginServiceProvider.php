@@ -2,14 +2,8 @@
 
 namespace App\Providers;
 
-use App\Models\Plugin;
-use App\Services\Plugin\HookManager;
 use App\Services\Plugin\PluginManager;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\ServiceProvider;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
-use Laravel\Octane\Events\WorkerStarting;
 
 class PluginServiceProvider extends ServiceProvider
 {
@@ -24,8 +18,12 @@ class PluginServiceProvider extends ServiceProvider
     {
         foreach (['plugins', 'plugins-core'] as $dir) {
             $path = base_path($dir);
-            if (!file_exists($path)) {
-                mkdir($path, 0755, true);
+            // F-P-15-06: race-safe creation - a concurrent first boot may
+            // create the directory between the check and mkdir(); the
+            // suppressed mkdir plus is_dir() recheck treats that as success
+            // instead of leaking a warning/ValueError into every request.
+            if (!is_dir($path) && !@mkdir($path, 0755, true) && !is_dir($path)) {
+                throw new \RuntimeException("Cannot create plugin directory: {$path}");
             }
         }
     }

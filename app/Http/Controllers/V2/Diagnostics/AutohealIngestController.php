@@ -54,7 +54,7 @@ class AutohealIngestController extends Controller
         }
         \Illuminate\Support\Facades\Cache::put($rateKey, $hits + 1, now()->addMinute());
         $ingest = new HealthIngest(JudgementEngine::fromConfig());
-        $count = $ingest->receive($payload, CarbonImmutable::now('UTC'));
+        $count = $ingest->receive($payload, CarbonImmutable::now('UTC'), (int) $machine->id);
         return response()->json(['ack' => true, 'code' => 'RECORDED', 'observations' => $count], 202);
     }
 }

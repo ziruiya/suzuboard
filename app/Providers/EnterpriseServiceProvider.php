@@ -23,8 +23,4 @@ class EnterpriseServiceProvider extends ServiceProvider
         // Business plans batch 3: dedicated-VPS delivery verification edge.
         $this->app->bind(MachineNodeProbe::class, TcpMachineNodeProbe::class);
     }
-
-    public function boot()
-    {
-    }
 }

@@ -14,7 +14,15 @@ trait FilterScope
         $request->validate([
             'filter.*.key' => "required|in:{$allowKeys}",
             'filter.*.condition' => 'required|in:in,is,not,like,lt,gt',
-            'filter.*.value' => 'required'
+            // F-P-15-10: the `in` condition feeds whereIn(), whose contract
+            // is an array; validate that here instead of letting a scalar
+            // reach the query builder with undefined behaviour.
+            'filter.*.value' => ['required', function ($attribute, $value, $fail) use ($request) {
+                $index = explode('.', $attribute)[1] ?? null;
+                if ($index !== null && $request->input("filter.{$index}.condition") === 'in' && !is_array($value)) {
+                    $fail('The filter value must be an array when the condition is in.');
+                }
+            }]
         ]);
         $filters = $request->input('filter');
         if ($filters) {
@@ -40,7 +48,15 @@ trait FilterScope
                     continue;
                 }
                 if ($filter['condition'] === 'like') {
-                    $builder->where($filter['key'], 'like', "%{$filter['value']}%");
+                    // F-P-15-09: escape LIKE wildcards in the user value so
+                    // the filter stays a literal substring match; a bare
+                    // '%' or '_' must not widen it to a full-table match.
+                    // The ESCAPE clause is spelled out below: backslash is only the default in MySQL.
+                    $escaped = str_replace(['\\', '%', '_'], ['\\\\', '\%', '\_'], (string) $filter['value']);
+                    $grammar = $builder->getQuery()->getGrammar();
+                    $driver = $builder->getModel()->getConnection()->getDriverName();
+                    $escapeLiteral = $driver === 'mysql' ? '\\\\' : '\\';
+                    $builder->whereRaw($grammar->wrap($filter['key']) . " LIKE ? ESCAPE '" . $escapeLiteral . "'", ["%{$escaped}%"]);
                     continue;
                 }
             }

@@ -26,18 +26,21 @@ class OctaneServiceProvider extends ServiceProvider
                 app(UpdateService::class)->updateVersionCache();
                 HookManager::reset();
             });
-        }
-        // 每半钟执行一次调度检查
-        Octane::tick('scheduler', function () {
-            $lock = Cache::lock('scheduler-lock', 30);
+            // F-P-15-04: the scheduler tick is an Octane-runtime feature;
+            // registering it outside the bound('octane') guard made plain
+            // php-fpm boots depend on the facade's no-server behaviour.
+            // 每半钟执行一次调度检查
+            Octane::tick('scheduler', function () {
+                $lock = Cache::lock('scheduler-lock', 30);
 
-            if ($lock->get()) {
-                try {
-                    Artisan::call('schedule:run');
-                } finally {
-                    $lock->release();
+                if ($lock->get()) {
+                    try {
+                        Artisan::call('schedule:run');
+                    } finally {
+                        $lock->release();
+                    }
                 }
-            }
-        })->seconds(30);
+            })->seconds(30);
+        }
     }
 }

@@ -28,13 +28,17 @@ class MailLinkService
             return [false, [404, null]];
         }
 
-        if (Cache::get(CacheKey::get('LAST_SEND_LOGIN_WITH_MAIL_LINK_TIMESTAMP', $email))) {
-            return [false, [429, __('Sending frequently, please try again later')]];
-        }
-
         $user = User::byEmail($email)->first();
         if (!$user) {
             return [true, true]; // 成功但用户不存在，保护用户隐私
+        }
+
+        // F-P-15-18: claim the 60s throttle atomically with Cache::add
+        // (add-if-absent). The previous get-then-put sequence let
+        // concurrent requests all pass the check and each issue a valid
+        // ticket plus an email.
+        if (!Cache::add(CacheKey::get('LAST_SEND_LOGIN_WITH_MAIL_LINK_TIMESTAMP', $email), time(), 60)) {
+            return [false, [429, __('Sending frequently, please try again later')]];
         }
 
         $code = Helper::guid();
@@ -43,9 +47,17 @@ class MailLinkService
         // issuance; a later password reset / admin password change /
         // ban bumps the version and every outstanding ticket dies.
         Cache::put($key, self::ticketPayload($user, null), self::TICKET_TTL_SECONDS);
-        Cache::put(CacheKey::get('LAST_SEND_LOGIN_WITH_MAIL_LINK_TIMESTAMP', $email), time(), 60);
 
-        $redirectUrl = '/#/login?verify=' . $code . '&redirect=' . ($redirect ? $redirect : 'dashboard');
+        // F-P-15-19: encode the redirect like LoginService's quick-login
+        // URL does, and never carry an external target: an absolute or
+        // protocol-relative URL falls back to the dashboard, so '&', '#'
+        // or a foreign host cannot inject parameters or turn the login
+        // link into an open redirect.
+        $redirect = $redirect ? trim($redirect) : 'dashboard';
+        if (preg_match('#^(?:[a-z][a-z0-9+.-]*:)?//#i', $redirect) || str_contains($redirect, '://')) {
+            $redirect = 'dashboard';
+        }
+        $redirectUrl = '/#/login?verify=' . $code . '&redirect=' . rawurlencode($redirect);
         if (admin_setting('app_url')) {
             $link = admin_setting('app_url') . $redirectUrl;
         } else {

@@ -224,11 +224,19 @@ class RegisterService
             return [false, $error];
         }
 
-        HookManager::call('user.register.before', $request);
-
         $email = User::normalizeEmail((string) $request->input('email'));
         $password = $request->input('password');
         $inviteCode = $request->input('invite_code');
+
+        // F-P-15-20: hook listeners receive only the fields the
+        // notification needs. The previous payload was the whole Request,
+        // exposing the plaintext password and email_code to every plugin
+        // listening on this hook.
+        HookManager::call('user.register.before', [
+            'email' => $email,
+            'invite_code' => $inviteCode,
+            'ip' => (string) $request->ip(),
+        ]);
 
         // D-P1-11: invite-code claim and user creation run in ONE
         // transaction. If creation fails for any reason the claim rolls
@@ -291,12 +299,13 @@ class RegisterService
 
         // 更新IP注册计数
         if ((int) admin_setting('register_limit_by_ip_enable', 0)) {
-            $registerCountByIP = Cache::get(CacheKey::get('REGISTER_IP_RATE_LIMIT', $request->ip())) ?? 0;
-            Cache::put(
-                CacheKey::get('REGISTER_IP_RATE_LIMIT', $request->ip()),
-                (int) $registerCountByIP + 1,
-                (int) admin_setting('register_limit_expire', 60) * 60
-            );
+            // F-P-15-21: atomic add-then-increment (same pattern as
+            // AppRateLimitService::increment). The previous get +1 put
+            // read-modify-write let concurrent registrations overwrite
+            // each other and under-count towards the per-IP cap.
+            $registerIpKey = CacheKey::get('REGISTER_IP_RATE_LIMIT', $request->ip());
+            Cache::add($registerIpKey, 0, (int) admin_setting('register_limit_expire', 60) * 60);
+            Cache::increment($registerIpKey);
         }
 
         return [true, $user, $authVersion];

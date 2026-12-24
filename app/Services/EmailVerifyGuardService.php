@@ -84,6 +84,10 @@ class EmailVerifyGuardService
         $this->recoverAutoFlipIfExpired($window);
 
         $count = $this->rateLimit->hit('APP_EMAIL_VERIFY_ANOMALY_RATE_LIMIT', 'ALL', $window);
+        if ($count < 0) {
+            Log::warning('AUD-001 anomaly count unknown (rate-limit lock timeout)');
+            return;
+        }
         // F-P-18-06: the triggering IP now participates in the decision.
         // A flip requires this IP alone to have reached the threshold as
         // well as the global counter; diffuse volume whose final hit comes

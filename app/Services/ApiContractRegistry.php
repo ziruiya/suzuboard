@@ -6,12 +6,13 @@ class ApiContractRegistry
 {
     public function all(): array
     {
-        return config('api-contracts');
+        // F-P-15-11: a missing config key must not TypeError the array return.
+        return config('api-contracts') ?? [];
     }
 
     public function sensitive(): array
     {
-        return array_filter($this->all(), fn ($entry) => $entry['field_policy'] === 'full');
+        return array_filter($this->all(), fn ($entry) => is_array($entry) && ($entry['field_policy'] ?? null) === 'full');
     }
 
     public function find(string $name): ?array

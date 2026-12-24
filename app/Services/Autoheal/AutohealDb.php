@@ -4,6 +4,7 @@ namespace App\Services\Autoheal;
 
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 /**
  * P-09 (WS-P09EVID): single routing point for AUTOHEAL's own tables.
@@ -93,6 +94,18 @@ class AutohealDb
     {
         if (self::maintenanceConfigured()) {
             return DB::connection(self::MAINTENANCE_CONNECTION);
+        }
+        // F-P-15-24: make the remaining resolution explicit instead of
+        // hiding it inside connection(). With a dedicated runtime
+        // identity configured, maintenance inherits it - it holds no
+        // DELETE grant, so DELETE paths fail closed and visibly. Only
+        // when neither identity exists does the documented availability
+        // fallback hand out the default (full-privilege) connection, and
+        // that case is now logged so the residual privilege surface is
+        // observable rather than silent. Dedicated-identity mode still
+        // throws inside connection() before any fallback can happen.
+        if (!self::dedicatedConfigured() && !config('autoheal.dedicated_identity_mode')) {
+            Log::warning('Autoheal maintenance connection fell back to the default connection: no dedicated maintenance or runtime identity is configured.');
         }
         return self::connection();
     }

@@ -78,8 +78,9 @@ class AuthService
 
     public function removeSession(string $sessionId): bool
     {
-        $this->user->tokens()->where('id', $sessionId)->delete();
-        return true;
+        // F-P-15-22: report whether a session was actually deleted, so
+        // callers can tell 'removed' from 'never existed / already gone'.
+        return $this->user->tokens()->where('id', $sessionId)->delete() > 0;
     }
 
     public function removeAllSessions(): bool
@@ -89,7 +90,9 @@ class AuthService
     }
 
     /** SB-TA-012: resolve the Sanctum token row behind a bearer token. */
-    public static function findAccessTokenByBearerToken(string $bearerToken): ?PersonalAccessToken
+    // F-P-15-23: single bearer-resolution path shared by both lookups below,
+    // so the expiry rule can never drift between them.
+    private static function resolveAccessToken(string $bearerToken): ?PersonalAccessToken
     {
         $token = str_replace('Bearer ', '', $bearerToken);
 
@@ -102,16 +105,14 @@ class AuthService
         return $accessToken;
     }
 
+    public static function findAccessTokenByBearerToken(string $bearerToken): ?PersonalAccessToken
+    {
+        return self::resolveAccessToken($bearerToken);
+    }
+
     public static function findUserByBearerToken(string $bearerToken): ?User
     {
-        $token = str_replace('Bearer ', '', $bearerToken);
-
-        $accessToken = PersonalAccessToken::findToken($token);
-
-        // 已过期的 token 不得再用于换取快捷登录（防止过期 token 被无限续命）
-        if ($accessToken && $accessToken->expires_at && $accessToken->expires_at->isPast()) {
-            return null;
-        }
+        $accessToken = self::resolveAccessToken($bearerToken);
 
         $tokenable = $accessToken?->tokenable;
         

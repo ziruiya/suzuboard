@@ -47,10 +47,18 @@ class AppRateLimitService
                         }
                     }
 
+                    // F-P-15-12: roll back earlier increments when a later
+                    // key fails, so a rejected reserve consumes no budget
+                    // (the documented all-together semantics).
+                    $incremented = [];
                     foreach ($limits as $key => $maxAttempts) {
                         if ($this->increment($key, $decaySeconds) < 1) {
+                            foreach ($incremented as $doneKey) {
+                                Cache::decrement($doneKey);
+                            }
                             return false;
                         }
+                        $incremented[] = $key;
                     }
 
                     return true;
@@ -111,7 +119,11 @@ class AppRateLimitService
             return $this->lock($cacheKey)
                 ->block(1, fn() => $this->increment($cacheKey, $decaySeconds));
         } catch (LockTimeoutException) {
-            return 0;
+            // F-P-15-13: -1 signals 'count unknown' (lock contention) and
+            // stays distinguishable from a real window count of 0; callers
+            // comparing against a threshold must treat it as unknown, not
+            // as the most permissive reading.
+            return -1;
         }
     }
 

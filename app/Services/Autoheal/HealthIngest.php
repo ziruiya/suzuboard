@@ -3,7 +3,6 @@
 namespace App\Services\Autoheal;
 
 use Carbon\CarbonImmutable;
-use Illuminate\Support\Facades\DB;
 
 /**
  * Agent health-report ingest (design 1.2). The report rides the existing
@@ -36,9 +35,21 @@ class HealthIngest
     {
     }
 
-    public function receive(array $payload, CarbonImmutable $received): int
+    public function receive(array $payload, CarbonImmutable $received, ?int $authenticatedMachineId = null): int
     {
         $machineId = (int) ($payload['machine_id'] ?? 0);
+        // F-P-15-28: when the transport authenticated a machine (the
+        // ingest controller resolves the token against ServerMachine),
+        // the payload's machine_id must be that very machine - a report
+        // may not mint or impersonate another machine's object. Callers
+        // that cannot supply an authenticated id keep the legacy contract,
+        // but a non-positive id never creates an object.
+        if ($machineId <= 0) {
+            return 0;
+        }
+        if ($authenticatedMachineId !== null && $authenticatedMachineId !== $machineId) {
+            return 0;
+        }
         $machineObj = AutohealDb::table('autoheal_objects')->where('object_type', 'machine')
             ->where('machine_id', $machineId)->first();
         if (!$machineObj) {
@@ -124,6 +135,34 @@ class HealthIngest
         }
         if (isset($report['clock_offset_ms']) && !$intIn($report['clock_offset_ms'], -3600000, 3600000)) {
             return false;
+        }
+        // F-P-15-29: the resource segment was the one section recorded
+        // with no field, type or size validation at all. Bound it to a
+        // flat map of short keys and scalar values with a total size
+        // cap, matching the strictness of the other segments; anything
+        // else drops the report whole.
+        if (isset($report['resource'])) {
+            $resource = $report['resource'];
+            if (!is_array($resource) || count($resource) > 32) {
+                return false;
+            }
+            foreach ($resource as $k => $v) {
+                if (!is_string($k) || $k === '' || strlen($k) > 64) {
+                    return false;
+                }
+                if ($v !== null && !is_scalar($v)) {
+                    return false;
+                }
+                if (is_string($v) && strlen($v) > 256) {
+                    return false;
+                }
+                if (is_float($v) && !is_finite($v)) {
+                    return false;
+                }
+            }
+            if (strlen((string) json_encode($resource)) > 4096) {
+                return false;
+            }
         }
         return true;
     }
