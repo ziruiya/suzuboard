@@ -9,13 +9,13 @@ window.settings = {
   title: 'Suzu',
   // 主题色
   theme: {
-    color: 'anyway', //可选default、blue、black、darkblue、orange
+    color: 'default', //可选default、blue、black、darkblue、orange
   },
   // 站点描述
   description: 'Suzu',
   assets_path: '/assets',
   // 版本号
-  version: '0.1.1-dev',
+  version: '1.0.0',
   // 登陆背景
   background_url: '',
   // 站点LOGO

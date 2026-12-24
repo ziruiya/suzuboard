@@ -5,16 +5,16 @@
 window.routerBase = '/'
 window.settings = {
   // 站点名称
-  title: 'Xboard',
+  title: 'Suzu',
   // 站点描述
-  description: 'Xboard',
+  description: 'Suzu',
   assets_path: '/assets',
   // 主题色
   theme: {
     color: 'default', //可选default、blue、black、、darkblue
   },
   // 版本号
-  version: '0.1.1-dev',
+  version: '1.0.0',
   // 登陆背景
   background_url: '',
   // 站点LOGO

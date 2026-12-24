@@ -4,6 +4,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,minimum-scale=1,user-scalable=no" />
+  {{-- CSP fallback via <meta> (same policy as theme/suzu/index.html); the
+       authoritative policy must still be sent as a real response header
+       by the server/CDN. --}}
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://challenges.cloudflare.com https://www.recaptcha.net https://www.google.com; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https://api.iconify.design https://api.simplesvg.com https://api.unisvg.com wss:; frame-src 'self' https://challenges.cloudflare.com https://www.recaptcha.net https://www.google.com; worker-src 'self' blob:; media-src 'self' data: blob: https:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'">
   <title>{{$title}}</title>
   <script src="/theme/{{$theme}}/assets/suzu-enterprise.js?v=20261221hs1" defer></script>
   <script type="module" crossorigin src="/theme/{{$theme}}/assets/umi.js?v=20261221e"></script>
@@ -19,14 +23,14 @@
   <script>
     window.routerBase = "/";
     window.settings = {
-      title: '{{$title}}',
+      title: {!! json_encode($title ?? '', JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) !!},
       assets_path: '/theme/{{$theme}}/assets',
       theme: {
         color: '{{ $theme_config['theme_color'] ?? "default" }}',
       },
       version: '{{$version}}',
-      background_url: '{{$theme_config['background_url'] ?? ''}}',
-      description: '{{$description}}',
+      background_url: {!! json_encode($theme_config['background_url'] ?? '', JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) !!},
+      description: {!! json_encode($description ?? '', JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) !!},
       i18n: [
         'zh-CN',
         'en-US',
@@ -36,7 +40,7 @@
         'zh-TW',
         'fa-IR'
       ],
-      logo: '{{$logo}}'
+      logo: {!! json_encode($logo ?? '', JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) !!}
     }
   </script>
   <div id="app"></div>

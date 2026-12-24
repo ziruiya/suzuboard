@@ -1,17 +1,13 @@
-/* Admin two-factor (TOTP) login challenge — theme overlay (BRC phase 2
- * frontend batch, discharges reviewer item U-4 / pre-deployment gate
- * D-PERM-2 for the TOTP sub-batch).
+/* Admin two-factor (TOTP) login challenge — theme overlay.
  *
- * Backend contract (TOTP sub-batch, commits 73d6b01 + a62f0d0):
+ * Backend contract:
  *   - POST /api/v1/passport/auth/login and GET
  *     /api/v1/passport/auth/token2Login?verify=... answer a TOTP-enabled
- *     admin NOT with auth data but with
- *       { status: 'success', data: { totp_required: true,
- *         totp_challenge: '<64 hex>' } }
- *     The challenge lives 5 minutes and allows 5 code attempts.
+ *     admin NOT with auth data but with a challenge marker in the
+ *     response data ({ totp_required: true, totp_challenge: ... }).
  *   - POST /api/v1/passport/auth/loginTotp { totp_challenge, code }
- *     accepts a 6-digit TOTP code or a recovery code and returns the
- *     normal auth data { token, auth_data, is_admin }.
+ *     accepts a TOTP code or a recovery code and returns the normal
+ *     auth data { token, auth_data, is_admin }.
  *
  * The stock SPA cannot complete this: its login handlers only look for
  * data.auth_data, so a challenge response reads as "login did nothing".
@@ -19,8 +15,7 @@
  * bundle issues auth calls over XMLHttpRequest only; verified in the
  * shipped umi.js) and, when a challenge comes back, runs the second
  * step itself: code dialog -> loginTotp -> persist the returned
- * auth_data under the exact storage entry the SPA's own login writes
- * (VUE_NAIVE_ACCESS_TOKEN, 21600 s expiry, see PN() in umi.js) ->
+ * auth_data under the same storage entry the SPA's own login writes ->
  * navigate to the intended route and reload into a booted session.
  *
  * Fail-open by design: the overlay never alters, delays or drops the
@@ -35,7 +30,7 @@
 
   var CHALLENGE_RE = /^[a-f0-9]{64}$/;
   var TOKEN_KEY = 'VUE_NAIVE_ACCESS_TOKEN';
-  var TOKEN_TTL_MS = 21600 * 1000; // mirrors PN() in the stock bundle
+  var TOKEN_TTL_MS = 21600 * 1000; // mirrors the stock bundle's own login entry
 
   // A response body (already-parsed JSON) is a TOTP challenge iff its
   // data block carries totp_required plus a well-formed challenge id.
@@ -93,9 +88,8 @@
     return '#/' + (r || 'dashboard');
   }
 
-  // The localStorage entry the SPA's own login writes (PN in umi.js:
-  // sd.set('access_token', auth_data, 21600) over the storage class
-  // whose on-disk form is {value, time, expire}).
+  // The localStorage entry the SPA's own login writes, in the same
+  // on-disk form the SPA's storage layer produces.
   function tokenEntry(authData, nowMs) {
     return {
       key: TOKEN_KEY,
@@ -142,7 +136,7 @@
   var origSend = window.XMLHttpRequest.prototype.send;
 
   window.XMLHttpRequest.prototype.open = function (method, url) {
-    try { this.__suzuTotpCall = classifyAuthCall(method, url) ? { kind: classifyAuthCall(method, url), url: String(url) } : null; }
+    try { var kind = classifyAuthCall(method, url); this.__suzuTotpCall = kind ? { kind: kind, url: String(url) } : null; }
     catch (e) { this.__suzuTotpCall = null; }
     return origOpen.apply(this, arguments);
   };
@@ -182,12 +176,6 @@
 
   var DIALOG_ID = 'suzu-totp-dialog';
   var current = null; // {challenge, mode, redirect, busy}
-
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
-      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
-    });
-  }
 
   function closeDialog() {
     var d = document.getElementById(DIALOG_ID);
@@ -269,7 +257,7 @@
         var submitBtn2 = document.getElementById('suzu-totp-submit');
         if (submitBtn2) submitBtn2.disabled = true;
       } else {
-        showError('验证码不正确，请重新输入。');
+        showError(verdict.message ? '验证码不正确：' + verdict.message : '验证码不正确，请重新输入。');
         var inp = document.getElementById('suzu-totp-code');
         if (inp) { inp.select(); }
       }
