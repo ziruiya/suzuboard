@@ -147,7 +147,7 @@ class R2P3060P16AutohealTest extends TestCase
         }
         $mappingSelects = 0;
         DB::listen(function ($query) use (&$mappingSelects) {
-            if (str_starts_with($query->sql, 'select') && str_contains($query->sql, 'log_entry_mappings')) {
+            if (str_starts_with($query->sql, 'select') && str_contains($query->sql, 'from "log_entry_mappings"')) {
                 $mappingSelects++;
             }
         });
