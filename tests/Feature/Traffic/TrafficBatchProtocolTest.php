@@ -64,7 +64,7 @@ class TrafficBatchProtocolTest extends TestCase
         return User::forceCreate(array_merge([
             'email' => 'ta-test-' . uniqid() . '@example.com',
             'password' => bcrypt('password'),
-            'uuid' => '00000000-0000-0000-0000-0000000005' . random_int(10, 99),
+            'uuid' => '00000000-0000-0000-0000-' . bin2hex(random_bytes(6)),
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0,
             'commission_balance' => 0,
@@ -80,6 +80,18 @@ class TrafficBatchProtocolTest extends TestCase
             'created_at' => time(),
             'updated_at' => time(),
         ], $overrides));
+    }
+
+    public function test_make_user_uuids_are_wellformed_and_unique_across_many_users(): void
+    {
+        $uuids = [];
+        for ($i = 0; $i < 30; $i++) {
+            $uuids[] = $this->makeUser()->uuid;
+        }
+        foreach ($uuids as $uuid) {
+            $this->assertMatchesRegularExpression('/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/', $uuid);
+        }
+        $this->assertSame(30, count(array_unique($uuids)));
     }
 
     private function makeServer(array $overrides = []): Server
