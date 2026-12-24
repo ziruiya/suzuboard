@@ -48,7 +48,7 @@ return [
             'minting_enabled' => (bool) env('SUZU_CF_NODE_TOKEN_MINTING', false),
             'minter_token' => env('SUZU_CF_MINTER_TOKEN'),
             'account_id' => env('SUZU_CF_ACCOUNT_ID'),
-            'name_prefix' => env('SUZU_CF_NODE_TOKEN_PREFIX', 'suzu-node-'),
+            'name_prefix' => env('SUZU_CF_NODE_TOKEN_PREFIX', 'node-'),
             // Fallback zones for nodes whose domain is not yet
             // zone-resolvable (machine provisioning passes the public
             // IP as a placeholder): a token minted for such a node is
@@ -68,7 +68,7 @@ return [
         // existing node-config channel. Renewal is driven by the
         // certs:central-maintain command. The ACME account key is
         // generated once and kept on the panel at account_key_path
-        // (default storage/app/central-cert/), never in a node
+        // (default storage/app/acme/), never in a node
         // config. Existing nodes are unaffected either way; while
         // disabled, new nodes keep the legacy D-P1-03 flow.
         'central_cert' => [

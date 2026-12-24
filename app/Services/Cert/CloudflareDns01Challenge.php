@@ -11,8 +11,7 @@ use Illuminate\Support\Facades\Log;
  * panel side.
  *
  * The credential used here is the panel's own Cloudflare token
- * (config suzu_endpoint.cloudflare.api_token — SUZU_CF_API_TOKEN,
- * Zone.DNS Edit on the fleet zones). It has always lived only in
+ * (config suzu_endpoint.cloudflare.api_token). It has always lived only in
  * the panel environment; BF-B simply lets the panel finish the
  * whole issuance with it, so no DNS-01 credential of any kind is
  * written into a new node's config or shipped to a node machine.
@@ -142,9 +141,10 @@ final class CloudflareDns01Challenge
                     }
                 }
             }
-            if ($this->pollIntervalSeconds > 0) {
-                sleep($this->pollIntervalSeconds);
-            }
+            // F-P-17-20: the interval is floored at 1s — a
+            // misconfigured 0 must not turn this loop into a
+            // tight request flood against the Cloudflare API.
+            sleep(max(1, $this->pollIntervalSeconds));
         } while (time() <= $deadline);
         throw new AcmeException('DNS-01 TXT record for ' . $domain . ' did not become visible in time');
     }
@@ -174,7 +174,7 @@ final class CloudflareDns01Challenge
         }
         $name = '_acme-challenge.' . $domain;
         $deadline = time() + max(0, $this->publicTimeoutSeconds);
-        $interval = max(0, $this->publicPollInitialSeconds);
+        $interval = max(1, $this->publicPollInitialSeconds);
         $seen = [];
         do {
             $seen = [];
@@ -187,9 +187,12 @@ final class CloudflareDns01Challenge
             if ($interval > 0) {
                 sleep($interval);
             }
+            // F-P-17-20: the backoff is floored at 1s as well —
+            // ceil(0 x 1.5) staying 0 would tight-loop the public
+            // DoH resolvers until the deadline.
             $interval = min(
-                max(0, $this->publicPollMaxSeconds),
-                (int) ceil($interval * 1.5)
+                max(1, $this->publicPollMaxSeconds),
+                max(1, (int) ceil($interval * 1.5))
             );
         } while (time() <= $deadline);
         Log::warning('central cert: TXT not confirmed by public resolvers', [
@@ -274,6 +277,7 @@ final class CloudflareDns01Challenge
         if ($this->zoneMap === null) {
             $map = [];
             $page = 1;
+            $totalPages = 1;
             do {
                 $response = $this->request()->get('/zones', ['per_page' => 50, 'page' => $page]);
                 if (!$response->successful() || $response->json('success') !== true) {
@@ -287,6 +291,13 @@ final class CloudflareDns01Challenge
                 $totalPages = (int) $response->json('result_info.total_pages', 1);
                 $page++;
             } while ($page <= $totalPages && $page <= 20);
+            // F-P-17-19: the 20-page cap truncates accounts with
+            // more than 1000 zones; say so loudly instead of letting
+            // zoneIdFor() report a misleading "no zone matches" for
+            // every zone past the cap.
+            if ($totalPages > 20) {
+                Log::warning('central cert: Cloudflare zone list truncated at the 20-page cap; zones beyond the first 1000 are invisible', ['total_pages' => $totalPages]);
+            }
             $this->zoneMap = $map;
         }
         return $this->zoneMap;

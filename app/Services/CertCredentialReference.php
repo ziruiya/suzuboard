@@ -52,21 +52,30 @@ class CertCredentialReference
      */
     public static function majority(): ?array
     {
+        // F-P-17-24: stream the node rows in chunks instead of
+        // loading the whole fleet into memory, and never feed
+        // md5() a failed json_encode(): a dns_env containing
+        // invalid UTF-8 makes json_encode() return false, which
+        // used to fatal the whole email-fallback path on one bad
+        // row. serialize() is binary-safe and groups identically.
         $groups = [];
-        foreach (Server::whereNotNull('cert_config')->get() as $server) {
-            $cert = $server->cert_config;
-            if (!is_array($cert) || empty($cert['dns_env']) || !is_array($cert['dns_env'])
-                || empty($cert['dns_provider']) || empty($cert['email'])) {
-                continue;
+        Server::whereNotNull('cert_config')->chunkById(500, function ($servers) use (&$groups) {
+            foreach ($servers as $server) {
+                $cert = $server->cert_config;
+                if (!is_array($cert) || empty($cert['dns_env']) || !is_array($cert['dns_env'])
+                    || empty($cert['dns_provider']) || empty($cert['email'])) {
+                    continue;
+                }
+                $encoded = json_encode($cert['dns_env']);
+                $key = md5($encoded === false ? serialize($cert['dns_env']) : $encoded);
+                $groups[$key] ??= ['count' => 0, 'server_id' => 0, 'cert' => null];
+                $groups[$key]['count']++;
+                if ((int) $server->id > $groups[$key]['server_id']) {
+                    $groups[$key]['server_id'] = (int) $server->id;
+                    $groups[$key]['cert'] = $cert;
+                }
             }
-            $key = md5(json_encode($cert['dns_env']));
-            $groups[$key] ??= ['count' => 0, 'server_id' => 0, 'cert' => null];
-            $groups[$key]['count']++;
-            if ((int) $server->id > $groups[$key]['server_id']) {
-                $groups[$key]['server_id'] = (int) $server->id;
-                $groups[$key]['cert'] = $cert;
-            }
-        }
+        });
         if (!$groups) {
             return null;
         }

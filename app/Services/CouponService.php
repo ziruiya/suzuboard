@@ -5,7 +5,6 @@ namespace App\Services;
 use App\Exceptions\ApiException;
 use App\Models\Coupon;
 use App\Models\Order;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 class CouponService
@@ -73,6 +72,16 @@ class CouponService
                 }
                 $order->discount_amount = $discountAmount;
                 break;
+            default:
+                // F-P-17-31: an unknown coupon type must not walk
+                // away with a consumed limit_use in exchange for
+                // zero discount. Refuse before any decrement.
+                Log::warning('coupon.use.unknown_type', [
+                    'coupon_id' => $this->coupon->id,
+                    'code' => $this->coupon->code,
+                    'type' => $this->coupon->type,
+                ]);
+                throw new ApiException(__('Invalid coupon'));
         }
         if ($order->discount_amount > $order->total_amount) {
             $order->discount_amount = $order->total_amount;
@@ -95,10 +104,16 @@ class CouponService
 
     public function getId()
     {
+        // F-P-17-32: an unknown code leaves $this->coupon null;
+        // surface the controlled ApiException check() would throw
+        // instead of a null dereference Error.
+        if (!$this->coupon) {
+            throw new ApiException(__('Invalid coupon'));
+        }
         return $this->coupon->id;
     }
 
-    public function getCoupon()
+    public function getCoupon(): ?Coupon
     {
         return $this->coupon;
     }
@@ -122,6 +137,9 @@ class CouponService
 
     public function checkLimitUseWithUser(): bool
     {
+        if (!$this->coupon) {
+            return false;
+        }
         $usedCount = Order::where('coupon_id', $this->coupon->id)
             ->where('user_id', $this->userId)
             ->whereNotIn('status', [Order::STATUS_CANCELLED])

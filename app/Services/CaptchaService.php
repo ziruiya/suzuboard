@@ -43,7 +43,7 @@ class CaptchaService
     public const ERR_CAPTCHA_EXPIRED = 'CAPTCHA_EXPIRED';
 
     /** Request attribute that carries the machine error code. */
-    public const REQUEST_ERROR_CODE_ATTRIBUTE = 'suzu_captcha_error_code';
+    public const REQUEST_ERROR_CODE_ATTRIBUTE = 'captcha_error_code';
 
     /**
      * Response data carrying the machine error code of a failed local
@@ -173,14 +173,35 @@ class CaptchaService
             return [false, [400, __('Invalid code is incorrect')]];
         }
 
-        $response = Http::post('https://challenges.cloudflare.com/turnstile/v0/siteverify', [
-            'secret' => admin_setting('turnstile_secret_key'),
-            'response' => $turnstileToken,
-            'remoteip' => $request->ip()
-        ]);
+        // F-P-17-06: a Turnstile outage (timeout / DNS / non-JSON or
+        // empty body) is a controlled verification failure, never an
+        // uncaught exception surfacing as a 500.
+        try {
+            $response = Http::timeout(10)->post('https://challenges.cloudflare.com/turnstile/v0/siteverify', [
+                'secret' => admin_setting('turnstile_secret_key'),
+                'response' => $turnstileToken,
+                'remoteip' => $request->ip()
+            ]);
+        } catch (\Throwable) {
+            return [false, [400, __('Invalid code is incorrect')]];
+        }
 
         $result = $response->json();
-        if (!$result['success']) {
+        if (!is_array($result) || empty($result['success'])) {
+            return [false, [400, __('Invalid code is incorrect')]];
+        }
+
+        // F-P-17-07: bind the token to this panel. When Cloudflare
+        // reports the hostname the token was solved on, it must be
+        // this site's host — a token minted for another site sharing
+        // the same secret does not pass here. (This panel's widget
+        // sets no action/cdata, so there is no action value to bind;
+        // hostname is the binding the response actually carries.)
+        $expectedHost = parse_url((string) config('app.url'), PHP_URL_HOST);
+        $hostname = $result['hostname'] ?? null;
+        if (is_string($expectedHost) && $expectedHost !== ''
+            && is_string($hostname) && $hostname !== ''
+            && strcasecmp($hostname, $expectedHost) !== 0) {
             return [false, [400, __('Invalid code is incorrect')]];
         }
 
@@ -230,7 +251,13 @@ class CaptchaService
             return [false, [400, __('Invalid code is incorrect')]];
         }
 
-        $recaptcha = new ReCaptcha(admin_setting('recaptcha_key'));
+        // F-P-17-08: the ReCaptcha constructor takes the v2 SECRET
+        // key. Prefer the explicitly named setting; the legacy
+        // 'recaptcha_key' setting has always fed this same
+        // constructor, so it is the secret too — never the site key
+        // (a site key stored here would fail every verification).
+        $recaptchaSecret = admin_setting('recaptcha_v2_secret_key') ?: admin_setting('recaptcha_key');
+        $recaptcha = new ReCaptcha($recaptchaSecret);
         $recaptchaResp = $recaptcha->verify($recaptchaData);
 
         if (!$recaptchaResp->isSuccess()) {

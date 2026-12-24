@@ -16,7 +16,7 @@ use Illuminate\Support\Facades\Log;
  *     Cloudflare token (CloudflareDns01Challenge), which never
  *     leaves the panel environment;
  *   - the ACME account key is generated and kept on the panel
- *     (storage/app/central-cert/), never in a node config;
+ *     (storage/app/acme/), never in a node config;
  *   - what reaches the node is exactly one thing: the issued
  *     certificate and its private key, as a cert_mode=content
  *     cert_config delivered over the existing authenticated
@@ -46,7 +46,7 @@ final class CentralCertIssuer
         $config = (array) config('suzu_endpoint.cloudflare.central_cert', []);
         $keyPath = (string) ($config['account_key_path'] ?? '');
         if ($keyPath === '') {
-            $keyPath = storage_path('app/central-cert/acme-account.pem');
+            $keyPath = storage_path('app/acme/account.pem');
         }
         $dns = new CloudflareDns01Challenge(
             pollIntervalSeconds: (int) ($config['propagation_poll_seconds'] ?? 5),
@@ -82,6 +82,14 @@ final class CentralCertIssuer
         if ($domain === '' || filter_var($domain, FILTER_VALIDATE_IP) !== false) {
             throw new AcmeException('Central issuance needs a DNS name, got: ' . $domain);
         }
+        // F-P-17-16: a real DNS-name check at the entry point. The
+        // value flows into the CSR openssl.cnf interpolation and the
+        // _acme-challenge record name downstream, so newlines,
+        // wildcards and malformed/overlong labels are refused here
+        // instead of reaching those sinks unchecked.
+        if (!self::isValidDnsName($domain)) {
+            throw new AcmeException('Central issuance needs a valid DNS name, got: ' . $domain);
+        }
         $email = admin_setting('machine_cert_email');
         if (empty($email)) {
             // Same metadata fallback as CertCredentialReference:
@@ -116,53 +124,83 @@ final class CentralCertIssuer
         return $result;
     }
 
+    /** Strict DNS name: dot-separated labels of [a-z0-9-], no leading/trailing hyphen per label, total <= 253. */
+    private static function isValidDnsName(string $domain): bool
+    {
+        if (strlen($domain) > 253 || !str_contains($domain, '.')) {
+            return false;
+        }
+        foreach (explode('.', $domain) as $label) {
+            if ($label === '' || strlen($label) > 63
+                || !preg_match('/\A[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\z/', $label)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** The ACME account key: load it, or generate it once on the panel (0600). */
     private static function loadOrCreateAccountKey(string $path): string
     {
-        if (is_file($path)) {
-            $pem = file_get_contents($path);
-            if (is_string($pem) && $pem !== '') {
-                return $pem;
-            }
-        }
+        // F-P-17-15: the exists-check and the create are one atomic
+        // sequence under an exclusive lock on a sibling lock file.
+        // Without it, two processes first-issuing concurrently each
+        // generate a key and the later write silently overwrites the
+        // key the earlier process may already have registered an
+        // ACME account with, desynchronising disk from account.
         $dir = dirname($path);
         if (!is_dir($dir) && !mkdir($dir, 0700, true) && !is_dir($dir)) {
             throw new AcmeException('Cannot create the central-cert storage directory: ' . $dir);
         }
-        $key = openssl_pkey_new([
-            'private_key_type' => OPENSSL_KEYTYPE_EC,
-            'curve_name' => 'prime256v1',
-        ]);
-        if ($key === false || !openssl_pkey_export($key, $pem)) {
-            throw new AcmeException('Failed to generate the ACME account key');
-        }
-        // F-P-17-14: never let the private key exist at umask
-        // permissions. Write to a temp file in the same directory,
-        // chmod 0600 BEFORE the key bytes land, verify chmod did not
-        // fail silently, then rename atomically into place.
-        $tmp = tempnam($dir, '.acme-key-');
-        if ($tmp === false) {
-            throw new AcmeException('Failed to allocate a temp file for the ACME account key');
+        $lockHandle = @fopen($path . '.lock', 'c');
+        if ($lockHandle === false || !flock($lockHandle, LOCK_EX)) {
+            throw new AcmeException('Cannot lock the central-cert account key store');
         }
         try {
-            if (!chmod($tmp, 0600)) {
-                throw new AcmeException('Failed to restrict permissions on the ACME account key file');
+            if (is_file($path)) {
+                $pem = file_get_contents($path);
+                if (is_string($pem) && $pem !== '') {
+                    return $pem;
+                }
             }
-            if (file_put_contents($tmp, $pem, LOCK_EX) === false) {
-                throw new AcmeException('Failed to persist the ACME account key');
+            $key = openssl_pkey_new([
+                'private_key_type' => OPENSSL_KEYTYPE_EC,
+                'curve_name' => 'prime256v1',
+            ]);
+            if ($key === false || !openssl_pkey_export($key, $pem)) {
+                throw new AcmeException('Failed to generate the ACME account key');
             }
-            if (!rename($tmp, $path)) {
-                throw new AcmeException('Failed to persist the ACME account key');
+            // F-P-17-14: never let the private key exist at umask
+            // permissions. Write to a temp file in the same directory,
+            // chmod 0600 BEFORE the key bytes land, verify chmod did not
+            // fail silently, then rename atomically into place.
+            $tmp = tempnam($dir, '.acme-key-');
+            if ($tmp === false) {
+                throw new AcmeException('Failed to allocate a temp file for the ACME account key');
             }
-            if (!chmod($path, 0600)) {
-                throw new AcmeException('Failed to restrict permissions on the ACME account key file');
+            try {
+                if (!chmod($tmp, 0600)) {
+                    throw new AcmeException('Failed to restrict permissions on the ACME account key file');
+                }
+                if (file_put_contents($tmp, $pem, LOCK_EX) === false) {
+                    throw new AcmeException('Failed to persist the ACME account key');
+                }
+                if (!rename($tmp, $path)) {
+                    throw new AcmeException('Failed to persist the ACME account key');
+                }
+                if (!chmod($path, 0600)) {
+                    throw new AcmeException('Failed to restrict permissions on the ACME account key file');
+                }
+            } finally {
+                if (is_file($tmp)) {
+                    @unlink($tmp);
+                }
             }
+            return $pem;
         } finally {
-            if (is_file($tmp)) {
-                @unlink($tmp);
-            }
+            flock($lockHandle, LOCK_UN);
+            fclose($lockHandle);
         }
-        return $pem;
     }
 
     /** @return array<string, mixed> */
@@ -186,7 +224,14 @@ final class CentralCertIssuer
         if (($current['account_url'] ?? null) === $accountUrl) {
             return;
         }
-        @file_put_contents($path, json_encode(['account_url' => $accountUrl]), LOCK_EX);
+        // F-P-17-17: a failed sidecar write must not be silent —
+        // losing account_url forces a fresh ACME account
+        // registration on the next run (Let's Encrypt rate limits),
+        // so the failure is logged where operators will see it.
+        if (@file_put_contents($path, json_encode(['account_url' => $accountUrl]), LOCK_EX) === false) {
+            Log::warning('central cert: failed to persist account url sidecar', ['path' => $path]);
+            return;
+        }
         @chmod($path, 0600);
     }
 }

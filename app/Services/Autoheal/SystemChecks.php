@@ -20,13 +20,13 @@ class SystemChecks
             DB::select('select 1');
             $results['database'] = ['ok', ['probe' => 'select 1']];
         } catch (\Throwable $e) {
-            $results['database'] = ['failed', ['error' => $e->getMessage()]];
+            $results['database'] = ['failed', ['error' => self::sanitizeError($e)]];
         }
         try {
             $backlog = \Illuminate\Support\Facades\Schema::hasTable('jobs') ? DB::table('jobs')->count() : 0;
             $results['queue_backlog'] = [$backlog > 1000 ? 'warning' : 'ok', ['jobs' => $backlog]];
         } catch (\Throwable $e) {
-            $results['queue_backlog'] = ['unknown', ['error' => $e->getMessage()]];
+            $results['queue_backlog'] = ['unknown', ['error' => self::sanitizeError($e)]];
         }
         $stuck = (new SimTransactions())->stuck();
         $results['transaction_recovery'] = [empty($stuck) ? 'ok' : 'warning', [
@@ -117,56 +117,19 @@ class SystemChecks
     }
 
     /**
-     * Read back the effective privileges of the runtime DB identity.
-     * Statuses:
-     * - dedicated_connection_verified: a dedicated identity whose grants
-     *   do not include write access outside autoheal_* tables (connection
-     *   layer only, R-04 - not full identity isolation).
-     * - code_guard_only: the runtime identity is broader (e.g. the panel
-     *   application user); in H0 the binding control is the ShadowAudit
-     *   code-level guard, and provisioning a dedicated least-privilege
-     *   identity is an H1 entry requirement. Reported honestly, with the
-     *   actual grants as evidence.
-     * - unknown: the grant set could not be read back.
+     * F-P-17-05: an exception message is diagnostic detail, not audit
+     * content. ShadowAudit rows are readable by a wider audience than
+     * the operator debugging the connection, so the persisted form is
+     * the exception class plus a truncated message with credential /
+     * host / address material redacted.
      */
-    private function runtimeIdentity(): array
+    private static function sanitizeError(\Throwable $e): string
     {
-        try {
-            $conn = DB::connection();
-            $driver = $conn->getDriverName();
-            if ($driver === 'mysql') {
-                $rows = $conn->select('SHOW GRANTS FOR CURRENT_USER()');
-                $grants = [];
-                foreach ($rows as $row) {
-                    $vals = array_values((array) $row);
-                    if ($vals) {
-                        $grants[] = (string) $vals[0];
-                    }
-                }
-                $user = (string) ($conn->selectOne('SELECT CURRENT_USER() AS u')->u ?? '');
-                $globalAll = collect($grants)->contains(fn ($g) => str_contains($g, 'ALL PRIVILEGES') && str_contains($g, 'ON *.*'));
-                $autohealOnly = !$globalAll && collect($grants)->every(function ($g) {
-                    return !preg_match('/\b(INSERT|UPDATE|DELETE|ALL PRIVILEGES)\b/', $g)
-                        || str_contains($g, 'autoheal_');
-                });
-                return [
-                    'status' => $autohealOnly ? 'dedicated_connection_verified' : 'code_guard_only',
-                    'detail' => [
-                        'driver' => 'mysql', 'current_user' => $user,
-                        'grants' => array_slice($grants, 0, 8), 'global_all_privileges' => $globalAll,
-                        'note' => $autohealOnly
-                            ? 'runtime grants carry no write outside autoheal_* tables'
-                            : 'runtime identity is the panel application user; H0 mitigation is the ShadowAudit code guard; dedicated least-privilege identity is an H1 entry requirement',
-                    ],
-                ];
-            }
-            return [
-                'status' => 'unknown',
-                'detail' => ['driver' => $driver, 'note' => 'grant readback not available for this driver'],
-            ];
-        } catch (\Throwable $e) {
-            return ['status' => 'unknown', 'detail' => ['error' => $e->getMessage()]];
-        }
+        $message = $e->getMessage();
+        $message = preg_replace('/\b(password|passwd|pwd)\b\s*[:=]\s*\S+/i', '$1=[redacted]', $message) ?? $message;
+        $message = preg_replace('/\b(host|hostname|server|dsn)\b\s*[:=]\s*\S+/i', '$1=[redacted]', $message) ?? $message;
+        $message = preg_replace('/\b\d{1,3}(?:\.\d{1,3}){3}\b/', '[ip]', $message) ?? $message;
+        return $e::class . ': ' . \Illuminate\Support\Str::limit($message, 200, '');
     }
 
     /** Register AUTOHEAL's own minimal credential identity (idempotent). */
@@ -214,7 +177,7 @@ class SystemChecks
      *   every LIVE probe point (one that reported within 7 days) is
      *   EXPECTED to probe EVERY published entry each cycle. NOTE
      *   (SC-01 root cause, 2026-12-06): probe hosts execute only the
-     *   entries configured in their local /etc/log0/probe.json - the
+     *   entries configured in their local probe configuration file - the
      *   panel does NOT push the published list. Registering an entry
      *   therefore requires a matching probe-host config rollout;
      *   pairs planned here but never executed surface as missed,
@@ -239,7 +202,14 @@ class SystemChecks
         $livePoints = DB::table('log_probe_results')
             ->where('checked_at', '>=', $now->subDays(7)->toDateTimeString())
             ->distinct()->pluck('probe_point')->all();
-        $entryIds = DB::table('log_entries')->pluck('entry_id')->map(fn ($e) => (int) $e)->all();
+        // F-P-17-03: load in chunks; the full entry/probe sets are
+        // never materialised as one result set in a single query.
+        $entryIds = [];
+        DB::table('log_entries')->orderBy('entry_id')->chunk(500, function ($rows) use (&$entryIds) {
+            foreach ($rows as $row) {
+                $entryIds[] = (int) $row->entry_id;
+            }
+        });
         $pairs = [];
         foreach ($livePoints as $point) {
             foreach ($entryIds as $entryId) {
@@ -251,13 +221,16 @@ class SystemChecks
         }
         $cutoffs = [];
         // Registry sync can refresh updated_at. Use it only for legacy rows without a lifecycle snapshot.
-        foreach (AutohealDb::table('autoheal_objects')->where('object_type', 'entry')
-            ->whereIn('lifecycle_state', ['RETIRED', 'DISABLED'])->get(['object_key', 'lifecycle_effective_at', 'updated_at']) as $row) {
-            $entryId = (int) substr($row->object_key, strlen('entry:'));
-            $cutoffs[$entryId] = CarbonImmutable::parse($row->lifecycle_effective_at ?? $row->updated_at, 'UTC');
-        }
+        AutohealDb::table('autoheal_objects')->where('object_type', 'entry')
+            ->whereIn('lifecycle_state', ['RETIRED', 'DISABLED'])->orderBy('object_key')
+            ->chunk(500, function ($rows) use (&$cutoffs) {
+                foreach ($rows as $row) {
+                    $entryId = (int) substr($row->object_key, strlen('entry:'));
+                    $cutoffs[$entryId] = CarbonImmutable::parse($row->lifecycle_effective_at ?? $row->updated_at, 'UTC');
+                }
+            });
         if (\Illuminate\Support\Facades\Schema::hasTable('log_entry_mappings')) {
-            $closedMappings = DB::table('log_entry_mappings as mapping')->whereNotNull('mapping.valid_to')
+            DB::table('log_entry_mappings as mapping')->whereNotNull('mapping.valid_to')
                 ->whereNotExists(function ($query) {
                     $query->selectRaw('1')->from('log_entry_mappings as other')
                         ->whereColumn('other.entry_id', 'mapping.entry_id')
@@ -265,24 +238,28 @@ class SystemChecks
                             $query->whereNull('other.valid_to')
                                 ->orWhereColumn('other.valid_from', '>', 'mapping.valid_from');
                         });
-                })->get(['mapping.entry_id', 'mapping.valid_to']);
-            foreach ($closedMappings as $mapping) {
-                $end = CarbonImmutable::parse($mapping->valid_to, 'UTC');
-                $cutoffs[$mapping->entry_id] = isset($cutoffs[$mapping->entry_id])
-                    ? $end->min($cutoffs[$mapping->entry_id]) : $end;
-            }
+                })->orderBy('mapping.entry_id')->chunk(500, function ($rows) use (&$cutoffs) {
+                    foreach ($rows as $mapping) {
+                        $end = CarbonImmutable::parse($mapping->valid_to, 'UTC');
+                        $cutoffs[$mapping->entry_id] = isset($cutoffs[$mapping->entry_id])
+                            ? $end->min($cutoffs[$mapping->entry_id]) : $end;
+                    }
+                });
         }
         // SUSPECT entries and WHEN each became suspect (M-12-R3): the
         // 1-minute cadence is planned from the moment the SUSPECT state
         // actually took effect (state_since), never earlier.
         $suspectSince = [];
         if (\Illuminate\Support\Facades\Schema::hasTable('autoheal_health_states')) {
-            foreach (AutohealDb::table('autoheal_objects as o')
+            AutohealDb::table('autoheal_objects as o')
                 ->join('autoheal_health_states as hs', 'hs.object_id', '=', 'o.id')
                 ->where('o.object_type', 'entry')->where('hs.health_state', 'SUSPECT')
-                ->select('o.object_key', 'hs.state_since')->get() as $row) {
-                $suspectSince[(int) substr($row->object_key, strlen('entry:'))] = CarbonImmutable::parse($row->state_since, 'UTC');
-            }
+                ->select('o.object_key', 'hs.state_since')->orderBy('o.object_key')
+                ->chunk(500, function ($rows) use (&$suspectSince) {
+                    foreach ($rows as $row) {
+                        $suspectSince[(int) substr($row->object_key, strlen('entry:'))] = CarbonImmutable::parse($row->state_since, 'UTC');
+                    }
+                });
         }
         $slotNow = $now->startOfHour()->addMinutes(intdiv($now->minute, 5) * 5);
         // Backfill direction (M-12-R3): start AT the watermark (minus a
@@ -329,9 +306,12 @@ class SystemChecks
         }
 
         $existing = [];
-        foreach (AutohealDb::table('autoheal_probe_runs')->whereBetween('scheduled_at', [$windowFrom->toDateTimeString(), $windowTo])->get() as $row) {
-            $existing[$row->probe_point . '|' . $row->entry_id . '|' . $row->scheduled_at] = $row;
-        }
+        AutohealDb::table('autoheal_probe_runs')->whereBetween('scheduled_at', [$windowFrom->toDateTimeString(), $windowTo])
+            ->orderBy('id')->chunk(500, function ($rows) use (&$existing) {
+                foreach ($rows as $row) {
+                    $existing[$row->probe_point . '|' . $row->entry_id . '|' . $row->scheduled_at] = $row;
+                }
+            });
         // Materialised history is part of the plan (M-12-R4): a slot
         // that already exists as a probe_runs row for a live pair stays
         // in the plan even when the entry's CURRENT health state would
@@ -372,8 +352,10 @@ class SystemChecks
         // otherwise to the 5-minute slot containing it - never to both,
         // and never re-attributed by a later cycle.
         $doneSet = [];
-        foreach (DB::table('log_probe_results')->whereBetween('checked_at', [$windowFrom->toDateTimeString(), $windowTo])
-            ->select('probe_point', 'entry_id', 'checked_at')->get() as $r) {
+        DB::table('log_probe_results')->whereBetween('checked_at', [$windowFrom->toDateTimeString(), $windowTo])
+            ->select('probe_point', 'entry_id', 'checked_at')->orderBy('checked_at')
+            ->chunk(500, function ($chunkRows) use (&$doneSet, $plan) {
+                foreach ($chunkRows as $r) {
             $pairKey = $r->probe_point . '|' . (int) $r->entry_id;
             if (!isset($plan[$pairKey])) {
                 continue;
@@ -386,7 +368,8 @@ class SystemChecks
             } elseif (isset($plan[$pairKey]['slots'][$slot5])) {
                 $doneSet[$pairKey . '|' . $slot5] = true;
             }
-        }
+                }
+            });
         foreach ($plan as $pairKey => $pairPlan) {
             $point = $pairPlan['point'];
             $entryId = $pairPlan['entry'];

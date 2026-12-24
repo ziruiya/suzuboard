@@ -43,6 +43,20 @@ final class AcmeClient
         if ($key === false) {
             throw new AcmeException('ACME account key is not a parseable private key');
         }
+        // F-P-17-12: the JWK this client builds is ES256-only (crv
+        // P-256, 32-byte coordinates, 32-byte signature parts), so
+        // the key constraint is enforced HERE, at construction:
+        // RSA keys and other EC curves (P-384 / P-521) are rejected
+        // up front instead of being silently mislabelled as P-256
+        // when jwk()/thumbprint() are first called.
+        $details = openssl_pkey_get_details($key);
+        if ($details === false || ($details['type'] ?? null) !== OPENSSL_KEYTYPE_EC) {
+            throw new AcmeException('ACME account key must be an EC private key');
+        }
+        $curve = (string) ($details['ec']['curve_name'] ?? '');
+        if (!in_array($curve, ['prime256v1', 'secp256r1'], true)) {
+            throw new AcmeException('ACME account key must use the P-256 curve (prime256v1); got curve: ' . ($curve !== '' ? $curve : 'unknown'));
+        }
         $this->accountKey = $key;
     }
 
@@ -283,7 +297,7 @@ final class AcmeClient
     private function directoryEntry(string $key): string
     {
         if ($this->directory === null) {
-            $response = Http::acceptJson()->get($this->directoryUrl);
+            $response = Http::acceptJson()->timeout(15)->get($this->directoryUrl);
             if (!$response->successful()) {
                 throw new AcmeException('ACME directory fetch failed with HTTP ' . $response->status());
             }
@@ -298,7 +312,7 @@ final class AcmeClient
 
     private function freshNonce(): string
     {
-        $response = Http::head($this->directoryEntry('newNonce'));
+        $response = Http::timeout(15)->head($this->directoryEntry('newNonce'));
         $nonce = $response->header('Replay-Nonce');
         if ($nonce === null || $nonce === '') {
             throw new AcmeException('ACME newNonce returned no Replay-Nonce header');
@@ -343,7 +357,7 @@ final class AcmeClient
                 'payload' => $payloadB64,
                 'signature' => self::b64u(self::derToRawEcdsa($der, 32)),
             ]);
-            $response = Http::withBody($body, 'application/jose+json')->post($url);
+            $response = Http::withBody($body, 'application/jose+json')->timeout(30)->post($url);
             $nextNonce = $response->header('Replay-Nonce');
             $this->nonce = $nextNonce !== null && $nextNonce !== '' ? $nextNonce : null;
 

@@ -8,6 +8,12 @@ class DevicePushDelivery
 {
     private const PENDING_KEY = 'device:push_pending_nodes';
 
+    /** F-P-17-35: per-node delivery hashes expire after 7 days without activity. */
+    private const STATE_TTL_SECONDS = 604800;
+
+    /** F-P-17-36: a single delivery round gives up after this many attempts. */
+    private const MAX_ATTEMPTS = 20;
+
     private static function key(int $nodeId): string
     {
         return "device:push_delivery:{$nodeId}";
@@ -17,14 +23,20 @@ class DevicePushDelivery
     {
         Redis::eval(<<<'LUA'
             local status = redis.call('HGET', KEYS[2], 'status')
+            local previous = status
             if ARGV[3] == '1' and status == 'awaiting_confirmation' then
                 status = 'applied'
             elseif status ~= 'applied' then
                 status = 'pending'
             end
+            if previous == 'applied' or previous == 'exhausted' or previous == false then
+                redis.call('HSET', KEYS[2], 'attempts', 0)
+            else
+                redis.call('HSETNX', KEYS[2], 'attempts', 0)
+            end
             redis.call('HINCRBY', KEYS[2], 'generation', 1)
-            redis.call('HSETNX', KEYS[2], 'attempts', 0)
             redis.call('HSET', KEYS[2], 'status', status, 'updated_at', ARGV[2])
+            redis.call('EXPIRE', KEYS[2], 604800)
             redis.call('SADD', KEYS[1], ARGV[1])
             LUA, 2, self::PENDING_KEY, self::key($nodeId), $nodeId, time(), $reported ? '1' : '0');
     }
@@ -35,6 +47,7 @@ class DevicePushDelivery
             if redis.call('HGET', KEYS[2], 'status') == 'awaiting_confirmation' then
                 redis.call('HINCRBY', KEYS[2], 'generation', 1)
                 redis.call('HSET', KEYS[2], 'status', 'pending', 'updated_at', ARGV[2])
+                redis.call('EXPIRE', KEYS[2], 604800)
                 redis.call('SADD', KEYS[1], ARGV[1])
             end
             LUA, 2, self::PENDING_KEY, self::key($nodeId), $nodeId, time());
@@ -55,8 +68,15 @@ class DevicePushDelivery
             if redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 0 then
                 return {}
             end
+            if tonumber(redis.call('HGET', KEYS[2], 'attempts') or '0') >= 20 then
+                redis.call('HSET', KEYS[2], 'status', 'exhausted', 'updated_at', ARGV[2])
+                redis.call('EXPIRE', KEYS[2], 604800)
+                redis.call('SREM', KEYS[1], ARGV[1])
+                return {}
+            end
             redis.call('HINCRBY', KEYS[2], 'attempts', 1)
             redis.call('HSET', KEYS[2], 'status', 'pending', 'updated_at', ARGV[2])
+            redis.call('EXPIRE', KEYS[2], 604800)
             return {redis.call('HGET', KEYS[2], 'generation') or '0', redis.call('HGET', KEYS[2], 'attempts')}
             LUA, 2, self::PENDING_KEY, self::key($nodeId), $nodeId, time());
 
@@ -68,11 +88,25 @@ class DevicePushDelivery
             local generation = redis.call('HGET', KEYS[2], 'generation') or '0'
             if generation == ARGV[3] and redis.call('HGET', KEYS[2], 'attempts') == ARGV[4] then
                 redis.call('HSET', KEYS[2], 'status', 'awaiting_confirmation', 'updated_at', ARGV[2])
+                redis.call('EXPIRE', KEYS[2], 604800)
                 redis.call('SREM', KEYS[1], ARGV[1])
             end
             LUA, 2, self::PENDING_KEY, self::key($nodeId), $nodeId, time(), ...$attempt);
 
         return true;
+    }
+
+    /**
+     * F-P-17-35: drop every trace of a node's delivery state (the
+     * pending-set member and the per-node hash). For node teardown;
+     * the 7-day TTL above bounds whatever teardown misses.
+     */
+    public static function forget(int $nodeId): void
+    {
+        Redis::eval(<<<'LUA'
+            redis.call('SREM', KEYS[1], ARGV[1])
+            redis.call('DEL', KEYS[2])
+            LUA, 2, self::PENDING_KEY, self::key($nodeId), $nodeId);
     }
 
     public static function get(int $nodeId): ?array

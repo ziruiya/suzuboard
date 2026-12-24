@@ -9,11 +9,21 @@ final class CustomHtmlSanitizer
 {
     private HtmlSanitizer $sanitizer;
 
+    /**
+     * F-P-17-34: bounded input. The previous -1 (unlimited) let an
+     * arbitrarily large stored/attacker-supplied announcement eat
+     * unbounded memory in sanitize(); 1 MiB is orders of magnitude
+     * above any real announcement while keeping the parse bounded.
+     * Input beyond the cap is truncated by the library, as with
+     * its own default limit — just at a deliberate bound.
+     */
+    private const MAX_INPUT_LENGTH = 1048576;
+
     public function __construct()
     {
         $config = (new HtmlSanitizerConfig())
             // Keep the full stored announcement instead of truncating at the library's default limit.
-            ->withMaxInputLength(-1)
+            ->withMaxInputLength(self::MAX_INPUT_LENGTH)
             ->allowElement('a', ['href', 'title'])
             ->allowElement('img', ['src', 'alt', 'title', 'width', 'height'])
             ->allowLinkSchemes(['http', 'https', 'mailto'])

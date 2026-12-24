@@ -87,13 +87,20 @@ final class CloudflareNodeTokenService
             foreach ($zoneIds as $zoneId) {
                 $resources["com.cloudflare.api.account.zone.{$zoneId}"] = '*';
             }
-            $prefix = (string) ($config['name_prefix'] ?? 'suzu-node-');
+            $prefix = (string) ($config['name_prefix'] ?? 'node-');
             $response = $this->request($minter)->post("/accounts/{$accountId}/tokens", [
                 // The random suffix keeps token names unique per
                 // issuance even when two nodes share a placeholder
                 // domain within the same second.
                 'name' => $prefix . $domain . '-' . now()->format('YmdHis')
                     . '-' . Str::lower(Str::random(6)),
+                // F-P-17-26: every minted token carries an expiry.
+                // A retired node's token must not stay valid
+                // forever on manual revocation alone; the default
+                // lifetime is one year (config token_ttl_days),
+                // after which the node simply re-mints on its next
+                // provisioning/renewal pass.
+                'expires_on' => now()->addDays(max(1, (int) ($config['token_ttl_days'] ?? 365)))->toIso8601String(),
                 'policies' => [[
                     'effect' => 'allow',
                     'resources' => $resources,
@@ -121,6 +128,7 @@ final class CloudflareNodeTokenService
         if ($this->zoneMap === null) {
             $map = [];
             $page = 1;
+            $totalPages = 1;
             do {
                 $response = $this->request($minter)->get('/zones', ['per_page' => 50, 'page' => $page]);
                 if (!$response->successful() || $response->json('success') !== true) {
@@ -134,6 +142,13 @@ final class CloudflareNodeTokenService
                 $totalPages = (int) $response->json('result_info.total_pages', 1);
                 $page++;
             } while ($page <= $totalPages && $page <= 20);
+            // F-P-17-27: same 20-page cap as the DNS-01 challenge
+            // service — past 1000 zones the map is silently
+            // incomplete, so log the truncation instead of letting
+            // later zones fall into the "no zone matches" path.
+            if ($totalPages > 20) {
+                Log::warning('cf node token: Cloudflare zone list truncated at the 20-page cap; zones beyond the first 1000 are invisible', ['total_pages' => $totalPages]);
+            }
             $this->zoneMap = $map;
         }
         return $this->zoneMap;
