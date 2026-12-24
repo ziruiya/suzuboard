@@ -43,6 +43,17 @@ class OpsRegistryServiceTest extends TestCase
         $this->localPath = $this->root . '/ops-registry.local.json';
         $this->snapshotDir = $this->root . '/snapshots';
 
+        // F-TP-11-09: if a previous run died between setUp and tearDown
+        // (fatal error / kill), its renamed-away registry directory is
+        // still sitting next to the real one: restore it BEFORE taking
+        // this run's backup, so a crashed run self-heals instead of
+        // leaving the fixture behind as the deployment source.
+        self::recoverStaleRegistryDir(storage_path('ops-registry'));
+        // A fatal error skips tearDown; a shutdown function does not.
+        register_shutdown_function(function (): void {
+            $this->restoreDeploymentState();
+        });
+
         // Command/guest tests resolve the container-bound service, which
         // reads the real deployment path: install the fixture registry
         // there (the pre-FIX-F1 production values are deployment data and
@@ -61,12 +72,26 @@ class OpsRegistryServiceTest extends TestCase
 
     protected function tearDown(): void
     {
+        $this->restoreDeploymentState();
+        parent::tearDown();
+    }
+
+    /**
+     * Idempotent restore of everything setUp replaced (F-TP-11-09).
+     * Called from tearDown and from a shutdown function, so a fatal
+     * error mid-test still restores the deployment surface; safe to
+     * call any number of times.
+     */
+    private function restoreDeploymentState(): void
+    {
         $registryDir = storage_path('ops-registry');
-        if (is_dir($registryDir)) {
-            $this->removeDir($registryDir);
-        }
         if ($this->registryDirBackup !== null) {
-            rename($this->registryDirBackup, $registryDir);
+            if (is_dir($registryDir)) {
+                $this->removeDir($registryDir);
+            }
+            if (is_dir($this->registryDirBackup)) {
+                rename($this->registryDirBackup, $registryDir);
+            }
             $this->registryDirBackup = null;
         }
         foreach ($this->fileBackups as $path => $content) {
@@ -77,8 +102,59 @@ class OpsRegistryServiceTest extends TestCase
             }
         }
         $this->fileBackups = [];
-        $this->removeDir($this->root);
-        parent::tearDown();
+        if (isset($this->root) && is_dir($this->root)) {
+            $this->removeDir($this->root);
+        }
+    }
+
+    /**
+     * Restore a registry directory left renamed by a crashed run
+     * (F-TP-11-09). The .bak-* sibling holds the pre-test original;
+     * whatever currently sits at the real path is leftover test state.
+     */
+    public static function recoverStaleRegistryDir(string $registryDir): void
+    {
+        $backups = glob($registryDir . '.bak-*') ?: [];
+        $backups = array_values(array_filter($backups, 'is_dir'));
+        if ($backups === []) {
+            return;
+        }
+        sort($backups);
+        $original = $backups[0];
+        if (is_dir($registryDir)) {
+            $items = new \RecursiveIteratorIterator(
+                new \RecursiveDirectoryIterator($registryDir, \FilesystemIterator::SKIP_DOTS),
+                \RecursiveIteratorIterator::CHILD_FIRST
+            );
+            foreach ($items as $item) {
+                $item->isDir() ? @rmdir($item->getPathname()) : @unlink($item->getPathname());
+            }
+            @rmdir($registryDir);
+        }
+        rename($original, $registryDir);
+    }
+
+    public function test_stale_registry_dir_from_crashed_run_is_recovered(): void
+    {
+        $base = sys_get_temp_dir() . '/ops-stale-' . uniqid('', true);
+        $dir = $base . '/ops-registry';
+        $bak = $dir . '.bak-deadbeef';
+        mkdir($bak, 0700, true);
+        file_put_contents($bak . '/registry-state.json', 'original');
+        // Case A: real dir missing entirely (crash before any publish).
+        self::recoverStaleRegistryDir($dir);
+        $this->assertFileExists($dir . '/registry-state.json');
+        $this->assertSame('original', (string) file_get_contents($dir . '/registry-state.json'));
+        $this->assertDirectoryDoesNotExist($bak);
+
+        // Case B: real dir exists but holds leftover test state.
+        mkdir($bak, 0700, true);
+        file_put_contents($bak . '/registry-state.json', 'original2');
+        file_put_contents($dir . '/registry-state.json', 'fixture-leftover');
+        self::recoverStaleRegistryDir($dir);
+        $this->assertFileExists($dir . '/registry-state.json');
+        $this->assertSame('original2', (string) file_get_contents($dir . '/registry-state.json'));
+        $this->removeDir($base);
     }
 
     private function backupFile(string $path): void
@@ -108,7 +184,12 @@ class OpsRegistryServiceTest extends TestCase
      * replaced by an example-domain counterpart, so consumer outputs can
      * be asserted equivalent to the baseline shape.
      */
-    private function fixture(): array
+    /**
+     * Single source of the example-domain fixture (F-TP-11-12):
+     * P11OpsStageGuardTest consumes this same method instead of
+     * keeping a second hand-copied roster that can drift silently.
+     */
+    public static function fixture(): array
     {
         return [
             'version' => 1,
@@ -614,6 +695,7 @@ class OpsRegistryServiceTest extends TestCase
         $data = $response->json('data');
         $this->assertArrayHasKey('tos_url', $data);
         $this->assertNull($data['tos_url']);
+        $this->assertGuestConfigKeySet($data);
     }
 
     // ------------------------------------------------------------------
@@ -630,6 +712,7 @@ class OpsRegistryServiceTest extends TestCase
         $data = $response->json('data');
         $this->assertArrayHasKey('tos_url', $data);
         $this->assertNull($data['tos_url']);
+        $this->assertGuestConfigKeySet($data);
     }
 
     public function test_guest_comm_config_tos_url_passes_through_when_configured(): void
@@ -639,6 +722,39 @@ class OpsRegistryServiceTest extends TestCase
         $response = $this->getJson('/api/v1/guest/comm/config');
         $response->assertOk();
         $response->assertJsonPath('data.tos_url', 'https://example.test/terms');
+        $this->assertGuestConfigKeySet($response->json('data'));
+    }
+
+    /**
+     * F-TP-11-10: the guest config endpoint is reachable without login,
+     * so its payload key set is a closed contract - any extra key
+     * (hosts, machine_channel, secret_refs, ...) is a public-surface
+     * information leak and must turn this suite red.
+     *
+     * @param  array<string, mixed>  $data
+     */
+    private function assertGuestConfigKeySet(array $data): void
+    {
+        $keys = array_keys($data);
+        sort($keys);
+        $this->assertSame([
+            'app_captcha_exempt',
+            'app_captcha_mode',
+            'app_description',
+            'app_url',
+            'captcha_type',
+            'email_whitelist_suffix',
+            'is_captcha',
+            'is_email_verify',
+            'is_invite_force',
+            'is_recaptcha',
+            'logo',
+            'recaptcha_site_key',
+            'recaptcha_v3_score_threshold',
+            'recaptcha_v3_site_key',
+            'tos_url',
+            'turnstile_site_key',
+        ], $keys, 'guest comm/config payload key set drifted - new keys on a public endpoint need explicit review');
     }
 
     public function test_ops_publish_overwrites_stale_settings_app_url_and_does_not_revert(): void

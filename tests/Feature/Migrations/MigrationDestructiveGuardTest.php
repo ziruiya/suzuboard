@@ -77,17 +77,70 @@ class MigrationDestructiveGuardTest extends TestCase
         ],
     ];
 
+    /**
+     * Every .php file under database/migrations, recursively (F-TP-11-04):
+     * a migration moved into a subdirectory must stay inside the scan.
+     *
+     * @return string[]
+     */
+    public static function migrationFiles(?string $base = null): array
+    {
+        $base ??= database_path("migrations");
+        $files = [];
+        $items = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($base, \FilesystemIterator::SKIP_DOTS)
+        );
+        foreach ($items as $item) {
+            if ($item->isFile() && str_ends_with($item->getFilename(), ".php")) {
+                $files[] = $item->getPathname();
+            }
+        }
+        sort($files);
+        return $files;
+    }
+
     public function test_every_migration_file_is_scanned(): void
     {
-        $files = glob(database_path("migrations/*.php"));
+        $files = self::migrationFiles();
         $this->assertNotEmpty($files, "no migration files found - guard would be vacuous");
-        $this->assertGreaterThanOrEqual(100, count($files));
+        // Every top-level file the old non-recursive glob saw is still scanned.
+        foreach (glob(database_path("migrations/*.php")) ?: [] as $topLevel) {
+            $this->assertContains($topLevel, $files, "top-level migration missing from recursive scan: " . basename($topLevel));
+        }
+        // No fixed total threshold: the count follows the tree, so a legal
+        // add/remove of a migration cannot turn this assertion red.
+        $this->assertGreaterThanOrEqual(count(glob(database_path("migrations/*.php")) ?: []), count($files));
+    }
+
+    public function test_migration_scan_recurses_into_subdirectories(): void
+    {
+        $base = sys_get_temp_dir() . "/migration-guard-scan-" . bin2hex(random_bytes(6));
+        mkdir($base . "/sub/deep", 0777, true);
+        try {
+            file_put_contents($base . "/a.php", "<?php // a");
+            file_put_contents($base . "/sub/b.php", "<?php // b");
+            file_put_contents($base . "/sub/deep/c.php", "<?php // c");
+            file_put_contents($base . "/sub/ignored.txt", "not a migration");
+            $found = array_map(
+                fn (string $path) => str_replace($base . "/", "", $path),
+                self::migrationFiles($base)
+            );
+            $this->assertSame(["a.php", "sub/b.php", "sub/deep/c.php"], $found);
+        } finally {
+            @unlink($base . "/a.php");
+            @unlink($base . "/sub/b.php");
+            @unlink($base . "/sub/deep/c.php");
+            @unlink($base . "/sub/ignored.txt");
+            @rmdir($base . "/sub/deep");
+            @rmdir($base . "/sub");
+            @rmdir($base);
+        }
     }
 
     public function test_no_unexempted_destructive_statement_in_any_migration(): void
     {
         $violations = [];
-        foreach (glob(database_path("migrations/*.php")) as $file) {
+        foreach (self::migrationFiles() as $file) {
             $lines = file($file, FILE_IGNORE_NEW_LINES);
             foreach (self::findDestructiveLines($lines) as $lineNo) {
                 if (self::isRegisteredLegacyRowDelete(basename($file), $lineNo, $lines[$lineNo - 1])) {
@@ -165,6 +218,49 @@ class MigrationDestructiveGuardTest extends TestCase
             }
         }
         return $hits;
+    }
+
+    public function test_detector_flags_multiline_statement_with_keyword_on_later_line(): void
+    {
+        // F-TP-11-03: the DB::statement buffer scan must see a destructive
+        // keyword that only appears on a continuation line.
+        $code = "DB::statement(\n"
+            . "    'DELETE FROM legacy_backup\n"
+            . "     WHERE created_at < 100');";
+        $this->assertSame([1], self::findDestructiveLines(explode("\n", $code)));
+
+        $code = "DB::unprepared(\n"
+            . "    'DROP TABLE\n"
+            . "     legacy_backup');";
+        $this->assertSame([1], self::findDestructiveLines(explode("\n", $code)));
+    }
+
+    public function test_detector_ignores_multiline_benign_statement(): void
+    {
+        $code = "DB::statement(\n"
+            . "    'SELECT * FROM v2_plan\n"
+            . "     WHERE id = 1');";
+        $this->assertSame([], self::findDestructiveLines(explode("\n", $code)));
+    }
+
+    public function test_detector_multiline_buffer_window_boundary(): void
+    {
+        // The buffer appends at most 15 lines past the DB::statement line:
+        // a keyword on the 15th following line is still seen, one on the
+        // 16th is outside the window (documented detector limit).
+        $inside = ["DB::statement("];
+        for ($k = 0; $k < 14; $k++) {
+            $inside[] = "    'SELECT 1";
+        }
+        $inside[] = "     DROP TABLE legacy_backup');";
+        $this->assertSame([1], self::findDestructiveLines($inside));
+
+        $outside = ["DB::statement("];
+        for ($k = 0; $k < 15; $k++) {
+            $outside[] = "    'SELECT 1";
+        }
+        $outside[] = "     DROP TABLE legacy_backup');";
+        $this->assertSame([], self::findDestructiveLines($outside));
     }
 
     public function test_detector_flags_unannotated_query_builder_delete(): void

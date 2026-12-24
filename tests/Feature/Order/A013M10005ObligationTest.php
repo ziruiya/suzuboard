@@ -124,12 +124,18 @@ class A013M10005ObligationTest extends EnterpriseTestCase
         $this->assertNull($enterpriseObligation->last_error);
         $this->assertNotNull($enterpriseObligation->done_at);
         Queue::assertPushedTimes(EnterpriseDeliveryVerifyJob::class, 1);
+        // F-TP-11-14: remember the callback count at the recovered state
+        // instead of pinning an absolute total - the invariant is that
+        // further drains add ZERO calls, however many legitimate calls
+        // the recovery itself needed.
+        $callsAfterRecovery = $state->calls;
+        $this->assertGreaterThanOrEqual(1, $callsAfterRecovery);
 
         // Repeated drain is a pure no-op (no duplicate job dispatch or supersede).
         OrderService::drainOpenObligationsForOrder($order->id);
         Artisan::call('suzu:drain-order-open-obligations', ['--no-backoff' => true]);
         Queue::assertPushedTimes(EnterpriseDeliveryVerifyJob::class, 1);
-        $this->assertSame(2, $state->calls);
+        $this->assertSame($callsAfterRecovery, $state->calls);
 
         // Direct re-entry idempotency check of the two underlying targets:
         // 1) EnterpriseDeliveryVerifyJob on already-DELIVERED intent is a no-op.
@@ -261,12 +267,13 @@ class A013M10005ObligationTest extends EnterpriseTestCase
         Artisan::call('suzu:drain-order-open-obligations', ['--no-backoff' => true]);
 
         $this->assertCount(1, $warnings);
-        $this->assertSame([
-            'obligation_id' => $obligation->id,
-            'order_id' => $order->id,
-            'type' => 'unknown_failing_type',
-            'attempts' => 0,
-        ], $warnings[0]);
+        // F-TP-11-15: pin the warning semantics key by key, not the exact
+        // context shape - a legitimate extra field (e.g. age_seconds)
+        // must not turn this test red.
+        $this->assertSame($obligation->id, $warnings[0]['obligation_id'] ?? null);
+        $this->assertSame($order->id, $warnings[0]['order_id'] ?? null);
+        $this->assertSame('unknown_failing_type', $warnings[0]['type'] ?? null);
+        $this->assertSame(0, $warnings[0]['attempts'] ?? null);
 
         // Drive up to MAX_ATTEMPTS (5) failures -> moves to STATUS_FAILED and stops retrying.
         for ($i = 0; $i < 6; $i++) {

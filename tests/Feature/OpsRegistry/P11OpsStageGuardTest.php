@@ -43,66 +43,21 @@ class P11OpsStageGuardTest extends TestCase
     }
 
     /**
-     * Self-contained example-domain fixture defaults (FIX2-P2).
+     * Example-domain fixture defaults (FIX2-P2).
      *
      * The repository config/ops-registry.php is a STRUCTURE-ONLY template
      * since FIX-F1: its empty app_url/hosts are invalid by construction and
-     * publish() rejects them, so this test must not include it. The fixture
-     * below mirrors the valid fixture shape used by
-     * OpsRegistryServiceTest (legal app_url/brand/hosts/machine_channel,
-     * example.com placeholders only; no real operational names).
+     * publish() rejects them, so this test must not include it. The
+     * fixture itself is shared with OpsRegistryServiceTest
+     * (legal app_url/brand/hosts/machine_channel, example.com
+     * placeholders only; no real operational names).
      */
     private function fixture(): array
     {
-        return [
-            'version' => 1,
-            'updated_at' => '2026-12-20',
-            'updated_by' => 'ops-registry-template',
-            'app_url' => 'https://www.example.com',
-            'brand' => [
-                'logo_url' => 'https://www.example.com/download/logo.png',
-                'site_name' => 'Example Site',
-                'subscribe_title' => 'Example Site',
-            ],
-            'download_urls' => [
-                'android' => '/app/example.apk',
-                'windows' => '/app/example-setup.exe',
-                'macos' => '/app/example.dmg',
-                'macos_intel' => '/app/example-intel.dmg',
-                'ios' => null,
-            ],
-            'hosts' => [
-                ['host' => 's1.example.com', 'status' => 'active', 'role' => 'issuance', 'probe' => 'subscribe_pull'],
-                ['host' => 's2.example.com', 'status' => 'active', 'role' => 'issuance', 'probe' => 'subscribe_pull'],
-                ['host' => 's3.example.com', 'status' => 'active', 'role' => 'issuance', 'probe' => 'subscribe_pull'],
-                ['host' => 's4.example.com', 'status' => 'active', 'role' => 'issuance', 'probe' => 'subscribe_pull'],
-                ['host' => 'web.example.com', 'status' => 'active', 'role' => 'portal', 'probe' => 'http200'],
-                ['host' => 'proxy.example.com', 'status' => 'active', 'role' => 'portal', 'probe' => 'http200'],
-                ['host' => 'www.example.com', 'status' => 'active', 'role' => 'portal', 'probe' => 'http200'],
-                ['host' => 'www.example.net', 'status' => 'active', 'role' => 'portal', 'probe' => 'http200', 'note' => 'machine channel landing, registered only'],
-                ['host' => 'cb.example.com', 'status' => 'active', 'role' => 'callback', 'probe' => 'callback_path', 'note' => 'payment callback, owned by payment change flow'],
-                ['host' => 'sub.example.org', 'status' => 'observing', 'role' => 'observing', 'probe' => 'observe_only', 'note' => 'independent system, registered only'],
-                ['host' => 'pay.example.org', 'status' => 'observing', 'role' => 'observing', 'probe' => 'observe_only', 'note' => 'independent system, registered only'],
-                ['host' => 'example.com', 'status' => 'observing', 'role' => 'portal', 'probe' => 'observe_only', 'note' => 'apex, observation only'],
-                ['host' => 'old1.example.org', 'status' => 'retired', 'role' => 'observing', 'probe' => 'observe_only'],
-                ['host' => 'old2.example.org', 'status' => 'retired', 'role' => 'observing', 'probe' => 'observe_only'],
-                ['host' => 'old3.example.org', 'status' => 'retired', 'role' => 'observing', 'probe' => 'observe_only'],
-                ['host' => 'old4.example.org', 'status' => 'retired', 'role' => 'observing', 'probe' => 'observe_only'],
-                ['host' => 'old5.example.org', 'status' => 'retired', 'role' => 'observing', 'probe' => 'observe_only'],
-                ['host' => 'old6.example.org', 'status' => 'retired', 'role' => 'observing', 'probe' => 'observe_only'],
-                ['host' => 'old7.example.org', 'status' => 'retired', 'role' => 'observing', 'probe' => 'observe_only'],
-                ['host' => 'old8.example.org', 'status' => 'retired', 'role' => 'observing', 'probe' => 'observe_only'],
-                ['host' => 'old9.example.org', 'status' => 'retired', 'role' => 'observing', 'probe' => 'observe_only'],
-                ['host' => 'mail.example.org', 'status' => 'observing', 'role' => 'observing', 'probe' => 'observe_only'],
-                ['host' => 'login.example.org', 'status' => 'observing', 'role' => 'observing', 'probe' => 'observe_only'],
-            ],
-            'machine_channel' => [
-                'panel_url' => 'https://www.example.net',
-                'note' => 'Read-only observation only in BRC phase 1; evaluated in phase 4.',
-            ],
-            'secret_refs' => [
-            ],
-        ];
+        // F-TP-11-12: single source - the roster lives in
+        // OpsRegistryServiceTest::fixture() only; this class used to
+        // carry a hand-copied duplicate that could drift silently.
+        return OpsRegistryServiceTest::fixture();
     }
 
     private function service(): OpsRegistryService
@@ -133,8 +88,25 @@ class P11OpsStageGuardTest extends TestCase
         $service = $this->publishedService();
         $service->setStage(OpsRegistryService::STAGE_DISTRIBUTED);
         $this->assertSame(OpsRegistryService::STAGE_DISTRIBUTED, $service->publishState()['stage']);
-        $this->expectException(OpsRegistryException::class);
-        $service->setStage(OpsRegistryService::STAGE_GENERATED);
+        try {
+            $service->setStage(OpsRegistryService::STAGE_GENERATED);
+            $this->fail('expected OpsRegistryException for a backwards stage move');
+        } catch (OpsRegistryException $e) {
+            // F-TP-11-13: the rejection must also leave the persisted
+            // stage untouched (expectException alone could not assert
+            // anything after the throw).
+            $this->assertSame(OpsRegistryService::STAGE_DISTRIBUTED, $service->publishState()['stage']);
+        }
+    }
+
+    public function test_fixture_is_the_shared_service_test_fixture(): void
+    {
+        // F-TP-11-12: shape pinned against the single source, so editing
+        // the shared roster is immediately visible in this suite too.
+        $fixture = $this->fixture();
+        $this->assertSame(OpsRegistryServiceTest::fixture(), $fixture);
+        $this->assertCount(23, $fixture['hosts']);
+        $this->assertSame('s1.example.com', $fixture['hosts'][0]['host']);
     }
 
     public function test_set_stage_forward_still_works(): void

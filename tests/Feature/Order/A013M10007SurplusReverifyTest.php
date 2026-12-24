@@ -17,6 +17,37 @@ class A013M10007SurplusReverifyTest extends TestCase
 {
     use RefreshDatabase;
 
+    /**
+     * F-TP-11-22: the proration in getSurplusValue() divides by the
+     * remaining seconds until user expiry, computed from now(). On the
+     * real clock, the seconds elapsed between creating an order and
+     * opening it shrink the reverified credit, so exact-value assertions
+     * could go red with no code change (and day-boundary crossings shift
+     * the ratio further). Freeze now() at the test's start instant:
+     * fixture timestamps are stored values built from time() offsets
+     * around that same instant, so create-time and open-time prorations
+     * divide over identical windows.
+     */
+    protected function setUp(): void
+    {
+        parent::setUp();
+        \Carbon\Carbon::setTestNow(\Carbon\Carbon::now());
+    }
+
+    protected function tearDown(): void
+    {
+        \Carbon\Carbon::setTestNow();
+        parent::tearDown();
+    }
+
+    public function test_clock_is_frozen_for_proration(): void
+    {
+        $this->assertNotNull(\Carbon\Carbon::getTestNow());
+        $first = now()->timestamp;
+        usleep(20000);
+        $this->assertSame($first, now()->timestamp);
+    }
+
     private function makePlan(array $overrides = []): Plan
     {
         return Plan::create(array_merge([

@@ -168,7 +168,11 @@ class A015AdminOrderUpdateRaceTest extends TestCase
             $this->assertTrue($blockedVerified, 'child was not proven blocked on the lock before the parent committed');
             $this->assertSame(200, $response->getStatusCode());
             $this->assertSame(400, $childData['status'] ?? null);
-            $this->assertSame('佣金已发放，不可再变更状态', $childData['message'] ?? null);
+            // F-TP-11-27: assert the rejection semantics, not the exact
+            // UI wording - a copy edit must not turn the race test red.
+            // (Final state below pins WHICH rejection fired.)
+            $this->assertNotEmpty($childData['message'] ?? null);
+            $this->assertNotSame('barrier timeout', $childData['message'] ?? null);
             $this->assertSame(2, (int) Order::findOrFail($order->id)->commission_status);
         } else {
             // Child process: waits until parent holds the lock inside DB::transaction,
@@ -232,7 +236,9 @@ class A015AdminOrderUpdateRaceTest extends TestCase
             $this->assertTrue(pcntl_wifexited($status) && pcntl_wexitstatus($status) === 0);
             $this->assertTrue($blockedVerified, 'child was not proven blocked on the lock before the parent committed');
             $this->assertSame(400, $childData['status'] ?? null);
-            $this->assertSame('只有已完成订单可以进入佣金发放队列', $childData['message'] ?? null);
+            // F-TP-11-27: semantics over exact wording (see above).
+            $this->assertNotEmpty($childData['message'] ?? null);
+            $this->assertNotSame('barrier timeout', $childData['message'] ?? null);
             $this->assertSame(0, (int) Order::findOrFail($order->id)->commission_status);
         } else {
             $deadline = microtime(true) + 10;

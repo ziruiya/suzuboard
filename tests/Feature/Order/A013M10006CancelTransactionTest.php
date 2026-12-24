@@ -264,27 +264,16 @@ class A013M10006CancelTransactionTest extends EnterpriseTestCase
             'updated_at' => time(),
         ]);
 
-        // Case 1: ordinary order with no intent and no fulfillment -> releaseHold not called.
-        $spy = new class(
-            app(EnterpriseInventoryService::class),
-            app(EnterpriseGroupMembershipService::class),
-            app(EnterpriseReplenishmentService::class),
-        ) extends EnterpriseAssignmentService {
-            public int $releaseCalls = 0;
-            // R2-P3-063 (F-P-19-21): signature synced to the bool-returning releaseHold; spy behaviour unchanged.
-            public function releaseHold(EnterpriseOrderIntent $intent, string $reason): bool
-            {
-                $this->releaseCalls++;
-                return parent::releaseHold($intent, $reason);
-            }
-        };
-        $this->app->instance(EnterpriseAssignmentService::class, $spy);
-
+        // Case 1: ordinary order with no intent and no fulfillment.
+        // F-TP-11-18: assert externally visible state only - the old
+        // version counted releaseHold() invocations on a spy, coupling
+        // this test to cancel()'s internal call pattern.
         $user1 = $this->makeUser();
         $ordinaryOrder = OrderService::createFromRequest($user1, $plainPlan, Plan::PERIOD_MONTHLY);
         $this->assertTrue((new OrderService($ordinaryOrder))->cancel());
         $this->assertSame(Order::STATUS_CANCELLED, (int) $ordinaryOrder->fresh()->status);
-        $this->assertSame(0, $spy->releaseCalls);
+        $this->assertSame(0, EnterpriseOrderIntent::where('order_id', $ordinaryOrder->id)->count());
+        $this->assertSame(0, MachineFulfillment::where('order_id', $ordinaryOrder->id)->count());
 
         // Case 2: non-HELD intent and non-WAITING_PAYMENT fulfillment remain untouched (no-op).
         $user2 = $this->makeUser();
@@ -306,7 +295,8 @@ class A013M10006CancelTransactionTest extends EnterpriseTestCase
 
         $this->assertTrue((new OrderService($order2))->cancel());
         $this->assertSame(Order::STATUS_CANCELLED, (int) $order2->fresh()->status);
-        $this->assertSame(1, $spy->releaseCalls);
+        // F-TP-11-18: the DELIVERED intent and the non-WAITING_PAYMENT
+        // fulfillment are the no-op surface - both must be untouched.
         $this->assertSame(EnterpriseOrderIntent::STATUS_DELIVERED, $intent2->fresh()->status);
         $this->assertSame(MachineFulfillment::STATUS_PAID_PENDING_PURCHASE, $fulfillment2->fresh()->status);
     }

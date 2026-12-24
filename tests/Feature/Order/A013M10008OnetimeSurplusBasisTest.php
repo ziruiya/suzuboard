@@ -105,7 +105,7 @@ class A013M10008OnetimeSurplusBasisTest extends TestCase
         $oneTimeOrder = OrderService::createFromRequest($user, $oldPlan, Plan::PERIOD_ONETIME);
         $this->assertTrue((new OrderService($oneTimeOrder))->paid('CB-008-SRC-' . $oneTimeOrder->trade_no, ['trade_no' => $oneTimeOrder->trade_no, 'paid_amount_cents' => (int) $oneTimeOrder->total_amount + (int) ($oneTimeOrder->handling_amount ?? 0), 'paid_currency' => 'CNY']));
 
-        // User consumed 100 GiB (50 GiB left of the original 200 GiB -> Wait: 100 GiB used -> 100 GiB unused -> 5000 surplus).
+        // User consumed 100 GiB of the original 200 GiB -> 100 GiB unused -> 5000 surplus.
         DB::table('v2_user')->where('id', $user->id)->update([
             'u' => 60 * self::GB,
             'd' => 40 * self::GB,
@@ -224,5 +224,45 @@ class A013M10008OnetimeSurplusBasisTest extends TestCase
         ]);
         $upgradeOverused = $this->stampLegacySurplus(OrderService::createFromRequest($user->fresh(), $newPlan, Plan::PERIOD_MONTHLY), $user->fresh());
         $this->assertSame(0, (int) $upgradeOverused->surplus_amount);
+    }
+
+    public function test_onetime_basis_flows_into_open_period_balance_credit(): void
+    {
+        // F-TP-11-24: the cases above stop at creation-time stamping (or
+        // cancel). This one opens the upgrade for real: the onetime basis
+        // must survive open-period reverification and land in the user's
+        // balance as surplus_credit, with the source order marked.
+        $oldPlan = $this->makePlan(['transfer_enable' => 200, 'prices' => [Plan::PERIOD_ONETIME => 100]]);
+        $newPlan = $this->makePlan(['transfer_enable' => 500, 'prices' => [Plan::PERIOD_MONTHLY => 20]]); // 2000 cents
+        $user = $this->makeUser(['expired_at' => 0]);
+
+        $oneTimeOrder = OrderService::createFromRequest($user, $oldPlan, Plan::PERIOD_ONETIME);
+        $this->assertTrue((new OrderService($oneTimeOrder))->paid('CB-008-OPEN-' . $oneTimeOrder->trade_no, ['trade_no' => $oneTimeOrder->trade_no, 'paid_amount_cents' => (int) $oneTimeOrder->total_amount + (int) ($oneTimeOrder->handling_amount ?? 0), 'paid_currency' => 'CNY']));
+
+        // 100 GiB used of the 200 GiB snapshot quota -> 5000 surplus.
+        DB::table('v2_user')->where('id', $user->id)->update([
+            'u' => 60 * self::GB,
+            'd' => 40 * self::GB,
+        ]);
+
+        $upgrade = $this->stampLegacySurplus(OrderService::createFromRequest($user->fresh(), $newPlan, Plan::PERIOD_MONTHLY), $user->fresh());
+        $this->assertSame(5000, (int) $upgrade->surplus_amount);
+        $this->assertSame(3000, (int) $upgrade->surplus_credit);
+        $this->assertSame(0, (int) $upgrade->total_amount);
+
+        // Shrink the source plan's CURRENT quota after creation: an
+        // open-period re-price off the current plan (100 GiB, fully used)
+        // would find zero surplus. The snapshot basis must still win.
+        $oldPlan->update(['transfer_enable' => 100]);
+
+        $balanceBefore = (int) $user->fresh()->balance;
+        $this->assertTrue((new OrderService($upgrade))->paid('CB-008-OPENUP-' . $upgrade->trade_no, ['trade_no' => $upgrade->trade_no, 'paid_amount_cents' => (int) $upgrade->total_amount + (int) ($upgrade->handling_amount ?? 0), 'paid_currency' => 'CNY']));
+
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $upgrade->fresh()->status);
+        $this->assertSame($balanceBefore + 3000, (int) $user->fresh()->balance);
+        $this->assertSame(Order::STATUS_DISCOUNTED, (int) $oneTimeOrder->fresh()->status);
+        // Creation-period fields were not rewritten by open().
+        $this->assertSame(5000, (int) $upgrade->fresh()->surplus_amount);
+        $this->assertSame(3000, (int) $upgrade->fresh()->surplus_credit);
     }
 }

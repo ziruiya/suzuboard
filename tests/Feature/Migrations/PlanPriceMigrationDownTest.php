@@ -100,7 +100,9 @@ class PlanPriceMigrationDownTest extends TestCase
         $this->migration()->down();
 
         $row = DB::table('v2_plan')->where('id', $id)->first();
-        $this->assertSame(999, (int) $row->month_price);
+        // F-TP-11-06: no (int) cast - the restored value must BE an int,
+        // not merely castable to one.
+        $this->assertSame(999, $row->month_price);
         $this->assertNull($row->quarter_price);
         $this->assertNull($row->half_year_price);
         $this->assertNull($row->year_price);
@@ -141,13 +143,32 @@ class PlanPriceMigrationDownTest extends TestCase
         $this->migration()->down();
 
         $row = DB::table('v2_plan')->where('id', $id)->first();
-        $this->assertSame(999, (int) $row->month_price);
-        $this->assertSame(1999, (int) $row->quarter_price);
-        $this->assertSame(2999, (int) $row->half_year_price);
-        $this->assertSame(10995, (int) $row->year_price);
-        $this->assertSame(29, (int) $row->two_year_price);
-        $this->assertSame(888, (int) $row->three_year_price);
-        $this->assertSame(499, (int) $row->onetime_price);
-        $this->assertSame(100, (int) $row->reset_price);
+        // F-TP-11-06: strict type+value, no (int) casts (see above).
+        $this->assertSame(999, $row->month_price);
+        $this->assertSame(1999, $row->quarter_price);
+        $this->assertSame(2999, $row->half_year_price);
+        $this->assertSame(10995, $row->year_price);
+        $this->assertSame(29, $row->two_year_price);
+        $this->assertSame(888, $row->three_year_price);
+        $this->assertSame(499, $row->onetime_price);
+        $this->assertSame(100, $row->reset_price);
+    }
+
+    public function test_zero_price_period_restores_zero_not_null(): void
+    {
+        // F-TP-11-07: a period explicitly priced at 0 in the prices JSON is
+        // a real (free) price, not a missing period: down() must restore
+        // integer 0, never NULL.
+        $id = $this->insertPlan(['monthly' => 0, 'yearly' => 0, 'onetime' => 0]);
+
+        $this->migration()->down();
+
+        $row = DB::table('v2_plan')->where('id', $id)->first();
+        $this->assertSame(0, $row->month_price);
+        $this->assertSame(0, $row->year_price);
+        $this->assertSame(0, $row->onetime_price);
+        $this->assertNull($row->quarter_price);
+        $this->assertNull($row->half_year_price);
+        $this->assertNull($row->reset_price);
     }
 }
