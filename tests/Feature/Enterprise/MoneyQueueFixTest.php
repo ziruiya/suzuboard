@@ -63,8 +63,11 @@ class MoneyQueueFixTest extends EnterpriseTestCase
     {
         $machineGroup = $this->makeGroup('独享整机交付组');
         $user = $this->makeUser(['group_id' => $machineGroup->id]);
-        $fulfillment = MachineFulfillment::forceCreate([
-            'order_id' => 987001,
+        // F-TP-05-25: the fulfillment must reference a real order row.
+        $machineOrder = OrderService::createFromRequest($user, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+        $machineOrder->forceFill(['status' => Order::STATUS_CANCELLED])->save(); // not an open order: the purchase below must not be blocked
+        $fulfillment = MachineFulfillment::create([
+            'order_id' => $machineOrder->id,
             'user_id' => $user->id,
             'plan_id' => $this->enterprisePlan->id,
             'region_code' => 'JP',

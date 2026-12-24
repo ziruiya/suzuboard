@@ -22,19 +22,23 @@ use Tests\TestCase;
 /**
  * Shared fixtures for the SB-ENT-INV-01 acceptance suite.
  *
- * Group layout mirrors production: 1 = ordinary, 2 = VIP/SVIP (the
- * enterprise_vip_group_id default), 5 = enterprise template group.
- * The network edge is faked: KitProbe always succeeds (unless $probeHealthy
- * is flipped) and reports the rule's target IP as the exit IP; DNS alias
- * creation always succeeds.
+ * Group layout mirrors production: ordinary, VIP/SVIP and enterprise
+ * template groups are created in that order and captured in properties
+ * ($ordinaryGroup / $vipGroup / $templateGroup); no test may assume
+ * their autoincrement ids (F-TP-05-17) — setUp binds the
+ * enterprise_vip_group_id setting to the actual VIP group id.
+ * The network edge is faked: KitProbe succeeds while the shared probe
+ * state is healthy ($this->probe->healthy, F-TP-05-13) and reports the
+ * rule's target IP as the exit IP; DNS alias creation succeeds while
+ * the shared DNS state allows it ($this->dnsState->succeeds, F-TP-05-16).
  */
 abstract class EnterpriseTestCase extends TestCase
 {
     use RefreshDatabase;
     use PaysOrderWithReconciledEvidence;
 
-    protected bool $probeHealthy = true;
     protected ?object $probe = null;
+    protected ?object $dnsState = null;
 
     protected ServerGroup $ordinaryGroup;
     protected ServerGroup $vipGroup;
@@ -79,19 +83,29 @@ abstract class EnterpriseTestCase extends TestCase
             }
         };
         $this->app->instance(KitProbe::class, $fakeProbe);
-        $this->app->instance(EnterpriseDnsService::class, new class implements EnterpriseDnsService {
+        $this->dnsState = new class extends \stdClass {
+            public bool $succeeds = true;
+        };
+        $dnsState = $this->dnsState;
+        $this->app->instance(EnterpriseDnsService::class, new class($dnsState) implements EnterpriseDnsService {
+            public function __construct(private object $state)
+            {
+            }
             public function ensureAlias(string $alias, string $targetHost): bool
             {
-                return true;
+                return $this->state->succeeds;
             }
         });
 
-        // Groups 1..5 in production order.
-        $this->ordinaryGroup = $this->makeGroup('普通组');            // 1
-        $this->vipGroup = $this->makeGroup('VIP组');                  // 2
-        $this->makeGroup('预留组3');                                   // 3
-        $this->makeGroup('预留组4');                                   // 4
-        $this->templateGroup = $this->makeGroup('企业模板组');         // 5
+        // Groups in production order; ids are captured, never assumed.
+        $this->ordinaryGroup = $this->makeGroup('普通组');
+        $this->vipGroup = $this->makeGroup('VIP组');
+        $this->makeGroup('预留组3');
+        $this->makeGroup('预留组4');
+        $this->templateGroup = $this->makeGroup('企业模板组');
+        // F-TP-05-17: bind the VIP setting to the real group id instead
+        // of relying on the production default (2) matching creation order.
+        $this->bindVipGroupSetting();
 
         $this->machine = ServerMachine::create([
             'name' => 'JP-LANDING-1',
@@ -125,6 +139,20 @@ abstract class EnterpriseTestCase extends TestCase
         $this->purpose->entry_port_base = 31000;
         $this->purpose->dns_alias_suffix = 'ent.example.com';
         $this->purpose->save();
+    }
+
+    /** Bind enterprise_vip_group_id to the captured VIP group id (F-TP-05-17). */
+    protected function bindVipGroupSetting(): void
+    {
+        try {
+            admin_setting(['enterprise_vip_group_id' => $this->vipGroup->id]);
+        } catch (\Throwable) {
+            // admin_setting() flushes through the redis cache store,
+            // unavailable in this test environment (no phpredis);
+            // Setting::load() falls back to the DB on cache failure,
+            // so a direct model write is still observed by reads.
+            \App\Models\Setting::createOrUpdate('enterprise_vip_group_id', $this->vipGroup->id);
+        }
     }
 
     protected function makeGroup(string $name): ServerGroup

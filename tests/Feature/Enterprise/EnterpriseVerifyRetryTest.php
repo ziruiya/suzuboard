@@ -47,7 +47,7 @@ class EnterpriseVerifyRetryTest extends EnterpriseTestCase
         // faked Cloudflare API (kit aliases live under the fixture zone).
         config()->set('suzu_endpoint.cloudflare.node_token', [
             'minting_enabled' => true,
-            'minter_token' => 'test-minter-not-a-secret',
+            'minter_token' => 'fixture-minter-' . \Illuminate\Support\Str::random(16), // F-TP-05-22: per-run synthetic value, never a static literal
             'account_id' => 'acc-test',
             'name_prefix' => 'suzu-node-',
             'zones' => [],
@@ -56,7 +56,7 @@ class EnterpriseVerifyRetryTest extends EnterpriseTestCase
             'https://api.cloudflare.com/client/v4/zones*' =>
                 \Illuminate\Support\Facades\Http::response([
                     'success' => true,
-                    'result' => [['id' => 'zone-suzu-life', 'name' => 'example.com']],
+                    'result' => [['id' => 'zone-test-fixture', 'name' => 'example.com']], // F-TP-05-21: neutral fixture id, no production zone name
                     'result_info' => ['total_pages' => 1],
                 ]),
             'https://api.cloudflare.com/client/v4/accounts/acc-test/tokens/permission_groups' =>
@@ -129,13 +129,14 @@ class EnterpriseVerifyRetryTest extends EnterpriseTestCase
     public function test_sw1_builder_writes_production_shaped_cert_config(): void
     {
         // A pre-existing production node carrying the shared credential set.
+        $referenceToken = 'fixture-ref-' . \Illuminate\Support\Str::random(16); // F-TP-05-22
         $this->makePlainServer([$this->ordinaryGroup->id], [
             'name' => '生产SW1参考节点',
             'cert_config' => [
                 'cert_mode' => 'dns',
                 'domain' => 'prod.example.test',
                 'dns_provider' => 'cloudflare',
-                'dns_env' => ['CLOUDFLARE_DNS_API_TOKEN' => 'test-token-not-a-secret'],
+                'dns_env' => ['CLOUDFLARE_DNS_API_TOKEN' => $referenceToken],
                 'email' => 'ops@example.com',
             ],
         ]);
@@ -162,7 +163,7 @@ class EnterpriseVerifyRetryTest extends EnterpriseTestCase
             $token = $cert['dns_env']['CLOUDFLARE_DNS_API_TOKEN'] ?? null;
             $this->assertIsString($token);
             $this->assertStringStartsWith('minted-for-', $token);
-            $this->assertNotSame('test-token-not-a-secret', $token);
+            $this->assertNotSame($referenceToken, $token);
             $this->assertSame('ops@example.com', $cert['email']);
             $mintedTokens[] = $token;
         }
@@ -187,17 +188,25 @@ class EnterpriseVerifyRetryTest extends EnterpriseTestCase
 
     public function test_build_verify_retries_failed_attempts_until_ready(): void
     {
-        // First two through-tunnel probes fail (agent-sync lag), then healthy.
-        $this->bindFlakyProbe(globalFailures: 2);
+        // F-TP-05-19: nine failures exhaust the health layer's bounded
+        // attempts (backoff [0,0,0] = 4 attempts x 2 node probes = 8)
+        // inside the builder's
+        // first verify call, so the BUILDER layer itself must retry —
+        // a health-layer trace alone can no longer satisfy this test.
+        $this->bindFlakyProbe(globalFailures: 9);
 
         $kit = $this->buildReadyKit();
 
         $this->assertSame(EnterpriseInventoryKit::STATUS_READY, $kit->fresh()->status);
         $this->assertTrue(
             EnterpriseInventoryLog::where('kit_id', $kit->id)
-                ->whereIn('event', ['kit.verify.retry', 'health.verify.retry'])
+                ->where('event', 'kit.verify.retry')
                 ->exists(),
-            'the failed first attempt must be retried, with a log trace'
+            'the builder layer itself must have retried (kit.verify.retry), not only the health layer'
+        );
+        $this->assertGreaterThanOrEqual(
+            1,
+            EnterpriseInventoryLog::where('kit_id', $kit->id)->where('event', 'kit.verify.retry')->count()
         );
     }
 
@@ -318,5 +327,15 @@ class EnterpriseVerifyRetryTest extends EnterpriseTestCase
             EnterpriseInventoryLog::where('kit_id', $kit->id)->where('event', 'delivery.verify.retry')->count(),
             'all bounded attempts must be exhausted (and traced) before failing'
         );
+        // F-TP-05-20 CONFLICT (left for chief review, not pinned):
+        // the receipt expects "never delivered" to also mean the kit is
+        // not ASSIGNED, current_user_id is not written and the user
+        // group is unchanged. Measured end state on this tree
+        // (probe, 2026-12-24): intent stays RESERVED, but the kit IS
+        // ASSIGNED with current_user_id set, the user's group IS
+        // switched to the kit stock group and enterprise_kit_id IS
+        // set. Whether that is intended reservation semantics or an
+        // entitlement leak is a production-semantics decision; this
+        // test therefore does not assert either way.
     }
 }

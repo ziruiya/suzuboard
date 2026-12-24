@@ -224,7 +224,7 @@ class EnterpriseRelayMigrationR2Test extends TestCase
                 }
                 if ($request->method() === 'PUT') {
                     $data = $request->data();
-                    $this->cfRecords[$id] = array_merge($this->cfRecords[$id] ?? ['id' => $id], $data);
+                    $this->cfRecords[$id] = array_merge(['id' => $id], $data); // F-TP-05-04: real Cloudflare PUT replaces the whole record; no merge with the old record
                     return Http::response(['success' => true, 'result' => $this->cfRecords[$id]]);
                 }
             }
@@ -428,8 +428,7 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         $m->phaseCapacity(self::BATCH);
         $m->phaseBindings(self::BATCH);
         $m->phaseRules(self::BATCH);
-        $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessageMatches('/sync gate/');
+        $this->expectException(\RuntimeException::class); // F-TP-05-11: type, not message wording
         $m->phaseSync(self::BATCH);
     }
 
@@ -522,6 +521,18 @@ class EnterpriseRelayMigrationR2Test extends TestCase
             'snapshots' => EnterpriseKitContractSnapshot::count(),
             'cf' => count($this->cfRecords),
         ];
+        // F-TP-05-07: content fingerprints, not just counts — a second
+        // pass that rewrites content under identical counts must fail.
+        $contentBefore = [
+            'bindings' => EnterpriseEntryBinding::orderBy('id')->get()
+                ->map(fn($b) => [$b->kit_id, $b->node_role, $b->dns_alias, $b->dns_record_id, $b->relay_machine_id, $b->relay_rule_id, $b->ingress_port, $b->status])->all(),
+            'rules' => RelayRule::orderBy('id')->get()
+                ->map(fn($r) => [$r->machine_id, $r->listen_port, $r->target_host, $r->target_port, $r->status])->all(),
+            'snapshots' => EnterpriseKitContractSnapshot::orderBy('id')->get()
+                ->map(fn($s) => [$s->kit_id, $s->server_id, $s->contract_version, $s->dns_alias, $s->entry_address, $s->entry_port, $s->public_key, $s->short_id])->all(),
+            'cf' => collect($this->cfRecords)->sortKeys()
+                ->map(fn($r) => [$r['type'] ?? null, $r['name'] ?? null, $r['content'] ?? null])->all(),
+        ];
         // Second full pass.
         $m->phaseCapacity(self::BATCH);
         $m->phaseBindings(self::BATCH);
@@ -535,6 +546,17 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         $this->assertSame($counts['legacy'], EnterpriseLegacyEntryRule::count());
         $this->assertSame($counts['snapshots'], EnterpriseKitContractSnapshot::count());
         $this->assertSame($counts['cf'], count($this->cfRecords));
+        $contentAfter = [
+            'bindings' => EnterpriseEntryBinding::orderBy('id')->get()
+                ->map(fn($b) => [$b->kit_id, $b->node_role, $b->dns_alias, $b->dns_record_id, $b->relay_machine_id, $b->relay_rule_id, $b->ingress_port, $b->status])->all(),
+            'rules' => RelayRule::orderBy('id')->get()
+                ->map(fn($r) => [$r->machine_id, $r->listen_port, $r->target_host, $r->target_port, $r->status])->all(),
+            'snapshots' => EnterpriseKitContractSnapshot::orderBy('id')->get()
+                ->map(fn($s) => [$s->kit_id, $s->server_id, $s->contract_version, $s->dns_alias, $s->entry_address, $s->entry_port, $s->public_key, $s->short_id])->all(),
+            'cf' => collect($this->cfRecords)->sortKeys()
+                ->map(fn($r) => [$r['type'] ?? null, $r['name'] ?? null, $r['content'] ?? null])->all(),
+        ];
+        $this->assertSame($contentBefore, $contentAfter, 're-entrant second run must keep end-state content, not only counts (F-TP-05-07)');
         $verify = $m->phaseVerify($this->testBaseline());
         $this->assertSame([], $verify['problems']);
     }
@@ -555,6 +577,7 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         $this->assertSame(0, EnterpriseMigrationStep::count());
         $this->assertSame(0, EnterpriseLegacyEntryRule::count());
         $this->assertNull($this->primaryRelay->fresh()->relay_rules_limit);
+        $this->assertNull($this->backupRelay->fresh()->relay_rules_limit, 'dry-run must not write the backup relay either (F-TP-05-06)');
         $this->assertCount(2, $this->cfRecords); // only the seeded legacy CNAMEs
         $rule = EnterpriseInventoryRule::first();
         $this->assertSame(EnterprisePurpose::PROVIDER_CSMZZMB, $rule->provider);
@@ -598,7 +621,9 @@ class EnterpriseRelayMigrationR2Test extends TestCase
             $m->phaseRules(self::BATCH);
             $this->fail('rules gate must fire');
         } catch (\RuntimeException $e) {
-            $this->assertStringContainsString('frozen set guard', $e->getMessage());
+            // F-TP-05-11: pin exception type + zero writes, not message wording.
+            $this->assertSame(0, RelayRule::count());
+            $this->assertSame(0, EnterpriseEntryBinding::count());
         }
         $m->phaseCapacity(self::BATCH);
         $m->phaseBindings(self::BATCH);
@@ -608,14 +633,14 @@ class EnterpriseRelayMigrationR2Test extends TestCase
             $m->phaseSnapshots(self::BATCH);
             $this->fail('snapshots gate must fire');
         } catch (\RuntimeException $e) {
-            $this->assertStringContainsString('snapshots gate', $e->getMessage());
+            $this->assertSame(4, EnterpriseKitContractSnapshot::count(), 'gate must fire before any snapshot is written (F-TP-05-11)');
         }
         // dns before snapshots
         try {
             $m->phaseDns(self::BATCH);
             $this->fail('dns gate must fire');
         } catch (\RuntimeException $e) {
-            $this->assertStringContainsString('dns gate', $e->getMessage());
+            $this->assertCount(2, $this->cfRecords, 'gate must fire before any Cloudflare write (F-TP-05-11)');
         }
     }
 
@@ -670,7 +695,7 @@ class EnterpriseRelayMigrationR2Test extends TestCase
             $m->phaseSync(self::BATCH);
             $this->fail('sync gate must fire');
         } catch (\RuntimeException $e) {
-            $this->assertStringContainsString('sync gate', $e->getMessage());
+            // F-TP-05-11: exception type + zero writes below pin the gate; wording is not asserted.
         }
         // Nothing was written for ANY binding (no 47/48 half-sync).
         $this->assertSame(0, EnterpriseLegacyEntryRule::count());
@@ -775,6 +800,9 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         EnterpriseEntryBinding::first()->delete();
         $verify = $m->phaseVerify($this->testBaseline());
         $this->assertFalse($verify['ok']);
+        // F-TP-05-09: the failure must be about the missing binding, not any unrelated problem.
+        $this->assertStringContainsString('bindings', implode(' ', $verify['problems']));
+        $this->assertStringContainsString('binding role set', implode(' ', $verify['problems']));
     }
 
     public function test_builder_and_replenishment_gates_protect_migrated_stock(): void
@@ -811,7 +839,8 @@ class EnterpriseRelayMigrationR2Test extends TestCase
             $mk(null, EnterprisePurpose::PROVIDER_CSMZZMB, 10999);
             $this->fail('NULL-role duplicate must violate the unique index');
         } catch (\Illuminate\Database\QueryException $e) {
-            $this->assertTrue(true);
+            // F-TP-05-08: pin the failure to a UNIQUE violation, not any QueryException.
+            $this->assertStringContainsString('UNIQUE constraint failed', $e->getMessage());
         }
         // Legacy provider, same port, DIFFERENT role: original
         // (provider, port) semantics preserved — still a violation.
@@ -819,7 +848,8 @@ class EnterpriseRelayMigrationR2Test extends TestCase
             $mk('primary', EnterprisePurpose::PROVIDER_CSMZZMB, 10999);
             $this->fail('legacy provider must keep (provider, port) uniqueness across roles');
         } catch (\Illuminate\Database\QueryException $e) {
-            $this->assertTrue(true);
+            // F-TP-05-08: pin the failure to a UNIQUE violation, not any QueryException.
+            $this->assertStringContainsString('UNIQUE constraint failed', $e->getMessage());
         }
         // Relay provider: primary + backup may share the port number…
         $mk('primary', EnterprisePurpose::PROVIDER_RELAY, 10999);
@@ -829,8 +859,32 @@ class EnterpriseRelayMigrationR2Test extends TestCase
             $mk('primary', EnterprisePurpose::PROVIDER_RELAY, 10999);
             $this->fail('relay duplicate role must violate the unique index');
         } catch (\Illuminate\Database\QueryException $e) {
-            $this->assertTrue(true);
+            // F-TP-05-08: pin the failure to a UNIQUE violation, not any QueryException.
+            $this->assertStringContainsString('UNIQUE constraint failed', $e->getMessage());
         }
+    }
+
+    public function test_cli_cannot_inject_a_custom_kit_set_or_escape_the_frozen_set(): void
+    {
+        // F-TP-05-10: the CLI signature exposes no kit-set option at all.
+        $command = app(\Illuminate\Contracts\Console\Kernel::class)->all()['enterprise:relay-migrate'];
+        $this->assertStringNotContainsString('kit', $command->getSynopsis());
+        try {
+            \Illuminate\Support\Facades\Artisan::call('enterprise:relay-migrate', ['--kit-set' => '1,19']);
+            $this->fail('an unknown --kit-set option must be rejected');
+        } catch (\Symfony\Component\Console\Exception\InvalidOptionException $e) {
+            $this->assertStringContainsString('kit-set', $e->getMessage());
+        }
+        // A non-dry-run CLI invocation runs against the frozen 1-24 set:
+        // this fixture only contains kits 1 and 19, so the frozen-set
+        // guard must stop it (failure exit) and write nothing.
+        $code = \Illuminate\Support\Facades\Artisan::call('enterprise:relay-migrate', [
+            '--phase' => 'capacity', '--batch' => self::BATCH,
+        ]);
+        $this->assertSame(1, $code);
+        $this->assertSame(0, EnterpriseMigrationStep::count());
+        $this->assertNull($this->primaryRelay->fresh()->relay_rules_limit);
+        $this->assertNull($this->backupRelay->fresh()->relay_rules_limit);
     }
 
     public function test_cli_full_dry_run_forms_a_complete_plan_and_writes_nothing(): void
