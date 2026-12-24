@@ -6,7 +6,6 @@ use App\Exceptions\ApiException;
 use App\Services\AuthService;
 use Auth;
 use Closure;
-use Illuminate\Support\Facades\Cache;
 
 class User
 {

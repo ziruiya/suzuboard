@@ -24,8 +24,21 @@ class ServerController extends Controller
             if ($customUrl !== '') {
                 $wsUrl = rtrim($customUrl, '/');
             } else {
+                // F-P-10-08: never reflect an unvalidated Host header into
+                // the ws_url. Prefer the configured app_url host; fall
+                // back to the request host only when it is a syntactically
+                // valid hostname/IP (with optional port).
                 $wsScheme = $request->isSecure() ? 'wss' : 'ws';
-                $wsUrl = "{$wsScheme}://{$request->getHttpHost()}/ws";
+                $appHost = parse_url((string) admin_setting('app_url', ''), PHP_URL_HOST);
+                if (!is_string($appHost) || $appHost === '') {
+                    $appHost = parse_url((string) config('app.url', ''), PHP_URL_HOST);
+                }
+                $host = is_string($appHost) && $appHost !== '' ? $appHost : $request->getHttpHost();
+                if (is_string($host) && preg_match('/\A(?:\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+)(?::\d{1,5})?\z/', $host)) {
+                    $wsUrl = "{$wsScheme}://{$host}/ws";
+                } else {
+                    return response()->json(['websocket' => $websocket]);
+                }
             }
 
             $websocket = [
@@ -44,6 +57,20 @@ class ServerController extends Controller
      */
     public function report(Request $request): JsonResponse
     {
+        // F-P-10-09: the HTTP entry point bounds the shape and size of
+        // every payload segment before ServerService sees it.
+        $request->validate([
+            'traffic' => 'nullable|array|max:10000',
+            'traffic.*' => 'array|max:2',
+            'traffic_batch' => 'nullable|array|max:10',
+            'traffic_batch.batch_id' => 'nullable|string|max:128',
+            'alive' => 'nullable|array|max:10000',
+            'alive_complete' => 'nullable|boolean',
+            'online' => 'nullable|array|max:10000',
+            'status' => 'nullable|array|max:100',
+            'metrics' => 'nullable|array|max:100',
+        ]);
+
         $node = $request->attributes->get('node_info');
 
         ServerService::touchNode($node);

@@ -15,9 +15,10 @@ class MailSend extends FormRequest
     {
         return [
             'type' => 'required|in:1,2,3,4',
-            'subject' => 'required',
-            'content' => 'required',
-            'receiver' => 'array'
+            'subject' => 'required|string|max:255',
+            'content' => 'required|string|max:65535',
+            'receiver' => 'nullable|array|max:10000',
+            'receiver.*' => 'email|max:255'
         ];
     }
 

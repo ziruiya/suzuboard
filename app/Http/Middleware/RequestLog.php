@@ -66,7 +66,10 @@ class RequestLog
         $response = $next($request);
 
         try {
-            $admin = $totp ? $request->user('sanctum') : $request->user();
+            // F-P-10-17: use the sanctum guard on every path — Admin
+            // middleware resolves the actor via sanctum, and the default
+            // guard is not guaranteed to be sanctum.
+            $admin = $request->user('sanctum');
             if (!$admin || !$admin->is_admin) {
                 return $response;
             }
@@ -83,7 +86,10 @@ class RequestLog
                 'method' => $request->method(),
                 'response_status' => $response->getStatusCode(),
                 'uri' => $totp ? $request->getPathInfo() : $this->sanitizeUri($request->getRequestUri()),
-                'request_data' => json_encode($data, JSON_UNESCAPED_UNICODE),
+                // F-P-10-18: never let invalid UTF-8 in the payload turn
+                // the audit row's request_data into a silent false/empty
+                // value; substitute invalid sequences and keep the row.
+                'request_data' => json_encode($data, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE),
                 'ip' => $request->getClientIp(),
                 'created_at' => time(),
                 'updated_at' => time(),
@@ -176,6 +182,12 @@ class RequestLog
         $query = [];
         parse_str(substr($uri, $qpos + 1), $query);
         $query = $this->sanitize($query);
+        // F-P-10-15: investigation reasons travel in the 'reason' query
+        // key (Log3InvestigationGate fallback) and must never be stored
+        // verbatim in the audit URI.
+        if (array_key_exists('reason', $query)) {
+            $query['reason'] = self::REDACTED;
+        }
         return $path . '?' . http_build_query($query);
     }
 

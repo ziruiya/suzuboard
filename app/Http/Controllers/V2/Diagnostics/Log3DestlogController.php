@@ -26,7 +26,7 @@ class Log3DestlogController extends Controller
                 'node_id' => (int) $command->node_id,
                 'event_ref' => $command->event_ref,
                 'entry_mapping_id' => (int) $command->entry_mapping_id,
-                'user_ids' => json_decode($command->user_ids, true, 16, JSON_THROW_ON_ERROR),
+                'user_ids' => $this->decodeUserIds($command->user_ids),
                 'window_start_utc' => $this->utc($command->window_start_utc),
                 'window_end_utc' => $this->utc($command->window_end_utc),
                 'reason' => $command->reason,
@@ -161,8 +161,11 @@ class Log3DestlogController extends Controller
                 'extended_reason' => null,
                 'deleted_at' => null,
             ]);
+            // F-P-10-01: chunked multi-row insert (500/chunk) instead of
+            // one INSERT per evidence row inside the transaction.
+            $insertRows = [];
             foreach ($rows as $row) {
-                DB::table('log3_evidence_rows')->insert([
+                $insertRows[] = [
                     'slice_id' => $sliceId,
                     'window_start_utc' => $this->strictUtcTimestamp($row['window_start_utc'])->toDateTimeString(),
                     'node_id' => $row['node_id'],
@@ -182,7 +185,10 @@ class Log3DestlogController extends Controller
                     'omitted_count' => $row['omitted_count'],
                     'category' => $row['category'],
                     'expires_at' => $evidenceExpiresAt,
-                ]);
+                ];
+            }
+            foreach (array_chunk($insertRows, 500) as $chunk) {
+                DB::table('log3_evidence_rows')->insert($chunk);
             }
             $this->audit('agent', (string) $machine->id, 'ingest', 'slice', (string) $sliceId,
                 ['command_id' => $command->id], null);
@@ -203,7 +209,7 @@ class Log3DestlogController extends Controller
         $body = $request->validate([
             'status' => ['required', 'string', 'in:uploaded,failed'],
             'slice_id' => ['nullable', 'integer'],
-            'detail' => ['nullable', 'string'],
+            'detail' => ['nullable', 'string', 'max:2000'],
         ]);
         $result = DB::transaction(function () use ($id, $body, $machine): array {
             $command = DB::table('log3_freeze_commands')
@@ -330,6 +336,7 @@ class Log3DestlogController extends Controller
             if ($row['dest_port'] > 65535
                 || !is_string($row['dest_domain']) || mb_strlen($row['dest_domain']) > 255
                 || !is_string($row['dest_ip']) || mb_strlen($row['dest_ip']) > 64
+                || !$this->isValidDestIp($row['dest_ip'])
                 || !is_string($row['fact_source']) || !in_array($row['fact_source'], $factSources, true)
                 || !is_bool($row['overflow'])
                 || !is_string($row['category']) || mb_strlen($row['category']) > 64) {
@@ -351,6 +358,20 @@ class Log3DestlogController extends Controller
 
         return $validated;
     }
+
+    /** F-P-10-04: dest_ip must be an IP literal (empty = unknown). */
+    private function isValidDestIp(mixed $value): bool
+    {
+        if (!is_string($value)) {
+            return false;
+        }
+        return $value === '' || filter_var($value, FILTER_VALIDATE_IP) !== false;
+    }
+
+    // F-P-10-04 (partial): dest_domain is NOT format-validated — it is
+    // an opaque evidence string whose exact bytes feed DestlogHash
+    // (pinned by Log3DestlogEvidenceTest: '<tag>&example.test' must
+    // ingest with hash_ok=true). Only dest_ip is format-checked.
 
     private function fitsDatabaseIntegerColumn(mixed $value, string $columnType): bool
     {
@@ -426,6 +447,22 @@ class Log3DestlogController extends Controller
         }
 
         return true;
+    }
+
+    /**
+     * F-P-10-03: a stored row with malformed user_ids JSON must degrade
+     * to an empty list instead of turning the whole commands() pull
+     * into a 500; rowsWithinCommandScope() already fails closed on
+     * the same decode, so both paths now share that口径.
+     */
+    private function decodeUserIds(mixed $raw): array
+    {
+        try {
+            $decoded = json_decode((string) $raw, true, 16, JSON_THROW_ON_ERROR);
+        } catch (\Throwable) {
+            return [];
+        }
+        return is_array($decoded) ? $decoded : [];
     }
 
     private function strictUtcTimestamp(string $value): ?CarbonImmutable

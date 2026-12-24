@@ -14,7 +14,8 @@ class KnowledgeCategorySort extends FormRequest
     public function rules()
     {
         return [
-            'knowledge_category_ids' => 'required|array'
+            'knowledge_category_ids' => 'required|array|min:1',
+            'knowledge_category_ids.*' => 'integer|min:1'
         ];
     }
 

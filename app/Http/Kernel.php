@@ -29,25 +29,19 @@ class Kernel extends HttpKernel
      * @var array<string, array<int, class-string|string>>
      */
     protected $middlewareGroups = [
+        // F-P-10-10: this panel is API-only. The web/api groups
+        // intentionally run only the middleware listed below; the stock
+        // Laravel session/cookie/CSRF stack is NOT part of the runtime
+        //口径 (authentication is token-based via route middleware) and
+        // rate limiting is declared per-route ('throttle' alias), not
+        // globally. The previously commented-out stock stack was removed
+        // so the file shows only what actually runs.
         'web' => [
-            //            \App\Http\Middleware\EncryptCookies::class,
-//            \Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse::class,
-//            \Illuminate\Session\Middleware\StartSession::class,
-            // \Illuminate\Session\Middleware\AuthenticateSession::class,
-//            \Illuminate\View\Middleware\ShareErrorsFromSession::class,
-//            \App\Http\Middleware\VerifyCsrfToken::class,
-//            \Illuminate\Routing\Middleware\SubstituteBindings::class,
             \App\Http\Middleware\ApplyRuntimeSettings::class,
         ],
 
         'api' => [
             \App\Http\Middleware\CookieAuthBridge::class,
-            //            \App\Http\Middleware\EncryptCookies::class,
-//            \Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse::class,
-//            \Illuminate\Session\Middleware\StartSession::class,
-            // \Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful::class,
-            // \Illuminate\Routing\Middleware\ThrottleRequests::class . ':api',
-            // \Illuminate\Routing\Middleware\SubstituteBindings::class,
             \App\Http\Middleware\ApplyRuntimeSettings::class,
             \App\Http\Middleware\ForceJson::class,
             \App\Http\Middleware\Language::class,

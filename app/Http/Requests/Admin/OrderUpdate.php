@@ -14,8 +14,8 @@ class OrderUpdate extends FormRequest
     public function rules()
     {
         return [
-            'status' => 'in:0,1,2,3',
-            'commission_status' => 'in:0,1,3'
+            'status' => 'required_without:commission_status|in:0,1,2,3',
+            'commission_status' => 'required_without:status|in:0,1,3'
         ];
     }
 

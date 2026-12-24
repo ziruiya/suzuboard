@@ -10,7 +10,7 @@ class ConfigSave extends FormRequest
     const RULES = [
         // invite & commission
         'invite_force' => '',
-        'invite_commission' => 'integer|nullable',
+        'invite_commission' => 'integer|nullable|min:0|max:100',
         'invite_gen_limit' => 'integer|nullable',
         'invite_never_expire' => '',
         'commission_first_time_enable' => '',
@@ -19,9 +19,9 @@ class ConfigSave extends FormRequest
         'commission_withdraw_method' => 'nullable|array',
         'withdraw_close_enable' => '',
         'commission_distribution_enable' => '',
-        'commission_distribution_l1' => 'nullable|numeric',
-        'commission_distribution_l2' => 'nullable|numeric',
-        'commission_distribution_l3' => 'nullable|numeric',
+        'commission_distribution_l1' => 'nullable|numeric|min:0|max:100',
+        'commission_distribution_l2' => 'nullable|numeric|min:0|max:100',
+        'commission_distribution_l3' => 'nullable|numeric|min:0|max:100',
         // site
         'logo' => 'nullable|url',
         'force_https' => '',
@@ -29,7 +29,7 @@ class ConfigSave extends FormRequest
         'app_name' => '',
         'app_description' => '',
         'app_url' => 'nullable|url',
-        'subscribe_url' => 'nullable',
+        'subscribe_url' => 'nullable|url',
         'try_out_enable' => '',
         'try_out_plan_id' => 'integer',
         'try_out_hour' => 'numeric',
@@ -62,30 +62,30 @@ class ConfigSave extends FormRequest
         'frontend_theme_color' => 'nullable|in:default,darkblue,black,green',
         'frontend_background_url' => 'nullable|url',
         // email
-        'email_host' => '',
-        'email_port' => '',
-        'email_username' => '',
-        'email_password' => '',
-        'email_encryption' => '',
-        'email_from_address' => '',
+        'email_host' => 'nullable|string|max:255',
+        'email_port' => 'nullable|integer|min:1|max:65535',
+        'email_username' => 'nullable|string|max:255',
+        'email_password' => 'nullable|string|max:255',
+        'email_encryption' => 'nullable|string|max:32',
+        'email_from_address' => 'nullable|email|max:255',
         'remind_mail_enable' => '',
         // telegram
         'telegram_bot_enable' => '',
-        'telegram_bot_token' => '',
+        'telegram_bot_token' => 'nullable|string|max:255',
         'telegram_webhook_url' => 'nullable|url',
         'telegram_discuss_id' => '',
         'telegram_channel_id' => '',
         'telegram_discuss_link' => 'nullable|url',
-        // support bridge (ticket-bridge, @suzucs_bot)
+        // support bridge
         'support_bridge_bot_token' => 'nullable|string|max:255',
         'support_bridge_chat_id' => 'nullable|integer',
         // app
-        'windows_version' => '',
-        'windows_download_url' => '',
-        'macos_version' => '',
-        'macos_download_url' => '',
-        'android_version' => '',
-        'android_download_url' => '',
+        'windows_version' => 'nullable|string|max:64',
+        'windows_download_url' => 'nullable|url|max:2048',
+        'macos_version' => 'nullable|string|max:64',
+        'macos_download_url' => 'nullable|url|max:2048',
+        'android_version' => 'nullable|string|max:64',
+        'android_download_url' => 'nullable|url|max:2048',
         // safe
         'email_whitelist_enable' => 'boolean',
         'email_whitelist_suffix' => 'nullable|array',
@@ -93,13 +93,13 @@ class ConfigSave extends FormRequest
         'captcha_enable' => 'boolean',
         'captcha_type' => 'in:recaptcha,turnstile,recaptcha-v3',
         'recaptcha_enable' => 'boolean',
-        'recaptcha_key' => '',
-        'recaptcha_site_key' => '',
-        'recaptcha_v3_secret_key' => '',
-        'recaptcha_v3_site_key' => '',
+        'recaptcha_key' => 'nullable|string|max:255',
+        'recaptcha_site_key' => 'nullable|string|max:255',
+        'recaptcha_v3_secret_key' => 'nullable|string|max:255',
+        'recaptcha_v3_site_key' => 'nullable|string|max:255',
         'recaptcha_v3_score_threshold' => 'numeric|min:0|max:1',
-        'turnstile_secret_key' => '',
-        'turnstile_site_key' => '',
+        'turnstile_secret_key' => 'nullable|string|max:255',
+        'turnstile_site_key' => 'nullable|string|max:255',
         'email_verify' => 'bool',
         'safe_mode_enable' => 'boolean',
         'register_limit_by_ip_enable' => 'boolean',
@@ -128,6 +128,29 @@ class ConfigSave extends FormRequest
         return array_replace(self::RULES, [
             'subscribe_template_singbox' => ['nullable', new SingBoxTemplate()],
         ]);
+    }
+
+    /**
+     * F-P-10-28: the three distribution tiers are percentages of one
+     * commission — individually bounded (0..100 above) and their sum
+     * must not exceed 100.
+     */
+    public function withValidator($validator): void
+    {
+        $validator->after(function ($validator): void {
+            $sum = 0.0;
+            $seen = false;
+            foreach (['commission_distribution_l1', 'commission_distribution_l2', 'commission_distribution_l3'] as $field) {
+                $value = $this->input($field);
+                if ($value !== null && $value !== '' && is_numeric($value)) {
+                    $sum += (float) $value;
+                    $seen = true;
+                }
+            }
+            if ($seen && $sum > 100.0) {
+                $validator->errors()->add('commission_distribution_l1', '三级分销比例合计不能超过100%');
+            }
+        });
     }
 
     public function messages()

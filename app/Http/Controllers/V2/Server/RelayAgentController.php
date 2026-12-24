@@ -45,13 +45,15 @@ class RelayAgentController extends Controller
 
     public function ack(Request $request, RelayConfigService $config): JsonResponse
     {
+        // F-P-10-07: authenticate first (see MachineController F-P-10-05)
+        // and bound every free-text field that reaches storage/logs.
+        $machine = $this->authenticateMachine($request);
         $request->validate([
             'version' => 'required|integer|min:1',
-            'hash' => 'nullable|string',
+            'hash' => 'nullable|string|max:128',
             'applied' => 'required|boolean',
-            'error' => 'nullable|string',
+            'error' => 'nullable|string|max:2000',
         ]);
-        $machine = $this->authenticateMachine($request);
         $ok = $config->handleAck(
             $machine,
             (int) $request->input('version'),
@@ -67,10 +69,11 @@ class RelayAgentController extends Controller
 
     public function traffic(Request $request, RelayTrafficService $traffic): JsonResponse
     {
+        $machine = $this->authenticateMachine($request);
         $request->validate([
             'batches' => 'required|array|min:1|max:500',
-            'batches.*.rule_code' => 'required|string',
-            'batches.*.boot_id' => 'required|string',
+            'batches.*.rule_code' => 'required|string|max:128',
+            'batches.*.boot_id' => 'required|string|max:128',
             'batches.*.seq' => 'required|integer|min:0',
             'batches.*.period_start' => 'required|integer|min:1',
             'batches.*.period_end' => 'required|integer|min:1',
@@ -78,7 +81,6 @@ class RelayAgentController extends Controller
             'batches.*.bytes_out' => 'required|integer|min:0',
             'batches.*.connections' => 'nullable|integer|min:0',
         ]);
-        $machine = $this->authenticateMachine($request);
         $result = $traffic->ingest($machine, (array) $request->input('batches'));
         return response()->json(['data' => $result]);
     }
@@ -96,7 +98,7 @@ class RelayAgentController extends Controller
         $machine = ServerMachine::where('id', $request->input('machine_id'))
             ->first();
 
-        if (!TokenMatcher::matches($machine?->token, $request->input('token')) || !$machine->is_active) {
+        if ($machine === null || !TokenMatcher::matches($machine->token, $request->input('token')) || !$machine->is_active) {
             abort(403, 'Machine not found or disabled');
         }
 

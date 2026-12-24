@@ -18,7 +18,9 @@ class RedirectIfAuthenticated
     public function handle($request, Closure $next, $guard = null)
     {
         if (Auth::guard($guard)->check()) {
-            return redirect('/home');
+            // F-P-10-16: '/home' is a stock Laravel template target and
+            // is not a route of this API panel; redirect to the root.
+            return redirect('/');
         }
 
         return $next($request);

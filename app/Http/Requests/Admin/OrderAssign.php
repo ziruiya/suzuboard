@@ -16,7 +16,7 @@ class OrderAssign extends FormRequest
     public function rules()
     {
         return [
-            'plan_id' => 'required',
+            'plan_id' => 'required|integer|exists:v2_plan,id',
             'email' => 'required|email:strict|max:64',
             'total_amount' => [
                 'required',

@@ -71,7 +71,11 @@ class Client
      */
     private function isSubscriptionDocumentRoute($request): bool
     {
+        // F-P-10-13: match the getVersion route by its exact trailing
+        // segments instead of a substring anywhere in the URI, so an
+        // unrelated route that merely contains 'getVersion' is not
+        // silently excluded from pull counting.
         $uri = $request->route() ? (string) $request->route()->uri() : $request->path();
-        return !str_contains($uri, 'getVersion');
+        return !($uri === 'app/getVersion' || str_ends_with($uri, '/app/getVersion'));
     }
 }

@@ -44,6 +44,11 @@ class MachineController extends Controller
      */
     public function status(Request $request): JsonResponse
     {
+        // F-P-10-05: authenticate before validating the payload, matching
+        // nodes() in this file, so unauthenticated callers cannot probe
+        // the validation schema via 422-vs-403 responses.
+        $machine = $this->authenticateMachine($request);
+
         $request->validate([
             'cpu' => 'required|numeric|min:0|max:100',
             'mem.total' => 'required|integer|min:0',
@@ -56,7 +61,6 @@ class MachineController extends Controller
             'net.out_speed' => 'nullable|numeric|min:0',
         ]);
 
-        $machine = $this->authenticateMachine($request);
         $recordedAt = now()->timestamp;
 
         $loadStatus = [
@@ -132,7 +136,9 @@ class MachineController extends Controller
         $machine = ServerMachine::where('id', $request->input('machine_id'))
             ->first();
 
-        if (!TokenMatcher::matches($machine?->token, $request->input('token')) || !$machine->is_active) {
+        // F-P-10-06: explicit null short-circuit; do not rely on
+        // TokenMatcher::matches() returning false for a missing machine.
+        if ($machine === null || !TokenMatcher::matches($machine->token, $request->input('token')) || !$machine->is_active) {
             abort(403, 'Machine not found or disabled');
         }
 

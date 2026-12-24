@@ -7,13 +7,16 @@ use App\Models\Server as ServerModel;
 use App\Services\NodeCredentialService;
 use App\Services\ServerService;
 use App\Support\AuthTransport;
-use App\Support\TokenMatcher;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 
 /**
- * @deprecated use {@see ServerV2}
+ * Legacy server middleware. NOTE (F-P-10-20): despite the former
+ * \@deprecated tag, this class is still a LIVE path — Kernel registers
+ * it as the 'server' alias and V1 agent routes resolve through it.
+ * Do not delete or bypass it without migrating those routes to
+ * ServerV2 ('server.v2').
  */
 class Server
 {

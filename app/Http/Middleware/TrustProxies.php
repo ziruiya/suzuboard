@@ -32,26 +32,50 @@ class TrustProxies extends Middleware
         "104.24.0.0/14",
         "172.64.0.0/13",
         "131.0.72.0/22",
-        // 保留既有私网段（含回环）。同机 nginx/Caddy 走回环，整体移除会中断客户端 IP 解析。
-        "10.0.0.0/8",
-        "172.16.0.0/12",
-        "192.168.0.0/16",
-        "169.254.0.0/16",
+        // F-P-10-24: only loopback is trusted unconditionally. Whole
+        // private ranges (10/8, 172.16/12, 192.168/16, 169.254/16) are
+        // no longer trusted by default: any peer that can reach the
+        // origin from inside the network (including an SSRF landing
+        // point) could otherwise forge X-Forwarded-* and thus the
+        // client IP / host / scheme. Deployments whose reverse proxy
+        // genuinely sits on a private address must list that exact
+        // address/range in config/trustedproxy-private.php (see the
+        // constructor below).
         "127.0.0.0/8",
+        "::1/128",
     ];
 
     public function __construct()
     {
-        $this->proxies = array_merge($this->proxies, require config_path('trustedproxy-bunny.php'));
+        // F-P-10-23: the generated Bunny range file is optional at
+        // runtime — a missing file must degrade to the static list
+        // above, never fatal every request in the constructor.
+        $bunnyFile = config_path('trustedproxy-bunny.php');
+        if (is_file($bunnyFile)) {
+            $bunny = require $bunnyFile;
+            if (is_array($bunny)) {
+                $this->proxies = array_merge($this->proxies, $bunny);
+            }
+        }
+        $privateFile = config_path('trustedproxy-private.php');
+        if (is_file($privateFile)) {
+            $private = require $privateFile;
+            if (is_array($private)) {
+                $this->proxies = array_merge($this->proxies, $private);
+            }
+        }
     }
 
     /**
      * 代理头映射
      * @var int
      */
+    // F-P-10-24: X-Forwarded-Host is no longer trusted — host判定 must
+    // not be forgeable by a proxy peer (see ServerController handshake,
+    // F-P-10-08). FOR / PORT / PROTO / AWS_ELB remain for the listed
+    // CDN ranges above.
     protected $headers =
     Request::HEADER_X_FORWARDED_FOR |
-    Request::HEADER_X_FORWARDED_HOST |
     Request::HEADER_X_FORWARDED_PORT |
     Request::HEADER_X_FORWARDED_PROTO |
     Request::HEADER_X_FORWARDED_AWS_ELB;

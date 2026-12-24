@@ -14,7 +14,8 @@ class KnowledgeSort extends FormRequest
     public function rules()
     {
         return [
-            'knowledge_ids' => 'required|array'
+            'knowledge_ids' => 'required|array|min:1',
+            'knowledge_ids.*' => 'integer|min:1'
         ];
     }
 

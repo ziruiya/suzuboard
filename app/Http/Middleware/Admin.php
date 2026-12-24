@@ -2,7 +2,6 @@
 
 namespace App\Http\Middleware;
 
-use App\Exceptions\ApiException;
 use Illuminate\Support\Facades\Auth;
 use Closure;
 use App\Models\User;

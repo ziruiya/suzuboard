@@ -44,10 +44,17 @@ class ServerV2
         $nodeId = $request->input('node_id');
         $serverInfo = ($nodeId === null || $nodeId === '') ? null : ServerService::getServer($nodeId);
 
+        // F-P-10-21: classify the credential exactly once and reuse the
+        // result for both validation and the credential_class attribute,
+        // so the two can never diverge.
+        $credentialClass = ($nodeId === null || $nodeId === '')
+            ? null
+            : NodeCredentialService::classify($serverInfo, $request->input('token'));
+
         $request->validate([
             'token' => [
                 'string', 'required',
-                function ($attribute, $value, $fail) use ($serverInfo, $isHandshake) {
+                function ($attribute, $value, $fail) use ($serverInfo, $isHandshake, $credentialClass) {
                     if ($isHandshake && $serverInfo === null) {
                         if (!NodeCredentialService::verifyGlobal($value)
                             || NodeCredentialService::legacyDeadlinePassed()) {
@@ -55,7 +62,7 @@ class ServerV2
                         }
                         return;
                     }
-                    if (NodeCredentialService::classify($serverInfo, $value) === 'invalid') {
+                    if ($credentialClass === 'invalid') {
                         $fail("Invalid {$attribute}");
                     }
                 },
@@ -75,8 +82,7 @@ class ServerV2
         // F-C-01-1: record how this request authenticated so the config
         // response can withhold cert_config.key_content from the legacy
         // global server token (see NodeCredentialService).
-        $request->attributes->set('credential_class',
-            NodeCredentialService::classify($serverInfo, $request->input('token')));
+        $request->attributes->set('credential_class', $credentialClass);
     }
 
     public function authenticateByMachine(Request $request): void

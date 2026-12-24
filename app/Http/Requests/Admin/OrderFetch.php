@@ -14,9 +14,10 @@ class OrderFetch extends FormRequest
     public function rules()
     {
         return [
+            'filter' => 'nullable|array|max:20',
             'filter.*.key' => 'required|in:email,trade_no,status,commission_status,user_id,invite_user_id,callback_no,commission_balance',
             'filter.*.condition' => 'required|in:>,<,=,>=,<=,模糊,!=',
-            'filter.*.value' => ''
+            'filter.*.value' => 'nullable|string|max:255'
         ];
     }
 

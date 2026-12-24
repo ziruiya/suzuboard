@@ -23,6 +23,13 @@ class Log3InvestigationGate
 
         $reason = \App\Support\Log3Reason::decodeFromHeader($request->header('X-Log3-Reason'));
         if (!is_string($reason) || trim($reason) === '') {
+            // F-P-10-15 (partial): the query fallback is retained because
+            // the investigation workbench is a browser page navigation
+            // that cannot set custom headers (existing page-flow tests
+            // pin this). The audit-log leak vector is closed in
+            // RequestLog::sanitizeUri(), which now masks the 'reason'
+            // query key; proxy/access-log exposure of query reasons
+            // remains a registered residual for the reviewer.
             $reason = $request->query('reason');
         }
         if (!is_string($reason) || trim($reason) === '') {

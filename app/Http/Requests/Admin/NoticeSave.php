@@ -14,10 +14,11 @@ class NoticeSave extends FormRequest
     public function rules()
     {
         return [
-            'title' => 'required',
-            'content' => 'required',
+            'title' => 'required|string|max:255',
+            'content' => 'required|string|max:65535',
             'img_url' => 'nullable|url',
-            'tags' => 'nullable|array'
+            'tags' => 'nullable|array|max:100',
+            'tags.*' => 'string|max:64'
         ];
     }
 

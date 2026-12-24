@@ -14,14 +14,20 @@ class CouponGenerate extends FormRequest
     public function rules()
     {
         return [
-            'generate_count' => 'nullable|integer|max:500',
-            'name' => 'required',
+            'generate_count' => 'nullable|integer|min:1|max:500',
+            'name' => 'required|string|max:255',
             'type' => 'required|in:1,2',
-            'value' => 'required|integer',
+            // F-P-10-29: value is cents for type 1 and a percentage for
+            // type 2 — never negative, and a percentage never above 100.
+            'value' => ['required', 'integer', 'min:0', function ($attribute, $value, $fail): void {
+                if ((int) $this->input('type') === 2 && (int) $value > 100) {
+                    $fail('比例型优惠券的值不能超过100');
+                }
+            }],
             'started_at' => 'required|integer',
-            'ended_at' => 'required|integer',
-            'limit_use' => 'nullable|integer',
-            'limit_use_with_user' => 'nullable|integer',
+            'ended_at' => 'required|integer|after_or_equal:started_at',
+            'limit_use' => 'nullable|integer|min:0',
+            'limit_use_with_user' => 'nullable|integer|min:0',
             'limit_plan_ids' => 'nullable|array',
             'limit_period' => 'nullable|array',
             'code' => ''
