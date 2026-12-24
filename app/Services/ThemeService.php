@@ -86,7 +86,11 @@ class ThemeService
                 ) {
                     return [];
                 }
-                $config = $this->readConfigFile($name);
+                // F-P-32-19: read the config from the directory that
+                // was actually enumerated, not by name through
+                // getThemePath() — a same-named system theme would
+                // otherwise shadow the user theme's config in the list.
+                $config = $this->readConfigFromDirectory($dir);
                 if (!$config) {
                     return [];
                 }
@@ -115,6 +119,12 @@ class ThemeService
             $configFile = $contents . '/' . $configFile;
             $source = dirname($configFile);
             $config = json_decode(File::get($configFile), true);
+            // F-P-32-16: a scalar JSON document is not a theme config;
+            // indexing it with a string key would raise a TypeError
+            // instead of the controlled 'Invalid theme name' outcome.
+            if (!is_array($config)) {
+                throw new Exception('Invalid theme config');
+            }
             $name = $config['name'] ?? null;
             if (!is_string($name) || !preg_match('/\A[A-Za-z0-9_-]+\z/', $name)) {
                 throw new Exception('Invalid theme name');
@@ -192,7 +202,13 @@ class ThemeService
                 $this->cleanupThemeFiles($currentTheme);
             }
 
+            // F-P-32-18: clear the target's previous public copy first,
+            // otherwise files deleted from the new theme version keep
+            // being served from public/theme/<theme>.
             $targetPath = public_path('theme/' . $theme);
+            if (File::exists($targetPath)) {
+                File::deleteDirectory($targetPath);
+            }
             if (!File::copyDirectory($themePath, $targetPath)) {
                 throw new Exception('Failed to copy theme files');
             }
@@ -243,7 +259,12 @@ class ThemeService
             }
 
             $this->cleanupThemeFiles($theme);
-            File::deleteDirectory($themePath);
+            // F-P-32-17: only clear the stored setting once the
+            // directory is actually gone; a failed delete must not
+            // fork the setting from the filesystem state.
+            if (!File::deleteDirectory($themePath)) {
+                throw new Exception('Failed to delete theme directory');
+            }
             admin_setting([self::SETTING_PREFIX . $theme => null]);
             return true;
 
@@ -266,15 +287,28 @@ class ThemeService
      */
     public function getThemePath(string $theme): ?string
     {
+        // F-P-32-14 (extending the FIX-P11 name guard to every path
+        // consumer): an unvalidated name, a symlinked theme directory,
+        // or a directory whose real path escapes the theme roots must
+        // never be resolved as a theme path — exists(), getConfig(),
+        // updateConfig() and readConfigFile() all build on this.
         $this->assertValidThemeName($theme);
-        $systemPath = base_path(self::SYSTEM_THEME_DIR . $theme);
-        if (File::exists($systemPath)) {
-            return $systemPath;
-        }
 
-        $userPath = base_path(self::USER_THEME_DIR . $theme);
-        if (File::exists($userPath)) {
-            return $userPath;
+        foreach ([
+            base_path(self::SYSTEM_THEME_DIR),
+            base_path(self::USER_THEME_DIR),
+        ] as $rootPath) {
+            $candidate = $rootPath . $theme;
+            if (is_link($candidate) || !File::exists($candidate)) {
+                continue;
+            }
+            $realRoot = realpath($rootPath);
+            $realCandidate = realpath($candidate);
+            if ($realRoot === false || $realCandidate === false
+                || !str_starts_with($realCandidate, rtrim($realRoot, '/') . '/')) {
+                continue;
+            }
+            return $candidate;
         }
 
         return null;
@@ -350,7 +384,24 @@ class ThemeService
         }
 
         $file = $themePath . '/' . self::CONFIG_FILE;
-        return File::exists($file) ? json_decode(File::get($file), true) : null;
+        return File::exists($file) ? $this->decodeConfig(File::get($file)) : null;
+    }
+
+    private function readConfigFromDirectory(string $dir): ?array
+    {
+        $file = $dir . '/' . self::CONFIG_FILE;
+        return File::exists($file) ? $this->decodeConfig(File::get($file)) : null;
+    }
+
+    /**
+     * F-P-32-15: json_decode(..., true) can yield a scalar for a
+     * scalar JSON document; the ?array return type would turn that
+     * into a TypeError instead of the callers' "invalid config" path.
+     */
+    private function decodeConfig(string $contents): ?array
+    {
+        $decoded = json_decode($contents, true);
+        return is_array($decoded) ? $decoded : null;
     }
 
     /**

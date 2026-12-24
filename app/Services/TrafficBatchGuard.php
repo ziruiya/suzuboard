@@ -8,6 +8,7 @@ use App\Jobs\StatUserJob;
 use App\Jobs\TrafficFetchJob;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * Transactional accounting claims and durable receipts for identified batches.
@@ -16,6 +17,13 @@ use Illuminate\Support\Facades\Log;
  */
 class TrafficBatchGuard
 {
+    // F-P-32-30: the batches table name lives in exactly one place.
+    // (The name itself is baked into the deployed schema; renaming it
+    // is a production migration decision outside this batch — the
+    // residual fingerprint in the schema is registered in the build
+    // report for main-review adjudication.)
+    public const TABLE = 'suzu_traffic_batches';
+
     public const PROCESSOR_FETCH = 'traffic_fetch';
     public const PROCESSOR_STAT_USER = 'stat_user';
     public const PROCESSOR_STAT_SERVER = 'stat_server';
@@ -86,7 +94,7 @@ class TrafficBatchGuard
      */
     public static function claim(string $batchHash, int $serverId, string $processor): bool
     {
-        $inserted = DB::table('suzu_traffic_batches')->insertOrIgnore([
+        $inserted = DB::table(self::TABLE)->insertOrIgnore([
             'batch_hash' => $batchHash,
             'server_id' => $serverId,
             'processor' => $processor,
@@ -100,7 +108,7 @@ class TrafficBatchGuard
         // driver ignored the insert for a non-uniqueness reason) must
         // fail loudly so the job retries instead of silently dropping
         // the batch.
-        $exists = DB::table('suzu_traffic_batches')
+        $exists = DB::table(self::TABLE)
             ->where('batch_hash', $batchHash)
             ->where('processor', $processor)
             ->exists();
@@ -136,7 +144,7 @@ class TrafficBatchGuard
         }
         $status = self::claimIdentified($batchKey, $serverId, $processor, $contentHash);
         if ($status === self::CLAIM_CONFLICT) {
-            \Illuminate\Support\Facades\Log::error('traffic batch conflict: same batch id, different content', [
+            Log::error('traffic batch conflict: same batch id, different content', [
                 'server_id' => $serverId,
                 'batch_id' => $batchId,
                 'processor' => $processor,
@@ -159,6 +167,18 @@ class TrafficBatchGuard
      * content_hash column (migration 000008); rows claimed before that
      * column existed carry NULL and fall back to plain replay handling.
      */
+    /**
+     * F-P-32-26: Schema::hasColumn() issues a fresh structure query on
+     * every call in Laravel; claimIdentified() sits on the traffic
+     * report hot path, so the answer is memoized for the process.
+     */
+    private static ?bool $contentHashColumnMemo = null;
+
+    private static function hasContentHashColumn(): bool
+    {
+        return self::$contentHashColumnMemo ??= Schema::hasColumn(self::TABLE, 'content_hash');
+    }
+
     public static function claimIdentified(string $batchKey, int $serverId, string $processor, ?string $contentHash): string
     {
         $row = [
@@ -167,7 +187,7 @@ class TrafficBatchGuard
             'processor' => $processor,
             'created_at' => time(),
         ];
-        $hasContentHashColumn = \Illuminate\Support\Facades\Schema::hasColumn('suzu_traffic_batches', 'content_hash');
+        $hasContentHashColumn = self::hasContentHashColumn();
         if ($hasContentHashColumn) {
             $row['content_hash'] = $contentHash;
         }
@@ -175,11 +195,11 @@ class TrafficBatchGuard
         // SB-TA-005: conflict-tolerant insert (see claim()); the
         // follow-up read below is a plain SELECT in a healthy
         // transaction, never a probe inside an aborted one.
-        $inserted = DB::table('suzu_traffic_batches')->insertOrIgnore($row);
+        $inserted = DB::table(self::TABLE)->insertOrIgnore($row);
         if ($inserted === 1) {
             return self::CLAIM_OK;
         }
-        $existing = DB::table('suzu_traffic_batches')
+        $existing = DB::table(self::TABLE)
             ->where('batch_hash', $batchKey)
             ->where('processor', $processor)
             ->first();
@@ -199,7 +219,16 @@ class TrafficBatchGuard
 
     public static function reserveReceipt(string $receiptHash, int $serverId, string $batchId, string $digest): bool
     {
-        $table = DB::table('suzu_traffic_batches');
+        // F-P-32-28: the lockForUpdate() read below only serializes
+        // inside an explicit transaction; in autocommit the lock was
+        // released at statement end and the digest comparison was
+        // never actually serialized.
+        return DB::transaction(fn () => self::reserveReceiptInTransaction($receiptHash, $serverId, $batchId, $digest));
+    }
+
+    private static function reserveReceiptInTransaction(string $receiptHash, int $serverId, string $batchId, string $digest): bool
+    {
+        $table = DB::table(self::TABLE);
         $inserted = $table->insertOrIgnore([
             'batch_hash' => $receiptHash,
             'server_id' => $serverId,
@@ -269,7 +298,7 @@ class TrafficBatchGuard
         // persistence failure still throws out of insertOrIgnore and
         // the caller surfaces it as an HTTP error, so the agent keeps
         // the batch — only the uniqueness replay is absorbed.
-        $inserted = DB::table('suzu_traffic_batches')->insertOrIgnore([
+        $inserted = DB::table(self::TABLE)->insertOrIgnore([
             'batch_hash' => $batchKey,
             'server_id' => $serverId,
             'processor' => self::PROCESSOR_INBOX,
@@ -282,7 +311,7 @@ class TrafficBatchGuard
         if ($inserted === 1) {
             return self::RECEIPT_OK;
         }
-        $existing = DB::table('suzu_traffic_batches')
+        $existing = DB::table(self::TABLE)
             ->where('batch_hash', $batchKey)
             ->where('processor', self::PROCESSOR_INBOX)
             ->first();
@@ -296,8 +325,22 @@ class TrafficBatchGuard
         if ($stored !== null && $contentHash !== null && !hash_equals((string) $stored, $contentHash)) {
             return self::RECEIPT_CONFLICT;
         }
+        // F-P-32-31: receipt_hash is part of the replay contract too.
+        // A different non-null receipt hash for the same batch is a
+        // conflict, not a silent ignore; a missing one is backfilled
+        // atomically under a row lock instead of a lock-free update
+        // whose winner depended on statement timing.
+        if ($receiptHash !== null && $existing->receipt_hash !== null
+            && !hash_equals((string) $existing->receipt_hash, $receiptHash)) {
+            return self::RECEIPT_CONFLICT;
+        }
         if ($receiptHash !== null && $existing->receipt_hash === null) {
-            DB::table('suzu_traffic_batches')->where('id', $existing->id)->update(['receipt_hash' => $receiptHash]);
+            DB::transaction(function () use ($existing, $receiptHash) {
+                $row = DB::table(self::TABLE)->where('id', $existing->id)->lockForUpdate()->first();
+                if ($row && $row->receipt_hash === null) {
+                    DB::table(self::TABLE)->where('id', $existing->id)->update(['receipt_hash' => $receiptHash]);
+                }
+            });
         }
         return self::RECEIPT_REPLAY;
     }
@@ -324,7 +367,7 @@ class TrafficBatchGuard
 
     private static function completedProcessors(string $key): array
     {
-        return DB::table('suzu_traffic_batches')
+        return DB::table(self::TABLE)
             ->where('batch_hash', $key)
             ->whereIn('processor', [self::PROCESSOR_FETCH, self::PROCESSOR_STAT_USER, self::PROCESSOR_STAT_SERVER])
             ->pluck('processor')
@@ -341,9 +384,15 @@ class TrafficBatchGuard
      */
     public static function noteBatchProcessed(string $batchKey, int $serverId): bool
     {
-        return DB::transaction(function () use ($batchKey) {
-            $inbox = DB::table('suzu_traffic_batches')
+        // F-P-32-27: $serverId was previously accepted and ignored,
+        // implying a server isolation the lookup never performed. The
+        // inbox row is now scoped by it (claim rows stay keyed by
+        // batch_hash, which already embeds the server id — see
+        // keyForBatchId()/hashFor()).
+        return DB::transaction(function () use ($batchKey, $serverId) {
+            $inbox = DB::table(self::TABLE)
                 ->where('batch_hash', $batchKey)
+                ->where('server_id', $serverId)
                 ->where('processor', self::PROCESSOR_INBOX)
                 ->lockForUpdate()
                 ->first();
@@ -358,7 +407,7 @@ class TrafficBatchGuard
             }
 
             $processedAt = time();
-            DB::table('suzu_traffic_batches')->where('id', $inbox->id)->update([
+            DB::table(self::TABLE)->where('id', $inbox->id)->update([
                 'status' => self::STATUS_PROCESSED,
                 'processed_at' => $processedAt,
             ]);

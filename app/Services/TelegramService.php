@@ -14,10 +14,19 @@ class TelegramService
 {
     protected PendingRequest $http;
     protected string $apiUrl;
+    protected string $botToken = '';
 
     public function __construct(?string $token = null)
     {
         $botToken = $token ?? admin_setting('telegram_bot_token');
+        // F-P-32-11: a missing token is a configuration error and must
+        // be distinguishable from a Telegram API failure — but the
+        // check lives in request(), not here: the service is resolved
+        // through DI in contexts that never call the API (webhook
+        // secret validation, default-plugin installation), and a
+        // constructor throw turned those into unrelated 400/failure
+        // outcomes (full-suite pairing evidence, R2-P3-076).
+        $this->botToken = is_string($botToken) ? $botToken : '';
         $this->apiUrl = "https://api.telegram.org/bot{$botToken}/";
 
         $this->http = Http::timeout(30)
@@ -29,13 +38,37 @@ class TelegramService
 
     public function sendMessage(int $chatId, string $text, string $parseMode = ''): void
     {
-        $text = $parseMode === 'markdown' ? str_replace('_', '\_', $text) : $text;
+        $text = $this->escapeForParseMode($text, $parseMode);
 
         $this->request('sendMessage', [
             'chat_id' => $chatId,
             'text' => $text,
             'parse_mode' => $parseMode ?: null,
         ]);
+    }
+
+    /**
+     * F-P-32-10: escape every character the active parse mode treats
+     * as markup, case-insensitively. Previously only '_' was escaped
+     * and only for the exact lowercase string 'markdown', so
+     * MarkdownV2 texts containing * [ . ! etc. were rejected by
+     * Telegram or rendered corruptly.
+     */
+    private function escapeForParseMode(string $text, string $parseMode): string
+    {
+        $chars = match (strtolower($parseMode)) {
+            'markdownv2' => ['\\', '_', '*', '[', ']', '(', ')', '~', '`', '>', '#', '+', '-', '=', '|', '{', '}', '.', '!'],
+            'markdown' => ['\\', '_', '*', '`', '['],
+            default => [],
+        };
+        $map = [];
+        foreach ($chars as $char) {
+            $map[$char] = '\\' . $char;
+        }
+        // strtr with a map never re-scans its own replacements, so the
+        // backslash entry cannot double-escape the prefixes added for
+        // the other characters.
+        return $map === [] ? $text : strtr($text, $map);
     }
 
     public function approveChatJoinRequest(int $chatId, int $userId): void
@@ -130,8 +163,16 @@ class TelegramService
 
     protected function request(string $method, array $params = []): object
     {
+        // F-P-32-11: configuration errors surface here, at call time.
+        if (trim($this->botToken) === '') {
+            throw new ApiException('Telegram bot token is not configured');
+        }
         try {
-            $response = $this->http->get($this->apiUrl . $method, $params);
+            // F-P-32-08: POST with a JSON body — parameters (including
+            // message text) must not travel in the URL query string,
+            // where proxy/gateway access logs retain them and long
+            // messages can exceed URL length limits.
+            $response = $this->http->post($this->apiUrl . $method, $params);
 
             if (!$response->successful()) {
                 throw new ApiException("HTTP 请求失败: {$response->status()}");
@@ -150,10 +191,20 @@ class TelegramService
 
             return $data;
 
+        } catch (ApiException $e) {
+            // F-P-32-12: an ApiException raised above already carries
+            // its precise meaning; do not re-wrap it under a second
+            // generic prefix.
+            // F-P-32-09: never log $params — sendMessage params carry
+            // the full message text.
+            Log::error('Telegram API 请求失败', [
+                'method' => $method,
+                'error' => $e->getMessage(),
+            ]);
+            throw $e;
         } catch (\Exception $e) {
             Log::error('Telegram API 请求失败', [
                 'method' => $method,
-                'params' => $params,
                 'error' => $e->getMessage(),
             ]);
 

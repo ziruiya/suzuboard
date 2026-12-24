@@ -67,6 +67,26 @@ class SuzuOriginPreflightService
             $overall = SuzuEndpointBinding::HEALTH_FAILED;
         }
 
+        // F-P-32-06: the target must be a syntactically valid IP before
+        // any probe touches it. Callers are restricted to the privileged
+        // admin entry (SuzuEndpointController); private/loopback ranges
+        // are deliberately NOT rejected here because preflighting an
+        // internal candidate origin is a legitimate admin use and the
+        // pinned EndpointPreflightTest fixtures probe 127.0.0.1 —
+        // range policy is registered for main-review adjudication.
+        if (filter_var($targetIp, FILTER_VALIDATE_IP) === false) {
+            $checks[] = ['name' => 'target_ip', 'ok' => false, 'detail' => 'target_ip is not a valid IP address'];
+            $overall = SuzuEndpointBinding::HEALTH_ERROR;
+        }
+
+        // F-P-32-03: a contract with neither port cannot be probed; the
+        // native fallback declares int $originPort and would mask this
+        // contract defect as a generic probe_engine TypeError.
+        if ($overall === null && $originPort === null) {
+            $checks[] = ['name' => 'contract_port', 'ok' => false, 'detail' => 'contract has neither server_port nor client_port'];
+            $overall = SuzuEndpointBinding::HEALTH_ERROR;
+        }
+
         $server = Server::find($contract->logical_node_id);
         if ($overall === null && !$server) {
             $checks[] = ['name' => 'node_exists', 'ok' => false, 'detail' => 'logical node no longer exists'];
@@ -80,7 +100,14 @@ class SuzuOriginPreflightService
             $probeUserId = is_numeric($probeUserId) ? (int) $probeUserId : 0;
             $probeUser = $probeUserId > 0 ? User::find($probeUserId) : null;
             $probeUuid = $probeUser?->uuid;
-            if (!$probeUuid && $this->needsCredential($contract)) {
+            // F-P-32-04: a missing probe credential is a preflight
+            // configuration error for every contract, not only the ones
+            // whose auth namespace currently needs it — running the
+            // probes with an empty credential misreports the failure as
+            // a protocol failure of the candidate origin. (Merged form:
+            // F-04 unconditional check + the DA-12-era two-case detail
+            // distinguishing unconfigured from missing/uuid-less.)
+            if (!$probeUuid) {
                 $checks[] = ['name' => 'probe_credential', 'ok' => false, 'detail' => $probeUserId > 0
                     ? "probe user {$probeUserId} missing or has no uuid"
                     : 'probe user is not configured (SUZU_ENDPOINT_PROBE_USER_ID is unset)'];
@@ -91,11 +118,17 @@ class SuzuOriginPreflightService
         // 3. Protocol checks.
         if ($overall === null) {
             try {
-                $singBox = new SingBoxProbe(
-                    (string) config('suzu_endpoint.probe.singbox_binary', '/usr/local/bin/sing-box'),
+                // F-P-32-02: no hard-coded host path as a fallback. An
+                // unconfigured binary simply means the sing-box engine
+                // is unavailable and the PHP-native probes run instead;
+                // available() performs the existence/executability
+                // precheck for a configured path.
+                $singBoxBinary = (string) config('suzu_endpoint.probe.singbox_binary', '');
+                $singBox = $singBoxBinary !== '' ? new SingBoxProbe(
+                    $singBoxBinary,
                     (int) config('suzu_endpoint.probe.singbox_timeout', 30),
-                );
-                if ($singBox->available()) {
+                ) : null;
+                if ($singBox !== null && $singBox->available()) {
                     $engine = 'sing-box';
                     $probeChecks = $singBox->run(
                         $contract,
@@ -154,6 +187,27 @@ class SuzuOriginPreflightService
         return $result;
     }
 
+    /**
+     * F-P-32-05: SAN coverage with correct wildcard semantics. A
+     * wildcard entry (*.example.com) covers exactly one label
+     * (a.example.com) — never the bare domain and never multiple
+     * labels (a.b.example.com). A plain entry covers only itself.
+     * (The previous ltrim($name, '*.') character-set strip turned a
+     * wildcard into a plain suffix match and over-claimed coverage.)
+     */
+    private static function sanMatches(string $sanName, string $sni): bool
+    {
+        if (str_starts_with($sanName, '*.')) {
+            $base = substr($sanName, 2);
+            if (!str_ends_with($sni, '.' . $base)) {
+                return false;
+            }
+            $label = substr($sni, 0, -strlen($base) - 1);
+            return $label !== '' && !str_contains($label, '.');
+        }
+        return $sni === $sanName;
+    }
+
     private function needsCredential(SuzuEndpointContract $contract): bool
     {
         return in_array($contract->auth_namespace, ['user-uuid', 'user-pass'], true);
@@ -180,7 +234,7 @@ class SuzuOriginPreflightService
             return $checks;
         }
 
-        // C group: VLESS + WS + TLS — full native semantic verification.
+        // WS transport variant — full native semantic verification.
         if ($contract->protocol === Server::TYPE_VLESS && $contract->transport === 'ws') {
             $tls = $probes->tlsConnect($targetIp, $originPort, $contract->sni ?? $contract->legacy_hostname);
             if (!$tls['ok']) {
@@ -195,7 +249,7 @@ class SuzuOriginPreflightService
             return $checks;
         }
 
-        // B group: Trojan + gRPC + TLS — full native semantic verification via curl HTTP/2.
+        // gRPC transport variant — full native semantic verification via curl HTTP/2.
         if ($contract->protocol === Server::TYPE_TROJAN && $contract->transport === 'grpc') {
             $checks[] = $probes->grpcGunCheck(
                 $targetIp,
@@ -209,7 +263,7 @@ class SuzuOriginPreflightService
             return $checks;
         }
 
-        // A / VIP: VLESS + Reality — native PHP cannot do the Reality auth
+        // Reality variant — native PHP cannot do the Reality auth
         // handshake. Verify the unauthenticated fallback behaviour (the
         // camouflage site's certificate is served for the Reality SNI)
         // and report degraded, never passed.
@@ -222,10 +276,7 @@ class SuzuOriginPreflightService
             $san = $tls['cert_san'] ?? [];
             fclose($tls['stream']);
             $sni = (string) $contract->sni;
-            $matches = collect($san)->contains(function ($name) use ($sni) {
-                $name = ltrim((string) $name, '*.');
-                return $sni === $name || str_ends_with($sni, '.' . $name);
-            });
+            $matches = collect($san)->contains(fn ($name) => self::sanMatches((string) $name, $sni));
             $checks[] = [
                 'name' => 'reality_dest_certificate',
                 'ok' => $matches,

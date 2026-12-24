@@ -7,6 +7,7 @@ use App\Models\Ticket;
 use App\Models\TicketMessage;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 class TicketService
 {
@@ -33,18 +34,31 @@ class TicketService
                 'ticket_id' => $ticket->id,
                 'message' => $message
             ]);
-            $isAdmin = !$isOwner;
+            // F-P-32-22: ids arrive as int from some callers and as
+            // string from others; a strict comparison misclassified
+            // the ticket owner's own reply as a staff reply.
+            $isAdmin = (int) $userId !== (int) $ticket->user_id;
             $ticket->reply_status = $isAdmin
                 ? Ticket::REPLY_STATUS_REPLIED
                 : Ticket::REPLY_STATUS_WAITING;
             $ticket->last_reply_user_id = $userId;
-            if (!$ticketMessage || !$ticket->save()) {
-                throw new \Exception();
+            // F-P-32-25: create() above either returns a model or
+            // throws, so the former !$ticketMessage dead check is
+            // gone; a failed save() is the only post-create failure.
+            if (!$ticket->save()) {
+                throw new \Exception('ticket save failed');
             }
             DB::commit();
             return $ticketMessage;
         } catch (\Exception $e) {
             DB::rollback();
+            // F-P-32-25: reply failures must be diagnosable; the
+            // exception was previously swallowed with no log at all.
+            Log::error('Ticket reply failed', [
+                'ticket_id' => $ticket->id ?? null,
+                'user_id' => $userId,
+                'error' => $e->getMessage(),
+            ]);
             return false;
         }
     }
@@ -80,8 +94,15 @@ class TicketService
     {
         try {
             DB::beginTransaction();
+            // F-P-32-23: lockForUpdate() on the open-ticket query locks
+            // nothing when no such row exists yet, so two concurrent
+            // creations could both pass the check. Locking the user
+            // row (which always exists) serializes creators per user.
+            User::where('id', $userId)->lockForUpdate()->first();
             if (Ticket::where('status', 0)->where('user_id', $userId)->lockForUpdate()->first()) {
-                DB::rollBack();
+                // F-P-32-24: no explicit rollBack here — the catch
+                // below performs the single rollback; a second one
+                // unwinds one level of a caller's outer transaction.
                 throw new ApiException('存在未关闭的工单');
             }
             $ticket = Ticket::create([
@@ -100,7 +121,7 @@ class TicketService
                 'message' => $message
             ]);
             if (!$ticketMessage) {
-                DB::rollBack();
+                // F-P-32-24: single rollback lives in the catch below.
                 throw new ApiException('工单消息创建失败');
             }
             DB::commit();
