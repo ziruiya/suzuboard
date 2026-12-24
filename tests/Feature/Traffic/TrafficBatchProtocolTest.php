@@ -46,6 +46,9 @@ class TrafficBatchProtocolTest extends TestCase
             DB::purge();
             DB::disconnect();
         } catch (\Throwable $e) {
+            // F-TP-23-08 (DB-10): never swallow silently - a failed connection
+            // cleanup must leave a visible trace next to its root cause.
+            fwrite(STDERR, 'TrafficBatchProtocolTest setUp cleanup failed: ' . $e->getMessage() . PHP_EOL);
         }
         gc_collect_cycles();
 

@@ -55,6 +55,9 @@ class TrafficConsistencyTest extends TestCase
             DB::purge();
             DB::disconnect();
         } catch (\Throwable $e) {
+            // F-TP-23-15 (DB-10): never swallow silently - a failed connection
+            // cleanup must leave a visible trace next to its root cause.
+            fwrite(STDERR, 'TrafficConsistencyTest setUp cleanup failed: ' . $e->getMessage() . PHP_EOL);
         }
         gc_collect_cycles();
 

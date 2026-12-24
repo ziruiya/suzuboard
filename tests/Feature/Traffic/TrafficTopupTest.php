@@ -58,6 +58,9 @@ class TrafficTopupTest extends TestCase
             DB::purge();
             DB::disconnect();
         } catch (\Throwable $e) {
+            // F-TP-24-09 (DB-10): never swallow silently - a failed connection
+            // cleanup must leave a visible trace next to its root cause.
+            fwrite(STDERR, 'TrafficTopupTest setUp cleanup failed: ' . $e->getMessage() . PHP_EOL);
         }
         parent::setUp();
     }
