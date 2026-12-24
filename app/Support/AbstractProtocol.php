@@ -233,8 +233,13 @@ abstract class AbstractProtocol
             return false;
         }
 
-        // 检查版本号
-        if (empty($this->clientVersion) || version_compare($this->clientVersion, $minVersion, '<')) {
+        // 检查版本号 (F-P-33-25: same format discipline as
+        // meetsMinimumVersion() — a malformed version string must
+        // not reach version_compare(), where the two paths could
+        // disagree about compatibility.)
+        if (!is_string($this->clientVersion)
+            || !preg_match('/^[0-9]+(?:\.[0-9]+)*$/D', $this->clientVersion)
+            || version_compare($this->clientVersion, $minVersion, '<')) {
             return false;
         }
 
@@ -257,7 +262,7 @@ abstract class AbstractProtocol
     {
         if (!empty($this->allowedProtocols)) {
             $this->servers = collect($this->servers)
-                ->filter(fn($server) => in_array($server['type'], $this->allowedProtocols))
+                ->filter(fn($server) => in_array($server['type'] ?? null, $this->allowedProtocols, true))
                 ->values()
                 ->all();
         }

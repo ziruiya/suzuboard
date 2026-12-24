@@ -226,16 +226,21 @@ class TrafficTopupService
         // exists; every later check (unlimited flag, base size, reset
         // method) reads the plan, so a dangling reference must stop
         // here instead of falling through on nulls.
-        $plan = $user->plan;
+        $plan = $currentRead && $user->plan_id !== null
+            ? Plan::where('id', $user->plan_id)->lockForUpdate()->first()
+            : $user->plan;
         if (!$plan) {
             return 'plan_missing';
         }
         if ($user->expired_at !== null && (int) $user->expired_at <= time()) {
             return 'expired';
         }
-        $hasPurchase = Order::where('user_id', $user->id)
-            ->where('status', Order::STATUS_COMPLETED)
-            ->exists();
+        $purchaseQuery = Order::where('user_id', $user->id)
+            ->where('status', Order::STATUS_COMPLETED);
+        if ($currentRead) {
+            $purchaseQuery->lockForUpdate();
+        }
+        $hasPurchase = $purchaseQuery->exists();
         if (!$hasPurchase) {
             return 'no_purchase';
         }
@@ -356,7 +361,7 @@ class TrafficTopupService
     public function hasClaimedInCurrentCycle(User $user, bool $currentRead = false): bool
     {
         if (!self::tableReady()
-            || !\Illuminate\Support\Facades\Schema::hasColumn('v2_traffic_topups', 'cycle_reset_count')) {
+            || !Schema::hasColumn('v2_traffic_topups', 'cycle_reset_count')) {
             // Pre-R3 schema: only the legacy anchor identity exists.
             $anchor = $this->rawNextResetAt($user);
             if ($anchor === null) {
@@ -527,7 +532,7 @@ class TrafficTopupService
                 ? Carbon::createFromTimestamp($cycleEndAt, config('app.timezone'))->format('Y-m-d H:i')
                 : null,
             'transfer_enable' => $transferEnable,
-            'base_transfer_enable' => $transferEnable - $active,
+            'base_transfer_enable' => max(0, $transferEnable - $active),
             'used_bytes' => (int) ($user->u ?? 0) + (int) ($user->d ?? 0),
         ];
     }
@@ -595,6 +600,27 @@ class TrafficTopupService
         if ($portions <= 0) {
             return false;
         }
+        // F-P-33-04: re-check the live-cycle conditions at grant time.
+        // Payment may land long after creation; a user banned or
+        // expired since, a vanished plan, or a cycle that has already
+        // ended by the clock must not receive a grant whose
+        // cycle_end_at would be null or already past (such a record
+        // could never be settled by the stale-record predicate).
+        // Returning false keeps the order PROCESSING for the checker
+        // retry, exactly like the schema-not-ready path above. The
+        // cycle_ending purchase guard is deliberately NOT re-checked
+        // here: orders created before the guard window still grant
+        // when paid inside it (TOPUP-CYCLE-GUARD-20261212).
+        if ((int) ($locked->banned ?? 0) === 1 || !$locked->plan) {
+            return false;
+        }
+        if ($locked->expired_at !== null && (int) $locked->expired_at <= time()) {
+            return false;
+        }
+        $cycleEndAt = $this->rawNextResetAt($locked);
+        if ($cycleEndAt === null || $cycleEndAt <= time()) {
+            return false;
+        }
 
         // Reconcile stale records first (the free claim's §3 step 2,
         // kept): a grant whose cycle ended by the clock but whose
@@ -645,7 +671,7 @@ class TrafficTopupService
             'user_id' => $locked->id,
             'amount_bytes' => $amount,
             'status' => TrafficTopup::STATUS_APPLIED,
-            'cycle_end_at' => $this->rawNextResetAt($locked),
+            'cycle_end_at' => $cycleEndAt,
             // R3: snapshot the cycle identity (see class docblock).
             'cycle_reset_count' => (int) ($locked->reset_count ?? 0),
             'order_id' => (int) $order->id,
@@ -659,7 +685,7 @@ class TrafficTopupService
             'trade_no' => $order->trade_no,
             'portions' => $portions,
             'amount_bytes' => $amount,
-            'cycle_end_at' => $this->rawNextResetAt($locked),
+            'cycle_end_at' => $cycleEndAt,
             'transfer_enable_after' => (int) $locked->transfer_enable,
         ]);
         return true;
@@ -742,7 +768,7 @@ class TrafficTopupService
         if ($staleBefore !== null) {
             $query->where('cycle_end_at', '<=', $staleBefore);
         }
-        $records = $query->orderBy('id')->get();
+        $records = $query->orderBy('id')->lockForUpdate()->get();
         if ($records->isEmpty()) {
             return ['deducted' => 0, 'closed' => 0];
         }

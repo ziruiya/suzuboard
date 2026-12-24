@@ -76,6 +76,12 @@ class UserService
             ->get();
     }
 
+    public function getUnavailableUsers()
+    {
+        return $this->getUnAvailbaleUsers();
+    }
+
+    /** @deprecated Misspelled name kept for existing callers; use getUnavailableUsers(). */
     public function getUnAvailbaleUsers()
     {
         return User::where(function ($query) {
@@ -94,9 +100,12 @@ class UserService
         return User::whereIn('id', $ids)->get();
     }
 
-    public function getAllUsers()
+    public function getAllUsers(int $limit = 1000)
     {
-        return User::all();
+        // F-P-33-20: never load the whole user table unbounded; the
+        // default cap is a builder-chosen bound pending reviewer
+        // confirmation (see build notes).
+        return User::query()->orderBy('id')->limit(max(1, $limit))->get();
     }
 
     /**
@@ -134,7 +143,15 @@ class UserService
 
         $resolvedSourceType = mb_substr($resolvedSourceType, 0, 64);
         $resolvedSourceRef = $resolvedSourceRef !== null ? mb_substr($resolvedSourceRef, 0, 191) : null;
-        $resolvedIdempotencyKey = $resolvedIdempotencyKey !== null ? mb_substr($resolvedIdempotencyKey, 0, 191) : null;
+        // F-P-33-15: never truncate an idempotency key to the column
+        // width — two distinct keys sharing a 191-char prefix would
+        // collide and the second credit would be silently treated
+        // as a replay. Over-long keys are stored as their sha256
+        // digest (deterministic, collision-resistant, fits the
+        // column), so distinct keys stay distinct.
+        if ($resolvedIdempotencyKey !== null && mb_strlen($resolvedIdempotencyKey) > 191) {
+            $resolvedIdempotencyKey = 'sha256:' . hash('sha256', $resolvedIdempotencyKey);
+        }
 
         return DB::transaction(function () use (
             $userId,
@@ -149,7 +166,7 @@ class UserService
             }
 
             if ($resolvedIdempotencyKey !== null) {
-                $existing = BalanceLog::where('idempotency_key', $resolvedIdempotencyKey)->first();
+                $existing = BalanceLog::where('idempotency_key', $resolvedIdempotencyKey)->lockForUpdate()->first();
                 if ($existing !== null) {
                     return (int) $existing->user_id === $userId
                         && (int) $existing->delta === $balance;
@@ -190,14 +207,15 @@ class UserService
         }
         if (is_array($callSite) && !empty($callSite['file'])) {
             $line = isset($callSite['line']) ? ':' . $callSite['line'] : '';
-            return mb_substr(basename($callSite['file']) . $line, 0, 191);
+            $fn = is_array($caller) && !empty($caller['function']) ? $caller['function'] : null;
+            return mb_substr(basename($callSite['file']) . ($fn !== null ? '::' . $fn : '') . $line, 0, 191);
         }
         return null;
     }
 
     public function isNotCompleteOrderByUserId(int $userId): bool
     {
-        $order = Order::whereIn('status', [0, 1])
+        $order = Order::whereIn('status', [Order::STATUS_PENDING, Order::STATUS_PROCESSING])
             ->where('user_id', $userId)
             ->first();
         if (!$order) {
@@ -580,6 +598,7 @@ class UserService
                 if ($field === 'telegram_id' && $data[$field] !== null && $data[$field] !== '') {
                     $holder = User::where('telegram_id', $data[$field])
                         ->when($user->exists, fn ($query) => $query->where('id', '!=', $user->id))
+                        ->lockForUpdate()
                         ->first();
                     if ($holder) {
                         throw new \InvalidArgumentException(
@@ -719,6 +738,11 @@ class UserService
                 $user = $this->extendSubscription($user, $validityDays);
             }
             $user->save();
+            // F-P-33-23: the persisted branch below runs the shard
+            // attribution hook after the cover; the unpersisted
+            // branch must not skip it, or a fresh user assigned
+            // plan 3/5 here would miss attribution entirely.
+            $this->applyAttributionAfterPlanChange($user, 'system');
             return $user;
         }
         $this->coverPlanAtomically($user, 'admin_assign', function (User $u) use ($plan, $validityDays) {

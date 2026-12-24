@@ -11,7 +11,6 @@ use Illuminate\Support\Facades\File;
 
 class UpdateService
 {
-    const UPDATE_CHECK_INTERVAL = 86400; // 24 hours
     // R2-P2-071 (F-P-33-07): the update source is THIS product's own
     // repository, derived from the checkout's git origin at runtime
     // (see remoteCommitsUrl()). The previously hardcoded third-party
@@ -34,10 +33,23 @@ class UpdateService
      */
     public function getCurrentVersion(): string
     {
-        $date = Cache::get(self::CACHE_VERSION_DATE) ?? date('Ymd');
-        $hash = Cache::rememberForever(self::CACHE_VERSION, function () {
-            return $this->getCurrentCommit();
-        });
+        // F-P-33-12: the version string must be a truth, not a value
+        // derived from today's date or frozen on 'unknown'. Only
+        // cache a resolved hash forever; an unresolved one is
+        // recomputed next call, and without a cached commit date
+        // there is no date-hash string to report, so fall through
+        // to the config version below.
+        $hash = Cache::get(self::CACHE_VERSION);
+        if ($hash === null) {
+            $hash = $this->getCurrentCommit();
+            if ($hash !== null && $hash !== '' && $hash !== 'unknown') {
+                Cache::forever(self::CACHE_VERSION, $hash);
+            }
+        }
+        $date = Cache::get(self::CACHE_VERSION_DATE);
+        if ($date === null || $date === '') {
+            return (string) config('app.version', (string) $hash);
+        }
         if ($hash === null || $hash === '' || $hash === 'unknown') {
             // SuzuBoard production images ship without a .git directory, so
             // the git-derived stamp can never resolve there (it used to pin
@@ -60,10 +72,9 @@ class UpdateService
                 list($date, $hash) = explode(':', trim($result->output()));
                 Cache::forever(self::CACHE_VERSION_DATE, $date);
                 Cache::forever(self::CACHE_VERSION, substr($hash, 0, 7));
-                // Log::info('Version cache updated: ' . $date . '-' . substr($hash, 0, 7));
                 return;
             }
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             Log::error('Failed to get version with date: ' . $e->getMessage());
         }
 
@@ -140,12 +151,15 @@ class UpdateService
             }
             if (!$fetchFailed && !empty($commits)) {
                 
-                $latestCommit = $this->formatCommitHash($commits[0]['sha']);
+                $latestCommit = $this->formatCommitHash((string) ($commits[0]['sha'] ?? ''));
                 $currentIndex = -1;
                 $updateLogs = [];
                 
                 // First, find the current version position in remote commit history
                 foreach ($commits as $index => $commit) {
+                    if (!is_array($commit) || !isset($commit['sha']) || !is_string($commit['sha'])) {
+                        continue;
+                    }
                     $shortSha = $this->formatCommitHash($commit['sha']);
                     if ($shortSha === $currentCommit) {
                         $currentIndex = $index;
@@ -216,9 +230,9 @@ class UpdateService
                         $commit = $commits[$i];
                         $updateLogs[] = [
                             'version' => $this->formatCommitHash($commit['sha']),
-                            'message' => $commit['commit']['message'],
-                            'author' => $commit['commit']['author']['name'],
-                            'date' => $commit['commit']['author']['date'],
+                            'message' => $commit['commit']['message'] ?? '',
+                            'author' => $commit['commit']['author']['name'] ?? '',
+                            'date' => $commit['commit']['author']['date'] ?? '',
                             'is_local' => false
                         ];
                     }
@@ -228,7 +242,7 @@ class UpdateService
                 
                 $updateInfo = [
                     'has_update' => $hasUpdate,
-                    'target_sha' => $commits[0]['sha'],
+                    'target_sha' => $commits[0]['sha'] ?? '',
                     'base_sha' => $localLogs[0]['hash'],
                     'is_local_newer' => $isLocalNewer,
                     'latest_version' => $isLocalNewer ? $currentCommit : $latestCommit,
@@ -248,7 +262,7 @@ class UpdateService
             }
 
             return $cache ? $this->getCachedUpdateInfo() : throw new \RuntimeException('Fresh update check failed');
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             Log::error('Update check failed: ' . $e->getMessage());
             return $cache ? $this->getCachedUpdateInfo() : throw new \RuntimeException('Fresh update check failed');
         }
@@ -257,6 +271,10 @@ class UpdateService
     public function executeUpdate(): array
     {
         // A cache flush must not release the lock. Never unlink a live lock inode.
+        // F-P-33-11: the backup directory may not exist yet (fresh
+        // install / cleaned storage); create it like the snapshot
+        // directory below instead of failing the lock open forever.
+        File::ensureDirectoryExists(storage_path('backup'));
         $lock = @fopen(storage_path('backup/update.lock'), 'c');
         if (!$lock) {
             return ['success' => false, 'message' => __('update.failed', ['error' => 'Cannot open update lock'])];
@@ -380,6 +398,10 @@ class UpdateService
                 throw new \RuntimeException('Update flag write failed');
             }
 
+            if (isset($backup['sql_file'])) {
+                @unlink($backup['sql_file']);
+            }
+
             // Format update logs
             $logMessages = array_map(function($log) {
                 return sprintf("- %s (%s): %s", 
@@ -489,7 +511,7 @@ class UpdateService
             $result = Process::path(base_path())->run('git rev-parse HEAD');
             $fullHash = trim($result->output());
             return $fullHash ? $this->formatCommitHash($fullHash) : 'unknown';
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             Log::error('Failed to get current commit: ' . $e->getMessage());
             return 'unknown';
         }
@@ -502,7 +524,7 @@ class UpdateService
             $result = Process::path(base_path())->run('git rev-list --max-parents=0 HEAD');
             $fullHash = trim($result->output());
             return $fullHash ? $this->formatCommitHash($fullHash) : 'unknown';
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             Log::error('Failed to get first commit: ' . $e->getMessage());
             return 'unknown';
         }
@@ -516,33 +538,112 @@ class UpdateService
 
     private function backupDatabase(): array
     {
-        $output = $this->run(['php', 'artisan', 'backup:database', '--no-ansi']);
-        $dir = realpath(storage_path('backup'));
-        if (!$dir || !preg_match('/数据库成功备份到：([^\r\n]+\.sql\.gz)$/uD', $output, $match)
-            || dirname(realpath($match[1]) ?: '') !== $dir || is_link($match[1])) {
-            throw new \RuntimeException('Missing database backup artifact');
+        $dir = storage_path('backup');
+        File::ensureDirectoryExists($dir);
+        $before = [];
+        foreach (glob($dir . '/*_database_backup.sql.gz') ?: [] as $file) {
+            $before[$file] = filemtime($file);
         }
-        $sql = gzdecode(File::get($match[1]));
-        if (!$sql) {
-            throw new \RuntimeException('Empty database backup');
+        $this->run(['php', 'artisan', 'backup:database', '--no-ansi']);
+        // F-P-33-13: locate the artifact through the command's own
+        // naming contract (BackupDatabase writes
+        // *_database_backup.sql.gz into this directory) instead of
+        // parsing its localized console text, whose wording and
+        // language can change without notice.
+        $artifact = null;
+        $artifactMtime = -1;
+        foreach (glob($dir . '/*_database_backup.sql.gz') ?: [] as $file) {
+            $mtime = (int) filemtime($file);
+            if (isset($before[$file]) && $before[$file] === $mtime) {
+                continue;
+            }
+            if ($mtime > $artifactMtime) {
+                $artifact = $file;
+                $artifactMtime = $mtime;
+            }
+        }
+        $realDir = realpath($dir);
+        if (!$artifact || is_link($artifact) || !$realDir
+            || dirname(realpath($artifact) ?: '') !== $realDir) {
+            throw new \RuntimeException('Missing database backup artifact');
         }
         $driver = config('database.default');
         $config = config("database.connections.$driver");
-        if ($driver === 'sqlite') {
-            $source = new \SQLite3(':memory:');
-            $source->enableExceptions(true);
-            if (!$source->exec($sql) || $source->querySingle('PRAGMA integrity_check') !== 'ok') {
-                throw new \RuntimeException('Invalid SQLite backup');
+        // Stream-decompress into a temp file in bounded chunks
+        // instead of gzdecode(File::get(...)) loading the whole
+        // dump into memory; validation below reads the stream, and
+        // the MySQL restore streams the file back out.
+        $sqlFile = tempnam($dir, 'upd-sql-');
+        if ($sqlFile === false) {
+            throw new \RuntimeException('Cannot stage database backup');
+        }
+        try {
+            $gz = gzopen($artifact, 'rb');
+            if ($gz === false) {
+                throw new \RuntimeException('Empty database backup');
             }
-            return compact('driver', 'source', 'config');
+            $out = fopen($sqlFile, 'wb');
+            $source = null;
+            if ($driver === 'sqlite') {
+                $source = new \SQLite3(':memory:');
+                $source->enableExceptions(true);
+            }
+            $hasCreateTable = false;
+            $carry = '';
+            $pending = '';
+            $sawBytes = false;
+            while (!gzeof($gz)) {
+                $chunk = gzread($gz, 262144);
+                if ($chunk === false) {
+                    throw new \RuntimeException('Invalid database backup');
+                }
+                if ($chunk === '') {
+                    break;
+                }
+                $sawBytes = true;
+                fwrite($out, $chunk);
+                if (!$hasCreateTable) {
+                    $scan = $carry . $chunk;
+                    $hasCreateTable = (bool) preg_match('/^CREATE TABLE /m', $scan);
+                    $carry = substr($scan, -32);
+                }
+                if ($source !== null) {
+                    $pending .= $chunk;
+                    while (($pos = strpos($pending, ";\n")) !== false) {
+                        $statement = substr($pending, 0, $pos + 1);
+                        $pending = substr($pending, $pos + 2);
+                        if (trim($statement) !== '') {
+                            $source->exec($statement);
+                        }
+                    }
+                }
+            }
+            gzclose($gz);
+            fclose($out);
+            if (!$sawBytes) {
+                throw new \RuntimeException('Empty database backup');
+            }
+            if ($driver === 'sqlite') {
+                if (trim($pending) !== '') {
+                    $source->exec($pending);
+                }
+                if ($source->querySingle('PRAGMA integrity_check') !== 'ok') {
+                    throw new \RuntimeException('Invalid SQLite backup');
+                }
+                @unlink($sqlFile);
+                return compact('driver', 'source', 'config');
+            }
+            // Spatie uses --skip-comments, so there is no mysqldump completion comment.
+            if ($driver !== 'mysql' || !$hasCreateTable) {
+                throw new \RuntimeException('Unsupported or incomplete database dump');
+            }
+            $tables = $this->mysqlTables();
+            $this->run(['mysql', '--version']);
+            return ['driver' => $driver, 'sql_file' => $sqlFile, 'config' => $config, 'tables' => $tables];
+        } catch (\Throwable $e) {
+            @unlink($sqlFile);
+            throw $e;
         }
-        // Spatie uses --skip-comments, so there is no mysqldump completion comment.
-        if ($driver !== 'mysql' || !preg_match('/^CREATE TABLE /m', $sql)) {
-            throw new \RuntimeException('Unsupported or incomplete database dump');
-        }
-        $tables = $this->mysqlTables();
-        $this->run(['mysql', '--version']);
-        return compact('driver', 'sql', 'config', 'tables');
     }
 
     private function mysqlTables(): array
@@ -572,11 +673,25 @@ class UpdateService
                 $drop .= "DROP $type `" . str_replace('`', '``', $table->name) . "`;\n";
             }
         }
+        $input = fopen('php://temp', 'r+b');
+        fwrite($input, $drop);
+        if (isset($backup['sql_file'])) {
+            $src = fopen($backup['sql_file'], 'rb');
+            stream_copy_to_stream($src, $input);
+            fclose($src);
+        } else {
+            fwrite($input, $backup['sql']);
+        }
+        rewind($input);
         $result = Process::path(base_path())->timeout(600)->env(['MYSQL_PWD' => $config['password']])
-            ->input($drop . $backup['sql'])->run([
+            ->input($input)->run([
                 'mysql', '--binary-mode', '--host=' . $config['host'], '--port=' . $config['port'],
                 '--user=' . $config['username'], '--database=' . $config['database'],
             ]);
+        fclose($input);
+        if (isset($backup['sql_file'])) {
+            @unlink($backup['sql_file']);
+        }
         if (!$result->successful()) {
             throw new \RuntimeException('MySQL restore failed');
         }
@@ -607,9 +722,22 @@ class UpdateService
 
     private function restartOctane(array $old): void
     {
-        // The panel's Supervisor program has autorestart=true. Require a new master and HTTP response.
+        // Require a new master and HTTP response. Supervisor-managed
+        // deployments (autorestart=true) bring the master back on
+        // their own; F-P-33-14: where nothing restarts it (systemd /
+        // docker direct hosting), fall back to starting Octane
+        // directly instead of timing out unconditionally.
         $this->run(['php', 'artisan', 'octane:stop']);
-        $this->awaitOctane($old);
+        try {
+            $this->awaitOctane($old);
+        } catch (\RuntimeException $e) {
+            Process::path(base_path())->start([
+                'php', 'artisan', 'octane:start',
+                '--server=' . (string) config('octane.server'),
+                '--port=' . (int) $old['state']['port'],
+            ]);
+            $this->awaitOctane($old);
+        }
     }
 
     private function recoverOctane(array $old): void
@@ -642,7 +770,7 @@ class UpdateService
                     return;
                 }
             } catch (\Illuminate\Http\Client\ConnectionException) {
-                // Supervisor has started the master but workers are not accepting requests yet.
+                // The process manager has started the master but workers are not accepting requests yet.
             }
         } while (microtime(true) < $deadline);
         throw new \RuntimeException('Octane restart did not restore HTTP service');
@@ -697,7 +825,7 @@ class UpdateService
                 }
             }
             return $logs;
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             Log::error('Failed to get local git logs: ' . $e->getMessage());
             return [];
         }
