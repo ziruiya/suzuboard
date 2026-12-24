@@ -147,21 +147,19 @@ class SpaIntegrationTest extends RelayTestCase
             'object_type' => 'entry', 'object_key' => 'e1', 'display_name' => '入口一',
             'lifecycle_state' => 'ACTIVE', 'created_at' => now(), 'updated_at' => now(),
         ]);
+        // One deterministic fixture shape in every run order
+        // (F-TP-17-09): the minimal fixture schema below carries the
+        // same evidence_expires_at column as the real migrations, so
+        // this row never branches on which test ran first.
         $obsRow = [
-            'object_id' => 1, 'source' => 'probe', 'signal' => 'tcp', 'value' => 'ok',
+            'object_id' => 1, 'source' => 'probe', 'signal' => 'tcp', 'value' => json_encode('ok'),
             'observed_at' => now(), 'received_at' => now(),
+            'evidence_expires_at' => now()->addMinutes(10),
         ];
-        // When the real-migration schema is in place (isomorphic test ran
-        // first), it carries extra NOT NULL columns the minimal fixture
-        // does not have.
-        if (Schema::hasColumn('autoheal_observations', 'evidence_expires_at')) {
-            $obsRow['value'] = json_encode('ok');
-            $obsRow['evidence_expires_at'] = now()->addMinutes(10);
-        }
         \Illuminate\Support\Facades\DB::table('autoheal_observations')->insert($obsRow);
         \Illuminate\Support\Facades\DB::table('log_entries')->insert([
-            'entry_id' => 1, 'provider' => 'self', 'entry_key' => 'gcp-hk-entry',
-            'hostname' => 'gcp.example', 'kind' => 'self_relay', 'shared_flag' => 'dedicated',
+            'entry_id' => 1, 'provider' => 'self', 'entry_key' => 'entry-alpha',
+            'hostname' => 'alpha.example', 'kind' => 'self_relay', 'shared_flag' => 'dedicated',
             'config_version' => 1, 'created_at' => now(), 'updated_at' => now(),
         ]);
         \Illuminate\Support\Facades\DB::table('log_probe_results')->insert([
@@ -176,7 +174,7 @@ class SpaIntegrationTest extends RelayTestCase
             ->assertJsonPath('status', 'success')
             ->assertJsonPath('data.counters.observations_total', 1)
             ->assertJsonPath('data.counters.log_probes_24h', 1)
-            ->assertJsonPath('data.log_entries.0.entry_key', 'gcp-hk-entry')
+            ->assertJsonPath('data.log_entries.0.entry_key', 'entry-alpha')
             ->assertJsonPath('data.log_probes.0.rtt_ms', 42);
     }
 
@@ -191,14 +189,25 @@ class SpaIntegrationTest extends RelayTestCase
         $this->makeHealthTables();
         $url = route('suzu.health.activity', absolute: false);
 
+        // The status is pinned exactly per caller class (F-TP-17-07).
+        // Ground truth on this endpoint: the admin middleware rejects
+        // anonymous callers with 403 as well (no 401 is produced on
+        // this route); both classes are pinned to the observed 403
+        // instead of the former [401, 403] either/or.
         $anon = $this->getJson($url);
-        $this->assertContains($anon->getStatusCode(), [401, 403], 'anonymous must be rejected');
-        $this->assertStringNotContainsString('observations_total', (string) $anon->getContent());
+        $anon->assertForbidden();
+        $this->assertNull($anon->json('data'));
+        foreach (['observations_total', 'counters', 'log_entries', 'evaluations'] as $key) {
+            $this->assertStringNotContainsString($key, (string) $anon->getContent());
+        }
 
         Sanctum::actingAs($this->makeUser(['is_admin' => 0]));
         $denied = $this->getJson($url);
-        $this->assertContains($denied->getStatusCode(), [401, 403], 'non-admin must be rejected');
-        $this->assertStringNotContainsString('observations_total', (string) $denied->getContent());
+        $denied->assertForbidden();
+        $this->assertNull($denied->json('data'));
+        foreach (['observations_total', 'counters', 'log_entries', 'evaluations'] as $key) {
+            $this->assertStringNotContainsString($key, (string) $denied->getContent());
+        }
     }
 
     /**
@@ -299,8 +308,8 @@ class SpaIntegrationTest extends RelayTestCase
         // Entry 1: older probe ok, NEWER probe failed -> latest wins.
         // Its only daily row is yesterday -> daily_today must be null.
         $db::table('log_entries')->insert([
-            ['entry_id' => 1, 'provider' => 'self', 'entry_key' => 'gcp-entry', 'hostname' => 'gcp.example', 'kind' => 'self_relay', 'shared_flag' => 'dedicated', 'config_version' => 1, 'created_at' => now(), 'updated_at' => now()],
-            ['entry_id' => 2, 'provider' => 'self', 'entry_key' => 'dmit-entry', 'hostname' => 'dmit.example', 'kind' => 'self_relay', 'shared_flag' => 'dedicated', 'config_version' => 1, 'created_at' => now(), 'updated_at' => now()],
+            ['entry_id' => 1, 'provider' => 'self', 'entry_key' => 'entry-alpha', 'hostname' => 'alpha.example', 'kind' => 'self_relay', 'shared_flag' => 'dedicated', 'config_version' => 1, 'created_at' => now(), 'updated_at' => now()],
+            ['entry_id' => 2, 'provider' => 'self', 'entry_key' => 'entry-beta', 'hostname' => 'beta.example', 'kind' => 'self_relay', 'shared_flag' => 'dedicated', 'config_version' => 1, 'created_at' => now(), 'updated_at' => now()],
             ['entry_id' => 3, 'provider' => 'self', 'entry_key' => 'late-entry', 'hostname' => 'late.example', 'kind' => 'self_relay', 'shared_flag' => 'dedicated', 'config_version' => 1, 'created_at' => now(), 'updated_at' => now()],
             ['entry_id' => 4, 'provider' => 'self', 'entry_key' => 'quiet-entry', 'hostname' => 'quiet.example', 'kind' => 'self_relay', 'shared_flag' => 'dedicated', 'config_version' => 1, 'created_at' => now(), 'updated_at' => now()],
         ]);
@@ -363,6 +372,7 @@ class SpaIntegrationTest extends RelayTestCase
             $t->id(); $t->unsignedBigInteger('object_id'); $t->string('source')->nullable();
             $t->string('signal')->nullable(); $t->string('value')->nullable();
             $t->dateTime('observed_at')->nullable(); $t->dateTime('received_at')->nullable();
+            $t->dateTime('evidence_expires_at')->nullable();
         });
         $make('autoheal_evaluations', function (Blueprint $t) {
             $t->id(); $t->unsignedBigInteger('object_id'); $t->string('from_state')->nullable();

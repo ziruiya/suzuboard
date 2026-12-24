@@ -330,6 +330,14 @@ class CentralCertIssuanceTest extends TestCase
         $legacy = CertCredentialReference::newNodeCertConfig('node1.example.test');
         $this->assertSame('dns', $legacy['cert_mode']);
         $this->assertSame('cloudflare', $legacy['dns_provider']);
+        // The byte-for-byte claim above is now actually pinned
+        // (F-TP-17-29): domain and email are asserted, and the key set
+        // is exact — dns_env joins the shape only when a per-domain
+        // token could be minted, which the fakes cannot do, so a
+        // regression dropping email or dns_env fails here.
+        $this->assertSame('node1.suzu.club', $legacy['domain']);
+        $this->assertSame('ops@suzu.example', $legacy['email']);
+        $this->assertSame(['cert_mode', 'domain', 'dns_provider', 'email'], array_keys($legacy));
     }
 
     public function test_projection_delivers_cert_content_and_no_credential(): void

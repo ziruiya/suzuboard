@@ -16,11 +16,31 @@ class ApiContractRegistryTest extends TestCase
         $this->assertSame([], $registry->validate());
         $this->assertSame('registered-only', $registry->find('auth.login')['field_policy']);
         $this->assertNull($registry->find('unknown'));
-        $this->assertArrayHasKey('relay.config', $registry->sensitive());
+        $sensitive = $registry->sensitive();
+        $this->assertArrayHasKey('relay.config', $sensitive);
+        // Completeness (F-TP-17-15): sensitive() must be exactly the
+        // shipped contracts whose field_policy is 'full' — a contract
+        // silently dropped from (or added to) the set fails here.
+        $expectedSensitive = array_keys(array_filter(
+            $registry->all(),
+            fn ($entry) => ($entry['field_policy'] ?? null) === 'full'
+        ));
+        sort($expectedSensitive);
+        $actualSensitive = array_keys($sensitive);
+        sort($actualSensitive);
+        $this->assertSame($expectedSensitive, $actualSensitive);
+        $this->assertArrayNotHasKey('auth.login', $sensitive);
         foreach (array_keys($registry->find('relay.config')) as $key) {
             $copy = $registry->all();
             unset($copy['relay.config'][$key]);
-            $this->assertNotEmpty($registry->validate($copy), $key);
+            $problems = $registry->validate($copy);
+            $this->assertNotEmpty($problems, $key);
+            // The report must name the removed key itself (F-TP-17-14):
+            // an unrelated validation failure must not make this pass.
+            $this->assertNotEmpty(
+                array_filter($problems, fn ($problem) => str_contains($problem, $key)),
+                "removing {$key} must be reported against that key"
+            );
         }
         $copy = $registry->all();
         $copy['relay.config']['response_fields'] = [];

@@ -133,6 +133,13 @@ class ErrorResponseShapeTest extends TestCase
 
     public function test_subscribe_pull_still_works(): void
     {
+        // The Setting/SubscribeTemplate path hardcodes the redis cache
+        // store; back it with array so this test exercises the pull
+        // itself on machines without the Redis extension (same swap
+        // SpaIntegrationTest and AgentNodeVisibilityTest already make).
+        config(['cache.stores.redis' => ['driver' => 'array']]);
+        \Illuminate\Support\Facades\Cache::forgetDriver('redis');
+        app()->forgetInstance(\App\Support\Setting::class);
         Bus::fake();
         $user = User::forceCreate([
             'email' => 'fp07-pull@example.test', 'password' => bcrypt('secret-password'),
@@ -141,7 +148,15 @@ class ErrorResponseShapeTest extends TestCase
             'u' => 0, 'd' => 0, 'banned' => 0,
         ]);
 
-        $this->get('/api/v1/client/subscribe?token=' . $user->token . '&flag=clash')
-            ->assertStatus(200);
+        $response = $this->get('/api/v1/client/subscribe?token=' . $user->token . '&flag=clash');
+        $response->assertStatus(200);
+        // Status alone proves nothing (F-TP-17-16): the body must be a
+        // non-empty Clash document for this user, not an empty body, an
+        // error envelope, or someone else's content.
+        $body = (string) $response->getContent();
+        $this->assertNotSame('', trim($body));
+        $this->assertStringContainsString('mixed-port:', $body);
+        $this->assertStringContainsString('proxies:', $body);
+        $this->assertStringNotContainsString('"status":"fail"', $body);
     }
 }

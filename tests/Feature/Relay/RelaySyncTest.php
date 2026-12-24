@@ -29,40 +29,48 @@ class RelaySyncTest extends RelayTestCase
     public function test_publish_versions_and_ack_flow(): void
     {
         $machine = $this->enableRelay($this->makeMachine('M1'));
-        // Enabling published v1 (empty ruleset).
-        $this->assertSame(1, (int) $machine->fresh()->relay_config_version);
+        // Enabling published the empty ruleset at the current version;
+        // all expectations below are relative to that baseline so the
+        // test does not couple to the counter's starting value (F-TP-17-02).
+        $base = (int) $machine->fresh()->relay_config_version;
 
         $rule = $this->makeRule($machine->fresh(), ['listen_port' => 20060]);
         $machine = $machine->fresh();
-        $this->assertSame(2, (int) $machine->relay_config_version);
+        $this->assertSame($base + 1, (int) $machine->relay_config_version);
         $this->assertSame(RelayRule::STATUS_APPLYING, $rule->fresh()->status);
 
         $config = app(RelayConfigService::class);
         $latest = $config->latestForAgent($machine);
-        $this->assertSame(2, $latest['version']);
+        $this->assertSame($base + 1, $latest['version']);
         $this->assertSame('relay.config.v1', $latest['config']['protocol']);
         $this->assertCount(1, $latest['config']['rules']);
         $this->assertSame($rule->rule_code, $latest['config']['rules'][0]['rule_code']);
 
-        // Wrong hash ACK is refused; correct ACK applies.
-        $this->assertFalse($config->handleAck($machine, 2, 'deadbeef', true));
-        $this->assertTrue($config->handleAck($machine, 2, $latest['hash'], true));
+        // Wrong hash ACK is refused; correct ACK applies. The wrong
+        // hash is the real hash with its first character flipped: same
+        // length and format, different content, so a length-only or
+        // non-empty check in handleAck cannot pass it (F-TP-17-01).
+        $wrongHash = ($latest['hash'][0] === '0' ? '1' : '0') . substr($latest['hash'], 1);
+        $this->assertNotSame($latest['hash'], $wrongHash);
+        $this->assertFalse($config->handleAck($machine, $base + 1, $wrongHash, true));
+        $this->assertTrue($config->handleAck($machine, $base + 1, $latest['hash'], true));
         $machine = $machine->fresh();
-        $this->assertSame(2, (int) $machine->relay_applied_version);
+        $this->assertSame($base + 1, (int) $machine->relay_applied_version);
         $this->assertSame(RelayRule::STATUS_APPLIED, $rule->fresh()->status);
         $this->assertSame(RelayConfigOutbox::STATUS_ACKED,
-            RelayConfigOutbox::where('machine_id', $machine->id)->where('version', 2)->first()->status);
-        // The superseded v1 stays on record.
+            RelayConfigOutbox::where('machine_id', $machine->id)->where('version', $base + 1)->first()->status);
+        // The superseded baseline version stays on record.
         $this->assertSame(RelayConfigOutbox::STATUS_SUPERSEDED,
-            RelayConfigOutbox::where('machine_id', $machine->id)->where('version', 1)->first()->status);
+            RelayConfigOutbox::where('machine_id', $machine->id)->where('version', $base)->first()->status);
     }
 
     public function test_rollback_republishes_old_content_as_new_version(): void
     {
         $machine = $this->enableRelay($this->makeMachine('M1'));
+        $base = (int) $machine->fresh()->relay_config_version;
         $rule = $this->makeRule($machine->fresh(), ['listen_port' => 20061, 'name' => '第一条']);
         $v2 = app(RelayConfigService::class)->latestForAgent($machine->fresh());
-        $this->assertSame(2, $v2['version']);
+        $this->assertSame($base + 1, $v2['version']);
 
         // Change the rule so v3 differs from v2. (Pre-R12 this test used
         // a DELETE as the change; GPT review R12 deliberately narrows
@@ -74,16 +82,33 @@ class RelaySyncTest extends RelayTestCase
         // and the design doc's GPT-review disposition.)
         app(RelayRuleService::class)->update($rule->fresh(), ['name' => '改名后', 'listen_port' => 20063]);
         $v3 = app(RelayConfigService::class)->latestForAgent($machine->fresh());
-        $this->assertSame(3, $v3['version']);
+        $this->assertSame($base + 2, $v3['version']);
         $this->assertSame('改名后', $v3['config']['rules'][0]['name']);
 
-        $outbox = app(RelayConfigService::class)->rollback($machine->fresh(), 2);
-        $this->assertSame(4, (int) $outbox->version);
+        $outbox = app(RelayConfigService::class)->rollback($machine->fresh(), $base + 1);
+        $this->assertSame($base + 3, (int) $outbox->version);
         $doc = json_decode($outbox->payload, true);
-        $this->assertSame(2, $doc['rolled_back_from']);
+        $this->assertSame($base + 1, $doc['rolled_back_from']);
         $this->assertCount(1, $doc['rules']);
         $this->assertSame('第一条', $doc['rules'][0]['name']);
         $this->assertSame(20061, (int) $doc['rules'][0]['listen_port']);
+    }
+
+    /**
+     * F-TP-17-04: the shared manualRule fixture defaults to an approved
+     * open allowlist; the approval gate itself must be exercised with
+     * the approval explicitly withheld.
+     */
+    public function test_manual_rule_with_unapproved_open_allowlist_is_rejected(): void
+    {
+        $machine = $this->enableRelay($this->makeMachine('M1'));
+        try {
+            app(RelayRuleService::class)->create($machine->fresh(), $this->manualRule(['allowlist_approved' => false]));
+            $this->fail('unapproved 0.0.0.0/0 allowlist should be rejected');
+        } catch (\App\Services\Relay\RelayValidationException $e) {
+            $this->assertStringContainsString('approved', $e->getMessage());
+        }
+        $this->assertSame(0, RelayRule::count());
     }
 
     public function test_node_target_follows_node_and_breaks_when_node_deleted(): void

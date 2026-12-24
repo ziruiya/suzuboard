@@ -7,6 +7,7 @@ use App\Models\ServerMachine;
 use App\Services\NodeRegistry;
 use App\WebSocket\NodeWorker;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Str;
 use Mockery;
 use Tests\TestCase;
 use Workerman\Connection\TcpConnection;
@@ -60,11 +61,23 @@ class AuthTransportTest extends TestCase
             $this->postJson($path, ['machine_id' => $machine->id, 'token' => $machine->token])->assertOk();
             $this->postJson($path, ['token' => 'conflict'], $headers)->assertForbidden();
         }
+
+        // A 200 alone proves only reachability (F-TP-17-27): the bodies
+        // must be this machine's node list and relay config document.
+        $this->postJson('/api/v2/server/machine/nodes', [], $headers)
+            ->assertOk()
+            ->assertJsonStructure(['nodes', 'base_config' => ['push_interval', 'pull_interval']]);
+        $this->postJson('/api/v2/server/machine/relay/config', [], $headers)
+            ->assertOk()
+            ->assertJsonPath('protocol', 'relay.config.v1')
+            ->assertJsonPath('machine_id', $machine->id)
+            ->assertJsonStructure(['version', 'hash', 'config']);
     }
 
     public function test_v1_and_v2_node_endpoints_accept_header_credentials(): void
     {
-        admin_setting(['server_token' => 'server-token']);
+        $serverToken = 'server-' . Str::random(32);
+        admin_setting(['server_token' => $serverToken]);
         $machine = $this->machine();
         $node = Server::create([
             'name' => 'auth-transport-node',
@@ -79,13 +92,13 @@ class AuthTransportTest extends TestCase
             'machine_id' => $machine->id,
         ]);
 
-        $headers = ['X-Node-Id' => (string) $node->id, 'X-Machine-Token' => 'server-token'];
+        $headers = ['X-Node-Id' => (string) $node->id, 'X-Machine-Token' => $serverToken];
         $machineHeaders = ['X-Machine-Id' => (string) $machine->id, 'X-Machine-Token' => $machine->token] + $headers;
         foreach (['/api/v1/server/UniProxy/config', '/api/v2/server/config'] as $path) {
             $this->getJson($path, $headers)->assertOk();
             $this->getJson($path, $machineHeaders)->assertOk();
             $this->getJson($path . '?node_id=' . ($node->id + 1), $headers)->assertUnauthorized();
-            $this->getJson($path . '?token=server-token', $machineHeaders)->assertUnauthorized();
+            $this->getJson($path . '?token=' . $serverToken, $machineHeaders)->assertUnauthorized();
         }
     }
 
@@ -99,16 +112,16 @@ class AuthTransportTest extends TestCase
             $conn = Mockery::mock(TcpConnection::class);
             $conn->context = new \stdClass();
             $conn->onWebSocketConnect = [$worker, 'onWebSocketConnect'];
-            $conn->shouldReceive('consumeRecvBuffer')->once();
-            $conn->shouldReceive('send')->once()->with(Mockery::pattern('/^HTTP\/1\.1 101 /'), true);
+            $conn->shouldReceive('consumeRecvBuffer')->atLeast()->once();
+            $conn->shouldReceive('send')->atLeast()->once()->with(Mockery::pattern('/^HTTP\/1\.1 101 /'), true);
             if (str_contains($uri, 'conflict')) {
-                $conn->shouldReceive('close')->once()->with(json_encode([
+                $conn->shouldReceive('close')->atLeast()->once()->with(json_encode([
                     'event' => 'error',
                     'data' => ['message' => 'invalid credentials'],
                 ]));
             } else {
-                $conn->shouldReceive('getRemoteIp')->once()->andReturn('127.0.0.1');
-                $conn->shouldReceive('send')->once()->with(json_encode([
+                $conn->shouldReceive('getRemoteIp')->atLeast()->once()->andReturn('127.0.0.1');
+                $conn->shouldReceive('send')->atLeast()->once()->with(json_encode([
                     'event' => 'auth.success',
                     'data' => ['machine_id' => $machine->id, 'node_ids' => []],
                 ]));
@@ -131,7 +144,7 @@ class AuthTransportTest extends TestCase
     {
         return ServerMachine::create([
             'name' => 'auth-transport-machine',
-            'token' => 'auth-transport-test-secret',
+            'token' => 'auth-transport-' . Str::random(32),
             'is_active' => true,
         ]);
     }

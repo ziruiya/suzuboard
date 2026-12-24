@@ -10,6 +10,7 @@ use App\Services\Log3\EntryMappingResolver;
 use Carbon\CarbonImmutable;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 /**
@@ -30,15 +31,17 @@ class R3DiagnosticsDualAcceptTest extends TestCase
 {
     use RefreshDatabase;
 
-    private const TOKEN = 'r3-fixture-token';
+    // Generated per run (F-TP-17-11): no credential-shaped constant lives in the repo.
+    private string $token;
     private ServerMachine $machine;
     private Server $node;
 
     protected function setUp(): void
     {
         parent::setUp();
+        $this->token = 'r3-' . Str::random(32);
         $this->machine = ServerMachine::query()->create([
-            'name' => 'R3 fixture machine', 'token' => self::TOKEN, 'is_active' => true,
+            'name' => 'R3 fixture machine', 'token' => $this->token, 'is_active' => true,
         ]);
         $this->node = Server::query()->create([
             'name' => 'R3 fixture node', 'type' => 'vless', 'host' => 'r3.example.test',
@@ -54,7 +57,7 @@ class R3DiagnosticsDualAcceptTest extends TestCase
     {
         $start = CarbonImmutable::parse("2026-11-29T{$time}:00Z");
         return [
-            'type' => 'diag.m1.v1', 'machine_id' => $this->machine->id, 'token' => self::TOKEN,
+            'type' => 'diag.m1.v1', 'machine_id' => $this->machine->id, 'token' => $this->token,
             'node_id' => $this->node->id, 'agent_generation' => 7,
             'window_start_utc' => $start->format('Y-m-d\TH:i:s\Z'),
             'window_end_utc' => $start->addMinutes(5)->format('Y-m-d\TH:i:s\Z'),
@@ -86,7 +89,7 @@ class R3DiagnosticsDualAcceptTest extends TestCase
     {
         $this->travelTo(CarbonImmutable::parse('2026-11-29T12:00:00Z'));
         $payload = [
-            'machine_id' => $this->machine->id, 'token' => self::TOKEN,
+            'machine_id' => $this->machine->id, 'token' => $this->token,
             'reports' => [[
                 'observed_at' => '2026-11-29T12:00:00Z',
                 'instance' => ['alive' => true, 'applied_version' => 3, 'generation' => 1],
@@ -114,7 +117,7 @@ class R3DiagnosticsDualAcceptTest extends TestCase
     private function browseBatch(int $hour, array $rows): array
     {
         return [
-            'machine_id' => $this->machine->id, 'token' => self::TOKEN,
+            'machine_id' => $this->machine->id, 'token' => $this->token,
             'node_id' => $this->node->id, 'hour_start_utc' => $hour,
             'part_no' => 1, 'total_parts' => 1, 'total_rows' => count($rows),
             'full_sha256' => BrowseHash::forRows($rows),
@@ -172,7 +175,7 @@ class R3DiagnosticsDualAcceptTest extends TestCase
             'omitted_count' => 0, 'category' => '',
         ];
         $slicePayload = fn (int $commandId): array => [
-            'machine_id' => $this->machine->id, 'token' => self::TOKEN,
+            'machine_id' => $this->machine->id, 'token' => $this->token,
             'command_id' => $commandId, 'node_id' => $this->node->id, 'agent_generation' => 7,
             'entry_mapping_id' => $mapping->id,
             'window_start_utc' => '2026-12-02T11:00:00Z', 'window_end_utc' => '2026-12-02T12:00:00Z',
@@ -182,25 +185,42 @@ class R3DiagnosticsDualAcceptTest extends TestCase
         $oldId = $issueFreeze('r3-old');
         $newId = $issueFreeze('r3-new');
 
+        // Positive pulls use header transport (proven by
+        // AuthTransportTest); the query-string credential form is
+        // not enshrined as a supported contract (F-TP-17-12).
+        $destHeaders = ['X-Machine-Id' => (string) $this->machine->id, 'X-Machine-Token' => $this->token];
         foreach (['/api/v2/diagnostics/destlog/commands', '/api/v2/diagnostics/dest/commands'] as $path) {
             $this->getJson($path . '?machine_id=' . $this->machine->id . '&token=wrong')
                 ->assertUnauthorized();
-            $this->getJson($path . '?machine_id=' . $this->machine->id . '&token=' . self::TOKEN)
+            $this->getJson($path, $destHeaders)
                 ->assertOk()->assertJsonCount(2, 'commands');
         }
+
+        // Write side must reject a wrong token on both prefixes (F-TP-17-13).
+        foreach (['/api/v2/diagnostics/destlog/slices', '/api/v2/diagnostics/dest/slices'] as $slicePath) {
+            $this->postJson($slicePath, [...$slicePayload($oldId), 'token' => 'wrong'])
+                ->assertUnauthorized();
+        }
+        foreach (['/api/v2/diagnostics/destlog/commands/', '/api/v2/diagnostics/dest/commands/'] as $ackBase) {
+            $this->postJson($ackBase . $oldId . '/ack', [
+                'machine_id' => $this->machine->id, 'token' => 'wrong',
+                'status' => 'uploaded', 'slice_id' => 1,
+            ])->assertUnauthorized();
+        }
+        $this->assertDatabaseCount('log3_evidence_slices', 0);
 
         // Write side: slices + ack on the old prefix, slices + ack on the new.
         $oldSlice = $this->postJson('/api/v2/diagnostics/destlog/slices', $slicePayload($oldId))
             ->assertOk()->assertJsonPath('hash_ok', true)->json('slice_id');
         $this->postJson('/api/v2/diagnostics/destlog/commands/' . $oldId . '/ack', [
-            'machine_id' => $this->machine->id, 'token' => self::TOKEN,
+            'machine_id' => $this->machine->id, 'token' => $this->token,
             'status' => 'uploaded', 'slice_id' => $oldSlice,
         ])->assertOk()->assertJsonPath('status', 'uploaded');
 
         $newSlice = $this->postJson('/api/v2/diagnostics/dest/slices', $slicePayload($newId))
             ->assertOk()->assertJsonPath('hash_ok', true)->json('slice_id');
         $this->postJson('/api/v2/diagnostics/dest/commands/' . $newId . '/ack', [
-            'machine_id' => $this->machine->id, 'token' => self::TOKEN,
+            'machine_id' => $this->machine->id, 'token' => $this->token,
             'status' => 'uploaded', 'slice_id' => $newSlice,
         ])->assertOk()->assertJsonPath('status', 'uploaded');
 

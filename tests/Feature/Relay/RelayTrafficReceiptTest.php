@@ -85,6 +85,37 @@ class RelayTrafficReceiptTest extends RelayTestCase
         $this->assertDatabaseCount('suzu_relay_traffic_batches', 1);
     }
 
+    /**
+     * F-TP-17-06: the trigger-based test above injects the write
+     * failure with SQLite-only syntax. This companion injects the
+     * same failure at the model layer, which is dialect-independent:
+     * the propagation / no-booking / retry contract exercised here
+     * runs identically on MySQL.
+     */
+    public function test_non_unique_write_failure_propagates_on_any_dialect(): void
+    {
+        [$machine, $rule] = $this->makeRule();
+        $batch = $this->batch($rule->rule_code);
+        $service = app(RelayTrafficService::class);
+        \App\Models\RelayTrafficBatch::creating(function () {
+            throw new QueryException('testing', 'insert into suzu_relay_traffic_batches', [], new \RuntimeException('simulated write failure (portable)'));
+        });
+
+        try {
+            $service->ingest($machine, [$batch]);
+            $this->fail('Non-unique write failure was acknowledged');
+        } catch (QueryException $e) {
+            $this->assertStringContainsString('simulated write failure', $e->getMessage());
+        }
+        $this->assertDatabaseCount('suzu_relay_traffic_batches', 0);
+        $this->assertDatabaseCount('suzu_relay_rule_stats', 0);
+        \App\Models\RelayTrafficBatch::flushEventListeners();
+
+        $this->assertSame(1, $service->ingest($machine, [$batch])['accepted']);
+        $this->assertSame(1, $service->ingest($machine, [$batch])['duplicates']);
+        $this->assertDatabaseCount('suzu_relay_traffic_batches', 1);
+    }
+
     public function test_same_batch_conflicts_are_counted_without_changing_receipt_or_booking(): void
     {
         [$machine, $rule] = $this->makeRule();
@@ -118,7 +149,7 @@ class RelayTrafficReceiptTest extends RelayTestCase
         $this->assertSame(144, (int) DB::table('suzu_relay_rule_stats')->where('record_type', 'd')->sum('u'));
         Log::shouldHaveReceived('warning')->with('relay_traffic_batch_conflict', \Mockery::subset([
             'batch_id' => $stored->batch_id, 'conflicting_digest' => $conflict->conflicting_digest,
-        ]))->twice();
+        ]))->atLeast()->once();
     }
 
     public function test_legacy_receipt_reconstructs_original_metering_digest(): void

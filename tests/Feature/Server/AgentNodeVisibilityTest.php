@@ -28,8 +28,8 @@ use Tests\Feature\Enterprise\EnterpriseTestCase;
  * machine agent (machine token / WS machine auth / machine node list).
  * The stock show gate does NOT apply here — a stock node whose config
  * never reaches its machine never listens on its landing port, so the
- * inventory would be fake (production evidence 2026-11-25: all 48 stock
- * nodes missing from machine delivery, no landing listeners). The user
+ * inventory would be fake (observed in production: stock nodes
+ * missing from machine delivery, no landing listeners). The user
  * list stays converged by group isolation instead: a stock node's
  * group_ids are exactly its kit group, whose only members are the
  * enterprise probe identity (transiently, during verification) and the
@@ -37,7 +37,7 @@ use Tests\Feature\Enterprise\EnterpriseTestCase;
  * scopes.
  *
  * Deliberate exception, guarded by test here: subscription-hidden nodes
- * that are NOT enterprise inventory (the browser-plugin http nodes 52-55
+ * that are NOT enterprise inventory (the browser-plugin http nodes
  * in production) are in service by design and keep their agent delivery.
  */
 class AgentNodeVisibilityTest extends EnterpriseTestCase
@@ -276,7 +276,7 @@ class AgentNodeVisibilityTest extends EnterpriseTestCase
             ->assertStatus(400);
         $this->getJson("/api/v1/server/UniProxy/user?token=server-token&node_id={$server->id}&node_type=vless")
             ->assertStatus(400);
-        $this->assertNotEquals($user->id, null);
+        $this->assertFalse(ServerService::getAvailableUsers($server)->contains('id', $user->id));
     }
 
     /** A Suzu profile still in a non-production rollout stage keeps the node dark. */
@@ -326,7 +326,7 @@ class AgentNodeVisibilityTest extends EnterpriseTestCase
     }
 
     /**
-     * Browser-plugin style nodes (production ids 52-55) are show=false but
+     * Browser-plugin style nodes are show=false but
      * are NOT enterprise inventory: they are in service by design and their
      * agents must keep receiving users, or the browser lines go dark.
      */
