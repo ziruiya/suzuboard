@@ -36,7 +36,10 @@ class GiftCardController extends Controller
         }
 
         $perPage = $request->input('per_page', 15);
-        $templates = $query->orderBy('sort', 'asc')
+        // F-P-06-04: aggregate counts in the page query instead of two
+        // extra count queries per template row.
+        $templates = $query->withCount(['codes', 'usages'])
+            ->orderBy('sort', 'asc')
             ->orderBy('created_at', 'desc')
             ->paginate($perPage);
 
@@ -60,8 +63,8 @@ class GiftCardController extends Controller
                 'created_at' => $template->created_at,
                 'updated_at' => $template->updated_at,
                 // 统计信息
-                'codes_count' => $template->codes()->count(),
-                'used_count' => $template->usages()->count(),
+                'codes_count' => $template->codes_count,
+                'used_count' => $template->usages_count,
             ];
         })->values();
 
@@ -69,11 +72,48 @@ class GiftCardController extends Controller
     }
 
     /**
+     * F-P-06-06: inner structure/range rules for the JSON config columns.
+     * Keys mirror what GiftCardService / GiftCardTemplate actually consume
+     * at redemption time, so malformed reward/condition/limit payloads are
+     * rejected at write time instead of surfacing when a user redeems.
+     */
+    private function templateConfigRules(): array
+    {
+        return [
+            'rewards.balance' => 'nullable|numeric|min:0|max:100000000',
+            'rewards.transfer_enable' => 'nullable|numeric|min:0',
+            'rewards.device_limit' => 'nullable|integer|min:0|max:100000',
+            'rewards.reset_package' => 'nullable|boolean',
+            'rewards.plan_id' => 'nullable|integer|min:1',
+            'rewards.plan_validity_days' => 'nullable|integer|min:0|max:36500',
+            'rewards.expire_days' => 'nullable|integer|min:0|max:36500',
+            'rewards.invite_reward_rate' => 'nullable|numeric|min:0|max:1',
+            'rewards.random_rewards' => 'nullable|array',
+            'rewards.random_rewards.*.weight' => 'nullable|numeric|min:0',
+            'rewards.random_rewards.*.balance' => 'nullable|numeric|min:0|max:100000000',
+            'rewards.random_rewards.*.transfer_enable' => 'nullable|numeric|min:0',
+            'rewards.random_rewards.*.device_limit' => 'nullable|integer|min:0|max:100000',
+            'rewards.random_rewards.*.expire_days' => 'nullable|integer|min:0|max:36500',
+            'conditions.new_user_only' => 'nullable|boolean',
+            'conditions.new_user_max_days' => 'nullable|integer|min:0|max:36500',
+            'conditions.paid_user_only' => 'nullable|boolean',
+            'conditions.require_invite' => 'nullable|boolean',
+            'conditions.allowed_plans' => 'nullable|array',
+            'conditions.allowed_plans.*' => 'integer|min:1',
+            'limits.max_use_per_user' => 'nullable|integer|min:1|max:1000000',
+            'limits.cooldown_hours' => 'nullable|numeric|min:0|max:876000',
+            'special_config.festival_bonus' => 'nullable|numeric|min:0|max:100',
+            'special_config.start_time' => 'nullable|integer|min:0',
+            'special_config.end_time' => 'nullable|integer|min:0',
+        ];
+    }
+
+    /**
      * 创建礼品卡模板
      */
     public function createTemplate(Request $request)
     {
-        $request->validate([
+        $request->validate(array_merge([
             'name' => 'required|string|max:255',
             'description' => 'nullable|string',
             'type' => [
@@ -90,7 +130,7 @@ class GiftCardController extends Controller
             'background_image' => 'nullable|string|url|max:255',
             'theme_color' => 'nullable|string|regex:/^#[0-9A-Fa-f]{6}$/',
             'sort' => 'integer|min:0',
-        ], [
+        ], $this->templateConfigRules()), [
             'name.required' => '礼品卡名称不能为空',
             'type.required' => '礼品卡类型不能为空',
             'type.in' => '无效的礼品卡类型',
@@ -134,7 +174,7 @@ class GiftCardController extends Controller
      */
     public function updateTemplate(Request $request)
     {
-        $validatedData = $request->validate([
+        $validatedData = $request->validate(array_merge([
             'id' => 'required|integer|exists:v2_gift_card_template,id',
             'name' => 'sometimes|required|string|max:255',
             'description' => 'sometimes|nullable|string',
@@ -153,7 +193,7 @@ class GiftCardController extends Controller
             'background_image' => 'sometimes|nullable|string|url|max:255',
             'theme_color' => 'sometimes|nullable|string|regex:/^#[0-9A-Fa-f]{6}$/',
             'sort' => 'sometimes|integer|min:0',
-        ]);
+        ], $this->templateConfigRules()));
 
         $template = GiftCardTemplate::find($validatedData['id']);
         if (!$template) {
@@ -437,9 +477,14 @@ class GiftCardController extends Controller
 
         $content = $codes->pluck('code')->implode("\n");
 
+        // F-P-06-03: batch_id is only checked with exists:, so strip every
+        // character that could break out of the quoted filename or inject
+        // extra response headers (quotes, CR/LF) before interpolation.
+        $safeBatchId = preg_replace('/[^A-Za-z0-9_-]/', '_', (string) $request->input('batch_id'));
+
         return response($content)
             ->header('Content-Type', 'text/plain')
-            ->header('Content-Disposition', 'attachment; filename="gift_cards_' . $request->input('batch_id') . '.txt"');
+            ->header('Content-Disposition', 'attachment; filename="gift_cards_' . $safeBatchId . '.txt"');
     }
 
     /**
@@ -472,7 +517,9 @@ class GiftCardController extends Controller
                 'id' => $usage->id,
                 'code' => $usage->code->code ?? '',
                 'template_name' => $usage->template->name ?? '',
-                'user_email' => $usage->user->email ?? '',
+                // F-P-06-05: mask like codes() and invite_user_email below;
+                // the raw address must not leak through the usages list.
+                'user_email' => $usage->user ? (substr($usage->user->email ?? '', 0, 3) . '***@***') : '',
                 'invite_user_email' => $usage->inviteUser ? (substr($usage->inviteUser->email ?? '', 0, 3) . '***@***') : null,
                 'rewards_given' => $usage->rewards_given,
                 'invite_rewards' => $usage->invite_rewards,

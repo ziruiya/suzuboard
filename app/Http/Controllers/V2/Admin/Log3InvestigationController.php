@@ -15,6 +15,10 @@ use Illuminate\Validation\ValidationException;
 
 class Log3InvestigationController extends Controller
 {
+    // F-P-06-20: viewSlice returns at most this many evidence rows; the
+    // response reports the full row count and a truncation flag.
+    private const SLICE_ROWS_LIMIT = 1000;
+
     public function mappings(Request $request): JsonResponse
     {
         $mappings = DB::table('log3_entry_mappings')->orderBy('id')->get();
@@ -41,9 +45,14 @@ class Log3InvestigationController extends Controller
             'effective_from' => ['required', 'string'],
             'effective_to' => ['nullable', 'string'],
         ]);
-        $this->assertUtcTimestamp($validated['effective_from'], 'effective_from');
+        $effectiveFrom = $this->assertUtcTimestamp($validated['effective_from'], 'effective_from');
         if (!empty($validated['effective_to'])) {
-            $this->assertUtcTimestamp($validated['effective_to'], 'effective_to');
+            // F-P-06-19: the window must be non-empty, matching the
+            // end-after-start checks in window() and issueFreeze().
+            $effectiveTo = $this->assertUtcTimestamp($validated['effective_to'], 'effective_to');
+            if (!$effectiveTo->gt($effectiveFrom)) {
+                throw ValidationException::withMessages(['effective_to' => 'The end must be later than the start.']);
+            }
         }
 
         $mapping = $mappings->register($validated);
@@ -107,7 +116,9 @@ class Log3InvestigationController extends Controller
     {
         $validated = $request->validate([
             'entry_mapping_id' => ['required', 'integer', 'min:1'],
-            'user_ids' => ['required', 'array', 'min:1'],
+            // F-P-06-21: cap the id list so a freeze command cannot carry
+            // an unbounded array into the JSON column.
+            'user_ids' => ['required', 'array', 'min:1', 'max:1000'],
             'user_ids.*' => ['required', 'integer', 'min:1'],
             'window_start_utc' => ['required', 'string'],
             'window_end_utc' => ['required', 'string'],
@@ -128,7 +139,13 @@ class Log3InvestigationController extends Controller
         if (!$mapping) {
             abort(404, 'Entry mapping not found');
         }
-        $aliases = json_decode($mapping->alias_set, true, 16, JSON_THROW_ON_ERROR);
+        try {
+            $aliases = json_decode($mapping->alias_set, true, 16, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            // F-P-06-22: corrupt stored JSON is a data problem on the
+            // mapping, reported as a validation error, not a bare 500.
+            throw ValidationException::withMessages(['entry_mapping_id' => 'Entry mapping alias data is corrupted.']);
+        }
         $nodeIds = $aliases['node_ids'] ?? [];
         if (!is_array($nodeIds) || count($nodeIds) !== 1 || (int) $mapping->machine_id < 1) {
             throw ValidationException::withMessages(['entry_mapping_id' => 'Entry mapping must resolve to one machine and one node.']);
@@ -169,16 +186,23 @@ class Log3InvestigationController extends Controller
             if (!$slice || CarbonImmutable::parse($slice->expires_at, 'UTC')->lte(CarbonImmutable::now('UTC'))) {
                 abort(404, 'Slice not found');
             }
-            $rows = DB::table('log3_evidence_rows')->where('slice_id', $id)->orderBy('id')->get();
+            $rowTotal = DB::table('log3_evidence_rows')->where('slice_id', $id)->count();
+            $rows = DB::table('log3_evidence_rows')->where('slice_id', $id)->orderBy('id')
+                ->limit(self::SLICE_ROWS_LIMIT)->get();
 
-            return ['slice' => $slice, 'rows' => $rows];
+            return ['slice' => $slice, 'rows' => $rows, 'row_total' => $rowTotal];
         });
         $reason = $this->accessReason($request);
         $actorId = $this->adminActorId();
         $this->audit('admin', $actorId, 'view', 'slice', (string) $id,
             ['row_count' => $snapshot['rows']->count(), 'machine_id' => (int) $snapshot['slice']->machine_id], $reason);
 
-        return response()->json(['data' => ['slice' => $snapshot['slice'], 'rows' => $snapshot['rows']]]);
+        return response()->json(['data' => [
+            'slice' => $snapshot['slice'],
+            'rows' => $snapshot['rows'],
+            'row_total' => $snapshot['row_total'],
+            'rows_truncated' => $snapshot['row_total'] > $snapshot['rows']->count(),
+        ]]);
     }
 
     public function extendSlice(Request $request, int $id): JsonResponse

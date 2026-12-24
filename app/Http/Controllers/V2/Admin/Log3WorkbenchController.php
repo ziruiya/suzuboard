@@ -193,7 +193,8 @@ class Log3WorkbenchController extends Controller
 
     public function listCases(Request $request): JsonResponse
     {
-        $cases = DB::table('log3_investigation_cases')->orderByDesc('id')->get();
+        // F-P-06-24: bound the result set like freezeStatus/auditQuery do.
+        $cases = DB::table('log3_investigation_cases')->orderByDesc('id')->limit(200)->get();
         $this->audit('view', 'investigation-cases', '*', ['count' => $cases->count()], $request);
 
         return response()->json(['data' => $cases]);
@@ -281,7 +282,13 @@ class Log3WorkbenchController extends Controller
             }
             $updates = ['state' => $target, 'updated_at' => now('UTC')->toDateTimeString()];
             if ($target === 'closed') {
-                $updates['closed_reason'] = trim((string) ($validated['closed_reason'] ?? ''));
+                // F-P-06-26: a case may not close without a recorded
+                // reason (mirrors the confirmed_cause evidence guard).
+                $closedReason = trim((string) ($validated['closed_reason'] ?? ''));
+                if ($closedReason === '') {
+                    throw ValidationException::withMessages(['closed_reason' => 'A closed reason is required when closing a case.']);
+                }
+                $updates['closed_reason'] = $closedReason;
             }
             DB::table('log3_investigation_cases')->where('id', $id)->update($updates);
             $this->audit('adjudicate', 'investigation-case', (string) $id,
@@ -345,7 +352,14 @@ class Log3WorkbenchController extends Controller
                 'match_type' => (string) $rule->match_type,
                 'match_value' => (string) $rule->match_value,
             ])->all();
-            $ruleVersion = $activeRules->sortByDesc('id')->first();
+            // F-P-06-25: the single rule_version label is only truthful
+            // when every active rule shares one name. With several rule
+            // names the complete set already lives in rule_set_snapshot,
+            // so leave the label unset instead of attributing the case
+            // to whichever unrelated rule was created last.
+            $ruleVersion = $activeRules->pluck('name')->unique()->count() === 1
+                ? $activeRules->sortByDesc('id')->first()
+                : null;
             DB::table('log3_investigation_cases')->where('id', $id)->update([
                 'conclusion' => $conclusion,
                 'external_evidence_ref' => $externalRef !== '' ? $externalRef : null,
@@ -368,7 +382,8 @@ class Log3WorkbenchController extends Controller
 
     public function listRules(Request $request): JsonResponse
     {
-        $rules = DB::table('log3_category_rule_versions')->orderBy('name')->orderByDesc('rule_version')->get();
+        // F-P-06-24: bound the result set like freezeStatus/auditQuery do.
+        $rules = DB::table('log3_category_rule_versions')->orderBy('name')->orderByDesc('rule_version')->limit(200)->get();
         $this->audit('view', 'category-rules', '*', ['count' => $rules->count()], $request);
 
         return response()->json(['data' => $rules]);
@@ -461,9 +476,14 @@ class Log3WorkbenchController extends Controller
             $query->where('actor_id', $validated['actor']);
         }
         if (!empty($validated['event'])) {
-            $query->where(function ($q) use ($validated) {
-                $q->where('target_id', 'like', '%' . $validated['event'] . '%')
-                    ->orWhere('scope', 'like', '%' . $validated['event'] . '%');
+            // F-P-06-23: escape LIKE wildcards so %/_ in the filter cannot
+            // widen the match to the whole audit table. The escape
+            // character is declared explicitly (ESCAPE '!') so the
+            // pattern means the same on MySQL and SQLite.
+            $eventPattern = '%' . str_replace(['!', '%', '_'], ['!!', '!%', '!_'], $validated['event']) . '%';
+            $query->where(function ($q) use ($eventPattern) {
+                $q->whereRaw("target_id LIKE ? ESCAPE '!'", [$eventPattern])
+                    ->orWhereRaw("scope LIKE ? ESCAPE '!'", [$eventPattern]);
             });
         }
         if (!empty($validated['from'])) {
@@ -522,9 +542,20 @@ class Log3WorkbenchController extends Controller
             'window_start_utc' => $event->window_start_utc,
             'signal_kind' => $event->signal_kind,
             'subject_user_id' => $event->subject_user_id === null ? null : (int) $event->subject_user_id,
-            'metrics' => json_decode((string) $event->metrics, true, 16, JSON_THROW_ON_ERROR),
+            // F-P-06-28: one event with corrupt stored metrics must not
+            // 500 the whole l3 response; degrade that field instead.
+            'metrics' => $this->decodeMetrics($event->metrics),
             'evidence_quality' => $event->evidence_quality,
         ];
+    }
+
+    private function decodeMetrics(mixed $metrics): mixed
+    {
+        try {
+            return json_decode((string) $metrics, true, 16, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return null;
+        }
     }
 
     private function coverageHours(object $slice): array
@@ -667,12 +698,21 @@ class Log3WorkbenchController extends Controller
 
     private function audit(string $action, string $targetType, string $targetId, mixed $scope, string|Request $reasonSource): void
     {
+        // F-P-06-27: never write an ownerless or reasonless audit row;
+        // mirror the Investigation controller's adminActorId() guard.
+        $actorId = auth()->id();
+        if ($actorId === null || (string) $actorId === '') {
+            abort(401);
+        }
         $reason = $reasonSource instanceof Request
             ? (string) $reasonSource->attributes->get('log3_access_reason')
             : $reasonSource;
+        if (trim((string) $reason) === '') {
+            throw ValidationException::withMessages(['reason' => 'An audit reason is required.']);
+        }
         DB::table('log3_access_audit')->insert([
             'actor_type' => 'admin',
-            'actor_id' => (string) auth()->id(),
+            'actor_id' => (string) $actorId,
             'action' => $action,
             'target_type' => $targetType,
             'target_id' => $targetId,

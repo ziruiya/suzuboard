@@ -5,7 +5,6 @@ namespace App\Http\Controllers\V2\Admin;
 use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Admin\KnowledgeSave;
-use App\Http\Requests\Admin\KnowledgeSort;
 use App\Models\Knowledge;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -28,7 +27,13 @@ class KnowledgeController extends Controller
 
     public function getCategory(Request $request)
     {
-        return $this->success(array_keys(Knowledge::get()->groupBy('category')->toArray()));
+        // F-P-06-10: only the distinct category names are needed; do not
+        // load every column of the whole table just to group in memory.
+        // A null category collapses to '' exactly as the old groupBy keys did.
+        $categories = Knowledge::query()->distinct()->pluck('category')
+            ->map(static fn ($category) => $category ?? '')
+            ->unique()->values()->all();
+        return $this->success($categories);
     }
 
     public function save(KnowledgeSave $request)
@@ -48,7 +53,9 @@ class KnowledgeController extends Controller
                 $knowledge->update($params);
             } catch (\Exception $e) {
                 \Log::error($e);
-                return $this->fail([500, '创建失败']);
+                // F-P-06-09: this is the update branch; the create wording
+                // was a stale copy-paste and misleads both UI and triage.
+                return $this->fail([500, '更新失败']);
             }
         }
 

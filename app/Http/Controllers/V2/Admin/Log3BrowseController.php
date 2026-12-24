@@ -11,12 +11,14 @@ use Illuminate\Support\Facades\Schema as DatabaseSchema;
 use Illuminate\Validation\ValidationException;
 
 /**
- * BrowseLog viewer (design v2 SS6): server-rendered list page at
- * /{secure_path}/suzu-browse-log. The bare landing renders only the
- * filter form and the coverage line; any submitted query first passes
- * the shared Log3InvestigationGate (same admin whitelist setting and
+ * BrowseLog viewer (design v2 SS6): server-rendered list page under
+ * the admin secure path. The bare landing renders only the filter
+ * form and the coverage line; any submitted query first passes the
+ * shared Log3InvestigationGate (same admin whitelist setting and
  * reason requirement as the investigation workbench) and is written
  * to log3_access_audit. No JSON API, no export in v1.
+ * (F-P-06-15: the concrete route segment and view name are kept out
+ * of this comment on purpose; they are deployment fingerprints.)
  */
 class Log3BrowseController extends Controller
 {
@@ -128,8 +130,11 @@ class Log3BrowseController extends Controller
                 $userIds = [(int) $userFilter];
             } else {
                 $exact = DB::table('v2_user')->where('email', $userFilter)->pluck('id');
+                // F-P-06-16: escape LIKE wildcards the same way the dest
+                // keyword path below does, so a bare % cannot match every
+                // user and bypass the minimum-keyword-length intent.
                 $matched = $exact->isNotEmpty() ? $exact
-                    : DB::table('v2_user')->where('email', 'like', '%' . $userFilter . '%')->pluck('id');
+                    : DB::table('v2_user')->where('email', 'like', '%' . addcslashes($userFilter, '%_\\') . '%')->pluck('id');
                 $userIds = $matched->map(static fn ($id): int => (int) $id)->all();
                 if ($userIds === []) {
                     $errors['user'][] = '未找到匹配的用户';
@@ -191,8 +196,14 @@ class Log3BrowseController extends Controller
         ];
 
         if ($timelineUser !== null) {
+            // F-P-06-17: fetch one row past the limit so `truncated` only
+            // reports true when a further row actually exists.
             $rows = $base->orderBy('browse_facts.hour_ts')->orderBy('browse_facts.first_off')
-                ->limit(self::TIMELINE_LIMIT)->get($select);
+                ->limit(self::TIMELINE_LIMIT + 1)->get($select);
+            $truncated = $rows->count() > self::TIMELINE_LIMIT;
+            if ($truncated) {
+                $rows = $rows->take(self::TIMELINE_LIMIT);
+            }
             $days = [];
             foreach ($rows as $row) {
                 $date = CarbonImmutable::createFromTimestamp((int) $row->hour_ts, 'UTC')
@@ -214,7 +225,7 @@ class Log3BrowseController extends Controller
                 'user' => $timelineUser,
                 'plan_name' => $planName,
                 'days' => $days,
-                'truncated' => $rows->count() >= self::TIMELINE_LIMIT,
+                'truncated' => $truncated,
             ], []];
         }
 

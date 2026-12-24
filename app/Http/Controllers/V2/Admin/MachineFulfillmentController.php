@@ -9,6 +9,7 @@ use App\Services\Machine\MachineFulfillmentService;
 use App\Services\Machine\MachineNodeProvisioner;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
+use Illuminate\Support\Facades\Log;
 
 /**
  * Business plans batch 3: the admin 「待处理订单」 surface for the
@@ -23,7 +24,14 @@ class MachineFulfillmentController extends Controller
     {
     }
 
-    /** Static purchasing guidance shown on the page (D07). */
+    /**
+     * Static purchasing guidance shown on the page (D07).
+     * FROZEN (R2-P3-049 / F-P-06-32): the cost cap / minimum spec / line
+     * count below are live admin-facing guidance rendered by the
+     * machine-fulfillment page, not dead commentary; stripping them to
+     * remove the source fingerprint would degrade the operator surface.
+     * Left as-is pending a separate fingerprint-scrub decision.
+     */
     public const PURCHASE_HINTS = [
         'min_spec' => '最低规格：1 vCPU / 1 GiB 内存 / 10 GiB 磁盘 / 1 个公网 IPv4',
         'cost_cap' => '采购成本上限 ¥100/月；超过上限的地区暂停销售该地区整机（在套餐与地区上架时控制）',
@@ -64,6 +72,15 @@ class MachineFulfillmentController extends Controller
             'is_active' => (bool) $f->machine->is_active,
             'last_seen_at' => $f->machine->last_seen_at,
         ] : null;
+        // FROZEN (R2-P3-049 / F-P-06-33): installCommand() embeds the
+        // machine token (verified in MachineNodeProvisioner: the command
+        // carries --token <machine token>). The fulfilment flow pinned by
+        // PURCHASE_HINTS and the admin page requires the admin to copy
+        // this exact command onto the VPS, and the sibling Machine
+        // surface returns the machine token in plaintext by design, so
+        // redacting here would break delivery without closing the
+        // exposure class. Left for chief-review adjudication (options:
+        // keep, or move the command behind a dedicated audited reveal).
         $data['install_command'] = $f->machine
             ? MachineNodeProvisioner::installCommand($f->machine)
             : null;
@@ -239,10 +256,25 @@ class MachineFulfillmentController extends Controller
         if (!$f) {
             return $this->fail([404, 'Fulfilment not found']);
         }
+        // F-P-06-31: writes are documented as fully logged on the
+        // fulfilment, so an unattributable (null) actor must not write.
+        if ($this->adminId($request) === null) {
+            return $this->fail([401, 'Unauthenticated']);
+        }
         try {
             $f = $fn($this->service, $f);
         } catch (\InvalidArgumentException $e) {
             return $this->fail([422, $e->getMessage()]);
+        } catch (\Throwable $e) {
+            // F-P-06-30: TypeErrors and database failures used to escape
+            // as unlogged 500s; log them and answer with a controlled 500.
+            Log::error('Machine fulfilment write failed', [
+                'fulfilment_id' => $id,
+                'admin_id' => $this->adminId($request),
+                'exception' => $e::class,
+                'error' => $e->getMessage(),
+            ]);
+            return $this->fail([500, '操作失败']);
         }
         return $this->success($this->row($f->fresh()));
     }

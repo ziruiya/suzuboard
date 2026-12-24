@@ -74,6 +74,12 @@ class Log0Controller extends Controller
             'status' => 'sometimes|required|in:open,monitoring,closed',
         ]);
 
+        // F-P-06-13: every field is sometimes, so an empty body would
+        // otherwise pass validation and no-op its way to a 200.
+        if ($data === []) {
+            throw ValidationException::withMessages(['event' => 'Provide at least one field to update.']);
+        }
+
         $event = DB::transaction(function () use ($incident, $data) {
             $event = LogEntryEvent::query()->lockForUpdate()->findOrFail($incident);
             if (($data['status'] ?? null) === 'open' && $event->historical_backfill) {
@@ -121,6 +127,11 @@ class Log0Controller extends Controller
         return $request->validate([
             'entry_key' => [$presence, 'required', 'string', 'max:128', 'regex:/\A[a-zA-Z0-9_-]+\z/', $key],
             'provider' => [$presence, 'required', 'string', 'max:64', 'regex:/\A[a-zA-Z0-9_-]+\z/'],
+            // FROZEN (R2-P3-049 / F-P-06-14): the kind values double as the
+            // persisted log_entries.kind enum (migration
+            // 2026_11_28_000001) and the API contract, so renaming them to
+            // strip the deployment fingerprint needs its own migration +
+            // client-coordination batch; not changed here.
             'kind' => [$presence, 'required', 'in:third_party_forward,self_relay,vx_forward,direct'],
             'shared_flag' => 'sometimes|required|in:shared,dedicated,unknown',
             'hostname' => ['nullable', 'string', 'max:255', 'regex:/\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.?\z/i'],
