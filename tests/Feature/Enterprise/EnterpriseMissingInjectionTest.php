@@ -2,15 +2,11 @@
 
 namespace Tests\Feature\Enterprise;
 
-use App\Models\EnterpriseEntryBinding;
 use App\Models\EnterpriseInventoryKit;
 use App\Models\EnterpriseInventoryNode;
 use App\Models\EnterpriseInventoryRule;
 use App\Models\EnterpriseKitContractSnapshot;
-use App\Models\EnterpriseLegacyEntryRule;
-use App\Models\EnterpriseMigrationStep;
 use App\Models\EnterprisePurpose;
-use App\Models\EnterpriseRecoveryAttempt;
 use App\Models\RelayRule;
 use App\Models\Server;
 use App\Models\ServerGroup;
@@ -18,23 +14,12 @@ use App\Models\ServerMachine;
 use App\Services\Enterprise\EnterpriseRelayDnsService;
 use App\Services\Enterprise\EnterpriseRelayMigrationService;
 use App\Services\Relay\RelayMachineService;
-use App\Services\Relay\RelayRuleService;
-use App\Services\Relay\RelayValidationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
-/**
- * ENT-R2 acceptance: capacity provisioning via the sanctioned tier path,
- * frozen node-level bindings, NODE-form relay rules (incl. the enterprise
- * stock-node target eligibility fix), APPLIED gating, legacy void ledger,
- * inventory/server/node sync with the expected-exit target untouched,
- * versioned contract snapshots, per-role A records + legacy CNAME
- * retirement, executor re-entrancy, dry-run purity, and the R3 red lines
- * (kit status / quarantine_source / recovery episodes untouched).
- */
 /**
  * FIX2-F2b: missing deployment injection fails closed.
  *
@@ -257,11 +242,6 @@ class EnterpriseMissingInjectionTest extends TestCase
         return app(EnterpriseRelayMigrationService::class)->useKitSet([1, 19])
             ->setExternalWriteGuard(function (string $what): void {
             });
-    }
-
-    private function testBaseline(): array
-    {
-        return ['users' => 0, 'orders' => 0, 'servers' => 4, 'machines' => 3, 'plan6_hidden' => false];
     }
 
     /** Simulate the relay agents applying the published config documents. */

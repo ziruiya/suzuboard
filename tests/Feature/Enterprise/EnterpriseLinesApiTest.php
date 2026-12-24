@@ -188,6 +188,25 @@ class EnterpriseLinesApiTest extends EnterpriseTestCase
         $response = $this->getJson($this->uriBySuffix('suzu/enterprise/lines/ids'));
         $response->assertStatus(500);
         $this->assertSame('fail', $response->json('status'));
+
+        // F-TP-04-03: the same duplicate binding through the lines and
+        // lines/buyers endpoints. Measured behaviour (pinned): both stay
+        // available and count per inventory NODE — 6 nodes across the
+        // three kits — so the shared server surfaces as two lines with
+        // the same server_id. Only the ids classification endpoint
+        // refuses (500 above); the divergence is pinned, not hidden.
+        $lines = $this->getJson($this->uriBySuffix('suzu/enterprise/lines'));
+        $lines->assertOk();
+        $this->assertSame(6, $lines->json('data.counts.total'));
+        $this->assertSame(6, $lines->json('data.counts.filtered'));
+        $serverIds = collect($lines->json('data.lines'))->pluck('server_id')->all();
+        $this->assertSame(6, count($serverIds));
+        $this->assertSame(2, count(array_filter($serverIds, fn ($id) => (int) $id === (int) $dupeOf->server_id)));
+
+        $buyers = $this->getJson($this->uriBySuffix('suzu/enterprise/lines/buyers'));
+        $buyers->assertOk();
+        $this->assertSame(6, $buyers->json('data.total_lines'));
+        $this->assertSame(6, $buyers->json('data.unassigned_lines'));
     }
 
     public function test_lines_endpoints_reject_non_admin(): void
@@ -196,5 +215,18 @@ class EnterpriseLinesApiTest extends EnterpriseTestCase
         $this->getJson($this->uriBySuffix('suzu/enterprise/lines'))->assertForbidden();
         $this->getJson($this->uriBySuffix('suzu/enterprise/lines/buyers'))->assertForbidden();
         $this->getJson($this->uriBySuffix('suzu/enterprise/lines/ids'))->assertForbidden();
+    }
+
+    public function test_lines_endpoints_reject_guests(): void
+    {
+        // F-TP-04-02: no Sanctum actingAs at all — the authentication
+        // layer itself must refuse (measured: the admin middleware
+        // answers 403, not 401), and nothing about buyers or orders
+        // may leak in the body.
+        foreach (['suzu/enterprise/lines', 'suzu/enterprise/lines/buyers', 'suzu/enterprise/lines/ids'] as $suffix) {
+            $response = $this->getJson($this->uriBySuffix($suffix));
+            $response->assertForbidden();
+            $this->assertStringNotContainsString('buyer@example.com', $response->getContent());
+        }
     }
 }

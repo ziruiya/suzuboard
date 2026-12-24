@@ -72,7 +72,12 @@ class EnterpriseKitBuilderTest extends EnterpriseTestCase
         $kit = app(EnterpriseKitBuilderService::class)->buildKit($this->purpose);
         $this->assertSame(EnterpriseInventoryKit::STATUS_BUILDING, $kit->status);
         $this->assertCount(0, $kit->nodes, 'a mismatched pair must not materialize nodes');
-        $this->assertNotNull($mismatch);
+        // F-TP-04-01: the mismatched rule itself must stay unconsumed —
+        // still READY and bound to no kit (the old assertNotNull($mismatch)
+        // was tautological: the object was created inline above).
+        $mismatch->refresh();
+        $this->assertSame(\App\Models\EnterpriseInventoryRule::STATUS_READY, $mismatch->status);
+        $this->assertNull($mismatch->kit_id);
     }
 
     public function test_attach_rules_completes_a_stalled_kit(): void

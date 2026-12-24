@@ -206,12 +206,17 @@ class EnterpriseModelATest extends EnterpriseTestCase
         $user = $this->makeUser();
         Sanctum::actingAs($user);
 
-        $this->postJson($this->uriBySuffix('user/order/save'), [
+        $resp = $this->postJson($this->uriBySuffix('user/order/save'), [
             'plan_id' => $this->enterprisePlan->id,
             'period' => 'month_price',
             'enterprise_region' => 'XX',
             'enterprise_usage' => 'TIKTOK',
         ]);
+        // F-TP-04-11: pin the controlled rejection itself (measured:
+        // HTTP 400 with status=fail), so a 500 crash with no writes can
+        // no longer pass this test as if it were a clean refusal.
+        $resp->assertStatus(400);
+        $this->assertSame('fail', $resp->json('status'));
 
         $this->assertSame(0, Order::where('user_id', $user->id)->count());
         $this->assertSame(0, EnterpriseOrderIntent::where('user_id', $user->id)->count());

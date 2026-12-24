@@ -9,7 +9,10 @@ use App\Models\EnterpriseInventoryLog;
 use App\Models\EnterpriseInventoryNode as Node;
 use App\Models\EnterpriseInventoryRule as InventoryRule;
 use App\Models\EnterpriseKitContractSnapshot as Snapshot;
+use App\Models\EnterpriseOrderIntent;
 use App\Models\EnterprisePurpose;
+use App\Models\Order;
+use App\Models\Plan;
 use App\Models\RelayConfigOutbox;
 use App\Models\RelayRule;
 use App\Models\Server;
@@ -24,6 +27,7 @@ use App\Services\Enterprise\EnterpriseRelayDnsService;
 use App\Services\Enterprise\EnterpriseRelayKitBuilderService;
 use App\Services\Enterprise\EnterpriseRelayMigrationService;
 use App\Services\Enterprise\EnterpriseReplenishmentService;
+use App\Services\OrderService;
 use App\Services\Relay\RelayMachineService;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Collection;
@@ -257,11 +261,33 @@ class EnterpriseRelayKitBuilderTest extends EnterpriseTestCase
             $this->assertSame(self::RELAY_IPS[$role], $posts[$binding->dns_alias]);
         }
 
-        // Exercise the assignment snapshot gate directly, without delivery.
-        $capture = new \ReflectionMethod(EnterpriseAssignmentService::class, 'captureAssignmentSnapshot');
+        // F-TP-04-17: exercise the assignment snapshot gate through the
+        // FULL public path — createFromRequest (which holds a READY kit
+        // via holdForOrder) then OrderService::open(), the paid()-chain
+        // entry that internally runs assignWithinOpen -> claimKit ->
+        // captureAssignmentSnapshot with every precondition in force.
+        // Never reflect into the private capture method again.
+        // The setUp template kit is retired first so pickReadyKit
+        // (orderBy id) deterministically holds THIS kit.
+        Kit::withoutStatusGuard(function () {
+            $this->template->forceFill(['status' => Kit::STATUS_RETIRED])->save();
+        });
         $user = $this->makeUser();
-        $version = DB::transaction(fn () => $capture->invoke(app(EnterpriseAssignmentService::class), $kit, $user));
-        $this->assertSame(2, $version);
+        $order = OrderService::createFromRequest($user, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
+        $intent = EnterpriseOrderIntent::where('order_id', $order->id)->first();
+        $this->assertSame($kit->id, (int) $intent->kit_id);
+        $order->status = Order::STATUS_PROCESSING;
+        $order->paid_at = time();
+        $order->save();
+        (new OrderService($order->fresh()))->open();
+        $this->assertSame(Kit::STATUS_ASSIGNED, $kit->fresh()->status);
+        $this->assertSame(2, (int) $kit->fresh()->current_contract_version);
+        $v2 = Snapshot::where('kit_id', $kit->id)->where('contract_version', 2)->get();
+        $this->assertCount(2, $v2);
+        foreach ($v2 as $row) {
+            $this->assertSame($user->uuid, $row->uuid);
+        }
+        $this->assertSame($kit->id, (int) $user->fresh()->enterprise_kit_id);
     }
 
     public function test_sw1_alias_is_used_for_host_sni_and_certificate(): void
