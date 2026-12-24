@@ -98,17 +98,26 @@ class P11PluginEdgeTest extends TestCase
         $gateway->setAlipayPublicKey($pPub);
         $gateway->setMethod('alipay.trade.precreate');
         $gateway->setBizContent(['out_trade_no' => 'T-9', 'total_amount' => '1.00']);
-        $this->expectException(\Exception::class);
-        $this->expectExceptionMessage('支付宝响应验签失败');
-        $gateway->send();
+        try {
+            $gateway->send();
+            $this->fail('unsigned gateway response must be rejected');
+        } catch (\Exception $e) {
+            $this->assertStringContainsString('支付宝响应验签失败', $e->getMessage());
+        }
+        // F-TP-25-29: rejection must leave no usable QR code behind.
+        $this->assertEmpty($gateway->getResponse()['qr_code'] ?? null, 'rejected response must not populate the QR code URL');
     }
 
     public function test_alipay_send_rejects_tampered_response(): void
     {
         [$mPriv, $pPriv, $pPub] = $this->alipayKeys();
         $gateway = $this->alipayGateway($mPriv, $pPriv, $pPub, true);
-        $this->expectException(\Exception::class);
-        $this->expectExceptionMessage('支付宝响应验签失败');
-        $gateway->send();
+        try {
+            $gateway->send();
+            $this->fail('tampered gateway response must be rejected');
+        } catch (\Exception $e) {
+            $this->assertStringContainsString('支付宝响应验签失败', $e->getMessage());
+        }
+        $this->assertEmpty($gateway->getResponse()['qr_code'] ?? null, 'tampered response must not populate the QR code URL');
     }
 }

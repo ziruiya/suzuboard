@@ -162,7 +162,12 @@ class ProtocolUriEncodingTest extends TestCase
             ['tls' => 1, 'tls_settings' => ['server_name' => 'sni.example.test']]
         )));
         $parts = parse_url($uri);
-        $this->assertSame(self::SPECIAL_PASSWORD, rawurldecode($parts['pass'] ?? $parts['user']));
+        // F-TP-25-44: pin the exact component — for trojan:// URIs the
+        // password belongs in the userinfo 'user' slot with no separate
+        // 'pass' component; accepting either would let a builder move it
+        // silently.
+        $this->assertArrayNotHasKey('pass', $parts);
+        $this->assertSame(self::SPECIAL_PASSWORD, rawurldecode($parts['user']));
         $this->assertSame(self::SPECIAL_NAME, rawurldecode($parts['fragment']));
     }
 

@@ -83,6 +83,22 @@ class TelegramBindingConsistencyTest extends TestCase
         ];
     }
 
+    /** Dialect-tolerant unique-violation check (F-TP-25-07/-10): SQLite
+     * says "UNIQUE constraint failed: v2_user.telegram_id", MySQL says
+     * "Duplicate entry ... for key 'v2_user_telegram_id_unique'". Either
+     * proves the telegram_id unique constraint fired; any other
+     * QueryException (connection, unrelated constraint) must not pass. */
+    private function assertTelegramUniqueViolation(\Throwable $e): void
+    {
+        $this->assertInstanceOf(QueryException::class, $e);
+        $msg = $e->getMessage();
+        $this->assertTrue(
+            (str_contains($msg, 'UNIQUE') && str_contains($msg, 'telegram_id'))
+            || str_contains($msg, 'Duplicate entry'),
+            'exception must be the telegram_id unique violation, got: ' . $msg
+        );
+    }
+
     private function hasTelegramUniqueIndex(): bool
     {
         return collect(Schema::getIndexes('v2_user'))
@@ -96,10 +112,11 @@ class TelegramBindingConsistencyTest extends TestCase
 
     public function test_bind_succeeds_for_unbound_pair(): void
     {
-        $user = $this->makeUser(null, 'tok-free-user');
+        $token = bin2hex(random_bytes(16));
+        $user = $this->makeUser(null, $token);
         $plugin = $this->makePlugin($captured);
 
-        $plugin->handleBindCommand($this->bindMsg(self::CHAT_ID, 'tok-free-user'));
+        $plugin->handleBindCommand($this->bindMsg(self::CHAT_ID, $token));
 
         $this->assertSame(self::CHAT_ID, (int) $user->fresh()->telegram_id);
         $this->assertContains('绑定成功', $captured);
@@ -107,11 +124,12 @@ class TelegramBindingConsistencyTest extends TestCase
 
     public function test_bind_rejected_when_telegram_already_bound_to_another_account(): void
     {
-        $owner = $this->makeUser(self::CHAT_ID, 'tok-owner');
-        $other = $this->makeUser(null, 'tok-other');
+        $owner = $this->makeUser(self::CHAT_ID, bin2hex(random_bytes(16)));
+        $otherToken = bin2hex(random_bytes(16));
+        $other = $this->makeUser(null, $otherToken);
         $plugin = $this->makePlugin($captured);
 
-        $plugin->handleBindCommand($this->bindMsg(self::CHAT_ID, 'tok-other'));
+        $plugin->handleBindCommand($this->bindMsg(self::CHAT_ID, $otherToken));
 
         $this->assertNull($other->fresh()->telegram_id, 'conflicting bind must not write');
         $this->assertSame(self::CHAT_ID, (int) $owner->fresh()->telegram_id);
@@ -122,10 +140,11 @@ class TelegramBindingConsistencyTest extends TestCase
 
     public function test_bind_rejected_when_account_already_bound_to_another_telegram(): void
     {
-        $user = $this->makeUser(999888, 'tok-bound-user');
+        $token = bin2hex(random_bytes(16));
+        $user = $this->makeUser(999888, $token);
         $plugin = $this->makePlugin($captured);
 
-        $plugin->handleBindCommand($this->bindMsg(self::CHAT_ID, 'tok-bound-user'));
+        $plugin->handleBindCommand($this->bindMsg(self::CHAT_ID, $token));
 
         $this->assertSame(999888, (int) $user->fresh()->telegram_id, 'existing binding must be preserved');
         // FIX-R2-P2-009 (F-G-01-44): the already-bound reply is now the
@@ -171,21 +190,32 @@ class TelegramBindingConsistencyTest extends TestCase
         $this->assertTrue($this->hasTelegramUniqueIndex(), 'migration must have created the unique index');
         $this->makeUser(self::CHAT_ID);
 
-        $this->expectException(QueryException::class);
-        $this->makeUser(self::CHAT_ID);
+        try {
+            $this->makeUser(self::CHAT_ID);
+            $this->fail('duplicate telegram_id must be rejected by the unique index');
+        } catch (QueryException $e) {
+            $this->assertTelegramUniqueViolation($e);
+        }
     }
 
     public function test_admin_user_service_rejects_duplicate_telegram_id(): void
     {
         $this->makeUser(self::CHAT_ID);
+        $countBefore = User::count();
 
-        $this->expectException(\InvalidArgumentException::class);
-        $this->expectExceptionMessageMatches('/telegram/i');
-        app(UserService::class)->createUser([
-            'email' => 'dupe-' . Str::random(6) . '@example.test',
-            'password' => 'secret-password',
-            'telegram_id' => self::CHAT_ID,
-        ]);
+        try {
+            app(UserService::class)->createUser([
+                'email' => 'dupe-' . Str::random(6) . '@example.test',
+                'password' => 'secret-password',
+                'telegram_id' => self::CHAT_ID,
+            ]);
+            $this->fail('duplicate telegram_id must be rejected');
+        } catch (\InvalidArgumentException $e) {
+            $this->assertMatchesRegularExpression('/telegram/i', $e->getMessage());
+        }
+        // F-TP-25-06: rejection must not leave a partially-created row.
+        $this->assertSame($countBefore, User::count(), 'rejected createUser must not persist a user row');
+        $this->assertSame(1, User::where('telegram_id', self::CHAT_ID)->count());
     }
 
     // -----------------------------------------------------------------
@@ -277,6 +307,15 @@ class TelegramBindingConsistencyTest extends TestCase
         $unique = $this->makeUser(606060);
         $unbound = $this->makeUser(null);
 
+        // F-TP-25-09: make id order and created_at order DISAGREE for the
+        // 424242 group: the smallest-id row carries the LATEST created_at.
+        // The migration contract is smallest-id-wins (see migration docblock);
+        // a created_at-based dedup would keep $second instead and fail here.
+        $base = 1_700_000_000;
+        DB::table('v2_user')->where('id', $first->id)->update(['created_at' => $base + 300]);
+        DB::table('v2_user')->where('id', $second->id)->update(['created_at' => $base + 100]);
+        DB::table('v2_user')->where('id', $third->id)->update(['created_at' => $base + 200]);
+
         $migration->up();
 
         // Smallest id wins (the migration's criterion, proven distinct
@@ -296,7 +335,7 @@ class TelegramBindingConsistencyTest extends TestCase
             $this->makeUser(424242);
             $this->fail('duplicate telegram_id insert must be rejected after migration');
         } catch (QueryException $e) {
-            $this->assertStringContainsString('UNIQUE', strtoupper($e->getMessage()));
+            $this->assertTelegramUniqueViolation($e);
         }
 
         // Re-running up() is a no-op: same winners, index still present.

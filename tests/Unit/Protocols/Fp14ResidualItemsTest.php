@@ -42,7 +42,9 @@ class Fp14ResidualItemsTest extends TestCase
             'u' => (int) round(0.27 * $gib),
             'd' => (int) round(1.03 * $gib),
             'transfer_enable' => 200 * $gib,
-            'expired_at' => strtotime('2029-11-03 00:00:00'),
+            // F-TP-25-43: pin the instant in UTC so the rendered date does
+            // not depend on the host default timezone.
+            'expired_at' => (new \DateTimeImmutable('2029-11-03 00:00:00', new \DateTimeZone('UTC')))->getTimestamp(),
         ];
     }
 
@@ -91,6 +93,37 @@ class Fp14ResidualItemsTest extends TestCase
             $this->assertIsArray($config);
             $this->assertSame('127.0.0.1:9090', $config['external-controller']);
             $this->assertArrayNotHasKey('secret', $config, $protocol . ' must not emit a fleet-wide external-controller secret');
+        }
+    }
+
+    public function test_clash_family_output_with_nodes_has_no_secret_at_any_depth(): void
+    {
+        // F-TP-25-42: with real nodes rendered into proxies, no 'secret'
+        // key may appear at ANY depth of the output (top level, proxy
+        // entries, groups) — the empty-node output alone cannot prove it.
+        $user = ['u' => 0, 'd' => 0, 'transfer_enable' => 1, 'expired_at' => 0];
+        $server = [
+            'name' => 'Node', 'host' => 'node.example.test', 'port' => 443,
+            'type' => \App\Models\Server::TYPE_TROJAN,
+            'password' => 'test-password',
+            'protocol_settings' => ['tls' => 1, 'network' => 'tcp'],
+        ];
+        foreach ([Clash::class, ClashMeta::class] as $protocol) {
+            $response = (new $protocol($user, [$server]))->handle();
+            $config = Yaml::parse($response->getContent());
+            $this->assertIsArray($config);
+            $this->assertNotEmpty($config['proxies'] ?? [], $protocol . ' fixture must render at least one proxy');
+            $keys = [];
+            $walk = function ($node) use (&$walk, &$keys) {
+                if (is_array($node)) {
+                    foreach ($node as $k => $v) {
+                        $keys[] = (string) $k;
+                        $walk($v);
+                    }
+                }
+            };
+            $walk($config);
+            $this->assertNotContains('secret', $keys, $protocol . ' must not emit a secret key at any depth');
         }
     }
 }

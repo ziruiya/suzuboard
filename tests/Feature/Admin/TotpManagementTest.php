@@ -31,7 +31,7 @@ class TotpManagementTest extends TotpTestCase
 
     public function test_setup_enable_rotate_disable_and_audit(): void
     {
-        $user = $this->makeUser();
+        $user = $this->makeUser(['is_admin' => 1]); // F-TP-25-20: explicit admin opt-in
         $base = $this->start($user);
         $setup = $this->postJson("$base/setup")->assertOk()->json('data');
         $secret = $setup['secret'];
@@ -63,8 +63,8 @@ class TotpManagementTest extends TotpTestCase
 
     public function test_reset_requires_another_admin_and_actor_password(): void
     {
-        $actor = $this->makeUser();
-        $target = $this->makeUser(['password' => bcrypt('other-password')]);
+        $actor = $this->makeUser(['is_admin' => 1]); // F-TP-25-20
+        $target = $this->makeUser(['password' => bcrypt('other-password'), 'is_admin' => 1]); // F-TP-25-20
         $regular = $this->makeUser(['is_admin' => 0]);
         // F-P-09-04 (R2-P2-048): reset now also requires the actor's own
         // second factor; the actor must be enrolled for a reset to pass.

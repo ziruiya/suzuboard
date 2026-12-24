@@ -14,6 +14,13 @@ use PHPUnit\Framework\TestCase;
 
 class SubscriptionUdpTest extends TestCase
 {
+    /** F-TP-25-45: array_merge (not union) so an override always wins,
+     *  even if server() later grows a suzu_udp_enabled default. */
+    private function withUdp(array $server, bool $enabled): array
+    {
+        return array_merge($server, ['suzu_udp_enabled' => $enabled]);
+    }
+
     public function test_text_exporters_honor_profile_udp_and_preserve_legacy_bytes(): void
     {
         foreach ([
@@ -25,9 +32,9 @@ class SubscriptionUdpTest extends TestCase
             $server = $this->server();
             $baseline .= "\r\n";
             $this->assertSame($baseline, $exporter::$builder('test-password', $server), $exporter);
-            $this->assertSame($baseline, $exporter::$builder('test-password', $server + ['suzu_udp_enabled' => true]), $exporter);
+            $this->assertSame($baseline, $exporter::$builder('test-password', $this->withUdp($server, true)), $exporter);
             $this->assertSame(str_replace($flag . 'true', $flag . 'false', $baseline),
-                $exporter::$builder('test-password', $server + ['suzu_udp_enabled' => false]), $exporter);
+                $exporter::$builder('test-password', $this->withUdp($server, false)), $exporter);
         }
     }
 
@@ -40,9 +47,37 @@ class SubscriptionUdpTest extends TestCase
         foreach ([Clash::class, ClashMeta::class, Stash::class] as $exporter) {
             $server = $this->server();
             $this->assertSame($baseline, $exporter::buildTrojan('test-password', $server), $exporter);
-            $this->assertSame($baseline, $exporter::buildTrojan('test-password', $server + ['suzu_udp_enabled' => true]), $exporter);
+            $this->assertSame($baseline, $exporter::buildTrojan('test-password', $this->withUdp($server, true)), $exporter);
             $this->assertSame(array_replace($baseline, ['udp' => false]),
-                $exporter::buildTrojan('test-password', $server + ['suzu_udp_enabled' => false]), $exporter);
+                $exporter::buildTrojan('test-password', $this->withUdp($server, false)), $exporter);
+        }
+    }
+
+    public function test_yaml_vmess_and_vless_builders_honor_profile_udp(): void
+    {
+        // F-TP-25-46: UDP coverage beyond Trojan — the VMess/VLESS YAML
+        // builders of the Clash family must honour the same switch.
+        $uuid = '00000000-0000-0000-0000-000000000001';
+        foreach ([Clash::class, ClashMeta::class, Stash::class] as $exporter) {
+            $vmessServer = $this->server();
+            $vmessServer['type'] = \App\Models\Server::TYPE_VMESS;
+            $vmessServer['protocol_settings'] = ['tls' => 0, 'network' => 'tcp'];
+            $vmess = $exporter::buildVmess($uuid, $this->withUdp($vmessServer, false));
+            $this->assertSame(false, $vmess['udp'] ?? null, $exporter . ' buildVmess must honour suzu_udp_enabled=false');
+            $vmessOn = $exporter::buildVmess($uuid, $this->withUdp($vmessServer, true));
+            $this->assertSame(true, $vmessOn['udp'] ?? null, $exporter . ' buildVmess must honour suzu_udp_enabled=true');
+
+            $vlessServer = $this->server();
+            $vlessServer['type'] = \App\Models\Server::TYPE_VLESS;
+            $vlessServer['protocol_settings'] = ['tls' => 0, 'network' => 'tcp'];
+            // Stash::buildVless is an instance method; the others are static.
+            $buildVless = $exporter === Stash::class
+                ? fn ($pw, $srv) => (new Stash([], []))->buildVless($pw, $srv)
+                : fn ($pw, $srv) => $exporter::buildVless($pw, $srv);
+            $vless = $buildVless($uuid, $this->withUdp($vlessServer, false));
+            $this->assertSame(false, $vless['udp'] ?? null, $exporter . ' buildVless must honour suzu_udp_enabled=false');
+            $vlessOn = $buildVless($uuid, $this->withUdp($vlessServer, true));
+            $this->assertSame(true, $vlessOn['udp'] ?? null, $exporter . ' buildVless must honour suzu_udp_enabled=true');
         }
     }
 

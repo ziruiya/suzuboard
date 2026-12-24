@@ -79,7 +79,10 @@ class TelegramPaymentNotifyTest extends TestCase
 
         $captured = null;
         $service = $this->createMock(TelegramService::class);
-        $service->expects($this->once())
+        // F-TP-25-36: at-least-once, not exactly-once — the contract is
+        // that a correct notification is delivered, not the internal
+        // call count (a legitimate split/retry must not false-red).
+        $service->expects($this->atLeastOnce())
             ->method('sendMessageWithAdmin')
             ->with($this->callback(function ($message) use (&$captured) {
                 $captured = $message;
@@ -189,7 +192,7 @@ class TelegramPaymentNotifyTest extends TestCase
 
         $captured = null;
         $service = $this->createMock(TelegramService::class);
-        $service->expects($this->once())
+        $service->expects($this->atLeastOnce())
             ->method('sendMessageWithAdmin')
             ->with($this->callback(function ($message) use (&$captured) {
                 $captured = $message;

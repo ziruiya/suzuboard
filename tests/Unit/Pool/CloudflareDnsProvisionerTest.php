@@ -108,9 +108,79 @@ class CloudflareDnsProvisionerTest extends TestCase
 
     public function test_missing_token_is_refused(): void
     {
+        // F-TP-25-38: save and restore the caller's environment exactly.
+        $previous = getenv('POOL_CF_API_TOKEN');
         putenv('POOL_CF_API_TOKEN');
-        $p = new CloudflareDnsProvisioner($this->fakeTransport(), '', 'pool-edge-fictitious.b-cdn.net');
-        $this->expectException(RuntimeException::class);
-        $p->createRecord($this->domain(), 'abcd2345efgh');
+        try {
+            $p = new CloudflareDnsProvisioner($this->fakeTransport(), '', 'pool-edge-fictitious.b-cdn.net');
+            $this->expectException(RuntimeException::class);
+            $p->createRecord($this->domain(), 'abcd2345efgh');
+        } finally {
+            if ($previous === false) {
+                putenv('POOL_CF_API_TOKEN');
+            } else {
+                putenv('POOL_CF_API_TOKEN=' . $previous);
+            }
+        }
+    }
+
+    // F-TP-25-37: error-path coverage — the fake transport must be able to
+    // feed API failures, and the provisioner must surface them, not swallow.
+
+    private function failingTransport(int $status, array $payload): callable
+    {
+        return function (string $method, string $url, ?array $body, string $token) use ($status, $payload): array {
+            $this->calls[] = [$method, $url, $body];
+            if (str_contains($url, '/zones?')) {
+                return [200, ['success' => true, 'result' => [['id' => 'zone-fictitious-1', 'name' => 'example-pool.test']]]];
+            }
+            return [$status, $payload];
+        };
+    }
+
+    public function test_api_success_false_surfaces_as_exception(): void
+    {
+        $p = new CloudflareDnsProvisioner(
+            $this->failingTransport(200, ['success' => false, 'errors' => [['code' => 1001, 'message' => 'bad request shape']]]),
+            'fictitious-token',
+            'pool-edge-fictitious.b-cdn.net'
+        );
+        try {
+            $p->createRecord($this->domain(), 'abcd2345efgh');
+            $this->fail('success=false must surface as an exception');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString('failed (HTTP 200)', $e->getMessage());
+        }
+    }
+
+    public function test_http_error_status_surfaces_as_exception(): void
+    {
+        $p = new CloudflareDnsProvisioner(
+            $this->failingTransport(403, ['success' => false, 'errors' => [['code' => 9109, 'message' => 'forbidden']]]),
+            'fictitious-token',
+            'pool-edge-fictitious.b-cdn.net'
+        );
+        try {
+            $p->createRecord($this->domain(), 'abcd2345efgh');
+            $this->fail('HTTP 403 must surface as an exception');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString('failed (HTTP 403)', $e->getMessage());
+        }
+    }
+
+    public function test_malformed_create_result_surfaces_as_exception(): void
+    {
+        // POST returns success but no record id in the result payload.
+        $p = new CloudflareDnsProvisioner(
+            $this->failingTransport(200, ['success' => true, 'result' => ['unexpected' => 'shape']]),
+            'fictitious-token',
+            'pool-edge-fictitious.b-cdn.net'
+        );
+        try {
+            $p->createRecord($this->domain(), 'abcd2345efgh');
+            $this->fail('a create result without a record id must surface as an exception');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString('returned no record id', $e->getMessage());
+        }
     }
 }

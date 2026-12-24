@@ -23,6 +23,8 @@ namespace Plugin\Btcpay {
 
     function file_get_contents($filename, $use_include_path = false, $context = null, $offset = 0, $maxlen = null)
     {
+        // F-TP-25-33: record the requested URL so tests can prove the
+        // plugin fetched THIS invoice from THIS store, not just any URL.
         $GLOBALS['__btcpay_last_url'] = $filename;
         return $GLOBALS['__btcpay_invoice_body'] ?? false;
     }
@@ -193,6 +195,69 @@ namespace Tests\Unit\Plugins {
             $this->assertStringNotContainsString('CURLOPT_SSL_VERIFYPEER, 0', $source);
             $this->assertStringContainsString('CURLOPT_SSL_VERIFYPEER, true', $source);
             $this->assertStringContainsString('CURLOPT_SSL_VERIFYHOST, 2', $source);
+        }
+
+        public function test_mgate_pay_rejects_self_signed_gateway_certificate(): void
+        {
+            // F-TP-25-32 (behavioural): serve the gateway response over TLS
+            // with a self-signed certificate on 127.0.0.1. With peer
+            // verification really on, pay() must fail closed; a build that
+            // disables verification would accept the response and return
+            // the pay URL. Source grep above stays as a cheap tripwire.
+            $dir = sys_get_temp_dir() . '/mgate-tls-' . bin2hex(random_bytes(4));
+            mkdir($dir, 0700, true);
+            $cert = $dir . '/cert.pem';
+            $key = $dir . '/key.pem';
+            exec('openssl req -x509 -newkey rsa:2048 -nodes -keyout ' . escapeshellarg($key)
+                . ' -out ' . escapeshellarg($cert) . ' -days 1 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 2>/dev/null', $o, $rc);
+            if ($rc !== 0) {
+                $this->markTestSkipped('openssl unavailable for TLS fixture');
+            }
+            $server = $dir . '/server.php';
+            file_put_contents($server, <<<'PHP'
+<?php
+$ctx = stream_context_create(['ssl' => ['local_cert' => $argv[1], 'local_pk' => $argv[2], 'allow_self_signed' => true, 'verify_peer' => false]]);
+$srv = stream_socket_server('ssl://127.0.0.1:0', $errno, $errstr, STREAM_SERVER_BIND | STREAM_SERVER_LISTEN, $ctx);
+if (!$srv) { fwrite(STDERR, $errstr); exit(1); }
+file_put_contents($argv[3], (int) explode(':', stream_socket_get_name($srv, false))[1] ?? '');
+$conn = @stream_socket_accept($srv, 15);
+if ($conn) {
+    $req = '';
+    while (!str_contains($req, "\r\n\r\n")) { $chunk = fread($conn, 8192); if ($chunk === false || $chunk === '') break; $req .= $chunk; }
+    if (preg_match('/Content-Length: (\d+)/i', $req, $m)) { $body = substr($req, strpos($req, "\r\n\r\n") + 4); while (strlen($body) < (int) $m[1]) { $body .= fread($conn, 8192); } }
+    $payload = json_encode(['data' => ['trade_no' => 'MG-TLS-1', 'pay_url' => 'https://pay.example.test/mg']]);
+    fwrite($conn, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " . strlen($payload) . "\r\nConnection: close\r\n\r\n" . $payload);
+    fclose($conn);
+}
+PHP);
+            $portFile = $dir . '/port';
+            $proc = proc_open(['php', $server, $cert, $key, $portFile], [['pipe', 'r'], ['file', $dir . '/srv.log', 'a'], ['file', $dir . '/srv.log', 'a']], $pipes);
+            $this->assertIsResource($proc);
+            $port = 0;
+            for ($i = 0; $i < 100 && $port === 0; $i++) {
+                if (file_exists($portFile)) { $port = (int) file_get_contents($portFile); }
+                if ($port === 0) { usleep(50000); }
+            }
+            $this->assertGreaterThan(0, $port, 'TLS fixture server did not start: ' . (string) @file_get_contents($dir . '/srv.log'));
+            try {
+                $plugin = new \Plugin\Mgate\Plugin('MGate');
+                $plugin->setConfig([
+                    'mgate_url' => 'https://127.0.0.1:' . $port,
+                    'mgate_app_id' => 'app-1',
+                    'mgate_app_secret' => 'mgate-secret',
+                ]);
+                try {
+                    $result = $plugin->pay(['trade_no' => 'ORDER-TLS-1', 'total_amount' => 2900, 'notify_url' => 'https://example.test/notify', 'return_url' => 'https://example.test/return']);
+                    $this->fail('pay() accepted a self-signed gateway certificate: ' . json_encode($result));
+                } catch (ApiException $e) {
+                    $this->assertNotSame('', $e->getMessage());
+                }
+            } finally {
+                proc_terminate($proc);
+                proc_close($proc);
+                array_map('unlink', glob($dir . '/*') ?: []);
+                rmdir($dir);
+            }
         }
 
         // ---------- Coinbase (AUD-004 final state, AUD-002 amount) ----------
@@ -370,6 +435,12 @@ namespace Tests\Unit\Plugins {
             ]);
             $this->assertSame('ORDER20261125004', $verify['trade_no']);
             $this->assertSame(2900, $verify['paid_amount_cents']);
+            // F-TP-25-33: the outbound fetch must target the notified
+            // invoice id under the configured store.
+            $this->assertSame(
+                'https://btcpay.example.com/api/v1/stores/store-1/invoices/inv-1',
+                $GLOBALS['__btcpay_last_url'] ?? null
+            );
         }
 
         // ---------- CoinPayments (AUD-002 amount when denominated in CNY) ----------
@@ -420,28 +491,38 @@ namespace Tests\Unit\Plugins {
             // IPN whose amount cannot be reconciled to the CNY order
             // total must fail closed, not complete the order with the
             // paid fields silently omitted.
-            $this->expectException(ApiException::class);
-            $this->coinPaymentsNotify([
-                'merchant' => 'merchant-1',
-                'item_number' => 'ORDER20261125005',
-                'txn_id' => 'CP-TX-1',
-                'status' => '100',
-                'currency1' => 'USDT',
-                'amount1' => '4.10',
-            ]);
+            // F-TP-25-34: pin the rejection REASON, not just the class —
+            // any other ApiException (HMAC, merchant, timeout) must fail.
+            try {
+                $this->coinPaymentsNotify([
+                    'merchant' => 'merchant-1',
+                    'item_number' => 'ORDER20261125005',
+                    'txn_id' => 'CP-TX-1',
+                    'status' => '100',
+                    'currency1' => 'USDT',
+                    'amount1' => '4.10',
+                ]);
+                $this->fail('crypto-denominated IPN must fail closed');
+            } catch (ApiException $e) {
+                $this->assertStringContainsString('cannot be reconciled', $e->getMessage());
+            }
         }
 
         public function test_coinpayments_success_without_amount_fails_closed(): void
         {
-            $this->expectException(ApiException::class);
-            $this->coinPaymentsNotify([
-                'merchant' => 'merchant-1',
-                'item_number' => 'ORDER20261125005',
-                'txn_id' => 'CP-TX-1',
-                'status' => '100',
-                'currency1' => 'CNY',
-                // amount1 missing entirely: nothing verifiable to report.
-            ]);
+            try {
+                $this->coinPaymentsNotify([
+                    'merchant' => 'merchant-1',
+                    'item_number' => 'ORDER20261125005',
+                    'txn_id' => 'CP-TX-1',
+                    'status' => '100',
+                    'currency1' => 'CNY',
+                    // amount1 missing entirely: nothing verifiable to report.
+                ]);
+                $this->fail('IPN without an amount must fail closed');
+            } catch (ApiException $e) {
+                $this->assertStringContainsString('cannot be reconciled', $e->getMessage());
+            }
         }
     }
 }

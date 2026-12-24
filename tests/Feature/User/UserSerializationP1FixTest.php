@@ -185,6 +185,33 @@ class UserSerializationP1FixTest extends EnterpriseTestCase
         $this->assertStringContainsString($user->token, $data['subscribe_url'] ?? '');
     }
 
+    public function test_owner_endpoints_never_return_another_users_credentials(): void
+    {
+        // F-TP-25-13: the resolver user is the only identity these endpoints
+        // may expose; asking "for" another user (id parameter) must still
+        // return the caller's own data, never the other user's credentials.
+        $owner = $this->makeCredentialUser();
+        $other = $this->makeCredentialUser();
+
+        $request = Request::create('/api/v1/user/info', 'GET', ['id' => $owner->id]);
+        $request->setUserResolver(fn () => $other);
+        $response = app(V1UserController::class)->info($request);
+        $json = $response->getContent();
+        $this->assertStringNotContainsString($owner->uuid, $json);
+        $this->assertStringNotContainsString($owner->token, $json);
+        $payload = json_decode($json, true);
+        $this->assertSame($other->uuid, ($payload['data'] ?? $payload)['uuid'] ?? null);
+
+        $request = Request::create('/api/v1/user/getSubscribe', 'GET', ['id' => $owner->id]);
+        $request->setUserResolver(fn () => $other);
+        $response = app(V1UserController::class)->getSubscribe($request);
+        $json = $response->getContent();
+        $this->assertStringNotContainsString($owner->token, $json);
+        $this->assertStringNotContainsString($owner->uuid, $json);
+        $payload = json_decode($json, true);
+        $this->assertSame($other->token, ($payload['data'] ?? $payload)['token'] ?? null);
+    }
+
     // -----------------------------------------------------------------
     // D-P1-22: deletion deprovisioning
     // -----------------------------------------------------------------
@@ -199,11 +226,18 @@ class UserSerializationP1FixTest extends EnterpriseTestCase
         DB::commit(); // fire the observer's afterCommit dispatch
 
         Bus::assertDispatched(NodeUserSyncJob::class, function ($job) use ($id) {
-            $ref = new \ReflectionClass($job);
-            $get = fn (string $prop) => tap($ref->getProperty($prop), fn ($p) => $p->setAccessible(true))->getValue($job);
-            return $get('userId') === $id
-                && $get('action') === 'deleted'
-                && $get('oldGroupId') === null;
+            // F-TP-25-14: read constructor state by position, not by private
+            // property name, so a behaviour-preserving rename cannot false-red.
+            $values = array_map(
+                fn (\ReflectionProperty $p) => tap($p, fn ($q) => $q->setAccessible(true))->getValue($job),
+                array_values(array_filter(
+                    (new \ReflectionClass($job))->getProperties(),
+                    fn (\ReflectionProperty $p) => $p->isPrivate() && $p->getDeclaringClass()->getName() === $job::class
+                ))
+            );
+            return ($values[0] ?? null) === $id
+                && ($values[1] ?? null) === 'deleted'
+                && ($values[2] ?? null) === null;
         });
     }
 
@@ -218,12 +252,43 @@ class UserSerializationP1FixTest extends EnterpriseTestCase
         DB::commit(); // fire the observer's afterCommit dispatch
 
         Bus::assertDispatched(NodeUserSyncJob::class, function ($job) use ($id, $groupId) {
-            $ref = new \ReflectionClass($job);
-            $get = fn (string $prop) => tap($ref->getProperty($prop), fn ($p) => $p->setAccessible(true))->getValue($job);
-            return $get('userId') === $id
-                && $get('action') === 'deleted'
-                && $get('oldGroupId') === $groupId;
+            $values = array_map(
+                fn (\ReflectionProperty $p) => tap($p, fn ($q) => $q->setAccessible(true))->getValue($job),
+                array_values(array_filter(
+                    (new \ReflectionClass($job))->getProperties(),
+                    fn (\ReflectionProperty $p) => $p->isPrivate() && $p->getDeclaringClass()->getName() === $job::class
+                ))
+            );
+            return ($values[0] ?? null) === $id
+                && ($values[1] ?? null) === 'deleted'
+                && ($values[2] ?? null) === $groupId;
         });
+    }
+
+    public function test_node_redis_fake_honours_setex_ttl(): void
+    {
+        // F-TP-25-17: the fake must model expiry — a key written with a
+        // non-positive TTL is already expired on the next read, a live
+        // key reads back normally.
+        $fake = new NodeRedisFake();
+        $fake->setex('expired-key', 0, 'stale');
+        $this->assertFalse($fake->get('expired-key'), 'setex with TTL 0 must read back as expired');
+        $fake->setex('live-key', 3600, 'fresh');
+        $this->assertSame('fresh', $fake->get('live-key'));
+    }
+
+    public function test_node_redis_fake_hgetall_uses_one_key_rule(): void
+    {
+        // F-TP-25-18: data written under the bare key and data written
+        // under the config-prefixed key must both be reachable through
+        // hgetall with the bare key — one key rule for all methods.
+        $fake = new NodeRedisFake();
+        $fake->hashes['bare-key'] = ['f' => 'bare'];
+        $this->assertSame(['f' => 'bare'], $fake->hgetall('bare-key'));
+        $prefix = (string) config('database.redis.options.prefix', '');
+        $fake->hashes[$prefix . 'prefixed-key'] = ['f' => 'prefixed'];
+        $this->assertSame(['f' => 'prefixed'], $fake->hgetall('prefixed-key'));
+        $this->assertSame('bare', $fake->hget('bare-key', 'f'));
     }
 
     public function test_deleted_job_without_group_removes_user_from_all_node_groups(): void

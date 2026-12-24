@@ -9,6 +9,8 @@ namespace Tests\Support;
 class NodeRedisFake
 {
     public array $values = [];
+    /** @var array<string, int> key => unix expiry recorded by setex (F-TP-25-17) */
+    public array $expiresAt = [];
     public array $hashes = [];
     public array $published = [];
     public int $subscribers = 1;
@@ -16,12 +18,19 @@ class NodeRedisFake
 
     public function get(string $key): string|false
     {
+        // F-TP-25-17: honour the TTL recorded by setex — an expired key
+        // reads as missing, exactly like a real Redis GET.
+        if (isset($this->expiresAt[$key]) && $this->expiresAt[$key] <= time()) {
+            unset($this->values[$key], $this->expiresAt[$key]);
+            return false;
+        }
         return $this->values[$key] ?? false;
     }
 
     public function setex(string $key, int $ttl, string $value): void
     {
         $this->values[$key] = $value;
+        $this->expiresAt[$key] = time() + $ttl;
     }
 
     public function hget(string $key, string $field): string|false
@@ -31,6 +40,14 @@ class NodeRedisFake
 
     public function hgetall(string $key): array
     {
+        // F-TP-25-18: one consistent key rule for every method. Writers in
+        // this fake store hashes both under the bare key and under the
+        // config-prefixed key (the device Lua branch receives pre-prefixed
+        // keys); accept the exact key first, then the prefixed form — the
+        // same data must be reachable however it was written.
+        if (isset($this->hashes[$key])) {
+            return $this->hashes[$key];
+        }
         return $this->hashes[config('database.redis.options.prefix', '') . $key] ?? [];
     }
 

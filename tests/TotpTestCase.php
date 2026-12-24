@@ -25,6 +25,9 @@ abstract class TotpTestCase extends TestCase
             DB::purge();
             DB::disconnect();
         } catch (\Throwable $e) {
+            // F-TP-25-21: never swallow silently — a failed connection
+            // cleanup must leave a visible trace next to its root cause.
+            fwrite(STDERR, 'TotpTestCase setUp cleanup failed: ' . $e->getMessage() . PHP_EOL);
         }
         gc_collect_cycles();
 
@@ -45,7 +48,7 @@ abstract class TotpTestCase extends TestCase
             'u' => 0,
             'd' => 0,
             'banned' => 0,
-            'is_admin' => 1,
+            'is_admin' => 0, // F-TP-25-20: least privilege by default; admin tests opt in explicitly
             'is_staff' => 0,
             'expired_at' => 0,
             'remind_expire' => 1,

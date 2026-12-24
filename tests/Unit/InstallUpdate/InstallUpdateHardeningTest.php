@@ -82,9 +82,18 @@ class InstallUpdateHardeningTest extends TestCase
         foreach (['init.sh', 'update.sh'] as $file) {
             $contents = file_get_contents(base_path($file));
             $this->assertStringContainsString('COMPOSER_VERSION="2.11.4"', $contents, $file);
-            $this->assertStringContainsString('sha256sum -c', $contents, $file);
             $this->assertStringNotContainsString('releases/latest', $contents, $file);
-            $this->assertStringContainsString('composer.phar install', $contents, $file);
+            // F-TP-25-24: ordering is the behaviour — the checksum of the
+            // downloaded phar must be verified BEFORE it is moved into place
+            // and BEFORE any `composer.phar install` executes it.
+            $verify = strpos($contents, 'sha256sum -c');
+            $promote = strpos($contents, 'mv composer.phar.tmp composer.phar');
+            $execute = strpos($contents, 'composer.phar install');
+            $this->assertNotFalse($verify, $file);
+            $this->assertNotFalse($promote, $file);
+            $this->assertNotFalse($execute, $file);
+            $this->assertLessThan($promote, $verify, $file . ': checksum must be verified before the phar is promoted');
+            $this->assertLessThan($execute, $promote, $file . ': phar must be promoted before it is executed');
         }
     }
 
@@ -92,8 +101,10 @@ class InstallUpdateHardeningTest extends TestCase
     {
         $contents = file_get_contents(base_path('update.sh'));
 
-        $this->assertDoesNotMatchRegularExpression('/^git reset --hard/m', $contents);
-        $this->assertDoesNotMatchRegularExpression('/^php composer\.phar update/m', $contents);
+        // F-TP-25-24: forbid the dangerous forms anywhere in the file, in
+        // any spelling position — not only at line start.
+        $this->assertStringNotContainsString('git reset --hard', $contents);
+        $this->assertStringNotContainsString('composer.phar update', $contents);
         $this->assertStringNotContainsString('rm -rf composer.lock', $contents);
         $this->assertStringContainsString('git pull --ff-only', $contents);
     }
@@ -103,25 +114,35 @@ class InstallUpdateHardeningTest extends TestCase
     public function test_xboard_update_succeeds_on_a_healthy_database(): void
     {
         $this->artisan('xboard:update')->assertExitCode(0);
+        // F-TP-25-25: exit 0 alone proves nothing — the update must have
+        // actually run migrations and refreshed the version cache (the
+        // command itself reads both back; assert the end state directly).
+        $this->assertTrue(\Illuminate\Support\Facades\Schema::hasTable('migrations'));
+        $this->assertGreaterThan(0, \Illuminate\Support\Facades\DB::table('migrations')->count(), 'migrations must have been recorded');
+        $this->assertTrue(\Illuminate\Support\Facades\Cache::has(\App\Services\UpdateService::CACHE_VERSION), 'version cache must be refreshed by the update');
     }
 
     public function test_xboard_update_fails_closed_when_migration_cannot_run(): void
     {
+        // F-TP-25-26: restore the value that was in force before the test,
+        // never a hard-coded connection name.
+        $previous = Config::get('database.default');
         Config::set('database.default', 'bogus-connection-for-test');
         try {
             $this->artisan('xboard:update')->assertExitCode(1);
         } finally {
-            Config::set('database.default', 'sqlite');
+            Config::set('database.default', $previous);
         }
     }
 
     public function test_xboard_rollback_reports_failure_when_migration_cannot_run(): void
     {
+        $previous = Config::get('database.default');
         Config::set('database.default', 'bogus-connection-for-test');
         try {
             $this->artisan('xboard:rollback')->assertExitCode(1);
         } finally {
-            Config::set('database.default', 'sqlite');
+            Config::set('database.default', $previous);
         }
     }
 
@@ -136,6 +157,21 @@ class InstallUpdateHardeningTest extends TestCase
         $this->assertStringContainsString('Server Error', $html);
         $this->assertStringNotContainsString('PDO secret SQL', $html);
         $this->assertStringNotContainsString('<script>alert(1)</script>', $html);
+    }
+
+    public function test_500_response_through_exception_handler_hides_details_when_debug_is_off(): void
+    {
+        // F-TP-25-27: go through the real HTTP exception-handling path —
+        // a throwing route rendered by the framework handler, not a view
+        // rendered by hand with a hand-made exception variable.
+        Config::set('app.debug', false);
+        \Illuminate\Support\Facades\Route::get('/__tp25_boom', function () {
+            throw new \Exception('handler-secret-marker PDO secret SQL');
+        });
+        $response = $this->get('/__tp25_boom');
+        $response->assertStatus(500);
+        $this->assertStringNotContainsString('handler-secret-marker', $response->getContent());
+        $this->assertStringNotContainsString('PDO secret SQL', $response->getContent());
     }
 
     public function test_500_page_escapes_exception_details_when_debug_is_on(): void

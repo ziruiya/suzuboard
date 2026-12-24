@@ -50,6 +50,10 @@ class ClashPanelUrlTest extends TestCase
             ],
         ];
         try {
+            // F-TP-25-41: the meaningful behaviour is the Clash response
+            // header following the registry (defaults first, local override
+            // second). The registry->get() self-comparison is dropped: its
+            // expected value came from the very same fixture array.
             foreach ([$defaults['app_url'], 'https://web.example.com'] as $index => $expected) {
                 if ($index) {
                     file_put_contents($path, json_encode(['app_url' => $expected]));

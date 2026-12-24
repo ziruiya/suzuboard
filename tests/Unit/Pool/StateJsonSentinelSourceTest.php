@@ -28,8 +28,17 @@ class StateJsonSentinelSourceTest extends TestCase
     /** @param array<string, mixed> $payload */
     private function fixture(array $payload): string
     {
-        $path = tempnam(sys_get_temp_dir(), 'sentinel-state-') . '.json';
-        file_put_contents($path, json_encode($payload));
+        return $this->fixtureRaw((string) json_encode($payload));
+    }
+
+    private function fixtureRaw(string $contents): string
+    {
+        // F-TP-25-39: register BOTH files for cleanup — the tempnam base
+        // file and the '.json' sibling actually written to.
+        $base = tempnam(sys_get_temp_dir(), 'sentinel-state-');
+        $path = $base . '.json';
+        file_put_contents($path, $contents);
+        $this->tmpFiles[] = $base;
         $this->tmpFiles[] = $path;
         return $path;
     }
@@ -206,5 +215,18 @@ class StateJsonSentinelSourceTest extends TestCase
         $path = $this->fixture(['version' => 2, 'updated_at' => '2099-01-01T01:00:00+00:00']);
         $this->expectException(\RuntimeException::class);
         (new StateJsonSentinelSource($path))->fetchSignals();
+    }
+
+    public function test_syntactically_corrupt_json_fails_loudly(): void
+    {
+        // F-TP-25-40: a present-but-unparseable file is a different failure
+        // branch from a missing domains key and must also fail loudly.
+        $path = $this->fixtureRaw('{"version": 2, "domains": {broken json');
+        try {
+            (new StateJsonSentinelSource($path))->fetchSignals();
+            $this->fail('corrupt JSON must fail loudly');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('malformed state file', $e->getMessage());
+        }
     }
 }

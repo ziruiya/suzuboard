@@ -49,7 +49,7 @@ class AdminTotpLoginTest extends TotpTestCase
     {
         $regular = $this->makeUser(['is_admin' => 0]);
         $this->enroll($regular);
-        foreach ([$regular, $this->makeUser()] as $user) {
+        foreach ([$regular, $this->makeUser(['is_admin' => 1])] as $user) {
             $this->login($user)->assertJsonStructure(['data' => ['auth_data', 'token', 'is_admin']])
                 ->assertJsonMissingPath('data.totp_required');
         }
@@ -58,7 +58,7 @@ class AdminTotpLoginTest extends TotpTestCase
     public function test_password_challenge_is_single_use(): void
     {
         $this->travelTo(Carbon::createFromTimestamp(1234567890));
-        $user = $this->makeUser();
+        $user = $this->makeUser(['is_admin' => 1]);
         $this->enroll($user);
         $token = $this->challenge($user);
         $this->submit($token, '999999')->assertStatus(400)->assertJsonMissingPath('data.auth_data');
@@ -74,7 +74,7 @@ class AdminTotpLoginTest extends TotpTestCase
 
     public function test_attempt_limit_and_absolute_expiry(): void
     {
-        $user = $this->makeUser();
+        $user = $this->makeUser(['is_admin' => 1]);
         $this->enroll($user);
         $token = $this->challenge($user);
         for ($i = 0; $i < 5; $i++) {
@@ -100,7 +100,7 @@ class AdminTotpLoginTest extends TotpTestCase
 
     public function test_recovery_cannot_be_reused_across_challenges(): void
     {
-        $user = $this->makeUser();
+        $user = $this->makeUser(['is_admin' => 1]);
         $this->enroll($user);
         $code = (new TotpService())->generateSet($user)[0];
         $this->submit($this->challenge($user), $code)->assertOk()->assertJsonStructure(['data' => ['auth_data']]);
@@ -109,7 +109,7 @@ class AdminTotpLoginTest extends TotpTestCase
 
     public function test_revoked_auth_version_invalidates_challenge(): void
     {
-        $user = $this->makeUser();
+        $user = $this->makeUser(['is_admin' => 1]);
         $this->enroll($user);
         $token = $this->challenge($user);
         $code = (new TotpService())->generateSet($user)[0];
@@ -126,7 +126,7 @@ class AdminTotpLoginTest extends TotpTestCase
 
     public function test_mail_redeem_also_requires_second_factor(): void
     {
-        $user = $this->makeUser();
+        $user = $this->makeUser(['is_admin' => 1]);
         $this->enroll($user);
         Cache::put(CacheKey::get('TEMP_TOKEN', 'mailtest'), MailLinkService::ticketPayload($user, null), 300);
         $token = $this->getJson('/api/v2/passport/auth/token2Login?verify=mailtest')->assertOk()
