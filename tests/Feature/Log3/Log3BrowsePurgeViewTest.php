@@ -169,6 +169,28 @@ class Log3BrowsePurgeViewTest extends TestCase
         $this->assertSame(0, $third['reconcile']['gap_count']);
     }
 
+    // F-TP-08-01 (grace branch): with a recently enabled node the 2h
+    // enablement grace is the binding constraint on the first
+    // accountable hour (in the long-enabled scenario above, the 48h
+    // window start binds instead and the grace is unobservable).
+    public function test_reconcile_grace_period_defers_accountability(): void
+    {
+        config(['log3.browse_nodes' => [
+            ['node_id' => 7, 'enabled_at' => '2026-12-11 02:30:00'],
+        ]]);
+        $result = app(RetentionPurge::class)->purge($this->now);
+        // First accountable hour = floor((02:30 + 2h) to the hour) =
+        // 04:00; accountable hours are 04:00..11:00 inclusive = 8.
+        $expected = [];
+        for ($h = CarbonImmutable::parse('2026-12-11T04:00:00Z')->timestamp;
+             $h + 3600 <= $this->now->timestamp; $h += 3600) {
+            $expected[] = ['node_id' => 7, 'hour_ts' => $h];
+        }
+        $this->assertCount(8, $expected);
+        $this->assertSame($expected, $result['reconcile']['gaps']);
+        $this->assertSame(8, $result['reconcile']['gap_count']);
+    }
+
     // P2-1 (review 2026-12-11): a dispute stays visible in the
     // reconcile segment until a genuine re-application lands AFTER
     // the dispute. The originally applied ingest_log row predates
