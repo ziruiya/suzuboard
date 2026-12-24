@@ -468,7 +468,7 @@ class BalanceCapCheckoutTest extends TestCase
     {
         return User::forceCreate(array_replace([
             'email' => 'balance-cap-' . Str::uuid() . '@example.com',
-            'password' => 'password',
+            'password' => bcrypt('password'),
             'uuid' => (string) Str::uuid(),
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0,

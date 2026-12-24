@@ -284,7 +284,7 @@ class ShardB5MysqlConcurrencyTest extends TestCase
     {
         return User::forceCreate([
             'email' => 'b5race-' . Str::uuid() . '@example.invalid',
-            'password' => 'password',
+            'password' => bcrypt('password'),
             'uuid' => (string) Str::uuid(),
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0, 'transfer_enable' => 0, 'banned' => 0,
@@ -297,7 +297,7 @@ class ShardB5MysqlConcurrencyTest extends TestCase
     {
         return User::forceCreate([
             'email' => 'b5race-' . Str::uuid() . '@example.invalid',
-            'password' => 'password',
+            'password' => bcrypt('password'),
             'uuid' => (string) Str::uuid(),
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0, 'transfer_enable' => 0, 'banned' => 0,

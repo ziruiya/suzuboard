@@ -42,7 +42,7 @@ class FixP7MigrationCompensationTest extends TestCase
     {
         return (int) DB::table('v2_user')->insertGetId([
             'email' => 'p7-' . Str::random(10) . '@example.test',
-            'password' => 'password',
+            'password' => bcrypt('password'),
             'uuid' => (string) Str::uuid(),
             'token' => bin2hex(random_bytes(16)),
             'balance' => $balance,

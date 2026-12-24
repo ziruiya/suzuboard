@@ -77,7 +77,7 @@ class SubscribeUrlRenderingTest extends TestCase
         return User::forceCreate([
             'id' => $id,
             'email' => 's4-' . $id . '@example.test',
-            'password' => 'password',
+            'password' => bcrypt('password'),
             'uuid' => (string) \Illuminate\Support\Str::uuid(),
             'token' => $token,
             'balance' => 0,
@@ -103,7 +103,7 @@ class SubscribeUrlRenderingTest extends TestCase
         $primary = $cohort->activeLabels()->where('slot_role', PoolLabel::SLOT_PRIMARY)->first();
         $this->assertNotNull($primary);
 
-        $token = str_repeat('a', 32);
+        $token = bin2hex(random_bytes(16));
         $this->factoryUser(9001, $token);
 
         $url = Helper::getSubscribeUrl($token);
@@ -115,7 +115,7 @@ class SubscribeUrlRenderingTest extends TestCase
     {
         $this->mintStock();
         admin_setting(['subscribe_url' => 'https://legacy-example.test']);
-        $token = str_repeat('b', 32);
+        $token = bin2hex(random_bytes(16));
         $this->factoryUser(9101, $token); // no cohort membership
 
         $url = Helper::getSubscribeUrl($token);
@@ -126,7 +126,7 @@ class SubscribeUrlRenderingTest extends TestCase
     {
         // No domains, no labels at all; legacy list also empty:
         // must return the app's own URL, never throw / blank.
-        $token = str_repeat('c', 32);
+        $token = bin2hex(random_bytes(16));
         $this->factoryUser(9201, $token);
 
         $url = Helper::getSubscribeUrl($token);
@@ -143,7 +143,7 @@ class SubscribeUrlRenderingTest extends TestCase
         }
         (new SubscribeUrlRenderer())->forgetCohort($cohort->id);
         admin_setting(['subscribe_url' => 'https://legacy-example.test']);
-        $token = str_repeat('d', 32);
+        $token = bin2hex(random_bytes(16));
         $this->factoryUser(9301, $token);
 
         $url = Helper::getSubscribeUrl($token);
@@ -155,7 +155,7 @@ class SubscribeUrlRenderingTest extends TestCase
         $this->mintStock();
         $cohort = $this->cohorts->createCohort(range(9401, 9413), CarbonImmutable::parse('2026-12-19 11:00:00'));
         $primary = $cohort->activeLabels()->where('slot_role', PoolLabel::SLOT_PRIMARY)->first();
-        $token = str_repeat('e', 32);
+        $token = bin2hex(random_bytes(16));
         $this->factoryUser(9401, $token);
 
         $before = Helper::getSubscribeUrl($token);
@@ -184,7 +184,7 @@ class SubscribeUrlRenderingTest extends TestCase
         $this->mintStock();
         $cohort = $this->cohorts->createCohort(range(9701, 9713), CarbonImmutable::parse('2026-12-19 11:00:00'));
         $primary = $cohort->activeLabels()->where('slot_role', PoolLabel::SLOT_PRIMARY)->first();
-        $token = str_repeat('f', 32);
+        $token = bin2hex(random_bytes(16));
         $this->factoryUser(9701, $token);
 
         $started = microtime(true);
@@ -260,7 +260,7 @@ class SubscribeUrlRenderingTest extends TestCase
         $cohort = $this->cohorts->createCohort(range(9801, 9813), CarbonImmutable::parse('2026-12-19 11:00:00'));
         $primary = $cohort->activeLabels()->where('slot_role', PoolLabel::SLOT_PRIMARY)->first();
         admin_setting(['subscribe_url' => 'https://legacy-example.test']);
-        $token = str_repeat('g', 32);
+        $token = bin2hex(random_bytes(16));
         $this->factoryUser(9801, $token);
         $this->assertStringContainsString($primary->fqdn, Helper::getSubscribeUrl($token));
 
@@ -319,7 +319,7 @@ class SubscribeUrlRenderingTest extends TestCase
         $this->mintStock();
         $cohort = $this->cohorts->createCohort(range(9901, 9913), CarbonImmutable::parse('2026-12-19 11:00:00'));
         $primary = $cohort->activeLabels()->where('slot_role', PoolLabel::SLOT_PRIMARY)->first();
-        $token = str_repeat('h', 32);
+        $token = bin2hex(random_bytes(16));
         $this->factoryUser(9901, $token);
         $this->assertStringContainsString($primary->fqdn, Helper::getSubscribeUrl($token));
 

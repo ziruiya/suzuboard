@@ -374,7 +374,7 @@ class GovAdminIntegrationTest extends TestCase
     {
         return User::forceCreate(array_merge([
             'email' => uniqid('g1-') . '@example.com',
-            'password' => 'fixture',
+            'password' => bcrypt('fixture'),
             'uuid' => fake()->uuid(),
             'token' => bin2hex(random_bytes(16)),
             'group_id' => 2,

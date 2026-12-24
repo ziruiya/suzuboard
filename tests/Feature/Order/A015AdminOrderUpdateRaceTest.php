@@ -46,7 +46,7 @@ class A015AdminOrderUpdateRaceTest extends TestCase
     {
         $user = User::forceCreate([
             'email' => 'order-race-' . Str::random(8) . '@example.test',
-            'password' => 'password',
+            'password' => bcrypt('password'),
             'uuid' => (string) Str::uuid(),
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0,

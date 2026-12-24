@@ -258,7 +258,7 @@ class PlanPeriodEntitlementTest extends TestCase
     {
         return User::forceCreate(array_replace([
             'email' => 'period-entitlement-' . Str::uuid() . '@example.com',
-            'password' => 'password',
+            'password' => bcrypt('password'),
             'uuid' => (string) Str::uuid(),
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0,

@@ -78,7 +78,7 @@ class ShardB5SwitchActivationTest extends TestCase
     {
         return User::forceCreate($attrs + [
             'email' => 'b5sa-' . Str::uuid() . '@example.invalid',
-            'password' => 'password',
+            'password' => bcrypt('password'),
             'uuid' => (string) Str::uuid(),
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0, 'transfer_enable' => 0, 'banned' => 0,

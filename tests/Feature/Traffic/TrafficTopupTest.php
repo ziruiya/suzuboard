@@ -89,8 +89,8 @@ class TrafficTopupTest extends TestCase
     {
         return User::forceCreate(array_merge([
             'email' => 'topup-' . uniqid() . '@example.com',
-            'password' => 'password',
-            'uuid' => '00000000-0000-0000-0000-0000000008' . random_int(10, 99),
+            'password' => bcrypt('password'),
+            'uuid' => (string) \Illuminate\Support\Str::uuid(),
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0,
             'commission_balance' => 0,

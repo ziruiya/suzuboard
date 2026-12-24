@@ -46,7 +46,7 @@ class TelegramBindingConsistencyTest extends TestCase
     {
         return User::forceCreate([
             'email' => 'tg-' . Str::random(8) . '@example.test',
-            'password' => 'pass',
+            'password' => bcrypt('pass'),
             'uuid' => (string) Str::uuid(),
             'token' => $token ?? bin2hex(random_bytes(16)),
             'telegram_id' => $telegramId,

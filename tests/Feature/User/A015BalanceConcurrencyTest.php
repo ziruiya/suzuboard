@@ -47,7 +47,7 @@ class A015BalanceConcurrencyTest extends TestCase
 
         return User::forceCreate(array_merge([
             'email' => 'race-bal-' . Str::random(8) . '@example.test',
-            'password' => 'password',
+            'password' => bcrypt('password'),
             'uuid' => (string) Str::uuid(),
             'token' => bin2hex(random_bytes(16)),
             'balance' => 100,

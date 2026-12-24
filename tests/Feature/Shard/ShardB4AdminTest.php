@@ -112,7 +112,7 @@ class ShardB4AdminTest extends TestCase
     {
         return User::forceCreate($attrs + [
             'email' => 'b4-' . Str::uuid() . '@example.invalid',
-            'password' => 'password',
+            'password' => bcrypt('password'),
             'uuid' => (string) Str::uuid(),
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0, 'transfer_enable' => 0, 'banned' => 0,

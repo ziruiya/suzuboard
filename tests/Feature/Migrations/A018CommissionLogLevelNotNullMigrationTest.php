@@ -94,27 +94,27 @@ class A018CommissionLogLevelNotNullMigrationTest extends TestCase
 
         $l3 = User::forceCreate([
             'email' => 'l3-' . Str::random(6) . '@example.test',
-            'password' => 'pass',
+            'password' => bcrypt('pass'),
             'uuid' => (string) Str::uuid(),
             'token' => bin2hex(random_bytes(16)),
         ]);
         $l2 = User::forceCreate([
             'email' => 'l2-' . Str::random(6) . '@example.test',
-            'password' => 'pass',
+            'password' => bcrypt('pass'),
             'uuid' => (string) Str::uuid(),
             'token' => bin2hex(random_bytes(16)),
             'invite_user_id' => $l3->id,
         ]);
         $l1 = User::forceCreate([
             'email' => 'l1-' . Str::random(6) . '@example.test',
-            'password' => 'pass',
+            'password' => bcrypt('pass'),
             'uuid' => (string) Str::uuid(),
             'token' => bin2hex(random_bytes(16)),
             'invite_user_id' => $l2->id,
         ]);
         $buyer = User::forceCreate([
             'email' => 'buyer-' . Str::random(6) . '@example.test',
-            'password' => 'pass',
+            'password' => bcrypt('pass'),
             'uuid' => (string) Str::uuid(),
             'token' => bin2hex(random_bytes(16)),
             'invite_user_id' => $l1->id,

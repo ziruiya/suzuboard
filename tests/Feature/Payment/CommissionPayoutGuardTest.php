@@ -35,7 +35,7 @@ class CommissionPayoutGuardTest extends TestCase
     {
         return User::forceCreate(array_merge([
             'email' => $email,
-            'password' => 'password',
+            'password' => bcrypt('password'),
             'uuid' => '00000000-0000-0000-0000-' . str_pad((string) random_int(1, 999999999999), 12, '0'),
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0,

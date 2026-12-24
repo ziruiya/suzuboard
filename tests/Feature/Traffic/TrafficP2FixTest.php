@@ -79,7 +79,7 @@ class TrafficP2FixTest extends TestCase
     {
         return User::forceCreate(array_merge([
             'email' => 'ta-p2-' . uniqid() . '@example.com',
-            'password' => 'password',
+            'password' => bcrypt('password'),
             'uuid' => '00000000-0000-0000-0000-0000000007' . random_int(10, 99),
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0,

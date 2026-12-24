@@ -80,7 +80,7 @@ class MoneyP2FixTest extends TestCase
     {
         return User::forceCreate(array_merge([
             'email' => 'p2-' . uniqid() . '@example.com',
-            'password' => 'password',
+            'password' => bcrypt('password'),
             'uuid' => '00000000-0000-0000-0000-000000000' . random_int(100, 999),
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0,

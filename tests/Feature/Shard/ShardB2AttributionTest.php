@@ -638,9 +638,9 @@ class ShardB2AttributionTest extends TestCase
         $n++;
         return (int) DB::table('v2_user')->insertGetId(array_merge([
             'email' => "b2-{$n}-" . uniqid() . '@example.invalid',
-            'password' => 'x',
-            'uuid' => sprintf('00000000-0000-0000-0000-%012d', $n) . substr(uniqid(), -2),
-            'token' => substr(md5(uniqid('', true)), 0, 32),
+            'password' => bcrypt('x'),
+            'uuid' => (string) \Illuminate\Support\Str::uuid(),
+            'token' => bin2hex(random_bytes(16)),
             'plan_id' => $plan,
             'group_id' => 1,
             'expired_at' => time() + 86400,

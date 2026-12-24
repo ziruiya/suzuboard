@@ -74,7 +74,7 @@ class TrafficTopupPurchaseTest extends TestCase
         $n = ++$this->seq;
         return User::forceCreate(array_merge([
             'email' => "pp{$n}@example.test",
-            'password' => 'password',
+            'password' => bcrypt('password'),
             'token' => 'pp-token-' . $n . '-' . bin2hex(random_bytes(4)),
             'uuid' => 'pp-uuid-' . $n . '-' . bin2hex(random_bytes(4)),
             'transfer_enable' => 200 * self::GB,

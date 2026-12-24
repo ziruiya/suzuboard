@@ -22,7 +22,7 @@ class TrafficBackfillTest extends TestCase
         $plan = Plan::create(['name' => 'Test plan', 'reset_traffic_method' => $method]);
         return User::withoutEvents(fn () => User::forceCreate([
             'email' => Str::uuid() . '@example.test',
-            'password' => 'unused-fixture-password',
+            'password' => bcrypt('unused-fixture-password'),
             'uuid' => Str::uuid()->toString(),
             'token' => Str::random(32),
             'plan_id' => $plan->id,

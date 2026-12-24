@@ -250,7 +250,7 @@ class ShardB1MigrationBackfillTest extends TestCase
         $n++;
         return (int) DB::table('v2_user')->insertGetId(array_merge([
             'email' => "b1-{$n}-" . uniqid() . '@example.invalid',
-            'password' => 'x',
+            'password' => bcrypt('x'),
             'uuid' => sprintf('00000000-0000-0000-0000-%012d', $n) . substr(uniqid(), -2),
             'token' => substr(md5(uniqid('', true)), 0, 32),
             'plan_id' => $plan,

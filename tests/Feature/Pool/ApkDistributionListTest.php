@@ -63,9 +63,9 @@ class ApkDistributionListTest extends TestCase
         return User::forceCreate([
             'id' => $id,
             'email' => 's6-' . $id . '@example.test',
-            'password' => 'password',
+            'password' => bcrypt('password'),
             'uuid' => (string) \Illuminate\Support\Str::uuid(),
-            'token' => str_repeat(dechex($id % 16), 32),
+            'token' => bin2hex(random_bytes(16)),
             'balance' => 0,
             'commission_balance' => 0,
             'transfer_enable' => 0,

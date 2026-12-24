@@ -31,7 +31,7 @@ class InviteGenerationMysqlTest extends TestCase
         $this->mock(Setting::class)->shouldReceive('get')->with('invite_gen_limit')->andReturn(2);
         $user = User::forceCreate([
             'email' => 'panel-d-' . Str::uuid() . '@example.test',
-            'password' => 'unused-test-password',
+            'password' => bcrypt('unused-test-password'),
             'uuid' => (string) Str::uuid(),
             'token' => Str::random(32),
         ]);

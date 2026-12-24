@@ -53,8 +53,8 @@ class PlanCapacityTest extends TestCase
     private function buyer(bool $subscriber = false, ?int $expiry = 0): User
     {
         return User::forceCreate([
-            'email' => Str::random(16) . '@example.com', 'password' => 'test',
-            'uuid' => (string) Str::uuid(), 'token' => Str::random(32),
+            'email' => Str::random(16) . '@example.com', 'password' => bcrypt('test'),
+            'uuid' => (string) Str::uuid(), 'token' => bin2hex(random_bytes(16)),
             'plan_id' => $subscriber ? $this->plan->id : null, 'expired_at' => $expiry,
         ]);
     }

@@ -61,9 +61,9 @@ namespace Tests\Feature\Payment {
         {
             return User::forceCreate(array_merge([
                 'email' => 'p4pay@example.com',
-                'password' => 'password',
-                'uuid' => '00000000-0000-0000-0000-000000000404',
-                'token' => 'fedcba9876543210fedcba9876543210',
+                'password' => bcrypt('password'),
+                'uuid' => (string) \Illuminate\Support\Str::uuid(),
+                'token' => bin2hex(random_bytes(16)),
                 'balance' => 0,
                 'commission_balance' => 0,
                 'transfer_enable' => 0,

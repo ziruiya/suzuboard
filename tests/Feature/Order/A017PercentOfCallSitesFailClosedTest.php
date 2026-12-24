@@ -62,7 +62,7 @@ class A017PercentOfCallSitesFailClosedTest extends TestCase
     {
         return User::forceCreate(array_merge([
             'email' => 'a017-' . Str::random(8) . '@example.test',
-            'password' => 'password',
+            'password' => bcrypt('password'),
             'uuid' => (string) Str::uuid(),
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0,

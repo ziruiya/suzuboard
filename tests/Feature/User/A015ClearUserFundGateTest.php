@@ -15,7 +15,7 @@ class A015ClearUserFundGateTest extends TestCase
     {
         return User::forceCreate(array_merge([
             'email' => 'clear-' . Str::random(8) . '@example.test',
-            'password' => 'password',
+            'password' => bcrypt('password'),
             'uuid' => (string) Str::uuid(),
             'token' => bin2hex(random_bytes(16)),
             'plan_id' => null,

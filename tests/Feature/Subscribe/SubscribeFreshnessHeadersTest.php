@@ -20,7 +20,7 @@ class SubscribeFreshnessHeadersTest extends TestCase
 {
     use RefreshDatabase;
 
-    private string $token = 'aaaaaaaabbbbbbbbccccccccdddddddd';
+    private string $token;
 
     protected function setUp(): void
     {
@@ -33,6 +33,7 @@ class SubscribeFreshnessHeadersTest extends TestCase
         // on this.
         config(['cache.stores.redis' => ['driver' => 'array']]);
         Cache::forgetDriver('redis');
+        $this->token = bin2hex(random_bytes(16));
 
         SubscribeUpdateIntervalService::resetLastValid();
         try {
@@ -43,8 +44,8 @@ class SubscribeFreshnessHeadersTest extends TestCase
 
         User::forceCreate([
             'email' => 'freshness@example.test',
-            'password' => 'password',
-            'uuid' => '33333333-4444-5555-6666-777777777777',
+            'password' => bcrypt('password'),
+            'uuid' => (string) \Illuminate\Support\Str::uuid(),
             'token' => $this->token,
             'balance' => 0, 'commission_balance' => 0,
             'transfer_enable' => 1024 * 1024 * 1024,

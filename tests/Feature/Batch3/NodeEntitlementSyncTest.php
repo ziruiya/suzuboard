@@ -49,7 +49,7 @@ class NodeEntitlementSyncTest extends TestCase
     {
         return User::withoutEvents(fn () => User::forceCreate($attributes + [
             'email' => Str::uuid() . '@example.test',
-            'password' => 'unused-fixture-password',
+            'password' => bcrypt('unused-fixture-password'),
             'uuid' => Str::uuid()->toString(),
             'token' => Str::random(32),
             'transfer_enable' => 1073741824,

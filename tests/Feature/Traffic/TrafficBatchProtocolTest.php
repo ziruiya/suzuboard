@@ -60,7 +60,7 @@ class TrafficBatchProtocolTest extends TestCase
     {
         return User::forceCreate(array_merge([
             'email' => 'ta-test-' . uniqid() . '@example.com',
-            'password' => 'password',
+            'password' => bcrypt('password'),
             'uuid' => '00000000-0000-0000-0000-0000000005' . random_int(10, 99),
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0,

@@ -21,7 +21,7 @@ class A015BalanceLedgerTest extends TestCase
     {
         return User::forceCreate(array_merge([
             'email' => 'a015-' . Str::random(10) . '@example.test',
-            'password' => 'password',
+            'password' => bcrypt('password'),
             'uuid' => (string) Str::uuid(),
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0,

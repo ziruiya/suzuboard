@@ -707,7 +707,7 @@ class GovUsageProjectionTest extends TestCase
     {
         return DB::table('v2_user')->insertGetId([
             'email' => uniqid('gov-') . '@example.com',
-            'password' => 'fixture',
+            'password' => bcrypt('fixture'),
             'uuid' => fake()->uuid(),
             'token' => bin2hex(random_bytes(16)),
             'last_reset_at' => $resetAt,

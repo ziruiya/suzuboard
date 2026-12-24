@@ -23,9 +23,9 @@ class TelegramPaymentNotifyTest extends TestCase
     {
         $user = User::forceCreate([
             'email' => 'buyer@example.com',
-            'password' => 'password',
-            'uuid' => '00000000-0000-0000-0000-000000000101',
-            'token' => 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+            'password' => bcrypt('password'),
+            'uuid' => (string) \Illuminate\Support\Str::uuid(),
+            'token' => bin2hex(random_bytes(16)),
             'balance' => 0,
             'commission_balance' => 0,
             'transfer_enable' => 0,
@@ -145,9 +145,9 @@ class TelegramPaymentNotifyTest extends TestCase
     {
         $user = User::forceCreate([
             'email' => 'noplan@example.com',
-            'password' => 'password',
-            'uuid' => '00000000-0000-0000-0000-000000000102',
-            'token' => 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+            'password' => bcrypt('password'),
+            'uuid' => (string) \Illuminate\Support\Str::uuid(),
+            'token' => bin2hex(random_bytes(16)),
             'balance' => 0,
             'commission_balance' => 0,
             'transfer_enable' => 0,
