@@ -175,12 +175,30 @@ class TrafficTopupPurchaseTest extends TestCase
     {
         $user = $this->makeBuyer();
         $headers = ['Authorization' => 'Bearer ' . $user->createToken('pp-test')->plainTextToken];
+        // F-TP-24-02: a 422 alone does not pin the refusal path's
+        // no-side-effect property. After every rejected request:
+        // no topup order created, no topup record granted, and the
+        // user's transfer_enable and balance untouched.
+        $assertNoSideEffects = function () use ($user): void {
+            $this->assertSame(
+                0,
+                Order::where('user_id', $user->id)->where('type', Order::TYPE_TRAFFIC_TOPUP)->count()
+            );
+            $this->assertSame(0, TrafficTopup::where('user_id', $user->id)->count());
+            $fresh = $this->freshUser($user);
+            $this->assertSame(200 * self::GB, (int) $fresh->transfer_enable);
+            $this->assertSame(0, (int) $fresh->balance);
+        };
+        $assertNoSideEffects();
         $this->postJson('/api/v1/user/trafficTopup/purchase', ['portions' => 0], $headers)
             ->assertStatus(422);
+        $assertNoSideEffects();
         $this->postJson('/api/v1/user/trafficTopup/purchase', ['portions' => 11], $headers)
             ->assertStatus(422);
+        $assertNoSideEffects();
         $this->postJson('/api/v1/user/trafficTopup/purchase', [], $headers)
             ->assertStatus(422);
+        $assertNoSideEffects();
     }
 
     // ---------------- payment discipline ----------------
@@ -317,15 +335,28 @@ class TrafficTopupPurchaseTest extends TestCase
 
     public function test_topup_order_is_invisible_to_surplus_valuation(): void
     {
-        // Time-based surplus branch (branch B of getSurplusValue),
-        // mirroring TrafficTopupTest's T-08 expired-branch shape:
-        // a backdated completed order inside the current segment so
-        // the branch computes a real, non-zero value. Two identical
-        // users, one with a completed topup order — the surplus
-        // amount AND the surplus_order_ids must be identical: the
-        // topup order is neither a valuation segment nor an ids
-        // entry (without the exclusion its ¥20 would inflate the
-        // segment's amount sum).
+        // F-TP-24-03: this used to call the protected
+        // OrderService::getSurplusValue() through ReflectionMethod,
+        // coupling the test to a private implementation name. The
+        // surplus value is now observed through the public legacy
+        // path that actually consumes it: OrderService::open() on
+        // a pre-retirement order carrying surplus fields re-verifies
+        // the recorded surplus and (a) credits the re-verified
+        // amount to the user balance and (b) marks the re-verified
+        // source orders DISCOUNTED. Both effects are exact
+        // functions of the recomputed surplus.
+        //
+        // Fixture arithmetic (time-based branch): one backdated
+        // COMPLETED monthly order of 1000 created 30 days ago, user
+        // expiry +30 days -> ratio ~0.5 -> re-verified surplus ~500.
+        // The legacy order records surplus_amount=800 with
+        // surplus_credit=400 and total_amount=0, so open() must
+        // credit min(400, min(800, ~500) - (800 - 400)) = ~100.
+        // If the topup order (2 portions = 2000) leaked into the
+        // segment sum, the recomputation would be ~1500 and the
+        // credit would jump to the full 400; if it leaked into the
+        // re-verified ids, the topup order itself would be marked
+        // DISCOUNTED. Both leaks are pinned below.
         $plan = $this->makePlan();
         $backdated = time() - 30 * 86400;
 
@@ -334,7 +365,7 @@ class TrafficTopupPurchaseTest extends TestCase
                 'plan_id' => $plan->id,
                 'u' => 10 * self::GB, 'd' => 0,
             ]);
-            Order::forceCreate([
+            $source = Order::forceCreate([
                 'user_id' => $user->id,
                 'plan_id' => $plan->id,
                 'period' => Plan::PERIOD_MONTHLY,
@@ -345,42 +376,44 @@ class TrafficTopupPurchaseTest extends TestCase
                 'created_at' => $backdated,
                 'updated_at' => $backdated,
             ]);
-            return $user;
+            return [$user, $source];
         };
 
-        $surplusOf = function (User $u) use ($plan) {
-            $order = new Order();
-            $order->user_id = $u->id;
-            $order->plan_id = $plan->id;
-            $order->period = Plan::PERIOD_QUARTERLY;
-            $order->type = Order::TYPE_UPGRADE;
-            $order->total_amount = 2500;
-            $service = new OrderService($order);
-            $m = new \ReflectionMethod($service, 'getSurplusValue');
-            $m->setAccessible(true);
-            $m->invoke($service, $u, $order);
-            return [(int) $order->surplus_amount, array_map('intval', $order->surplus_order_ids ?? [])];
+        $openLegacy = function (User $user, array $createdIds) use ($plan): int {
+            $order = Order::forceCreate([
+                'user_id' => $user->id,
+                'plan_id' => $plan->id,
+                'period' => Plan::PERIOD_QUARTERLY,
+                'type' => Order::TYPE_UPGRADE,
+                'status' => Order::STATUS_PROCESSING,
+                'total_amount' => 0,
+                'trade_no' => 'PP-LEG-' . bin2hex(random_bytes(4)),
+                'surplus_amount' => 800,
+                'surplus_credit' => 400,
+                'surplus_order_ids' => $createdIds,
+                'created_at' => time(),
+                'updated_at' => time(),
+            ]);
+            $before = (int) $this->freshUser($user)->balance;
+            (new OrderService($order))->open();
+            $this->assertSame(Order::STATUS_COMPLETED, (int) Order::findOrFail($order->id)->status);
+            return (int) $this->freshUser($user)->balance - $before;
         };
 
-        $control = $mkSubject();
-        [$controlAmount, $controlIds] = $surplusOf($this->freshUser($control));
-        $this->assertGreaterThan(0, $controlAmount);
+        [$control, $controlSource] = $mkSubject();
+        $controlCredit = $openLegacy($this->freshUser($control), [(int) $controlSource->id]);
+        $this->assertEqualsWithDelta(100, $controlCredit, 3);
+        $this->assertSame(Order::STATUS_DISCOUNTED, (int) Order::findOrFail($controlSource->id)->status);
 
-        $withTopup = $mkSubject();
+        [$withTopup, $topupSource] = $mkSubject();
         $this->payInFull(OrderService::createTopupOrder($this->freshUser($withTopup), 2));
-        [$topupAmount, $topupIds] = $surplusOf($this->freshUser($withTopup));
-
-        $this->assertSame($controlAmount, $topupAmount);
-        $this->assertSame(count($controlIds), count($topupIds));
         $topupOrderId = (int) Order::where('user_id', $withTopup->id)
             ->where('type', Order::TYPE_TRAFFIC_TOPUP)->value('id');
-        $this->assertNotContains($topupOrderId, $topupIds);
-        $backdatedId = (int) Order::where('user_id', $withTopup->id)
-            ->where('type', Order::TYPE_NEW_PURCHASE)->value('id');
-        $this->assertContains($backdatedId, $topupIds);
+        $topupCredit = $openLegacy($this->freshUser($withTopup), [(int) $topupSource->id, $topupOrderId]);
+        $this->assertEqualsWithDelta(100, $topupCredit, 3);
+        $this->assertSame(Order::STATUS_DISCOUNTED, (int) Order::findOrFail($topupSource->id)->status);
+        $this->assertSame(Order::STATUS_COMPLETED, (int) Order::findOrFail($topupOrderId)->status);
     }
-
-    // ---------------- grant failure ----------------
 
     public function test_grant_failure_keeps_order_processing_for_retry(): void
     {

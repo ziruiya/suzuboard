@@ -34,10 +34,47 @@ class A015BalanceConcurrencyTest extends TestCase
     protected function tearDown(): void
     {
         DB::purge('sqlite');
-        if (isset($this->file) && is_file($this->file)) {
-            unlink($this->file);
+        if (isset($this->file)) {
+            $this->removeTempDbFiles();
         }
         parent::tearDown();
+    }
+
+    /**
+     * F-TP-24-14: cleanup must cover every file a run can leave
+     * behind - the main sqlite file, the barrier sidecars
+     * (.parent/.child) and the sqlite journals (-wal/-shm) - and
+     * must live in tearDown, not only on the success path after
+     * waitpid, so a mid-test failure leaves nothing in the temp
+     * directory.
+     */
+    private function removeTempDbFiles(): void
+    {
+        foreach (['', '.parent', '.child', '-wal', '-shm'] as $suffix) {
+            $path = $this->file . $suffix;
+            if (is_file($path)) {
+                unlink($path);
+            }
+        }
+    }
+
+    public function test_teardown_removes_barrier_sidecars_and_sqlite_journals(): void
+    {
+        $base = sys_get_temp_dir() . '/panel_test_' . bin2hex(random_bytes(12)) . '.sqlite';
+        $paths = [$base, $base . '.parent', $base . '.child', $base . '-wal', $base . '-shm'];
+        foreach ($paths as $path) {
+            file_put_contents($path, 'leftover');
+        }
+        $original = $this->file;
+        $this->file = $base;
+        try {
+            $this->removeTempDbFiles();
+        } finally {
+            $this->file = $original;
+        }
+        foreach ($paths as $path) {
+            $this->assertFileDoesNotExist($path);
+        }
     }
 
     private function makeRaceUser(array $overrides = []): User

@@ -210,6 +210,43 @@ class TrafficTopupTest extends TestCase
             ->assertOk()
             ->assertJsonPath('data.reason', 'disabled');
     }
+    // F-TP-24-07: T-11 must also pin the HTTP entry's auth and
+    // ownership boundaries for these paid endpoints - not only the
+    // happy path with the owner's own valid token.
+    public function test_t11_http_requires_auth_and_isolates_users(): void
+    {
+        $plan = $this->makePlan();
+        $victim = $this->makeBuyer($plan);
+        $this->buyTopup($this->freshUser($victim), 2);
+
+        // No token: every endpoint refuses. (This app's auth
+        // layer answers 403 - not 401 - for unauthenticated API
+        // requests; measured on the real route stack.)
+        $this->getJson('/api/v1/user/trafficTopup')->assertForbidden();
+        $this->postJson('/api/v1/user/trafficTopup/claim', [])->assertForbidden();
+        $this->postJson('/api/v1/user/trafficTopup/purchase', ['portions' => 1])->assertForbidden();
+
+        // Another user's token sees only their own state and can
+        // only create orders owned by themselves.
+        $other = $this->makeBuyer($plan);
+        $otherHeaders = ['Authorization' => 'Bearer ' . $other->createToken('topup-other')->plainTextToken];
+        $this->getJson('/api/v1/user/trafficTopup', $otherHeaders)
+            ->assertOk()
+            ->assertJsonPath('data.portions_used', 0);
+        $response = $this->postJson('/api/v1/user/trafficTopup/purchase', ['portions' => 1], $otherHeaders)
+            ->assertOk();
+        $otherOrder = Order::where('trade_no', $response->json('data.trade_no'))->firstOrFail();
+        $this->assertSame((int) $other->id, (int) $otherOrder->user_id);
+
+        // The victim's account is untouched by all of the above:
+        // exactly their own one topup order and their granted bytes.
+        $this->assertSame(
+            1,
+            Order::where('user_id', $victim->id)->where('type', Order::TYPE_TRAFFIC_TOPUP)->count()
+        );
+        $this->assertSame(200 * self::GB + 2 * self::TOPUP, (int) $this->freshUser($victim)->transfer_enable);
+    }
+
     private function topupService(): TrafficTopupService
     {
         return app(TrafficTopupService::class);
@@ -822,12 +859,21 @@ class TrafficTopupTest extends TestCase
 
     // ---------------- T-08: surplus money-path guard ----------------
 
-    private function invokeSurplusValue(User $user, Order $order): void
+    /**
+     * F-TP-24-08: surplus is observed through the public legacy
+     * path that consumes it - OrderService::open() on a
+     * pre-retirement order carrying surplus fields re-verifies the
+     * recorded surplus, credits the re-verified amount to the user
+     * balance and marks re-verified source orders DISCOUNTED.
+     * Returns the balance credit open() applied.
+     */
+    private function openLegacySurplusOrder(User $user, Plan $plan, array $overrides): int
     {
-        $service = new OrderService($order);
-        $method = new \ReflectionMethod($service, 'getSurplusValue');
-        $method->setAccessible(true);
-        $method->invoke($service, $user, $order);
+        $order = $this->makeOrder($this->freshUser($user), $plan, $overrides);
+        $before = (int) $this->freshUser($user)->balance;
+        (new OrderService($order))->open();
+        $this->assertSame(Order::STATUS_COMPLETED, (int) Order::findOrFail($order->id)->status);
+        return (int) $this->freshUser($user)->balance - $before;
     }
 
     public function test_t08_onetime_surplus_excludes_topup(): void
@@ -843,7 +889,7 @@ class TrafficTopupTest extends TestCase
         ]);
         DB::table('v2_user')->where('id', $user->id)
             ->update(['next_reset_at' => time() + 20 * 86400]);
-        $this->makeOrder($user, $plan, [
+        $onetime = $this->makeOrder($user, $plan, [
             'period' => Plan::PERIOD_ONETIME,
             'status' => Order::STATUS_COMPLETED,
             'total_amount' => 10000,
@@ -853,98 +899,84 @@ class TrafficTopupTest extends TestCase
 
         // TOPUP-PAID: the purchase must precede the subject orders
         // (an open order blocks topup order creation by design).
-        // Branch A prices from TE minus active grants, so the
-        // valuation is grant-invariant either way.
-        $this->buyTopup($user);
+        $topup = $this->buyTopup($user);
         $this->assertSame($base + self::TOPUP, (int) $this->freshUser($user)->transfer_enable);
 
-        // Paid 10000 for 200 GiB, 100 GiB unused → surplus 5000.
-        $orderA = $this->makeOrder($user, $plan);
-        $this->invokeSurplusValue($user, $orderA);
-        $this->assertSame(5000, (int) $orderA->surplus_amount);
-
-        // After buying the 100 GiB the valuation must not move:
-        // unguarded, the unit price would drop and the unused volume
-        // would include the grant (surplus 6666).
-        $orderB = $this->makeOrder($this->freshUser($user), $plan);
-        $this->invokeSurplusValue($this->freshUser($user), $orderB);
-        $this->assertSame(5000, (int) $orderB->surplus_amount);
+        // Paid 10000 for 200 GiB, 100 GiB unused -> surplus 5000.
+        // The legacy order records surplus_amount=5200 with
+        // surplus_credit=1000 and total_amount=200, so open() must
+        // credit min(1000, min(5200, 5000) - ((5200-1000) + 200))
+        // = 600 exactly. Unguarded, the topup grant would enter
+        // the valuation (surplus 6666) and the credit would be
+        // 800; and the topup order must never be marked DISCOUNTED.
+        $credit = $this->openLegacySurplusOrder($this->freshUser($user), $plan, [
+            'total_amount' => 200,
+            'surplus_amount' => 5200,
+            'surplus_credit' => 1000,
+            'surplus_order_ids' => [(int) $onetime->id, (int) $topup->id],
+        ]);
+        $this->assertSame(600, $credit);
+        $this->assertSame(Order::STATUS_DISCOUNTED, (int) Order::findOrFail($onetime->id)->status);
+        $this->assertSame(Order::STATUS_COMPLETED, (int) Order::findOrFail($topup->id)->status);
     }
 
     public function test_t08_expired_branch_surplus_unchanged_by_topup(): void
     {
+        // Time-based branch, driven through open() like the
+        // one-time branch above. Fixture: one backdated COMPLETED
+        // monthly order of 1000 created 30 days ago, user expiry
+        // +30 days -> re-verified surplus ~500; the legacy order
+        // records surplus_amount=800 / surplus_credit=400 /
+        // total_amount=0, so the credit must be ~100. If the
+        // topup order (2 portions = 2000) leaked into the segment
+        // sum, the recomputation would be ~1500 and the credit
+        // would jump to the full 400.
         $plan = $this->makePlan();
-        $user = $this->makeBuyer($plan);
-        // Give the buyer a completed period order inside the current
-        // segment so the time-based branch computes a real value.
-        // (10 days old, not 30: its paid month must still cover the
-        // buyer's own completed order, so both orders sit in one
-        // segment and the independent expectation below is exact.)
-        $segmentOrder = $this->makeOrder($user, $plan, [
-            'status' => Order::STATUS_COMPLETED,
-            'created_at' => time() - 10 * 86400,
-            'updated_at' => time() - 10 * 86400,
-        ]);
-        $buyerOrderId = (int) Order::where('user_id', $user->id)
-            ->where('status', Order::STATUS_COMPLETED)
-            ->where('period', Plan::PERIOD_MONTHLY)
-            ->where('id', '!=', $segmentOrder->id)
-            ->value('id');
-        $this->assertGreaterThan(0, $buyerOrderId);
+        $backdated = time() - 30 * 86400;
 
-        // F-TP-24-05: pin the valuation ABSOLUTELY, before and after
-        // the topup — the old shape only compared two post-purchase
-        // invocations with each other, which stays green even if
-        // the topup inflates both. Branch B prorates the segment's
-        // completed-order sum over the subscription window; the
-        // expectation is recomputed here from the raw rows (two
-        // monthly orders of 2900 in one segment, u/d = 0):
-        //   expected = sum x (expired_at - now) / (expired_at - first_order_at)
-        // Subject orders are COMPLETED one-time orders: branch B
-        // excludes that period from its base, so a subject never
-        // pollutes the valuation it measures, and being completed
-        // it does not block the purchase either.
-        $subject = function () use ($user, $plan) {
-            return $this->makeOrder($this->freshUser($user), $plan, [
-                'period' => Plan::PERIOD_ONETIME,
-                'status' => Order::STATUS_COMPLETED,
+        $mkSubject = function () use ($plan, $backdated): array {
+            $user = $this->makeUser([
+                'plan_id' => $plan->id,
+                'transfer_enable' => 200 * self::GB,
+                'u' => 10 * self::GB,
+                'd' => 0,
+                'expired_at' => time() + 30 * 86400,
             ]);
+            DB::table('v2_user')->where('id', $user->id)
+                ->update(['next_reset_at' => time() + 20 * 86400]);
+            $source = $this->makeOrder($user, $plan, [
+                'status' => Order::STATUS_COMPLETED,
+                'total_amount' => 1000,
+                'created_at' => $backdated,
+                'updated_at' => $backdated,
+            ]);
+            return [$this->freshUser($user), $source];
         };
-        $expectedOf = function () use ($user): float {
-            $fresh = $this->freshUser($user);
-            $base = Order::where('user_id', $user->id)
-                ->where('status', Order::STATUS_COMPLETED)
-                ->whereNotIn('period', [Plan::PERIOD_RESET_TRAFFIC, Plan::PERIOD_ONETIME, Plan::PERIOD_TRAFFIC_TOPUP]);
-            $sum = (float) $base->get()->sum(fn ($o) => (int) $o->total_amount + (int) $o->balance_amount + (int) $o->surplus_amount - (int) $o->surplus_credit);
-            $firstAt = (int) $base->min('created_at');
-            $expiredAt = (int) $fresh->expired_at;
-            return $sum * max(0, $expiredAt - time()) / max(1, $expiredAt - $firstAt);
-        };
 
-        $preOrder = $subject();
-        $this->invokeSurplusValue($this->freshUser($user), $preOrder);
-        $preAmount = (int) $preOrder->surplus_amount;
-        $this->assertGreaterThan(0, $preAmount);
-        $this->assertEqualsWithDelta($expectedOf(), $preAmount, 2.0);
-        $preIds = array_map('intval', $preOrder->surplus_order_ids ?? []);
-        $this->assertEqualsCanonicalizing([$segmentOrder->id, $buyerOrderId], $preIds);
+        [$control, $controlSource] = $mkSubject();
+        $controlCredit = $this->openLegacySurplusOrder($control, $plan, [
+            'period' => Plan::PERIOD_QUARTERLY,
+            'total_amount' => 0,
+            'surplus_amount' => 800,
+            'surplus_credit' => 400,
+            'surplus_order_ids' => [(int) $controlSource->id],
+        ]);
+        $this->assertEqualsWithDelta(100, $controlCredit, 3);
+        $this->assertSame(Order::STATUS_DISCOUNTED, (int) Order::findOrFail($controlSource->id)->status);
 
-        $this->buyTopup($user);
-        $topupOrderId = (int) Order::where('user_id', $user->id)
-            ->where('type', Order::TYPE_TRAFFIC_TOPUP)->value('id');
-        $this->assertGreaterThan(0, $topupOrderId);
-
-        $postOrder = $subject();
-        $this->invokeSurplusValue($this->freshUser($user), $postOrder);
-        $postAmount = (int) $postOrder->surplus_amount;
-        $this->assertEqualsWithDelta($expectedOf(), $postAmount, 2.0);
-        $this->assertEqualsWithDelta($preAmount, $postAmount, 2.0);
-        $postIds = array_map('intval', $postOrder->surplus_order_ids ?? []);
-        $this->assertSame($preIds, $postIds);
-        $this->assertNotContains($topupOrderId, $postIds);
+        [$withTopup, $topupSource] = $mkSubject();
+        $topup = $this->buyTopup($withTopup, 2);
+        $topupCredit = $this->openLegacySurplusOrder($this->freshUser($withTopup), $plan, [
+            'period' => Plan::PERIOD_QUARTERLY,
+            'total_amount' => 0,
+            'surplus_amount' => 800,
+            'surplus_credit' => 400,
+            'surplus_order_ids' => [(int) $topupSource->id, (int) $topup->id],
+        ]);
+        $this->assertEqualsWithDelta(100, $topupCredit, 3);
+        $this->assertSame(Order::STATUS_DISCOUNTED, (int) Order::findOrFail($topupSource->id)->status);
+        $this->assertSame(Order::STATUS_COMPLETED, (int) Order::findOrFail($topup->id)->status);
     }
-
-    // ---------------- T-09: stale-record reconciliation on claim ----------------
 
     public function test_t09_stale_record_reconciled_before_new_purchase(): void
     {
@@ -1098,16 +1130,25 @@ class TrafficTopupTest extends TestCase
         ]);
         DB::table('v2_user')->where('id', $user->id)
             ->update(['next_reset_at' => time() + 20 * 86400]);
-        $this->makeOrder($user, $plan, [
+        $onetime = $this->makeOrder($user, $plan, [
             'period' => Plan::PERIOD_ONETIME,
             'status' => Order::STATUS_COMPLETED,
             'total_amount' => 10000,
             'balance_amount' => 0,
         ]);
 
-        $order = $this->makeOrder($this->freshUser($user), $plan);
-        $this->invokeSurplusValue($this->freshUser($user), $order);
-        $this->assertSame(0, (int) $order->surplus_amount);
+        // F-TP-24-08 (fourth call site): usage (250 GiB) exceeds
+        // the paid quota (200 GiB), so the re-verified surplus is
+        // 0 - never negative - and open() must apply no credit at
+        // all, however large the legacy order's recorded surplus.
+        $credit = $this->openLegacySurplusOrder($this->freshUser($user), $plan, [
+            'total_amount' => 200,
+            'surplus_amount' => 5200,
+            'surplus_credit' => 1000,
+            'surplus_order_ids' => [(int) $onetime->id],
+        ]);
+        $this->assertSame(0, $credit);
+        $this->assertSame(0, (int) $this->freshUser($user)->balance);
     }
 
     // ---------------- R2 M-06: cache + vanished user ----------------
@@ -1511,11 +1552,15 @@ class TrafficTopupTest extends TestCase
         // R5 M-05-R1-B-R4 (evidence completion, no implementation
         // change): a one-time-plan user whose admin plan cover was
         // injected with a save-false failure (and rolled back) must
-        // produce, through the REAL surplus entry
-        // (OrderService::getSurplusValue, the same private entry
-        // createFromRequest's setOrderType drives), exactly the same
-        // surplus_amount and related balances as an identical control
-        // user who never went through the failed cover.
+        // produce, through the REAL public surplus path
+        // (OrderService::open() re-verifying a legacy order's
+        // recorded surplus), exactly the same applied credit and
+        // related balances as an identical control user who never
+        // went through the failed cover. (F-TP-24-08: the previous
+        // version reached the protected computation through
+        // ReflectionMethod; the observable effects of open() -
+        // credit applied, source orders discounted - are what is
+        // compared now.)
         $mkSubject = function (): User {
             $plan = $this->makePlan();
             $user = $this->makeUser([
@@ -1540,27 +1585,49 @@ class TrafficTopupTest extends TestCase
         };
 
         $surplusOf = function (User $user): array {
-            $order = $this->makeOrder($this->freshUser($user), $user->plan);
-            $this->invokeSurplusValue($this->freshUser($user), $order);
+            $source = Order::where('user_id', $user->id)
+                ->where('period', Plan::PERIOD_ONETIME)
+                ->where('status', Order::STATUS_COMPLETED)
+                ->firstOrFail();
+            $topup = Order::where('user_id', $user->id)
+                ->where('type', Order::TYPE_TRAFFIC_TOPUP)
+                ->firstOrFail();
+            // One-time surplus is a deterministic 5000 (10000 paid
+            // for 200 GiB, 100 GiB used); with the legacy record
+            // below, open() must apply exactly 600 of credit (see
+            // the T-08 one-time arithmetic).
+            $credit = $this->openLegacySurplusOrder($this->freshUser($user), $user->plan, [
+                'total_amount' => 200,
+                'surplus_amount' => 5200,
+                'surplus_credit' => 1000,
+                'surplus_order_ids' => [(int) $source->id, (int) $topup->id],
+            ]);
             $fresh = $this->freshUser($user);
             return [
-                'surplus_amount' => (int) $order->surplus_amount,
-                'surplus_order_count' => count($order->surplus_order_ids ?? []),
+                'surplus_credit_applied' => $credit,
                 'transfer_enable' => (int) $fresh->transfer_enable,
                 'balance' => (int) $fresh->balance,
                 'record_status' => TrafficTopup::where('user_id', $user->id)->sole()->status,
+                'source_status' => (int) Order::findOrFail($source->id)->status,
+                'topup_status' => (int) Order::findOrFail($topup->id)->status,
             ];
         };
 
         // Control: no failed cover.
         $control = $surplusOf($mkSubject());
-        $this->assertSame(5000, $control['surplus_amount']);
+        $this->assertSame(600, $control['surplus_credit_applied']);
 
         // Subject: save-false admin cover injection -> rollback.
         $subject = $mkSubject();
         $planB = $this->makePlan(['transfer_enable' => 500, 'name' => 'Topup R5 Fail 500']);
-        User::saving(function ($u) use ($subject) {
-            if ((int) $u->id === (int) $subject->id) {
+        // One-shot: the injected failure must fire exactly once
+        // (the assignPlan save) and then disarm itself, so the
+        // legitimate saves later in this test (open()) are not
+        // blocked by the injection.
+        $saveArmed = true;
+        User::saving(function ($u) use ($subject, &$saveArmed) {
+            if ($saveArmed && (int) $u->id === (int) $subject->id) {
+                $saveArmed = false;
                 return false;
             }
         });

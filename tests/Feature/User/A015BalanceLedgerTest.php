@@ -108,15 +108,29 @@ class A015BalanceLedgerTest extends TestCase
         $service = new UserService();
         $this->assertTrue($service->addBalance($user->id, 100, 'topup', 'ref-uq', 'uq-key-1'));
 
-        $this->expectException(QueryException::class);
-        BalanceLog::forceCreate([
-            'user_id' => $user->id,
-            'delta' => 100,
-            'balance_after' => 200,
-            'source_type' => 'topup',
-            'source_ref' => 'ref-uq',
-            'idempotency_key' => 'uq-key-1',
-        ]);
+        $exception = null;
+        try {
+            BalanceLog::forceCreate([
+                'user_id' => $user->id,
+                'delta' => 100,
+                'balance_after' => 200,
+                'source_type' => 'topup',
+                'source_ref' => 'ref-uq',
+                'idempotency_key' => 'uq-key-1',
+            ]);
+        } catch (QueryException $e) {
+            $exception = $e;
+        }
+        $this->assertNotNull($exception, 'duplicate idempotency_key must be rejected');
+        // F-TP-24-16: the rejection must be the unique constraint on
+        // the idempotency_key column specifically - a QueryException
+        // raised for any other reason (schema, defaults, NOT NULL)
+        // must not satisfy this test, and the failed insert must
+        // leave exactly the original row and balance behind.
+        $this->assertStringContainsString('UNIQUE constraint failed', $exception->getMessage());
+        $this->assertStringContainsString('suzu_balance_logs.idempotency_key', $exception->getMessage());
+        $this->assertSame(1, BalanceLog::where('idempotency_key', 'uq-key-1')->count());
+        $this->assertSame(100, (int) $user->fresh()->balance);
     }
 
     public function test_outer_transaction_rollback_rolls_back_both_balance_and_ledger(): void
@@ -143,8 +157,21 @@ class A015BalanceLedgerTest extends TestCase
         $user = $this->makeUser(['balance' => 200]);
         $service = new UserService();
 
-        BalanceLog::creating(function (): void {
-            throw new \RuntimeException('simulated ledger failure');
+        // F-TP-24-17: the failing listener is disarmed via its own
+        // flag instead of BalanceLog::flushEventListeners(), which
+        // would silently remove EVERY listener on the model -
+        // including ones registered by other code - and pollute
+        // later tests in the same process. The sentinel listener
+        // registered before it proves foreign listeners survive.
+        $sentinelCalls = 0;
+        BalanceLog::creating(function () use (&$sentinelCalls): void {
+            $sentinelCalls++;
+        });
+        $armed = true;
+        BalanceLog::creating(function () use (&$armed): void {
+            if ($armed) {
+                throw new \RuntimeException('simulated ledger failure');
+            }
         });
 
         try {
@@ -153,11 +180,19 @@ class A015BalanceLedgerTest extends TestCase
         } catch (\RuntimeException $e) {
             $this->assertSame('simulated ledger failure', $e->getMessage());
         } finally {
-            BalanceLog::flushEventListeners();
+            $armed = false;
         }
 
         $this->assertSame(200, (int) $user->fresh()->balance);
         $this->assertSame(0, BalanceLog::where('idempotency_key', 'inner-fail-100')->count());
+
+        // The disarmed listener must no longer throw, and the
+        // sentinel must still fire: the model event wiring is
+        // intact for the next test in this process.
+        $this->assertTrue($service->addBalance($user->id, 10, 'order_refund', 'order-101', 'inner-ok-101'));
+        $this->assertSame(210, (int) $user->fresh()->balance);
+        $this->assertSame(1, BalanceLog::where('idempotency_key', 'inner-ok-101')->count());
+        $this->assertGreaterThan(1, $sentinelCalls);
     }
 
     public function test_unidentified_caller_generates_unique_key_and_registers_caller_ref(): void
@@ -177,9 +212,20 @@ class A015BalanceLedgerTest extends TestCase
             $this->assertNotNull($log->idempotency_key);
             $this->assertStringStartsWith('auto:', $log->idempotency_key);
             $this->assertNotNull($log->source_ref);
-            $this->assertStringContainsString(__CLASS__, $log->source_ref);
+            // F-TP-24-18: pin the traceability contract, not this
+            // class name or the service exact format string. The
+            // ref must carry a Class::method:line call-site shape,
+            // and the recorded line must be a line of this file
+            // that actually calls addBalance - i.e. the ref points
+            // at the real call site, whichever class the caller
+            // lives in.
+            $this->assertMatchesRegularExpression('/^.+::\w+:\d+$/', (string) $log->source_ref);
+            $lineNo = (int) substr((string) $log->source_ref, strrpos((string) $log->source_ref, ':') + 1);
+            $sourceLines = file(__FILE__);
+            $this->assertStringContainsString('addBalance', $sourceLines[$lineNo - 1] ?? '');
         }
         $this->assertNotSame($logs[0]->idempotency_key, $logs[1]->idempotency_key);
+        $this->assertNotSame($logs[0]->source_ref, $logs[1]->source_ref);
     }
 
     public function test_insufficient_balance_returns_false_without_writing_ledger(): void
