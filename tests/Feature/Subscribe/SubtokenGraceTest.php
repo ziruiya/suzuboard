@@ -9,6 +9,7 @@ use App\Services\SubscriptionTokenService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
@@ -25,14 +26,16 @@ class SubtokenGraceTest extends TestCase
 {
     use RefreshDatabase;
 
-    private string $tokenA = '11111111222222223333333344444444';
-    private string $uuidA = '11111111-2222-4333-8444-555555555555';
+    private string $tokenA;
+    private string $uuidA;
     private User $user;
 
     protected function setUp(): void
     {
         parent::setUp();
         Bus::fake();
+        $this->tokenA = bin2hex(random_bytes(16));
+        $this->uuidA = (string) Str::uuid();
         // One visible VMESS node so subscription documents actually render
         // per-user credentials (a nodeless document contains no uuid at all,
         // which would make the R-07 assertions below vacuous; VMESS because
@@ -66,6 +69,16 @@ class SubtokenGraceTest extends TestCase
             'remind_expire' => 1, 'remind_traffic' => 1,
             'created_at' => time(), 'updated_at' => time(),
         ]);
+    }
+
+    public function test_fixture_credentials_are_generated_not_patterned_literals(): void
+    {
+        $this->assertNotSame('11111111222222223333333344444444', $this->tokenA);
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{32}$/', $this->tokenA);
+        $this->assertNotSame('11111111-2222-4333-8444-555555555555', $this->uuidA);
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $this->uuidA);
+        $this->assertSame($this->tokenA, $this->user->token);
+        $this->assertSame($this->uuidA, $this->user->uuid);
     }
 
     private function subscribeWith(string $token)

@@ -13,6 +13,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 use Tests\TestCase;
 
 class DiagnosticsTest extends TestCase
@@ -20,7 +21,7 @@ class DiagnosticsTest extends TestCase
     use RefreshDatabase;
 
     private const INGEST = '/api/v2/diagnostics/log0/ingest';
-    private const KEY = 'log0-fixture-secret';
+    private string $key;
     private string $admin;
     private string $counterPath;
     private LogEntry $entry;
@@ -32,7 +33,8 @@ class DiagnosticsTest extends TestCase
         $this->admin = '/api/v2/' . admin_setting('secure_path',
             admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/log0';
         $this->counterPath = sys_get_temp_dir() . '/log0-test-' . bin2hex(random_bytes(8));
-        config(['log0.probe_keys.cn-shanghai' => self::KEY, 'log0.counter_path' => $this->counterPath]);
+        $this->key = Str::random(40);
+        config(['log0.probe_keys.cn-shanghai' => $this->key, 'log0.counter_path' => $this->counterPath]);
         $this->entry = LogEntry::query()->create($this->entryData());
     }
 
@@ -218,7 +220,7 @@ class DiagnosticsTest extends TestCase
 
     public function test_historical_upload_revises_episode_without_opening_a_live_event(): void
     {
-        config(['log0.probe_keys.cn-alt' => self::KEY, 'log0.probe_keys.overseas-hk' => self::KEY]);
+        config(['log0.probe_keys.cn-alt' => $this->key, 'log0.probe_keys.overseas-hk' => $this->key]);
         foreach (['04:52', '04:57'] as $time) {
             foreach (['cn-shanghai', 'cn-alt', 'overseas-hk'] as $point) {
                 $this->postJson(self::INGEST, ['dropped_total' => 0, 'result' => [
@@ -347,11 +349,22 @@ class DiagnosticsTest extends TestCase
         }
     }
 
+    public function test_fixture_credentials_are_generated_not_patterned_literals(): void
+    {
+        $this->assertNotSame('log0-fixture-secret', $this->key);
+        $this->assertGreaterThanOrEqual(32, strlen($this->key));
+        $this->authenticateAdmin();
+        $user = User::query()->where('email', 'log0-admin@example.test')->firstOrFail();
+        $this->assertNotSame('11111111-2222-4333-8444-555555555555', $user->uuid);
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $user->uuid);
+        $this->assertNotSame('log0-user-token', $user->token);
+    }
+
     private function authenticateAdmin(): void
     {
         $user = User::forceCreate([
             'email' => 'log0-admin@example.test', 'password' => bcrypt('fixture'), 'is_admin' => 1,
-            'uuid' => '11111111-2222-4333-8444-555555555555', 'token' => 'log0-user-token',
+            'uuid' => (string) Str::uuid(), 'token' => Str::random(40),
         ]);
         $this->withToken($user->createToken('log0-test')->plainTextToken);
     }
@@ -372,7 +385,7 @@ class DiagnosticsTest extends TestCase
 
     private function probeHeaders(): array
     {
-        return ['Authorization' => 'Bearer ' . self::KEY, 'X-Log0-Probe' => 'cn-shanghai'];
+        return ['Authorization' => 'Bearer ' . $this->key, 'X-Log0-Probe' => 'cn-shanghai'];
     }
 
     private function sample(string $checkedAt): array
