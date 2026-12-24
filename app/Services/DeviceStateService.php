@@ -26,7 +26,20 @@ class DeviceStateService
                 $complete = false;
                 continue;
             }
-            $devices[(int) $userId] = array_values(array_unique(array_map([self::class, 'normalizeIP'], $ips)));
+            // F-P-18-03: after port stripping, every entry must be a real
+            // IP address; anything else is dropped (and voids completeness,
+            // like any other malformed entry) instead of being stored and
+            // later counted / served as a device IP.
+            $valid = [];
+            foreach ($ips as $ip) {
+                $normalized = self::normalizeIP($ip);
+                if (filter_var($normalized, FILTER_VALIDATE_IP) !== false) {
+                    $valid[] = $normalized;
+                } else {
+                    $complete = false;
+                }
+            }
+            $devices[(int) $userId] = array_values(array_unique($valid));
         }
 
         if (!$complete && !$devices) {
@@ -51,7 +64,7 @@ class DeviceStateService
                     cursor = scan[1]
                     for _, key in ipairs(scan[2]) do
                         for _, field in ipairs(redis.call('HKEYS', key)) do
-                            if string.sub(field, 1, #node) == node then
+                            if string.sub(field, 1, #node) == node and tonumber(fields[i + 1]) ~= nil and now - tonumber(fields[i + 1]) <= ttl then
                                 redis.call('HDEL', key, field)
                                 affected[string.sub(key, #prefix + 1)] = true
                             end
@@ -95,6 +108,8 @@ class DeviceStateService
         $flat = Redis::eval(<<<'LUA'
             local prefix = ARGV[1]
             local node = ARGV[2]
+            local now = tonumber(ARGV[3])
+            local ttl = tonumber(ARGV[4])
             local cursor = '0'
             local result = {}
             repeat
@@ -104,7 +119,7 @@ class DeviceStateService
                     local fields = redis.call('HGETALL', key)
                     for i = 1, #fields, 2 do
                         local field = fields[i]
-                        if string.sub(field, 1, #node) == node then
+                        if string.sub(field, 1, #node) == node and tonumber(fields[i + 1]) ~= nil and now - tonumber(fields[i + 1]) <= ttl then
                             table.insert(result, string.sub(key, #prefix + 1))
                             table.insert(result, string.sub(field, #node + 1))
                         end
@@ -112,7 +127,7 @@ class DeviceStateService
                 end
             until cursor == '0'
             return result
-            LUA, 0, $prefix, "{$nodeId}:");
+            LUA, 0, $prefix, "{$nodeId}:", time(), self::TTL);
 
         $result = [];
         foreach (array_chunk((array) $flat, 2) as $pair) {

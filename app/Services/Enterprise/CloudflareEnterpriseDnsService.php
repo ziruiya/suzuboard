@@ -34,6 +34,13 @@ class CloudflareEnterpriseDnsService implements EnterpriseDnsService
             $existing = $client->get("https://api.cloudflare.com/client/v4/zones/{$zoneId}/dns_records", [
                 'name' => $alias,
             ]);
+            // F-P-18-15: a failed GET (auth/network) is an error, not an
+            // empty zone — treating it as "no record" would mask the real
+            // failure behind a duplicate-create attempt.
+            if (!$existing->successful()) {
+                Log::warning('enterprise dns alias lookup failed', ['alias' => $alias, 'status' => $existing->status()]);
+                return false;
+            }
             $records = $existing->json('result') ?? [];
             $payload = [
                 'type' => 'CNAME',
@@ -42,8 +49,17 @@ class CloudflareEnterpriseDnsService implements EnterpriseDnsService
                 'ttl' => 120,
                 'proxied' => false,
             ];
-            if ($records) {
-                $id = $records[0]['id'];
+            // F-P-18-15: only an existing CNAME may be overwritten. Other
+            // record types under the same name are left untouched and the
+            // conflict is surfaced instead of silently rewriting e.g. an
+            // A record into a CNAME.
+            $cname = collect($records)->firstWhere('type', 'CNAME');
+            if ($records && !$cname) {
+                Log::warning('enterprise dns alias conflicts with a non-CNAME record', ['alias' => $alias]);
+                return false;
+            }
+            if ($cname) {
+                $id = $cname['id'];
                 $resp = $client->put("https://api.cloudflare.com/client/v4/zones/{$zoneId}/dns_records/{$id}", $payload);
             } else {
                 $resp = $client->post("https://api.cloudflare.com/client/v4/zones/{$zoneId}/dns_records", $payload);

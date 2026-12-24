@@ -139,7 +139,7 @@ class EnterpriseBlueprintEvaluatorTest extends EnterpriseTestCase
         $result = $this->evaluate();
         $this->assertSame('COMPLETE', $result['structure']['verdict']);
         $this->assertSame([], $result['structure']['reasons']);
-        $this->assertSame(array_fill_keys(['C-01', 'C-02', 'C-03', 'C-04', 'C-05', 'C-06', 'C-07', 'C-08', 'C-09', 'C-10'], true),
+        $this->assertSame(array_fill_keys(['C-01', 'C-02', 'C-03', 'C-04', 'C-05', 'C-06', 'C-07', 'C-08', 'C-09', 'C-10', 'C-11'], true),
             $result['structure']['kits'][$kit->id]['checks']);
         $this->assertTrue($this->purpose->blueprintComplete());
         $this->assertTrue($result['eligibility']['factors']['R']);
@@ -344,7 +344,7 @@ class EnterpriseBlueprintEvaluatorTest extends EnterpriseTestCase
         DB::enableQueryLog();
         DB::flushQueryLog();
         $this->artisan('enterprise:blueprint-evaluate', ['--purpose' => $this->purpose->id, '--dry-run' => true])
-            ->expectsOutput("#{$this->purpose->id} {$this->purpose->code} COMPLETE RESOLVED")
+            ->expectsOutput("#{$this->purpose->id} {$this->purpose->code} COMPLETE WOULD_RESOLVE")
             ->assertSuccessful();
         $queries = DB::getQueryLog();
         DB::disableQueryLog();
@@ -561,7 +561,7 @@ class EnterpriseBlueprintEvaluatorTest extends EnterpriseTestCase
         $this->assertContains('KIT_BINDING_ATTRIBUTION', $detail['reasons']);
     }
 
-    public function test_r2_joint_target_port_drift_fails_c08(): void
+    public function test_r2_joint_target_port_drift_fails_c11(): void
     {
         $kit = $this->kit();
         $binding = $this->binding($kit);
@@ -571,7 +571,8 @@ class EnterpriseBlueprintEvaluatorTest extends EnterpriseTestCase
 
         $detail = $this->evaluate()['structure']['kits'][$kit->id];
         $this->assertTrue($detail['checks']['C-07']);
-        $this->assertFalse($detail['checks']['C-08']);
+        $this->assertTrue($detail['checks']['C-08']);
+        $this->assertFalse($detail['checks']['C-11']);
         $this->assertSame('INCOMPLETE', $detail['verdict']);
         $this->assertContains('KIT_TARGET_PORT_DRIFT', $detail['reasons']);
     }

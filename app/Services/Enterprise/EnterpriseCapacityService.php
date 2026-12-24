@@ -41,12 +41,30 @@ class EnterpriseCapacityService
 
     public function warnPercent(): int
     {
-        return (int) config('suzu_enterprise.rule_capacity_warn_percent', 80);
+        return $this->thresholds()[0];
     }
 
     public function stopPercent(): int
     {
-        return (int) config('suzu_enterprise.rule_capacity_stop_percent', 90);
+        return $this->thresholds()[1];
+    }
+
+    /**
+     * F-P-18-27: service-level normalization (defense in depth behind the
+     * config file's own normalization): out-of-range or inverted
+     * (warn >= stop) pairs fall back to the documented 80/90 defaults
+     * instead of silently disabling or inverting the guard.
+     *
+     * @return array{0: int, 1: int} [warn, stop]
+     */
+    private function thresholds(): array
+    {
+        $warn = (int) config('suzu_enterprise.rule_capacity_warn_percent', 80);
+        $stop = (int) config('suzu_enterprise.rule_capacity_stop_percent', 90);
+        if ($warn < 0 || $warn > 100 || $stop < 0 || $stop > 100 || $warn >= $stop) {
+            return [80, 90];
+        }
+        return [$warn, $stop];
     }
 
     /** Registered rules of the provider occupying a slot (stock + assigned). */
@@ -107,6 +125,16 @@ class EnterpriseCapacityService
             EnterpriseInventoryAlert::raise(null, null, EnterpriseInventoryAlert::TYPE_RULE_CAPACITY_STOP, "rule occupancy {$snapshot['registered']}/{$snapshot['total']} ({$snapshot['percent']}%) reached the {$snapshot['stop_percent']}% stop threshold; new rule registrations are refused");
         } elseif ($snapshot['state'] === self::STATE_WARN) {
             EnterpriseInventoryAlert::raise(null, null, EnterpriseInventoryAlert::TYPE_RULE_CAPACITY_WARN, "rule occupancy {$snapshot['registered']}/{$snapshot['total']} ({$snapshot['percent']}%) reached the {$snapshot['warn_percent']}% warning threshold");
+        } else {
+            // F-P-18-28: occupancy back to ok auto-resolves this service's
+            // own open capacity alerts (same doctrine as the blueprint
+            // line's auto-resolve); ACKED alerts are left for humans.
+            EnterpriseInventoryAlert::whereIn('alert_type', [
+                EnterpriseInventoryAlert::TYPE_RULE_CAPACITY_WARN,
+                EnterpriseInventoryAlert::TYPE_RULE_CAPACITY_STOP,
+            ])->where('status', EnterpriseInventoryAlert::STATUS_OPEN)
+                ->whereNull('purpose_id')->whereNull('kit_id')
+                ->update(['status' => EnterpriseInventoryAlert::STATUS_RESOLVED, 'resolved_at' => now()]);
         }
         return $snapshot;
     }

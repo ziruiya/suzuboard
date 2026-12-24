@@ -17,16 +17,18 @@ use App\Models\Plan;
 use App\Models\Server;
 use App\Models\ServerGroup;
 use App\Models\User;
+use App\Services\Machine\MachineFulfillmentService;
 use Illuminate\Support\Facades\DB;
 
 /**
  * Assignment of stock kits to paying enterprise customers.
  *
  * Hard constraint 1 (audit V02): OrderService::open()/buyByPeriod() writes
- * the plan's template group (group 5) into user.group_id. Enterprise
- * assignment therefore runs INSIDE open()'s transaction, after the period
- * purchase logic, and overwrites group_id with the kit's own group — the
- * user must never end up parked in the template group.
+ * the plan's template group into user.group_id. Enterprise assignment
+ * therefore runs INSIDE open()'s transaction, after the period purchase
+ * logic, and overwrites group_id with the kit's own group — the user must
+ * never end up parked in the template group. (F-P-18-16: no concrete
+ * group ids in source comments — they are deployment topology, not code.)
  */
 class EnterpriseAssignmentService
 {
@@ -34,6 +36,9 @@ class EnterpriseAssignmentService
         private EnterpriseInventoryService $inventory,
         private EnterpriseGroupMembershipService $membership,
         private EnterpriseReplenishmentService $replenishment,
+        // F-P-18-21: constructor injection like every other dependency of
+        // this class (was an inline app() resolution at the call site).
+        private ?MachineFulfillmentService $machineFulfillment = null,
     ) {
     }
 
@@ -236,6 +241,9 @@ class EnterpriseAssignmentService
             }
             if ($user->enterprise_kit_id) {
                 $intent->status = EnterpriseOrderIntent::STATUS_DELIVERED;
+                // F-P-18-19: keep the intent -> kit link; without it the
+                // delivery cannot be traced back to the kit afterwards.
+                $intent->kit_id = (int) $user->enterprise_kit_id;
                 $intent->save();
                 return null;
             }
@@ -280,7 +288,7 @@ class EnterpriseAssignmentService
             // the customer's group had already moved to the kit.
             $customer = User::find($intent->user_id);
             if ($customer) {
-                app(\App\Services\Machine\MachineFulfillmentService::class)
+                ($this->machineFulfillment ?? app(MachineFulfillmentService::class))
                     ->supersedeActiveMachine($customer, 'customer switched to the dedicated-port tier (waiting-queue assignment)');
             }
             return true;
@@ -523,8 +531,9 @@ class EnterpriseAssignmentService
         // R4-M03-R2 (GPT residual ruling): a kit that went through
         // the ENT-R2 relay migration is on the MIGRATED track — the
         // signal is any entry-binding row (any status) or any
-        // migration-ledger row for the kit; production kits 1–24 all
-        // carry both. A migrated kit must present EXACTLY two
+        // migration-ledger row for the kit; migrated kits carry both
+        // (F-P-18-17: no production kit id ranges in source comments).
+        // A migrated kit must present EXACTLY two
         // bindings, both COMPLETE, mapped 1:1 onto its two nodes by
         // inventory_node_id + role + server_id. A missing binding, a
         // non-COMPLETE status or a drifted mapping can no longer fall
@@ -610,6 +619,17 @@ class EnterpriseAssignmentService
         if ($lock) {
             $query->lockForUpdate();
         }
+        if ($lock) {
+            // F-P-18-18: push the freshness gate (assignmentFresh():
+            // verify_expires_at in the future AND last_probe_ok_at within
+            // 6h) into SQL and take at most one row, so the payment
+            // transaction locks one candidate row instead of every READY
+            // kit of the purpose. The in-PHP check below stays as a
+            // belt-and-braces re-verification of the locked row.
+            $query->where('verify_expires_at', '>', now())
+                ->where('last_probe_ok_at', '>=', now()->subHours(6))
+                ->limit(1);
+        }
         $candidates = $query->get();
         // SB-ER-007: no silent fallback to a stale kit. When nothing is
         // fresh the caller queues the order (PAID_WAITING_INVENTORY);
@@ -620,8 +640,9 @@ class EnterpriseAssignmentService
 
     private function customerLabel(User $user): string
     {
-        $local = strstr($user->email, '@', true) ?: ('user' . $user->id);
-        $label = preg_replace('/[^A-Za-z0-9_.-]+/', '-', $local) ?: ('user' . $user->id);
-        return substr($label, 0, 24);
+        // F-P-18-20: the label is written into group/node names that are
+        // shown (show=true) beyond the customer, so it must not contain
+        // any part of the customer's email. Use the opaque internal id.
+        return 'user' . $user->id;
     }
 }

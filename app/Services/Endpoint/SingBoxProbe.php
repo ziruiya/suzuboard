@@ -114,6 +114,27 @@ class SingBoxProbe
      */
     public function run(SuzuEndpointContract $contract, Server $server, string $uuid, string $targetIp, string $checkUrl, string $echoUrl): array
     {
+        // F-P-18-11: freePort() releases the probe socket before sing-box
+        // binds the port (inherent TOCTOU). A lost race surfaces as an
+        // early exit / inbound that never comes up, so retry the whole
+        // attempt on a fresh port; a foreign listener can never fake a
+        // pass because the exit-IP check must equal the candidate IP.
+        $last = null;
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            try {
+                return $this->runOnce($contract, $server, $uuid, $targetIp, $checkUrl, $echoUrl);
+            } catch (SuzuEndpointException $e) {
+                $last = $e;
+                if (!str_contains($e->getMessage(), 'exited early') && !str_contains($e->getMessage(), 'did not come up')) {
+                    throw $e;
+                }
+            }
+        }
+        throw $last;
+    }
+
+    private function runOnce(SuzuEndpointContract $contract, Server $server, string $uuid, string $targetIp, string $checkUrl, string $echoUrl): array
+    {
         if (!$this->available()) {
             throw new SuzuEndpointException('sing-box binary not available: ' . $this->binary);
         }
@@ -137,7 +158,24 @@ class SingBoxProbe
             mkdir($dir, 0700, true);
         }
         $file = $dir . '/probe-' . bin2hex(random_bytes(6)) . '.json';
-        file_put_contents($file, json_encode($config));
+        // F-P-18-10: the config carries the probe uuid (Trojan: password).
+        // Create it under a restrictive umask so there is no window where
+        // another local user can read it before chmod, and verify the
+        // write actually landed before starting the process with it.
+        $json = json_encode($config);
+        if ($json === false) {
+            throw new SuzuEndpointException('failed to encode sing-box probe config');
+        }
+        $previousUmask = umask(0077);
+        try {
+            $written = file_put_contents($file, $json);
+        } finally {
+            umask($previousUmask);
+        }
+        if ($written !== strlen($json)) {
+            @unlink($file);
+            throw new SuzuEndpointException('failed to write sing-box probe config');
+        }
         chmod($file, 0600);
 
         $process = null;
@@ -153,15 +191,27 @@ class SingBoxProbe
             fclose($pipes[0]);
             stream_set_blocking($pipes[1], false);
             stream_set_blocking($pipes[2], false);
+            // F-P-18-13: stdout/stderr are drained on every wait-loop pass
+            // and after the checks; an undrained pipe would block sing-box
+            // once its output exceeds the pipe buffer and fake a timeout.
+            $stderrBuf = '';
+            $drain = function () use ($pipes, &$stderrBuf) {
+                stream_get_contents($pipes[1]);
+                $chunk = stream_get_contents($pipes[2]);
+                if ($chunk !== false && $chunk !== '') {
+                    $stderrBuf = substr($stderrBuf . $chunk, -300);
+                }
+            };
 
             // Wait for the local mixed inbound to accept connections.
             $deadline = microtime(true) + min(10, $this->timeout);
             $ready = false;
             while (microtime(true) < $deadline) {
+                $drain();
                 $status = proc_get_status($process);
                 if (!$status['running']) {
-                    $stderr = stream_get_contents($pipes[2]) ?: '';
-                    throw new SuzuEndpointException('sing-box exited early: ' . trim(substr($stderr, 0, 300)));
+                    $drain();
+                    throw new SuzuEndpointException('sing-box exited early: ' . trim($stderrBuf));
                 }
                 $conn = @fsockopen('127.0.0.1', $port, $errno, $errstr, 0.3);
                 if ($conn) {
@@ -175,6 +225,7 @@ class SingBoxProbe
                 throw new SuzuEndpointException('sing-box probe inbound did not come up');
             }
 
+            $drain();
             $checks = [];
             [$code, $body, $error] = $this->httpThroughProxy($port, $checkUrl);
             $checks[] = [
@@ -217,7 +268,7 @@ class SingBoxProbe
             CURLOPT_CONNECTTIMEOUT => 5,
             CURLOPT_TIMEOUT => max(5, intdiv($this->timeout, 2)),
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_USERAGENT => 'suzu-preflight',
+            CURLOPT_USERAGENT => 'Mozilla/5.0',
         ]);
         $body = curl_exec($ch);
         $code = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);

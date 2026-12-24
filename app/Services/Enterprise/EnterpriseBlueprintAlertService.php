@@ -85,7 +85,18 @@ class EnterpriseBlueprintAlertService
             }
         }
 
-        return ['verdict' => $verdict, 'reasons' => $reasons, 'action' => $action, 'replenishment_action' => $evaluation['eligibility']['allowed'] ? 'ELIGIBLE' : 'NONE'];
+        // F-P-18-22: a dry run performs no raise/resolve writes, so its
+        // action must read as a preview, never as an executed action.
+        if ($dryRun) {
+            $action = match ($action) {
+                'RAISED' => 'WOULD_RAISE',
+                'RESOLVED' => 'WOULD_RESOLVE',
+                'KEPT_OPEN' => 'WOULD_KEEP_OPEN',
+                default => $action,
+            };
+        }
+
+        return ['verdict' => $verdict, 'reasons' => $reasons, 'action' => $action, 'dry_run' => $dryRun, 'replenishment_action' => $evaluation['eligibility']['allowed'] ? 'ELIGIBLE' : 'NONE'];
     }
 
     private function audit(string $event, array $detail): void

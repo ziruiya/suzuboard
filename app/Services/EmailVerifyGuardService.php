@@ -59,7 +59,15 @@ class EmailVerifyGuardService
 
     public function reserveSend(string $email): bool
     {
-        $domain = substr(strrchr($email, '@'), 1);
+        // F-P-18-05: domain = part after the LAST '@'. An address with no
+        // '@' (or an empty domain) must not collapse every invalid address
+        // into one shared empty-domain bucket: fall back to a per-address
+        // bucket so the domain limit still applies per distinct input.
+        $at = strrpos($email, '@');
+        $domain = $at === false ? '' : substr($email, $at + 1);
+        if ($domain === '') {
+            $domain = 'invalid-' . hash('sha256', strtolower($email));
+        }
         $global = CacheKey::get('APP_EMAIL_VERIFY_GLOBAL_RATE_LIMIT', 'ALL');
 
         return $this->rateLimit->reserve($global, [

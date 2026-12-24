@@ -55,19 +55,27 @@ class EnterpriseGroupMembershipService
 
     /**
      * The VIP node set: servers exclusive to the VIP/SVIP group — visible to
-     * that group and not to the ordinary group. The VIP group id comes from
-     * the `enterprise_vip_group_id` admin setting (default 2 = SVIP group).
+     * that group and not to the ordinary group. Both group ids come from
+     * admin settings (`enterprise_vip_group_id` / `enterprise_ordinary_group_id`).
      */
     public function vipServerIds(): array
     {
+        // F-P-18-29: both group ids come from admin settings (no group id
+        // is hardcoded as an exclusion literal in code; the setting
+        // defaults are the single fallback point).
         $vipGroupId = (string) ((int) admin_setting('enterprise_vip_group_id', 2));
+        $ordinaryGroupId = (string) ((int) admin_setting('enterprise_ordinary_group_id', 1));
         return Server::query()
             ->whereJsonContains('group_ids', $vipGroupId)
+            // F-P-18-30: lock the scanned rows (callers run inside a
+            // transaction) so the VIP set cannot change between this
+            // scan and the locked merge in addGroupToServers().
+            ->lockForUpdate()
             ->get()
-            ->filter(function (Server $server) use ($vipGroupId) {
+            ->filter(function (Server $server) use ($vipGroupId, $ordinaryGroupId) {
                 $ids = array_map('strval', $server->group_ids ?? []);
-                // Exclusive to the VIP group: no ordinary-group (1) access.
-                return in_array($vipGroupId, $ids, true) && !in_array('1', $ids, true);
+                // Exclusive to the VIP group: no ordinary-group access.
+                return in_array($vipGroupId, $ids, true) && !in_array($ordinaryGroupId, $ids, true);
             })
             ->pluck('id')
             ->all();

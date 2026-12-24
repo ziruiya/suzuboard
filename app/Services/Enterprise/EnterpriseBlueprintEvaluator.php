@@ -43,10 +43,16 @@ class EnterpriseBlueprintEvaluator
 
     public static function purposeMigrated(EnterprisePurpose $purpose): bool
     {
-        /** @var \Illuminate\Database\Eloquent\Collection<int, Kit> $kits */
-        $kits = $purpose->kits()->get();
+        // F-P-18-25: constant query count (kit ids + two exists probes)
+        // instead of 2 exists queries PER kit (N+1).
+        $kitIds = $purpose->kits()->pluck('id');
+        if ($kitIds->isEmpty()) {
+            return false;
+        }
 
-        return $kits->contains(fn (Kit $kit) => self::kitMigrated($kit));
+        return Binding::whereIn('kit_id', $kitIds)->exists()
+            || EnterpriseMigrationStep::where('subject_type', 'kit')
+                ->whereIn('subject_id', $kitIds)->exists();
     }
 
     public function evaluate(EnterprisePurpose $purpose): array
@@ -198,7 +204,7 @@ class EnterpriseBlueprintEvaluator
             }
         } else {
             $checks = [
-                'C-01' => $kit->purpose_id === (int) $purpose->id && (int) $kit->id > 0,
+                'C-01' => (int) $kit->purpose_id === (int) $purpose->id && (int) $kit->id > 0,
                 'C-02' => $nodesComplete,
                 'C-03' => $nodes->count() === 2 && $serversValid,
                 'C-04' => $bindings->count() === 2 && $bindings->pluck('node_role')->unique()->count() === 2,
@@ -208,6 +214,9 @@ class EnterpriseBlueprintEvaluator
                 'C-08' => $bindings->count() === 2,
                 'C-09' => $bindings->count() === 2,
                 'C-10' => $bindings->count() <= 2,
+                // F-P-18-23: target-port drift gets its OWN check bit
+                // (C-11); it previously overwrote the C-08 alias bit.
+                'C-11' => $bindings->count() === 2,
             ];
             if (!$checks['C-01']) {
                 $hard[] = 'KIT_IDENTITY';
@@ -235,11 +244,11 @@ class EnterpriseBlueprintEvaluator
                 $relayRule = $relayRules->get($binding->relay_rule_id);
                 $snapshot = $snapshots->get($binding->server_id);
 
-                if (!$node || (int) $node->id !== $binding->inventory_node_id) {
+                if (!$node || (int) $node->id !== (int) $binding->inventory_node_id) {
                     $checks['C-04'] = false;
                     $hard[] = 'KIT_BINDING_NODE_MISMATCH';
                 }
-                if ($binding->status !== Binding::STATUS_COMPLETE) {
+                if ((string) $binding->status !== Binding::STATUS_COMPLETE) {
                     $checks['C-05'] = false;
                     if (in_array($binding->status, self::INTERMEDIATE, true)) {
                         $progress[] = 'KIT_BINDING_IN_PROGRESS';
@@ -247,9 +256,9 @@ class EnterpriseBlueprintEvaluator
                         $hard[] = 'KIT_BINDING_FAILED';
                     }
                 }
-                if (!$rule || $rule->kit_id !== (int) $kit->id || $rule->purpose_id !== (int) $purpose->id
-                    || $rule->node_role !== $binding->node_role
-                    || !$node || $binding->server_id !== $node->server_id) {
+                if (!$rule || (int) $rule->kit_id !== (int) $kit->id || (int) $rule->purpose_id !== (int) $purpose->id
+                    || (string) $rule->node_role !== (string) $binding->node_role
+                    || !$node || (int) $binding->server_id !== (int) $node->server_id) {
                     $checks['C-06'] = false;
                     $hard[] = 'KIT_BINDING_ATTRIBUTION';
                 }
@@ -267,11 +276,11 @@ class EnterpriseBlueprintEvaluator
                     $checks['C-08'] = false;
                     $hard[] = 'KIT_ALIAS_DRIFT';
                 }
-                if (!$rule || !$referencedNode || $rule->target_port !== $referencedNode->landing_port) {
-                    $checks['C-08'] = false;
+                if (!$rule || !$referencedNode || (int) $rule->target_port !== (int) $referencedNode->landing_port) {
+                    $checks['C-11'] = false;
                     $hard[] = 'KIT_TARGET_PORT_DRIFT';
                 }
-                if (!$snapshot || $snapshot->entry_address !== $binding->dns_alias || $snapshot->entry_port !== $binding->ingress_port) {
+                if (!$snapshot || (string) $snapshot->entry_address !== (string) $binding->dns_alias || (int) $snapshot->entry_port !== (int) $binding->ingress_port) {
                     $checks['C-09'] = false;
                     if (!$building || in_array($binding->status, [Binding::STATUS_SNAPSHOT_DONE, Binding::STATUS_COMPLETE], true)) {
                         $hard[] = 'KIT_SNAPSHOT_DRIFT';
@@ -318,8 +327,8 @@ class EnterpriseBlueprintEvaluator
     {
         return $inventoryRule !== null
             && (int) $rule->machine_id === $binding->relay_machine_id
-            && (int) $rule->listen_port === $binding->ingress_port
-            && (int) $rule->target_node_id === $binding->server_id
+            && (int) $rule->listen_port === (int) $binding->ingress_port
+            && (int) $rule->target_node_id === (int) $binding->server_id
             && $rule->target_type === RelayRule::TARGET_NODE
             && $rule->transport === 'tcp'
             && $rule->listen_ip === '0.0.0.0'
@@ -347,7 +356,7 @@ class EnterpriseBlueprintEvaluator
                 ->where('status', InventoryRule::STATUS_READY)
                 ->whereNull('kit_id')
                 ->orderBy('id')->limit(2)->get();
-            $hasPath = $pair->count() === 2 && $pair[0]->target_ip === $pair[1]->target_ip;
+            $hasPath = $pair->count() === 2 && (string) $pair[0]->target_ip === (string) $pair[1]->target_ip;
         }
         $factors = [
             'B' => $verdict === self::COMPLETE,

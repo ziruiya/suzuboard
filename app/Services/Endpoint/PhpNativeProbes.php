@@ -54,6 +54,15 @@ class PhpNativeProbes
      */
     public function tlsConnect(string $ip, int $port, ?string $sni, bool $captureCert = false): array
     {
+        // F-P-18-07: verification is intentionally OFF — origins are dialed
+        // by IP with a contract SNI (often a camouflage name whose cert is
+        // not issued to this host), so peer verification cannot run here.
+        // 'ok' in the result therefore means ONLY "TLS handshake completed";
+        // it is NOT identity verification. Callers must not treat ok=true
+        // as a trusted peer: identity is established by the protocol-level
+        // checks (uuid/password + relayed response) or, for the Reality
+        // fallback, by comparing cert_san against the contract SNI. The
+        // result carries 'peer_verified' => false to make this explicit.
         $ssl = [
             'verify_peer' => false,
             'verify_peer_name' => false,
@@ -93,7 +102,7 @@ class PhpNativeProbes
                 }
             }
         }
-        return ['ok' => true, 'stream' => $stream, 'cert_san' => $san];
+        return ['ok' => true, 'stream' => $stream, 'cert_san' => $san, 'peer_verified' => false];
     }
 
     /**
@@ -121,6 +130,13 @@ class PhpNativeProbes
                 return ['name' => $name, 'ok' => false, 'detail' => "websocket upgrade rejected: {$statusLine}"];
             }
 
+            // F-P-18-09: the address length is encoded in ONE byte; a
+            // longer host would wrap modulo 256 and build a malformed
+            // first packet whose failure detail blames the origin.
+            if (strlen($checkHost) === 0 || strlen($checkHost) > 255) {
+                return ['name' => $name, 'ok' => false, 'detail' => 'check host length out of range for single-byte encoding (' . strlen($checkHost) . ')'];
+            }
+
             // VLESS request header + HTTP payload, as one WS binary frame.
             $uuidBytes = hex2bin(str_replace('-', '', $uuid));
             if ($uuidBytes === false || strlen($uuidBytes) !== 16) {
@@ -129,7 +145,7 @@ class PhpNativeProbes
             $payload = "\x00" . $uuidBytes . "\x00" . "\x01"
                 . pack('n', $checkPort)
                 . "\x02" . chr(strlen($checkHost)) . $checkHost
-                . "GET {$checkPath} HTTP/1.1\r\nHost: {$checkHost}\r\nUser-Agent: suzu-preflight\r\nConnection: close\r\n\r\n";
+                . "GET {$checkPath} HTTP/1.1\r\nHost: {$checkHost}\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n";
             $this->writeAll($stream, $this->wsFrame($payload));
 
             $buffer = $leftover;
@@ -174,10 +190,15 @@ class PhpNativeProbes
             return ['name' => $name, 'ok' => false, 'detail' => 'curl built without http/2 support'];
         }
 
+        // F-P-18-09: same single-byte host-length encoding as VLESS.
+        if (strlen($checkHost) === 0 || strlen($checkHost) > 255) {
+            return ['name' => $name, 'ok' => false, 'detail' => 'check host length out of range for single-byte encoding (' . strlen($checkHost) . ')'];
+        }
+
         // Trojan first packet: sha224(password) hex + CRLF + cmd + addr + port + payload.
         $trojan = hash('sha224', $trojanPassword) . "\r\n"
             . "\x01" . "\x03" . chr(strlen($checkHost)) . $checkHost . pack('n', 80)
-            . "GET {$checkPath} HTTP/1.1\r\nHost: {$checkHost}\r\nUser-Agent: suzu-preflight\r\nConnection: close\r\n\r\n";
+            . "GET {$checkPath} HTTP/1.1\r\nHost: {$checkHost}\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n";
         $grpcBody = "\x00" . pack('N', strlen($trojan)) . $trojan;
 
         $url = "https://{$tlsHost}:{$port}/{$serviceName}/Conn";
@@ -185,7 +206,7 @@ class PhpNativeProbes
         curl_setopt_array($ch, [
             CURLOPT_POST => true,
             CURLOPT_POSTFIELDS => $grpcBody,
-            CURLOPT_HTTPHEADER => ['Content-Type: application/grpc', 'TE: trailers', 'User-Agent: grpc-php/suzu-preflight'],
+            CURLOPT_HTTPHEADER => ['Content-Type: application/grpc', 'TE: trailers', 'User-Agent: grpc-php'],
             CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_2TLS,
             CURLOPT_RESOLVE => ["{$tlsHost}:{$port}:{$ip}"],
             CURLOPT_CONNECTTIMEOUT => $this->connectTimeout,
