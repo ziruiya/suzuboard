@@ -1,98 +1,53 @@
-/* 追加流量 (traffic topup, 2026-12-08; R2 2026-12-09;
- * TOPUP-PAID 2026-12-12).
+/* 追加流量 (traffic topup): dashboard module for the PAID traffic
+ * topup, bought through the ordinary order + payment chain. All state
+ * comes from the server status block (GET /api/v1/user/trafficTopup);
+ * this script never computes eligibility itself. It renders only for
+ * users the server calls purchasable (or cap_reached, or
+ * cycle_ending), next to the dashboard's traffic-usage block, and
+ * stays completely out of the page for everyone else.
  *
- * Dashboard module for the PAID traffic topup: ¥10 per 100 GiB
- * portion, bought through the ordinary order + payment chain. All
- * state comes from the server status block
- * (GET /api/v1/user/trafficTopup); this script never computes
- * eligibility itself. It renders only for users the server calls
- * purchasable (or cap_reached, or cycle_ending), next to the
- * dashboard's traffic-usage block, and stays completely out of
- * the page for everyone else.
+ * In the cycle's last 24 hours the server closes purchases (state
+ * 'cycle_ending'): the card stays visible, states why, names the cycle
+ * end time after which purchasing reopens, and offers no clickable
+ * buy button.
  *
- * TOPUP-CYCLE-GUARD-20261212: in the cycle's last 24 hours the
- * server closes purchases (state 'cycle_ending'). The card then
- * stays visible — unlike 'ineligible', which hides it — states
- * why, names the cycle end time after which the next cycle opens
- * purchasing again, and offers no clickable buy button (a greyed
- * one plus the explanation).
+ * The purchase button only CREATES the order (POST
+ * /api/v1/user/trafficTopup/purchase) and navigates to the SPA order
+ * page, where the ordinary checkout takes payment. The grant lands
+ * server-side when the paid order opens — never in this script.
+ * Purchase idempotency is enforced server-side (one grant record per
+ * order); the frontend guard is only politeness.
  *
- * The purchase button only CREATES the order
- * (POST /api/v1/user/trafficTopup/purchase) and navigates to the
- * SPA order page, where the ordinary checkout takes payment. The
- * grant lands server-side when the paid order opens — never in
- * this script. (The free claim this module originally drove was
- * retired on 2026-12-12; the claim endpoint now answers
- * 'disabled' and this module never calls it.)
+ * Rendering is driven by a pure render signature, never by comparing
+ * serialized markup: the DOM is touched only when the signature
+ * actually changes, so the module's own writes never re-trigger
+ * itself. Every request captures the session generation and token at
+ * send time; a late response from a dead generation is dropped whole
+ * (including its guard release). Requests carry a bounded timeout: a
+ * hung request rejects, releases its waiting state, and the module
+ * recovers via a bounded-retry resync from the server.
  *
- * Purchase idempotency is enforced server-side (one grant record
- * per order, UNIQUE order_id); the frontend guard is only
- * politeness.
- *
- * R2 (GPT MUSTFIX M-07/M-08):
- *  - M-07: rendering is driven by a pure render signature, never by
- *    comparing serialized innerHTML with a template string (the
- *    browser normalizes `disabled` to `disabled=""`, so the R1
- *    comparison was never equal in claimed/busy states and the
- *    MutationObserver re-rendered forever, fed by its own writes).
- *    The DOM is touched only when the signature actually changes,
- *    so the module's own mutations are no-ops for the observer.
- *  - M-08-A: every request captures a ticket (the token at send
- *    time); a late response whose ticket no longer matches the
- *    live session is dropped without touching state — including
- *    claim responses, which in R1 compared against the mutable
- *    global and could paint user A's status into user B's session.
- *  - M-08-B: status is re-fetched on dashboard re-entry, when the
- *    known cycle end passes, and after failures (bounded retry),
- *    instead of being cached for the whole token lifetime. A lost
- *    claim response resyncs from the server (the claim itself is
- *    idempotent) instead of leaving a stuck "processing" button.
- *
- * R3 (GPT R2 verdict M-08-R1/R2/R3, one unified mechanism):
- *  - A monotonic session generation + a unified request sequence
- *    (sessionTracker) isolate every response: a response may touch
- *    state — including releasing the claim guard — only while its
- *    captured generation is still current and its sequence is newer
- *    than every response applied so far. A -> B -> A with the same
- *    token is a NEW generation, so the first A's late response is
- *    dropped whole. An old GET landing after a newer POST result is
- *    dropped by sequence.
- *  - GET is de-duplicated while in flight for the current
- *    generation; a successful GET that still returns an expired
- *    cycle anchor arms the retry backoff instead of storming.
- *  - GET/POST carry a 15s timeout (AbortController): a hung request
- *    rejects, releases its waiting state (guard / in-flight flag)
- *    and the module recovers via the bounded-retry resync.
- *
- * R5 (GPT R4 verdict M-08-R3-C): the dashboard's NATIVE traffic
- * display (the theme's Pinia user store) has no refresh of its own
- * while the user stays on the page — replica CDP evidence showed it
- * still displaying the pre-change total 50s after a backend reset /
- * plan cover. Minimal linkage: whenever this module applies a
- * status whose transfer_enable differs from the previously applied
- * one, it asks the native user store to re-fetch /user/info via its
- * own getUserInfo() action. Nothing else about the native component
- * is touched, and every failure mode is silent (the module's own
- * state never depends on the linkage).
- *
- * R6 (GPT R5 verdict M-08-R3-C-R5, the sole remaining residual):
- * R5 marked a TE as consumed the moment it was OBSERVED, and the
- * linkage chain swallowed failures with an empty catch — so if
- * getUserInfo() (or the chained getUserSubscribe()) failed once,
- * later polls saw `changed === false` and never retried, leaving
- * the native display on the old quota forever. R6 separates the
- * OBSERVED TE from the LINKAGE-COMPLETED TE (nativeLinkage below):
- * a TE counts as synced only after getUserInfo() AND the necessary
- * getUserSubscribe() have both succeeded; any failure keeps the TE
- * pending, and the next ordinary 30s poll re-attempts the linkage
- * even when the TE has not changed again. Retries stay
- * single-flight and inside the session-generation boundary: a
- * stale generation's callback never starts the follow-up request.
+ * Whenever an applied status's total quota differs from the previously
+ * applied one, the module asks the native user store to re-fetch its
+ * info (the native display has no refresh of its own while the user
+ * stays on the page). A quota counts as synced only after that
+ * re-fetch fully succeeds; any failure keeps it pending and the next
+ * ordinary poll re-attempts the linkage.
  */
 (function () {
   'use strict';
 
   /* ---- pure helpers (unit-tested under node) ---- */
+
+  /* F-T-03-22: format a cent amount as yuan WITHOUT rounding to whole
+     yuan — 1050 cents is ¥10.5, and the pre-payment display must match
+     what the order page will actually charge. Whole-yuan amounts keep
+     the plain integer form (¥10, as before). */
+  function fmtPriceCents(cents) {
+    var n = Number(cents);
+    if (!isFinite(n)) n = 0;
+    return String(Math.round((n / 100) * 100) / 100);
+  }
 
   function fmtGB(bytes) {
     var n = Number(bytes);
@@ -113,7 +68,8 @@
       return { show: false };
     }
     var amountGb = status.amount_gb != null ? status.amount_gb : 100;
-    var priceYuan = status.price_cents != null ? Math.round(status.price_cents / 100) : 10;
+    var priceCents = status.price_cents != null ? Number(status.price_cents) : 1000;
+    var priceYuan = priceCents / 100;
     var cycleText = status.cycle_end_text || '本周期结束';
     // Pre-payment disclosure (owner ruling, appended to
     // TOPUP-CYCLE-GUARD-20261212): renewing or switching plans
@@ -129,6 +85,8 @@
       show: true,
       amountGb: amountGb,
       priceYuan: priceYuan,
+      priceCents: priceCents,
+      priceText: fmtPriceCents(priceCents),
       cycleEndText: status.cycle_end_text || null,
       baseText: fmtGB(status.base_transfer_enable),
       totalText: fmtGB(status.transfer_enable),
@@ -165,7 +123,7 @@
       return { show: false };
     }
     vm.mode = 'purchasable';
-    vm.headline = '追加流量包 ' + amountGb + 'GB / 份 · ¥' + priceYuan;
+    vm.headline = '追加流量包 ' + amountGb + 'GB / 份 · ¥' + vm.priceText;
     vm.note = '付款后立即到账，有效期至 ' + cycleText + '，流量重置时失效'
       + (vm.portionsUsed > 0 ? '；本周期已购 ' + vm.portionsUsed + ' 份' : '')
       + '，还可购买 ' + vm.portionsRemaining + ' 份。'
@@ -179,11 +137,11 @@
   // change?" — a pure function of everything blockHtml() reads.
   // Comparing signatures (plain data) replaces the R1 innerHTML
   // string comparison, which browser attribute serialization made
-  // permanently unequal for disabled buttons (M-07).
+  // permanently unequal for disabled buttons.
   function renderSignature(vm, busy, failed) {
     if (!vm || !vm.show) return 'hidden';
     return JSON.stringify([
-      vm.mode, vm.headline, vm.note || '', vm.baseText, vm.totalText,
+      vm.mode, vm.headline, vm.note || '', vm.baseText, vm.totalText, vm.usedText,
       vm.buttonText, vm.buttonDisabled ? 1 : 0, busy ? 1 : 0, failed ? 1 : 0
     ]);
   }
@@ -203,7 +161,7 @@
     };
   }
 
-  // R3 M-08: session generation + unified request sequence. Pure
+  // session generation + unified request sequence. Pure
   // and unit-tested: the page logic below is a thin shell over it.
   function sessionTracker() {
     var gen = 0;
@@ -220,7 +178,7 @@
     };
   }
 
-  // R6 M-08-R3-C-R5: linkage completion tracker. Pure and
+  // linkage completion tracker. Pure and
   // unit-tested. `syncedTe` is the last TE whose native linkage
   // COMPLETED (both store actions succeeded); `pendingTe` is a TE
   // still owed a completed linkage. Observing a TE never completes
@@ -261,7 +219,7 @@
           syncedTe = te;
           if (pendingTe === te) pendingTe = null;
         } else {
-          // R7 M-08-R3-C-R6: a failed attempt may have landed its
+          // a failed attempt may have landed its
           // first step (getUserInfo replaces userInfo, dropping
           // plan/subscribe), so the previously synced TE no longer
           // describes the native store. Invalidate it: after a
@@ -284,12 +242,13 @@
     };
   }
 
-  // R4 M-08-R3-C: bounded foreground poll interval (see pollTick).
+  // bounded foreground poll interval (see pollTick).
   var POLL_INTERVAL_MS = 30000;
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       fmtGB: fmtGB,
+      fmtPriceCents: fmtPriceCents,
       topupViewModel: topupViewModel,
       renderSignature: renderSignature,
       claimGuard: claimGuard,
@@ -314,24 +273,24 @@
   var wasDashboard = false;
   var nextRetryAt = 0;
   var guard = claimGuard();
-  // R3 M-08 unified isolation state.
+  // unified isolation state.
   var tracker = sessionTracker();
   var loadedGen = -1;
   var loadedTicket = null;
   var getFlight = null; // {gen, seq, epoch} of the in-flight GET, if any
   var claimSeq = 0;     // seq of the purchase that currently owns the guard
   var portionsSel = 1;  // TOPUP-PAID: portions chosen in the stepper
-  // R4 M-08-R3-B: resync state. resyncEpoch increments on every claim
+  // resync state. resyncEpoch increments on every claim
   // failure / lost response / non-success response; a GET issued
   // under an older epoch may carry pre-claim state and must never
   // satisfy the resync. resyncQueued means "once the in-flight GET
   // ends, issue one genuinely new GET".
   var resyncEpoch = 0;
   var resyncQueued = false;
-  // R5 M-08-R3-C: last transfer_enable this module has applied,
+  // last transfer_enable this module has applied,
   // used only to detect quota changes for the native-store linkage.
   var lastKnownTe = null;
-  // R6 M-08-R3-C-R5: observed TE (lastKnownTe) vs linkage-completed
+  // observed TE (lastKnownTe) vs linkage-completed
   // TE are separate states; see nativeLinkage.
   var linkage = nativeLinkage();
 
@@ -350,7 +309,7 @@
   }
 
   function api(path, method, body) {
-    // R3 M-08-R3: every request is time-bounded. Aborting rejects
+    // every request is time-bounded. Aborting rejects
     // the fetch promise, which routes into the callers' failure
     // paths — those release the waiting state (claim guard / GET
     // in-flight flag) and schedule the bounded resync.
@@ -390,8 +349,7 @@
   // The dashboard's traffic-usage block: the smallest rendered block
   // carrying the used/total traffic line. The theme renders that line
   // in the viewer's locale — 流量 in Chinese, "Used / Total" in
-  // English (verified on the real dashboard DOM in the replica
-  // trial; a Chinese-only anchor silently never renders for English
+  // English (a Chinese-only anchor silently never renders for English
   // UI users). Climb a few levels so the module is inserted as a
   // sibling of the enclosing block, not inside a text fragment. If
   // nothing matches, the module does not render — a missing anchor
@@ -411,8 +369,8 @@
       // matches the traffic pattern (流量 + a GB figure), and
       // inserting the block relative to itself throws a
       // HierarchyRequestError — which, before this guard existed,
-      // wedged the claim guard and deadened the button (caught by
-      // the replica CDP trial, invisible to unit tests).
+      // wedged the claim guard and deadened the button (invisible
+      // to unit tests).
       if (nodes[i].id === BLOCK_ID) continue;
       if (nodes[i].closest && nodes[i].closest('#' + BLOCK_ID)) continue;
       var t = nodes[i].textContent || '';
@@ -447,7 +405,7 @@
       if (vm.note) html += '<div class="suzu-topup__meta">' + esc(vm.note) + '</div>';
     }
     html += '<div class="suzu-topup__meta">基础 ' + esc(vm.baseText) + ' GB ／ 当前总量 '
-      + esc(vm.totalText) + ' GB</div>';
+      + esc(vm.totalText) + ' GB ／ 已用 ' + esc(vm.usedText) + ' GB</div>';
     if (vm.mode === 'purchasable') {
       // TOPUP-PAID: portions stepper. The selection is module
       // state (portionsSel), clamped here and again in doPurchase;
@@ -466,7 +424,7 @@
         + '</div>';
       html += '<button id="suzu-topup-go" type="button" class="suzu-topup__button"'
         + (busy ? ' disabled' : '') + '>'
-        + esc(busy ? '处理中…' : '购买 ' + (portionsSel * vm.amountGb) + 'GB · ¥' + (portionsSel * vm.priceYuan))
+        + esc(busy ? '处理中…' : '购买 ' + (portionsSel * vm.amountGb) + 'GB · ¥' + fmtPriceCents(portionsSel * vm.priceCents))
         + '</button>';
     } else {
       html += '<button id="suzu-topup-go" type="button" class="suzu-topup__button"'
@@ -493,7 +451,7 @@
     var vm = topupViewModel(statusData);
     if (!vm.show) { removeBlock(); return; }
     var anchor = findTrafficAnchor();
-    // M-07: an anchor that has gone away takes the module with it;
+    // an anchor that has gone away takes the module with it;
     // a stale block must not linger next to an unrelated view.
     if (!anchor || !anchor.parentNode) { removeBlock(); return; }
     var block = document.getElementById(BLOCK_ID);
@@ -506,7 +464,7 @@
     } else if (block.previousSibling !== anchor) {
       anchor.parentNode.insertBefore(block, anchor.nextSibling);
     }
-    // M-07: write the DOM only when the pure signature changes.
+    // write the DOM only when the pure signature changes.
     // Our own write re-triggers the MutationObserver, whose sync()
     // lands back here, recomputes the same signature and does
     // nothing — no self-sustaining render loop, and the click
@@ -534,7 +492,7 @@
     if (!guard.begin()) return;
     failed = false;
     render();
-    // R3 M-08-R1/R2: capture the OWNING session (generation + token)
+    // capture the OWNING session (generation + token)
     // and this request's sequence at send time. Both callbacks
     // check ownership BEFORE touching anything — in particular
     // before guard.end(): a late response from a dead generation
@@ -556,7 +514,7 @@
         // through the ordinary checkout. The grant lands only when
         // that order is PAID and opens — never here.
         failed = false;
-        location.hash = '/order/' + res.data.trade_no;
+        location.hash = '/order/' + encodeURIComponent(res.data.trade_no);
       } else {
         // A non-success response (ineligible, cap reached, an
         // unpaid order already open) enters the same recovery flow
@@ -578,7 +536,7 @@
     });
   }
 
-  // R4 M-08-R3-B: guarantee at least one genuinely new GET after a
+  // guarantee at least one genuinely new GET after a
   // purchase failure. If a GET is already in flight it predates the
   // failure (its epoch is older), so queue the resync behind it; its
   // completion drains the queue instead of satisfying it.
@@ -599,9 +557,9 @@
   }
 
   function load() {
-    // R3 M-08-R3: at most one GET in flight per generation.
+    // at most one GET in flight per generation.
     var gen = tracker.generation();
-    // R4 M-08-R3-A: write barrier — while a purchase POST is in flight,
+    // write barrier — while a purchase POST is in flight,
     // ordinary GET refreshes are paused. A GET issued now could read
     // pre-commit state yet carry a newer sequence than the POST
     // result and overwrite it. The authoritative GET happens after
@@ -617,7 +575,7 @@
       if (getFlight === flight) getFlight = null;
       if (!tracker.isCurrent(gen) || sessionToken() !== ticket || ticket !== authHeader) return;
       if (res && res.status === 'success') {
-        // R4 M-08-R3-B: this GET was issued before a purchase failure —
+        // this GET was issued before a purchase failure —
         // its payload may be pre-claim state. Discard it and let the
         // queued resync issue a genuinely new query.
         if (flight.epoch !== resyncEpoch) { drainResync(gen); return; }
@@ -629,10 +587,10 @@
         loadedGen = gen;
         loadedTicket = ticket;
         noteStatusApplied(res.data);
-        // R4 M-08-R3-B: an authoritative status landed — any purchase
+        // an authoritative status landed — any purchase
         // failure prompt is stale now.
         failed = false;
-        // R3 M-08-R3: success is not a free pass to storm — if the
+        // success is not a free pass to storm — if the
         // server still returns an expired cycle anchor (the reset
         // has not rolled yet), arm the backoff before any re-fetch.
         nextRetryAt = cyclePassed() ? Date.now() + RETRY_BACKOFF_MS : 0;
@@ -650,7 +608,7 @@
     });
   }
 
-  // R5 M-08-R3-C: native-store linkage. The theme's dashboard
+  // native-store linkage. The theme's dashboard
   // traffic display reads the Pinia 'user' store, which fetches
   // /user/info once at mount and never again while the user stays
   // on the page. When this module applies a status carrying a TE
@@ -773,13 +731,13 @@
     // R6: observing is not completing. The tracker keeps this TE
     // pending until the linkage actually completes, so a failed
     // attempt is retried by later polls even when te never changes
-    // again (the R5 M-08-R3-C-R5 counterexample).
+    // again (the counterexample).
     linkage.observe(te);
     attemptNativeSync();
   }
 
   function reset() {
-    // R3 M-08-R2: every session change starts a new generation —
+    // every session change starts a new generation —
     // A -> B -> A (same token) is a new generation too, so nothing
     // issued under an earlier one can land afterwards. The guard is
     // force-released HERE (by the session change itself), never by
@@ -810,7 +768,7 @@
     var token = sessionToken();
     if (token !== authHeader) { reset(); return; }
     var onDashboard = currentRoute() === '/dashboard';
-    // M-08-B: re-entering the dashboard always refreshes — a new
+    // re-entering the dashboard always refreshes — a new
     // cycle, an admin reset or a plan purchase may have landed
     // while the user was elsewhere in the app.
     if (onDashboard && !wasDashboard) {
@@ -820,7 +778,7 @@
     }
     wasDashboard = onDashboard;
     if (authHeader && onDashboard) {
-      // R3 M-08-R3: refresh when this generation has no status yet,
+      // refresh when this generation has no status yet,
       // or when the known cycle has ended by the clock — always
       // bounded by the in-flight de-dup inside load() and by
       // nextRetryAt, which a still-expired success response re-arms.
@@ -834,7 +792,7 @@
     render();
   }
 
-  // R4 M-08-R3-C: while the user stays on the dashboard, poll the
+  // while the user stays on the dashboard, poll the
   // status at a low, bounded rate (POLL_INTERVAL_MS = 30s, so the
   // module reflects a legal reset or admin plan cover within the
   // 30s poll interval plus the actual linkage request time) so

@@ -73,3 +73,24 @@ assert.strictEqual(isImportListText(''), false);
 assert.strictEqual(isImportListText(null), false);
 
 console.log('suzu-subreset.test.js: all assertions passed');
+
+// ---- F-T-03-15 (R2-P3-082): trailing-slash form of the endpoint matches ----
+assert.strictEqual(classifyResetCall('GET', '/api/v1/user/resetSecurity/'), true);
+assert.strictEqual(classifyResetCall('GET', '/api/v1/user/resetSecurity/?t=1'), true);
+// NOTE: the /extra suffix-segment form stays pinned to false in the
+// assertions above (line ~47) — that part of F-T-03-15 is registered
+// as pending-ruling in the R2-P3-082 build sheet, not silently changed.
+
+// ---- F-T-03-14 (R2-P3-082): layer-1 titles/buttons beyond zh/en ----
+const { isResetButtonText } = require('../../theme/suzu/assets/suzu-subreset.js');
+assert.strictEqual(isResetCardTitle('サブスクリプション情報のリセット'), true);
+assert.strictEqual(isResetCardTitle('구독 정보 재설정'), true);
+assert.strictEqual(isResetCardTitle('Đặt lại thông tin đăng ký'), true);
+assert.strictEqual(isResetButtonText('重置'), true);
+assert.strictEqual(isResetButtonText('リセット'), true);
+assert.strictEqual(isResetButtonText('초기화'), true);
+assert.strictEqual(isResetButtonText('Đặt lại'), true);
+assert.strictEqual(isResetButtonText('Сброс'), true);
+assert.strictEqual(isResetButtonText('删除'), false);
+assert.strictEqual(isResetButtonText(''), false);
+console.log('suzu-subreset.test.js: R2-P3-082 assertions passed');

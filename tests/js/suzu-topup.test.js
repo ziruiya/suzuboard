@@ -503,3 +503,40 @@ const vm = require('node:vm');
 
   console.log('suzu-topup.test.js: all assertions passed');
 })().catch(e => { console.error(e); process.exit(1); });
+console.log('suzu-topup.test.js: all assertions passed');
+
+// ---- F-T-03-22 (R2-P3-082): non-whole-yuan prices are shown exactly ----
+const m082 = require('../../theme/suzu/assets/suzu-topup.js');
+assert.strictEqual(m082.fmtPriceCents(1000), '10');
+assert.strictEqual(m082.fmtPriceCents(1050), '10.5');
+assert.strictEqual(m082.fmtPriceCents(1099), '10.99');
+assert.strictEqual(m082.fmtPriceCents(1005), '10.05');
+const vm1050 = m082.topupViewModel({
+  state: 'purchasable', eligible: true, reason: null, amount_gb: 100,
+  price_cents: 1050, portions_used: 0, portions_remaining: 3, portions_max: 3,
+  cycle_end_text: '2026-01-01 00:00', transfer_enable: 200 * GB,
+  base_transfer_enable: 200 * GB, used_bytes: 50 * GB
+});
+assert.strictEqual(vm1050.priceYuan, 10.5);
+assert.strictEqual(vm1050.priceText, '10.5');
+assert.ok(vm1050.headline.includes('¥10.5'), 'headline shows the exact price');
+assert.ok(!vm1050.headline.includes('¥11'), 'headline must not round up to ¥11');
+
+// ---- F-T-03-24 (R2-P3-082): usedText now feeds the render signature ----
+const sigA = m082.renderSignature(m082.topupViewModel({
+  state: 'purchasable', eligible: true, price_cents: 1000, amount_gb: 100,
+  portions_remaining: 3, cycle_end_text: 'x', transfer_enable: 200 * GB,
+  base_transfer_enable: 200 * GB, used_bytes: 50 * GB }), false, false);
+const sigB = m082.renderSignature(m082.topupViewModel({
+  state: 'purchasable', eligible: true, price_cents: 1000, amount_gb: 100,
+  portions_remaining: 3, cycle_end_text: 'x', transfer_enable: 200 * GB,
+  base_transfer_enable: 200 * GB, used_bytes: 60 * GB }), false, false);
+assert.notStrictEqual(sigA, sigB, 'a change in used traffic re-renders (usedText is rendered, not dead)');
+
+// ---- F-T-03-23/25 (R2-P3-082): source pins ----
+const fs082 = require('node:fs');
+const topupSrc082 = fs082.readFileSync(require('node:path').join(__dirname, '../../theme/suzu/assets/suzu-topup.js'), 'utf8');
+assert.ok(topupSrc082.includes("'/order/' + encodeURIComponent(res.data.trade_no)"), 'trade_no is encoded before route splicing');
+assert.ok(!topupSrc082.includes('GPT'), 'no reviewer genealogy left in the public asset');
+assert.ok(!/M-0[78]/.test(topupSrc082), 'no review-round codes left in the public asset');
+console.log('suzu-topup.test.js: R2-P3-082 assertions passed');

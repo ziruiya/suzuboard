@@ -82,3 +82,31 @@
   background: #f0fdf4;
   border-radius: 8px;
 }
+
+/* F-T-03-20: dark-theme variant — the stock panel toggles a .dark
+   class on <html>; without these overrides the card stayed a bright
+   white block on dark panels. Values mirror the suzu-login.css dark
+   palette so the dashboard modules read as one set. */
+html.dark .suzu-topup {
+  background: #1B1E25;
+  color: #F5F6F8;
+  border-color: #262B34;
+}
+
+html.dark .suzu-topup__meta {
+  color: #A6ABB5;
+}
+
+html.dark .suzu-topup__qtybtn {
+  background: #282C35;
+  color: #F5F6F8;
+  border-color: #3A404B;
+}
+
+html.dark .suzu-topup__qtybtn[disabled] {
+  color: #6B7280;
+}
+
+html.dark .suzu-topup__done {
+  background: #14532d;
+}

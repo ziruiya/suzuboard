@@ -315,4 +315,78 @@ test('layer 2 queue: a second held XHR waits for the first modal, then gets its 
   assert.equal(second.sent.length, 1);
   assert.equal(second.sent[0].method, 'GET');
   assert.equal(doc.getElementById('suzu-subreset-modal'), null, 'all modals closed, nothing left hanging');
+// ---- F-T-03-14 (R2-P3-082): layer 1 also captures the ja card/button ----
+test('layer 1 (ja): Japanese card title + reset button opens the modal', async (t) => {
+  const markup = '<div class="n-card">'
+    + '<div class="n-card-header"><span class="n-card-header__main">サブスクリプション情報のリセット</span></div>'
+    + '<div class="n-card__content"><button type="button" class="n-button n-button--error-type" id="ja-reset">リセット</button></div>'
+    + '</div>';
+  const { window } = setup(t, markup);
+  const doc = window.document;
+  let stock = 0;
+  doc.getElementById('ja-reset').addEventListener('click', () => { stock++; });
+  doc.getElementById('ja-reset').click();
+  assert.equal(stock, 0, 'stock handler never ran');
+  assert.ok(doc.getElementById('suzu-subreset-modal-password'), 'modal opened for the ja card');
+});
+
+// ---- F-T-03-16/17 (R2-P3-082): dark modal colours; password wiped on done ----
+test('dark theme: modal uses the dark palette and showDone wipes the password value', async (t) => {
+  const { window } = setup(t, CARD);
+  const doc = window.document;
+  doc.documentElement.classList.add('dark');
+  doc.getElementById('stock-reset').click();
+  const panel = doc.querySelector('#suzu-subreset-modal > div');
+  assert.match(panel.getAttribute('style'), /#1B1E25/i, 'dark panel background, not hard-coded white');
+  const pw = doc.getElementById('suzu-subreset-modal-password');
+  window.__fetchQueue.push({
+    status: 200,
+    body: { status: 'success', message: 'success',
+      data: { subscribe_url: 'https://sub.example/s/dark', client_update_notice: null }, error: null },
+  });
+  pw.value = 'secret-pw';
+  doc.getElementById('suzu-subreset-modal-confirm').click();
+  await flush(); await flush();
+  assert.match(doc.getElementById('suzu-subreset-modal-result').textContent, /sub\.example\/s\/dark/);
+  assert.equal(pw.value, '', 'password value wiped from the DOM once done (F-T-03-17)');
+  assert.equal(pw.style.display, 'none');
+});
+
+// ---- F-T-03-18 (R2-P3-082): copy button reports success and failure ----
+test('guidance result copy button surfaces clipboard success/failure', async (t) => {
+  const dom = new JSDOM('<!doctype html><html><body><div>'
+    + '<ul class="n-list"><li>复制订阅地址</li><li>导入到 Clash</li><li>扫描二维码订阅</li></ul>'
+    + '</div></body></html>', { url: 'https://panel.example/#/dashboard', runScripts: 'outside-only' });
+  const { window } = dom;
+  t.after(() => window.close());
+  window.XMLHttpRequest = makeFakeXHR();
+  const queue = [
+    { status: 200, body: { status: 'success', data: { token_migration: { needed: true, migrated_at: null } } } },
+    { status: 200, body: { status: 'success', data: { subscribe_url: 'https://sub.example/s/cp', client_update_notice: null } } },
+  ];
+  window.fetch = () => { const n = queue.shift(); return Promise.resolve({ status: n.status, json: () => Promise.resolve(n.body) }); };
+  window.localStorage.setItem('VUE_NAIVE_ACCESS_TOKEN',
+    JSON.stringify({ value: 'Bearer x', time: Date.now(), expire: Date.now() + 3600000 }));
+  window.eval(script);
+  const doc = window.document;
+  await flush(); await flush();
+  const pwInput = doc.getElementById('suzu-subreset-password');
+  assert.ok(pwInput, 'guidance block rendered');
+  pwInput.value = 'pw';
+  doc.getElementById('suzu-subreset-go').click();
+  await flush(); await flush();
+  const copyBtn = doc.getElementById('suzu-subreset-copy');
+  assert.ok(copyBtn, 'result block with copy button rendered');
+  let mode = 'reject';
+  Object.defineProperty(window.navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: () => (mode === 'reject' ? Promise.reject(new Error('denied')) : Promise.resolve()) },
+  });
+  copyBtn.click();
+  await flush(); await flush();
+  assert.match(copyBtn.textContent, /复制失败/, 'rejection is surfaced, not silent');
+  mode = 'resolve';
+  copyBtn.click();
+  await flush(); await flush();
+  assert.equal(copyBtn.textContent, '已复制', 'success is surfaced');
 });

@@ -12,13 +12,12 @@
  * already reset — sees the stock panel untouched.
  *
  * The "already reset" fact is server-side truth, never guessed from the
- * link: SubscriptionTokenService stamps v2_user.token_migrated_at on every
- * rotation, and getSubscribe reports token_migration.needed. When needed
- * is false this script does nothing at all.
+ * link: the server records every rotation, and getSubscribe reports
+ * token_migration.needed. When needed is false this script does
+ * nothing at all.
  *
- * BRC phase 2 frontend batch (2026-12-15) — resetSecurity contract change
- * (main batch commit 175c802, reviewer F-PERM-1 + U-5):
- * the endpoint now REQUIRES its caller's account password (missing or
+ * resetSecurity contract: the endpoint REQUIRES its caller's account
+ * password (missing or
  * wrong password -> HTTP 422, no rotation) and answers with an object
  *   { subscribe_url, client_update_notice }
  * instead of the bare URL string. Every reset flow in this file was
@@ -71,18 +70,27 @@
 
   // The one stock call the layer-2 net exists for: the account page's
   // GET /user/resetSecurity (no password, legacy shape expectation).
+  // F-T-03-15: a trailing slash on the endpoint now still matches;
+  // deeper suffix segments stay unmatched pending the pinned-test
+  // ruling recorded in the batch build sheet (the existing unit test
+  // pins the /extra form to false).
   function classifyResetCall(method, url) {
     if (typeof url !== 'string') return false;
+    var path = url.split('?')[0].split('#')[0];
     return String(method || '').toUpperCase() === 'GET'
-      && /\/user\/resetSecurity$/.test(url.split('?')[0]);
+      && /\/user\/resetSecurity\/?$/.test(path);
   }
 
-  // Stock reset-card titles across the SPA's shipped locales. Layer 1
+  // Stock reset-card titles across the SPA's shipped locales (zh/en/ja/
+  // vi/ko/ru/fa). Layer 1
   // keys on this title (plus the red button) so lookalike cards are
   // never touched; if a future locale renames it, layer 1 quietly stops
   // matching and layer 2 still covers the flow.
   var RESET_CARD_TITLES = ['重置订阅信息', '重置訂閱信息',
-    'Reset Subscription Information', 'Reset subscription information'];
+    'Reset Subscription Information', 'Reset subscription information',
+    'サブスクリプション情報のリセット', 'サブスクリプション情報をリセット',
+    'Đặt lại thông tin đăng ký', '구독 정보 재설정', '구독 정보 초기화',
+    'Сброс информации о подписке', 'بازنشانی اطلاعات اشتراک'];
   // Import-list anchor phrases (F-T-03-10): see findImportList.
   var IMPORT_COPY_PHRASES = ['复制订阅地址', '複製訂閱地址', '複製訂閱網址',
     'Copy Subscription Address', 'Copy subscription address', 'Copy Subscription URL',
@@ -111,6 +119,14 @@
   function isResetCardTitle(text) {
     return RESET_CARD_TITLES.indexOf(String(text == null ? '' : text).trim()) !== -1;
   }
+  // Stock reset-button labels across the same shipped locales (layer 1
+  // previously recognised only 重置 / Reset, so ja/vi/ko/ru/fa users
+  // silently fell through to layer 2 — F-T-03-14).
+  var RESET_BUTTON_TEXTS = ['重置', '重設', 'Reset', 'リセット',
+    'Đặt lại', '초기화', 'Сброс', 'بازنشانی'];
+  function isResetButtonText(text) {
+    return RESET_BUTTON_TEXTS.indexOf(String(text == null ? '' : text).trim()) !== -1;
+  }
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
@@ -118,7 +134,8 @@
       parseResetResult: parseResetResult,
       classifyResetCall: classifyResetCall,
       isResetCardTitle: isResetCardTitle,
-      isImportListText: isImportListText
+      isImportListText: isImportListText,
+      isResetButtonText: isResetButtonText
     };
   }
   if (typeof window === 'undefined' || !window.fetch) return;
@@ -189,6 +206,22 @@
     });
   }
 
+  /* F-T-03-16: the guidance/result blocks and the password modal pick
+     their colours from the panel's active theme (the stock app toggles
+     a .dark class on <html>) instead of hard-coding a white card, which
+     glared as a bright block on dark-themed panels. */
+  function isDarkTheme() {
+    try {
+      return document.documentElement.classList.contains('dark')
+        || (document.body && document.body.classList.contains('dark'));
+    } catch (e) { return false; }
+  }
+  function blockColors() {
+    return isDarkTheme()
+      ? { bg: '#1B1E25', fg: '#F5F6F8', border: '#3A404B', inputBg: '#282C35', doneBg: '#14532d' }
+      : { bg: '#fff', fg: '#18181b', border: '#e4e4e7', inputBg: '#fff', doneBg: '#f0fdf4' };
+  }
+
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
@@ -225,10 +258,11 @@
   }
 
   function guideHtml() {
+    var c = blockColors();
     return '<div style="font-weight:700;font-size:15px;margin-bottom:8px;">订阅地址升级</div>'
       + '<div style="margin-bottom:8px;">因系统升级，点此重置订阅，然后重新导入订阅。重置需要输入账号密码确认。</div>'
       + '<input id="suzu-subreset-password" type="password" autocomplete="current-password" placeholder="账号密码" '
-      + 'style="display:block;width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid #d4d4d8;border-radius:8px;font-size:14px;margin-bottom:8px;">'
+      + 'style="display:block;width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid ' + c.border + ';border-radius:8px;font-size:14px;margin-bottom:8px;background:' + c.inputBg + ';color:' + c.fg + ';">'
       + '<button id="suzu-subreset-go" type="button" '
       + 'style="display:block;width:100%;padding:12px 16px;background:#18181b;color:#fff;border:0;border-radius:8px;cursor:pointer;font-size:15px;">'
       + '重置订阅并显示新地址</button>'
@@ -238,17 +272,19 @@
   function resultHtml() {
     var notice = serverNotice
       || '请把新地址导入客户端完成重新导入。旧地址 7 天内仍可使用，刷新本页后一键导入将使用新地址。';
+    var c = blockColors();
     return '<div style="font-weight:700;font-size:15px;margin-bottom:6px;">重置完成，请重新导入订阅</div>'
-      + '<div style="padding:10px 12px;background:#f0fdf4;border-radius:8px;">新订阅地址：'
+      + '<div style="padding:10px 12px;background:' + c.doneBg + ';border-radius:8px;">新订阅地址：'
       + '<div style="word-break:break-all;font-family:monospace;font-size:12px;margin:6px 0;">' + esc(newUrl) + '</div>'
-      + '<button id="suzu-subreset-copy" type="button" style="padding:5px 12px;border:1px solid #16a34a;color:#16a34a;background:#fff;border-radius:8px;cursor:pointer;">复制新地址</button>'
+      + '<button id="suzu-subreset-copy" type="button" style="padding:5px 12px;border:1px solid #16a34a;color:#16a34a;background:' + c.bg + ';border-radius:8px;cursor:pointer;">复制新地址</button>'
       + '<div style="margin-top:6px;">' + esc(notice) + '</div></div>';
   }
 
   function makeBlock(id, html) {
     var div = document.createElement('div');
     div.id = id;
-    div.style.cssText = 'margin:12px 16px;padding:14px 16px;border:1px solid #e4e4e7;border-radius:12px;background:#fff;color:#18181b;font-size:14px;line-height:1.7;';
+    var c = blockColors();
+    div.style.cssText = 'margin:12px 16px;padding:14px 16px;border:1px solid ' + c.border + ';border-radius:12px;background:' + c.bg + ';color:' + c.fg + ';font-size:14px;line-height:1.7;';
     div.innerHTML = html;
     return div;
   }
@@ -274,7 +310,20 @@
       if (go) go.addEventListener('click', doReset);
       var copy = document.getElementById('suzu-subreset-copy');
       if (copy) copy.addEventListener('click', function () {
-        if (navigator.clipboard) navigator.clipboard.writeText(newUrl);
+        // F-T-03-18: surface success/failure — a rejected clipboard
+        // promise (permission denied, non-secure context) must not
+        // vanish as an unhandled rejection leaving the user unsure
+        // whether the NEW address was copied.
+        var report = function (ok) {
+          copy.textContent = ok ? '已复制' : '复制失败，请手动复制上方地址';
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(newUrl).then(
+            function () { report(true); },
+            function () { report(false); });
+        } else {
+          report(false);
+        }
       });
     }
     if (list.style.display !== 'none') list.style.display = 'none';
@@ -293,9 +342,9 @@
     failedMsg = '';
     // Grace mode: the new link is live immediately and the old link keeps
     // pulling the current config for 7 days, so nothing breaks while the
-    // user re-imports. The rotation also stamps token_migrated_at, which
-    // is what makes this guidance disappear for good after a refresh.
-    // The phase-2 backend additionally requires the account password and
+    // user re-imports. The server records the rotation, which is what
+    // makes this guidance disappear for good after a refresh.
+    // The backend additionally requires the account password and
     // answers with the {subscribe_url, client_update_notice} object.
     apiPost('/user/resetSecurity', { password: password, mode: 'grace' }).then(function (res) {
       busy = false;
@@ -406,18 +455,19 @@
     var wrap = document.createElement('div');
     wrap.id = MODAL_ID;
     wrap.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(9,9,11,.55);display:flex;align-items:center;justify-content:center;padding:16px;';
+    var mc = blockColors();
     wrap.innerHTML =
-      '<div style="background:#fff;color:#18181b;border-radius:12px;max-width:400px;width:100%;padding:22px 22px 18px;box-shadow:0 20px 50px rgba(0,0,0,.3);font-size:14px;line-height:1.7;">'
+      '<div style="background:' + mc.bg + ';color:' + mc.fg + ';border-radius:12px;max-width:400px;width:100%;padding:22px 22px 18px;box-shadow:0 20px 50px rgba(0,0,0,.3);font-size:14px;line-height:1.7;">'
       + '<div style="font-weight:700;font-size:16px;margin-bottom:6px;">确定要重置订阅信息？</div>'
       + '<div>如果你的订阅地址或信息泄露可以进行此操作。重置后你的UUID及订阅将会变更，需要重新进行订阅。</div>'
       + '<div style="margin-top:8px;">为确认是本人操作，请输入账号密码：</div>'
       + '<input id="suzu-subreset-modal-password" type="password" autocomplete="current-password" placeholder="账号密码" '
-      + 'style="display:block;width:100%;box-sizing:border-box;margin:10px 0 4px;padding:10px 12px;border:1px solid #d4d4d8;border-radius:8px;font-size:15px;">'
+      + 'style="display:block;width:100%;box-sizing:border-box;margin:10px 0 4px;padding:10px 12px;border:1px solid ' + mc.border + ';border-radius:8px;font-size:15px;background:' + mc.inputBg + ';color:' + mc.fg + ';">'
       + '<div id="suzu-subreset-modal-error" style="display:none;color:#dc2626;margin-top:6px;"></div>'
-      + '<div id="suzu-subreset-modal-result" style="display:none;margin-top:10px;padding:10px 12px;background:#f0fdf4;border-radius:8px;"></div>'
+      + '<div id="suzu-subreset-modal-result" style="display:none;margin-top:10px;padding:10px 12px;background:' + mc.doneBg + ';border-radius:8px;"></div>'
       + '<div style="display:flex;gap:8px;margin-top:14px;">'
       + '<button id="suzu-subreset-modal-confirm" type="button" style="flex:1;padding:10px 16px;background:#dc2626;color:#fff;border:0;border-radius:8px;cursor:pointer;font-size:15px;">确认重置</button>'
-      + '<button id="suzu-subreset-modal-cancel" type="button" style="padding:10px 16px;background:#fff;color:#18181b;border:1px solid #d4d4d8;border-radius:8px;cursor:pointer;font-size:15px;">取消</button>'
+      + '<button id="suzu-subreset-modal-cancel" type="button" style="padding:10px 16px;background:' + mc.bg + ';color:' + mc.fg + ';border:1px solid ' + mc.border + ';border-radius:8px;cursor:pointer;font-size:15px;">取消</button>'
       + '</div></div>';
     document.body.appendChild(wrap);
 
@@ -437,6 +487,10 @@
       },
       showDone: function (url, notice) {
         settled = true;
+        // F-T-03-17: wipe the typed password from the DOM node, not
+        // just hide it — a hidden input's value stays readable to any
+        // same-origin script / extension until the modal is closed.
+        input.value = '';
         input.style.display = 'none';
         errorEl.style.display = 'none';
         resultEl.style.display = 'block';
@@ -495,7 +549,7 @@
       if (el.tagName === 'BUTTON') {
         var text = (el.textContent || '').trim();
         var cls = el.className || '';
-        if ((text === '重置' || text === 'Reset')
+        if (isResetButtonText(text)
           && String(cls).indexOf('n-button--error-type') !== -1) {
           var card = el.closest ? el.closest('.n-card') : null;
           if (!card) return null;

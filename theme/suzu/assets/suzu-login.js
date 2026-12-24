@@ -4,7 +4,7 @@
    styles in suzu-login.css apply, moves the existing logo block above the
    card, and inserts plain foreign nodes (brand texts, form head, field
    labels, register line) around the stock Vue form. Inserted texts follow
-   the active locale (zh/en/ja dicts below; other locales fall back to en,
+   the active locale (zh/en/ja/vi/ko/ru/fa dicts below; unlisted locales fall back to en,
    zh-TW shares the zh dict). It never touches Vue-managed nodes' behaviour:
    all links are plain hash anchors cloned from the stock routes, inputs and
    the submit button stay 100% stock. On any other route it removes its
@@ -75,6 +75,74 @@
       title: "ログイン",
       titleRegister: "新規登録",
       titleForget: "パスワード再設定"
+    },
+    vi: {
+      brandSub: "Kết nối an toàn · Quản lý dễ dàng",
+      formTitle: "Chào mừng trở lại",
+      formDesc: "Đăng nhập vào tài khoản của bạn để quản lý gói đăng ký và dịch vụ kết nối.",
+      email: "Email",
+      password: "Mật khẩu",
+      forgot: "Quên mật khẩu?",
+      noAccount: "Chưa có tài khoản?",
+      registerNow: "Đăng ký ngay",
+      regTitle: "Tạo tài khoản",
+      regDesc: "Tạo tài khoản để bắt đầu sử dụng gói đăng ký và dịch vụ kết nối.",
+      forgetTitle: "Đặt lại mật khẩu",
+      forgetDesc: "Nhập địa chỉ email đã đăng ký, chúng tôi sẽ gửi mã xác minh để đặt lại mật khẩu.",
+      title: "Đăng nhập",
+      titleRegister: "Đăng ký",
+      titleForget: "Đặt lại mật khẩu"
+    },
+    ko: {
+      brandSub: "안전한 연결 · 간편한 관리",
+      formTitle: "다시 오신 것을 환영합니다",
+      formDesc: "계정에 로그인하여 구독과 연결 서비스를 관리하세요.",
+      email: "이메일",
+      password: "비밀번호",
+      forgot: "비밀번호를 잊으셨나요?",
+      noAccount: "계정이 없으신가요?",
+      registerNow: "지금 가입",
+      regTitle: "계정 만들기",
+      regDesc: "계정을 만들어 구독과 연결 서비스를 시작하세요.",
+      forgetTitle: "비밀번호 재설정",
+      forgetDesc: "가입한 이메일 주소를 입력하시면 비밀번호 재설정용 인증 코드를 보내드립니다.",
+      title: "로그인",
+      titleRegister: "회원 가입",
+      titleForget: "비밀번호 재설정"
+    },
+    ru: {
+      brandSub: "Безопасное подключение · Удобное управление",
+      formTitle: "С возвращением",
+      formDesc: "Войдите в аккаунт, чтобы управлять подписками и подключениями.",
+      email: "Эл. почта",
+      password: "Пароль",
+      forgot: "Забыли пароль?",
+      noAccount: "Нет аккаунта?",
+      registerNow: "Зарегистрироваться",
+      regTitle: "Создать аккаунт",
+      regDesc: "Создайте аккаунт, чтобы пользоваться подписками и подключениями.",
+      forgetTitle: "Сброс пароля",
+      forgetDesc: "Введите адрес эл. почты, указанный при регистрации, и мы отправим код подтверждения для сброса пароля.",
+      title: "Вход",
+      titleRegister: "Регистрация",
+      titleForget: "Сброс пароля"
+    },
+    fa: {
+      brandSub: "اتصال امن · مدیریت آسان",
+      formTitle: "خوش برگشتید",
+      formDesc: "برای مدیریت اشتراک‌ها و خدمات اتصال وارد حساب خود شوید.",
+      email: "ایمیل",
+      password: "گذرواژه",
+      forgot: "گذرواژه را فراموش کرده‌اید؟",
+      noAccount: "حساب ندارید؟",
+      registerNow: "ثبت‌نام کنید",
+      regTitle: "ایجاد حساب",
+      regDesc: "برای شروع استفاده از اشتراک‌ها و خدمات اتصال، یک حساب ایجاد کنید.",
+      forgetTitle: "بازنشانی گذرواژه",
+      forgetDesc: "نشانی ایمیل ثبت‌شده را وارد کنید تا کد تأیید بازنشانی گذرواژه را ارسال کنیم.",
+      title: "ورود",
+      titleRegister: "ثبت‌نام",
+      titleForget: "بازنشانی گذرواژه"
     }
   };
 
@@ -99,6 +167,10 @@
     var l = locale();
     if (l === "zh-CN" || l === "zh-TW") return "zh";
     if (l === "ja-JP") return "ja";
+    if (l === "vi-VN") return "vi";
+    if (l === "ko-KR") return "ko";
+    if (l === "ru-RU") return "ru";
+    if (l === "fa-IR") return "fa";
     return "en";
   }
   function t() { return I18N[lang()]; }
@@ -121,11 +193,19 @@
     return null;
   }
 
-  function mk(tag, cls, html) {
+  /* Inserted nodes are built with textContent only — never via an HTML-string sink —
+     so no string (dictionary, site name, future dynamic copy) can ever
+     become markup in these nodes (F-T-03-06). */
+  function mk(tag, cls, text) {
     var e = document.createElement(tag);
     e.className = cls;
-    if (html != null) e.innerHTML = html;
+    if (text != null) e.textContent = text;
     return e;
+  }
+  function mkChild(parent, tag, cls, text) {
+    var c = mk(tag, cls, text);
+    parent.appendChild(c);
+    return c;
   }
 
   function parts() {
@@ -152,8 +232,9 @@
        SPA hash navigations the already-moved logo wrap survives outside
        the card while this block was dropped with the old page nodes */
     if (p.outer && !p.outer.querySelector(".suzu-brand")) {
-      var brand = mk("div", "suzu-brand suzu-ins",
-        '<div class="suzu-brand-title">Suzu</div><div class="suzu-brand-sub">' + t().brandSub + "</div>");
+      var brand = mk("div", "suzu-brand suzu-ins");
+      mkChild(brand, "div", "suzu-brand-title", "Suzu");
+      mkChild(brand, "div", "suzu-brand-sub", t().brandSub);
       p.outer.insertBefore(brand, p.card);
     }
   }
@@ -169,8 +250,9 @@
     var staleHead = content.querySelector(".suzu-form-head");
     if (staleHead && staleHead.getAttribute("data-suzu-kind") !== "login") staleHead.remove();
     if (emailWrap && !content.querySelector(".suzu-form-head")) {
-      var head = mk("div", "suzu-form-head suzu-ins",
-        '<div class="suzu-form-title">' + t().formTitle + '</div><p class="suzu-form-desc">' + t().formDesc + "</p>");
+      var head = mk("div", "suzu-form-head suzu-ins");
+      mkChild(head, "div", "suzu-form-title", t().formTitle);
+      mkChild(head, "p", "suzu-form-desc", t().formDesc);
       head.setAttribute("data-suzu-kind", "login");
       emailWrap.parentElement.insertBefore(head, emailWrap);
     }
@@ -183,8 +265,9 @@
     /* password label row with forgot-password link */
     var pwWrap = visibleWrap(content, "password");
     if (pwWrap && !pwWrap.querySelector(".suzu-field-label-row")) {
-      var row = mk("div", "suzu-field-label-row suzu-ins",
-        '<span class="suzu-field-label">' + t().password + '</span><a href="#/forgetpassword">' + t().forgot + "</a>");
+      var row = mk("div", "suzu-field-label-row suzu-ins");
+      mkChild(row, "span", "suzu-field-label", t().password);
+      mkChild(row, "a", "", t().forgot).setAttribute("href", "#/forgetpassword");
       pwWrap.insertBefore(row, pwWrap.firstChild);
     }
 
@@ -192,8 +275,9 @@
     var btn = content.querySelector("button.n-button--primary-type.h-9");
     var btnWrap = btn ? btn.closest("div.mt-5") : null;
     if (btnWrap && !content.querySelector(".suzu-register-line")) {
-      var rl = mk("div", "suzu-register-line suzu-ins",
-        t().noAccount + '<a href="#/register">' + t().registerNow + "</a>");
+      var rl = mk("div", "suzu-register-line suzu-ins");
+      rl.appendChild(document.createTextNode(t().noAccount));
+      mkChild(rl, "a", "", t().registerNow).setAttribute("href", "#/register");
       btnWrap.parentElement.insertBefore(rl, btnWrap.nextSibling);
     }
 
@@ -214,8 +298,9 @@
       var d = t();
       var title = kind === "register" ? d.regTitle : d.forgetTitle;
       var desc = kind === "register" ? d.regDesc : d.forgetDesc;
-      var head = mk("div", "suzu-form-head suzu-ins",
-        '<div class="suzu-form-title">' + title + '</div><p class="suzu-form-desc">' + desc + "</p>");
+      var head = mk("div", "suzu-form-head suzu-ins");
+      mkChild(head, "div", "suzu-form-title", title);
+      mkChild(head, "p", "suzu-form-desc", desc);
       head.setAttribute("data-suzu-kind", kind);
       var first = content.querySelector(":scope > div.mt-5");
       if (first) first.parentElement.insertBefore(head, first);
@@ -288,6 +373,23 @@
     }
   }
 
+  /* F-T-03-02: tag the stock footer row's children by what they ARE —
+     the child holding a <button> is the language switcher, the other
+     child is the links block — so suzu-login.css can target semantic
+     classes instead of :first-child/:last-child positions, which break
+     silently if the bundle adds or reorders a node in that row. */
+  function tagFooter() {
+    var rows = document.querySelectorAll(".n-card__content > div.flex.justify-between");
+    for (var i = 0; i < rows.length; i++) {
+      var kids = rows[i].children;
+      for (var j = 0; j < kids.length; j++) {
+        var isLang = !!kids[j].querySelector("button");
+        kids[j].classList.toggle("suzu-footer-lang", isLang);
+        kids[j].classList.toggle("suzu-footer-links", !isLang);
+      }
+    }
+  }
+
   function removeIns() {
     var nodes = document.querySelectorAll(".suzu-ins");
     for (var i = 0; i < nodes.length; i++) nodes[i].remove();
@@ -322,6 +424,7 @@
        across hash navigations: inserted nodes from the previous page would
        otherwise leak into the next one */
     if (lastRoute !== null && r !== null && lastRoute !== r) removeIns();
+    if (r) tagFooter();
     if (r === "login") enhanceLogin();
     else if (r === "register" || r === "forget") enhanceAuth(r);
     else if (lastRoute) cleanup();
@@ -336,9 +439,21 @@
     clearTimeout(timer);
     timer = setTimeout(apply, 150);
   });
+  /* F-T-03-05: the stock router can rewrite document.title AFTER its
+     render settles, with no further body mutation — the body observer
+     above then never re-fires and the title stays stale. Watch the
+     <title> element itself (head subtree + characterData) and re-apply
+     fixTitle on any title change; fixTitle only writes when the value
+     differs, so this cannot loop. */
+  var titleTimer = null;
+  var titleMo = new MutationObserver(function () {
+    clearTimeout(titleTimer);
+    titleTimer = setTimeout(fixTitle, 50);
+  });
   function boot() {
     apply();
     if (document.body) mo.observe(document.body, { childList: true, subtree: true });
+    if (document.head) titleMo.observe(document.head, { childList: true, subtree: true, characterData: true });
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
   else boot();

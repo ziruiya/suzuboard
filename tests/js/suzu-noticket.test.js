@@ -55,3 +55,19 @@ assert.strictEqual(effectiveRoutePath('/', '#/dashboard'), '/dashboard');
 assert.strictEqual(effectiveRoutePath('/dashboard', ''), '/dashboard');
 
 console.log('suzu-noticket.test.js: all assertions passed');
+
+// ---- F-T-03-08 (R2-P3-082): protocol-relative / relative / encoded hrefs ----
+assert.strictEqual(ticketPathOf('//evil.example/ticket'), '/ticket');
+assert.strictEqual(ticketPathOf('//evil.example/ticket/46'), '/ticket/46');
+assert.strictEqual(ticketPathOf('//evil.example/dashboard'), null);
+assert.strictEqual(ticketPathOf('ticket'), '/ticket');
+assert.strictEqual(ticketPathOf('./ticket'), '/ticket');
+assert.strictEqual(ticketPathOf('../ticket/46'), '/ticket/46');
+assert.strictEqual(ticketPathOf('ticket/46'), '/ticket/46');
+assert.strictEqual(ticketPathOf('/%74icket'), '/ticket');
+assert.strictEqual(ticketPathOf('/%74icket/46'), '/ticket/46');
+assert.strictEqual(ticketPathOf('/tick%65t'), '/ticket');
+assert.strictEqual(ticketPathOf('/%zz'), null);
+assert.strictEqual(ticketPathOf('dashboard'), null);
+assert.strictEqual(ticketPathOf('./dashboard'), null);
+console.log('suzu-noticket.test.js: F-T-03-08 assertions passed');

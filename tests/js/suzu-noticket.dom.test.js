@@ -77,4 +77,16 @@ test('F-T-03-07: direct hash visit to #/ticket is routed back to the dashboard',
   window.eval(script);
   await flush();
   assert.equal(window.location.hash, '#/dashboard');
+// ---- F-T-03-09 (R2-P3-082): composite containers are not hidden wholesale ----
+test('info bar with extra text around the ticket anchor: only the anchor is hidden', async (t) => {
+  const window = setup(t, `
+    <div id="infobar">您有工单待处理：<a href="/ticket">查看工单</a>，也可前往帮助中心</div>
+    <div id="purewrap"><div><a href="/ticket">3 条工单正在处理中</a></div></div>
+  `);
+  await flush();
+  const doc = window.document;
+  const bar = doc.getElementById('infobar');
+  assert.notEqual(bar.style.display, 'none', 'composite info bar stays visible');
+  assert.equal(bar.querySelector('a').style.display, 'none', 'only the ticket anchor itself is hidden');
+  assert.equal(doc.getElementById('purewrap').style.display, 'none', 'pure single-child wrapper chain still climbs');
 });
