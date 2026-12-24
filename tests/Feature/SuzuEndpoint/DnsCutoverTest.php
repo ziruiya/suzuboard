@@ -79,6 +79,17 @@ class DnsCutoverTest extends TestCase
         $this->assertSame(self::NEW_IP, $change->new_binding['current_entry_ip']);
         $this->assertTrue($change->postcheck_result['verified']);
         Http::assertSentCount(3);
+
+        // The write path's shape, not just its count: exactly one
+        // PATCH, bracketed by the pre-read and the read-back GET, and
+        // the PATCH body carries the target content.
+        $recorded = Http::recorded();
+        $this->assertSame(
+            ['GET', 'PATCH', 'GET'],
+            $recorded->map(fn ($pair) => $pair[0]->method())->all()
+        );
+        $patch = $recorded->first(fn ($pair) => $pair[0]->method() === 'PATCH')[0];
+        $this->assertSame(self::NEW_IP, $patch->data()['content'] ?? null);
     }
 
     public function test_cutover_is_idempotent_when_already_at_target(): void
@@ -108,16 +119,36 @@ class DnsCutoverTest extends TestCase
         $this->binding->dns_record_id = null;
         $this->binding->save();
         Http::fake();
-        $this->expectException(SuzuEndpointException::class);
-        $this->dns->cutover($this->binding, self::NEW_IP, 3, 1);
+        try {
+            $this->dns->cutover($this->binding, self::NEW_IP, 3, 1);
+            $this->fail('an unregistered record must be refused');
+        } catch (SuzuEndpointException $e) {
+            // expected
+        }
+        // The refusal must be side-effect free: nothing sent, no
+        // change row written, the binding untouched.
+        Http::assertNothingSent();
+        $this->assertSame(0, SuzuEndpointChange::count());
+        $fresh = $this->binding->fresh();
+        $this->assertSame(self::OLD_IP, $fresh->current_entry_ip);
+        $this->assertSame(3, $fresh->revision);
     }
 
     public function test_cutover_requires_configured_token(): void
     {
         config()->set('suzu_endpoint.cloudflare.api_token', '');
         Http::fake();
-        $this->expectException(SuzuEndpointException::class);
-        $this->dns->cutover($this->binding, self::NEW_IP, 3, 1);
+        try {
+            $this->dns->cutover($this->binding, self::NEW_IP, 3, 1);
+            $this->fail('a missing API token must be refused');
+        } catch (SuzuEndpointException $e) {
+            // expected
+        }
+        Http::assertNothingSent();
+        $this->assertSame(0, SuzuEndpointChange::count());
+        $fresh = $this->binding->fresh();
+        $this->assertSame(self::OLD_IP, $fresh->current_entry_ip);
+        $this->assertSame(3, $fresh->revision);
     }
 
     public function test_rollback_restores_old_ip_and_marks_original(): void

@@ -37,17 +37,10 @@ class SingBoxVersionAdaptTest extends RelayTestCase
     {
         $user = ['uuid' => 'test-uuid', 'u' => 0, 'd' => 0, 'transfer_enable' => 0, 'expired_at' => null];
         $ua = $version === null ? null : "sing-box {$version}";
-        $config = json_decode(
+        return json_decode(
             (new SingBox($user, $this->servers, 'sing-box', $version, $ua))->handle()->getContent(),
             true
         );
-        if ($dir = getenv('SINGBOX_DUMP_DIR')) {
-            file_put_contents(
-                rtrim($dir, '/') . '/gen-' . ($version ?? 'null') . '.json',
-                json_encode($config, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE)
-            );
-        }
-        return $config;
     }
 
     public function test_modern_clients_get_new_dns_format(): void
@@ -73,6 +66,41 @@ class SingBoxVersionAdaptTest extends RelayTestCase
                 $this->assertArrayNotHasKey('domain_strategy', $inbound, $version);
             }
         }
+    }
+
+    public function test_malformed_and_unknown_versions_fall_back_deterministically(): void
+    {
+        // A 'v' prefix is stripped by the UA parser and a future major
+        // version compares above every ladder rung: both receive the
+        // modern form, exactly like a known current release.
+        foreach (['v1.13.0', '2.0.0'] as $version) {
+            $config = $this->generate($version);
+            foreach ($config['dns']['servers'] as $server) {
+                $this->assertArrayHasKey('type', $server, $version);
+                $this->assertArrayNotHasKey('address', $server, $version);
+            }
+        }
+
+        // An empty version string carries no version information at
+        // all, which the adapter treats like a missing version: the
+        // modern baseline form.
+        $config = $this->generate('');
+        foreach ($config['dns']['servers'] as $server) {
+            $this->assertArrayHasKey('type', $server, 'empty version');
+            $this->assertArrayNotHasKey('address', $server, 'empty version');
+        }
+
+        // A two-component '1.12' parses as a version below the 1.12.0
+        // rung (version_compare semantics), so the DNS servers are
+        // downgraded to the legacy address format while the >= 1.11
+        // rule actions are kept.
+        $config = $this->generate('1.12');
+        foreach ($config['dns']['servers'] as $server) {
+            $this->assertArrayHasKey('address', $server, '1.12');
+            $this->assertArrayNotHasKey('type', $server, '1.12');
+        }
+        $actions = array_column($config['route']['rules'], 'action');
+        $this->assertContains('sniff', $actions, '1.12');
     }
 
     public function test_local_dns_server_detour_only_dropped_for_modern_cores(): void

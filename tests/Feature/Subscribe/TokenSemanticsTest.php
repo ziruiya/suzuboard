@@ -54,6 +54,32 @@ class TokenSemanticsTest extends TestCase
         $this->pull($new, 200);
     }
 
+    public function test_failed_password_attempt_rotates_nothing(): void
+    {
+        // Put the account in a grace state first, so there is a live
+        // prev_token whose non-rotation is observable, not just null.
+        $old = $this->user->token;
+        $this->rotate('grace');
+        $before = $this->user->fresh();
+        $this->assertSame($old, $before->prev_token);
+        $this->assertNotNull($before->prev_token_expires_at);
+
+        foreach ([[], ['password' => 'wrong']] as $input) {
+            $this->postJson('/api/v1/user/resetSecurity', $input)->assertStatus(422);
+            $after = $this->user->fresh();
+            $this->assertSame($before->token, $after->token);
+            $this->assertSame($before->uuid, $after->uuid);
+            $this->assertSame($before->prev_token, $after->prev_token);
+            $this->assertSame(
+                $before->prev_token_expires_at,
+                $after->prev_token_expires_at
+            );
+        }
+
+        // The untouched prev credential still pulls.
+        $this->pull($old, 200);
+    }
+
     public function test_previous_expires(): void
     {
         $old = $this->user->token;

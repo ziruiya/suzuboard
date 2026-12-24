@@ -174,6 +174,53 @@ class SubscribeUpdateIntervalTest extends TestCase
         $this->assertFalse($response->headers->has('profile-update-interval'));
     }
 
+    public function test_config_save_interval_boundaries(): void
+    {
+        $admin = User::forceCreate([
+            'email' => 'interval-boundary-admin@example.test',
+            'password' => bcrypt('test-password'),
+            'uuid' => '7c9e6679-7425-40de-944b-e07fc1f90ae7',
+            'token' => bin2hex(random_bytes(16)),
+            'balance' => 0, 'commission_balance' => 0, 'transfer_enable' => 0,
+            'u' => 0, 'd' => 0, 'banned' => 0, 'is_admin' => 1, 'is_staff' => 0,
+            'expired_at' => 0, 'remind_expire' => 1, 'remind_traffic' => 1,
+            'created_at' => time(), 'updated_at' => time(),
+        ]);
+        $this->actingAs($admin, 'sanctum');
+        $base = '/api/v2/' . \App\Support\AdminSecurePath::fallback() . '/config';
+        $key = SubscribeUpdateIntervalService::SETTING_KEY;
+
+        // The documented range is 1–72: the top edge passes, one past
+        // it is refused, and the low side refuses 0 and negatives.
+        $this->postJson($base . '/save', [$key => 72])->assertOk();
+        $this->assertSame(72, app(SubscribeUpdateIntervalService::class)->hours());
+
+        $this->postJson($base . '/save', [$key => 73])->assertStatus(422);
+        $this->assertSame(72, app(SubscribeUpdateIntervalService::class)->hours());
+
+        $this->postJson($base . '/save', [$key => 0])->assertStatus(422);
+        $this->postJson($base . '/save', [$key => -5])->assertStatus(422);
+        $this->assertSame(72, app(SubscribeUpdateIntervalService::class)->hours());
+
+        $this->postJson($base . '/save', [$key => 1])->assertOk();
+        $this->assertSame(1, app(SubscribeUpdateIntervalService::class)->hours());
+
+        // Restore the seeded default so later cases in the process
+        // observe the same starting state they had before this case,
+        // and drop the shared-cache copies of this case's writes
+        // (the settings snapshot and the last-valid marker live in
+        // the redis store and otherwise leak across cases).
+        $this->postJson($base . '/save', [$key => 6])->assertOk();
+        $this->assertSame(6, app(SubscribeUpdateIntervalService::class)->hours());
+        SubscribeUpdateIntervalService::resetLastValid();
+        try {
+            Cache::store('redis')->forget('admin_settings');
+            Cache::store('redis')->forget('subscribe_update_interval:last_valid_hours');
+        } catch (\Throwable) {
+        }
+        $this->app->forgetScopedInstances();
+    }
+
     public function test_config_save_rejects_invalid_and_audits_valid_change(): void
     {
         $admin = User::forceCreate([

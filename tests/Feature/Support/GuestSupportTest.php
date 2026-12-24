@@ -34,7 +34,7 @@ class GuestSupportTest extends TestCase
     use RefreshDatabase;
 
     private string $guestEmail = 'visitor@example.test';
-    private string $code = '123456';
+    private string $code = '847291';
 
     protected function setUp(): void
     {
@@ -48,7 +48,7 @@ class GuestSupportTest extends TestCase
         app()->forgetInstance(Setting::class);
     }
 
-    private function seedCode(string $email, string $code = '123456'): void
+    private function seedCode(string $email, string $code = '847291'): void
     {
         Cache::put(CacheKey::get('EMAIL_VERIFY_CODE', User::normalizeEmail($email)), $code, 300);
     }
@@ -63,7 +63,7 @@ class GuestSupportTest extends TestCase
         ]);
     }
 
-    private function guestCreate(string $email, string $message, string $code = '123456')
+    private function guestCreate(string $email, string $message, string $code = '847291')
     {
         return $this->postJson('/api/v1/guest/support/create', [
             'email' => $email,
@@ -210,15 +210,32 @@ class GuestSupportTest extends TestCase
     public function test_guest_access_reissues_credentials(): void
     {
         $this->seedCode($this->guestEmail);
-        $this->guestCreate($this->guestEmail, '你好')->assertJsonPath('status', 'success');
+        $firstAuth = $this->guestCreate($this->guestEmail, '你好')
+            ->assertJsonPath('status', 'success')
+            ->json('data.auth_data');
+        $this->assertStringStartsWith('Bearer ', (string) $firstAuth);
 
-        $this->seedCode($this->guestEmail, '654321');
+        $this->seedCode($this->guestEmail, '519384');
         $response = $this->postJson('/api/v1/guest/support/access', [
             'email' => $this->guestEmail,
-            'email_code' => '654321',
+            'email_code' => '519384',
         ]);
         $response->assertJsonPath('status', 'success');
-        $this->assertStringStartsWith('Bearer ', (string) $response->json('data.auth_data'));
+        $secondAuth = (string) $response->json('data.auth_data');
+        $this->assertStringStartsWith('Bearer ', $secondAuth);
+
+        // Reissue mints a fresh credential, not the same string again.
+        $this->assertNotSame($firstAuth, $secondAuth);
+
+        // The reissue does not revoke the earlier credential: both
+        // authenticate against the guest's own ticket list (each is an
+        // independent Sanctum token from generateAuthData).
+        $ticketId = Ticket::where('user_id', User::byEmail($this->guestEmail)->first()->id)->first()->id;
+        foreach ([$firstAuth, $secondAuth] as $authData) {
+            $fetch = $this->getJson('/api/v1/user/ticket/fetch', ['Authorization' => $authData]);
+            $fetch->assertJsonPath('status', 'success');
+            $this->assertSame($ticketId, $fetch->json('data.0.id'));
+        }
     }
 
     public function test_guest_access_refuses_registered_and_unknown_emails(): void
@@ -246,6 +263,25 @@ class GuestSupportTest extends TestCase
         }
         $last->assertJsonPath('status', 'fail');
         $this->assertStringContainsString('Too many requests', (string) $last->json('message'));
+        // The refusal is a real HTTP 429, not a 200 envelope carrying
+        // a rate-limit-flavoured message.
+        $last->assertStatus(429);
+    }
+
+    public function test_guest_create_endpoint_is_ip_rate_limited_too(): void
+    {
+        // The create endpoint shares the same per-IP budget as access
+        // (SupportController::IP_ATTEMPT_LIMIT, create + access
+        // combined): burning the budget on create attempts alone must
+        // trip the limiter there as well.
+        $last = null;
+        for ($i = 0; $i < 21; $i++) {
+            $last = $this->guestCreate($this->guestEmail, 'hi', '000000');
+        }
+        $last->assertJsonPath('status', 'fail');
+        $last->assertStatus(429);
+        $this->assertStringContainsString('Too many requests', (string) $last->json('message'));
+        $this->assertSame(0, Ticket::count());
     }
 
     // ---------- isolation from other users ----------
@@ -261,6 +297,25 @@ class GuestSupportTest extends TestCase
 
         $this->getJson('/api/v1/user/ticket/fetch?id=' . $foreign->id, ['Authorization' => $authData])
             ->assertJsonPath('status', 'fail');
+    }
+
+    public function test_guest_credential_cannot_reply_to_another_users_ticket(): void
+    {
+        $other = $this->makeUser();
+        $ticketService = new TicketService();
+        $foreign = $ticketService->createTicket($other->id, '在线咨询', 0, '别人的工单');
+
+        $this->seedCode($this->guestEmail);
+        $authData = $this->guestCreate($this->guestEmail, '我的问题')->json('data.auth_data');
+
+        // The write path is fenced the same way as the read path: a
+        // guest credential must not be able to append to a ticket it
+        // does not own.
+        $this->postJson('/api/v1/user/ticket/reply', [
+            'id' => $foreign->id, 'message' => '越权回复',
+        ], ['Authorization' => $authData])->assertJsonPath('status', 'fail');
+
+        $this->assertSame(1, TicketMessage::where('ticket_id', $foreign->id)->count());
     }
 
     // ---------- doorbell on staff reply ----------
@@ -313,11 +368,11 @@ class GuestSupportTest extends TestCase
         $ticketId = Ticket::where('user_id', $guest->id)->first()->id;
 
         // email_verify is OFF (default): conversion must still demand a code.
-        $this->seedCode($this->guestEmail, '222222');
+        $this->seedCode($this->guestEmail, '384716');
         $response = $this->postJson('/api/v1/passport/auth/register', [
             'email' => $this->guestEmail,
             'password' => 'my-new-password',
-            'email_code' => '222222',
+            'email_code' => '384716',
         ]);
         $response->assertJsonPath('status', 'success');
 
@@ -403,11 +458,11 @@ class GuestSupportTest extends TestCase
 
         // Conversion removes the marker; the same account, using the
         // same credential, invites normally again.
-        $this->seedCode($this->guestEmail, '222222');
+        $this->seedCode($this->guestEmail, '384716');
         $this->postJson('/api/v1/passport/auth/register', [
             'email' => $this->guestEmail,
             'password' => 'my-new-password',
-            'email_code' => '222222',
+            'email_code' => '384716',
         ])->assertJsonPath('status', 'success');
         $this->assertFalse(GuestIdentity::isGuest($guest->id));
 
@@ -444,7 +499,7 @@ class GuestSupportTest extends TestCase
 
     public function test_fresh_code_after_burn_starts_with_a_clean_counter(): void
     {
-        $this->seedCode($this->guestEmail, '111111');
+        $this->seedCode($this->guestEmail, '620475');
         for ($i = 0; $i < 5; $i++) {
             $this->guestCreate($this->guestEmail, 'hi', '000000')
                 ->assertJsonPath('status', 'fail');
@@ -452,8 +507,8 @@ class GuestSupportTest extends TestCase
 
         // The old code is burned; its replacement is a new instance
         // with its own counter, so the correct new code passes at once.
-        $this->seedCode($this->guestEmail, '222222');
-        $this->guestCreate($this->guestEmail, '重发后能用', '222222')
+        $this->seedCode($this->guestEmail, '384716');
+        $this->guestCreate($this->guestEmail, '重发后能用', '384716')
             ->assertJsonPath('status', 'success');
         $this->assertSame(1, Ticket::count());
     }
@@ -497,16 +552,16 @@ class GuestSupportTest extends TestCase
         // The last word on the open ticket is the guest's own: a
         // second create (fresh code, append path) must wait for staff,
         // exactly like the widget reply endpoint.
-        $this->seedCode($this->guestEmail, '222222');
-        $this->guestCreate($this->guestEmail, '追问', '222222')
+        $this->seedCode($this->guestEmail, '384716');
+        $this->guestCreate($this->guestEmail, '追问', '384716')
             ->assertJsonPath('status', 'fail');
         $this->assertSame(1, TicketMessage::count());
 
         // A staff reply hands the floor back; appending works again.
         $admin = $this->makeUser(['is_admin' => 1]);
         (new TicketService())->replyByAdmin(Ticket::first()->id, '已经帮您处理了', $admin->id);
-        $this->seedCode($this->guestEmail, '333333');
-        $this->guestCreate($this->guestEmail, '收到，谢谢', '333333')
+        $this->seedCode($this->guestEmail, '975208');
+        $this->guestCreate($this->guestEmail, '收到，谢谢', '975208')
             ->assertJsonPath('status', 'success');
         $this->assertSame(3, TicketMessage::count());
     }

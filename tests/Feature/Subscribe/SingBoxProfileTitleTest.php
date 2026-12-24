@@ -25,7 +25,7 @@ class SingBoxProfileTitleTest extends RelayTestCase
 
     public function test_profile_title_ignores_app_name_setting(): void
     {
-        foreach (['SUZU Proxy', '任意站名 Example'] as $siteName) {
+        foreach (['品牌站名 BrandSite', '任意站名 Example'] as $siteName) {
             admin_setting(['app_name' => $siteName]);
             $this->assertSame($siteName, admin_setting('app_name'));
 
@@ -38,6 +38,13 @@ class SingBoxProfileTitleTest extends RelayTestCase
 
     public function test_profile_title_without_app_name_setting(): void
     {
+        // Pin the premise this case is named after: clear any value a
+        // previous case in the same process may have left in the
+        // settings snapshot, and prove the setting is actually absent
+        // before generating.
+        admin_setting(['app_name' => null]);
+        $this->assertEmpty(admin_setting('app_name'));
+
         $header = $this->generate()->headers->get('profile-title');
 
         $this->assertSame('base64:' . base64_encode('用户中心'), $header);

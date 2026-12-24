@@ -82,6 +82,10 @@ class P11SurgeSubscribeUrlTest extends RelayTestCase
         request()->headers->set('Host', 'subscription.example.test');
         $content = $this->generate();
         $this->assertStringContainsString('DOMAIN,subscription.example.test,DIRECT', $content);
-        $this->assertStringContainsString('https://subs.example.test', $content);
+        // The configured base must appear on the token-bearing
+        // MANAGED-CONFIG line itself — a bare substring check would
+        // also pass on the copy inside the DOMAIN/MANAGED lines that
+        // exist regardless of this case's point.
+        $this->assertMatchesRegularExpression('/#!MANAGED-CONFIG https:\/\/subs\.example\.test\/\S*test-token/', $content);
     }
 }

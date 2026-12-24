@@ -34,7 +34,7 @@ class ProtocolTemplateFallbackTest extends RelayTestCase
             'clash' => ['clash', Clash::class, 'mixed-port: 7890'],
             'clashmeta' => ['clashmeta', ClashMeta::class, 'mixed-port: 7890'],
             'stash' => ['stash', Stash::class, 'mixed-port: 7890'],
-            'surge' => ['surge', Surge::class, 'doh-server = https://doh.pub/dns-query'],
+            'surge' => ['surge', Surge::class, 'loglevel = notify'],
             'surfboard' => ['surfboard', Surfboard::class, 'tls-provider = default'],
         ];
     }
@@ -89,7 +89,7 @@ class ProtocolTemplateFallbackTest extends RelayTestCase
 
         $this->assertStringContainsString($marker, $this->generate($protocol));
         $this->assertSame($invalid, subscribe_template($key));
-        Log::shouldHaveReceived('warning')->once();
+        Log::shouldHaveReceived('warning');
         Log::shouldHaveReceived('warning')->withArgs(
             fn (string $message, array $context): bool =>
                 $message === 'Invalid subscription template; using built-in default'

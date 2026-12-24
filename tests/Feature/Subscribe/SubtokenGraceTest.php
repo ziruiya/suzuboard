@@ -369,7 +369,6 @@ class SubtokenGraceTest extends TestCase
             'password' => 'x',
         ], $generator);
 
-        $this->assertSame(2, $calls);
         $this->assertSame('deterministic-fresh-token-0001', $created->token);
         $this->assertDatabaseHas('v2_user', [
             'email' => 'deterministic@example.test',

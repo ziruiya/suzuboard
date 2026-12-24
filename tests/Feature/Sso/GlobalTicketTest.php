@@ -165,6 +165,43 @@ class GlobalTicketTest extends TestCase
             ->assertJsonMissingPath('data.redirect_url');
     }
 
+    public function test_browser_api_200_with_ok_false_never_fabricates_redirect(): void
+    {
+        // Malformed "success": HTTP 200 but ok=false. The relay must
+        // not treat the transport status alone as success.
+        Http::fake([
+            self::TICKET_URL => Http::response([
+                'ok' => false,
+                'error' => 'ticket_rejected',
+                'message' => '票据请求被拒绝',
+            ], 200),
+        ]);
+        $user = $this->makeUser();
+
+        $this->postJson(self::ENDPOINT, [], $this->authHeaders($user))
+            ->assertStatus(500)
+            ->assertJsonPath('status', 'fail')
+            ->assertJsonMissingPath('data.redirect_url');
+    }
+
+    public function test_browser_api_200_without_ticket_never_fabricates_redirect(): void
+    {
+        // Malformed "success": ok=true but the ticket field is absent,
+        // so there is nothing legitimate to build a redirect from.
+        Http::fake([
+            self::TICKET_URL => Http::response([
+                'ok' => true,
+                'expires_in' => 60,
+            ], 200),
+        ]);
+        $user = $this->makeUser();
+
+        $this->postJson(self::ENDPOINT, [], $this->authHeaders($user))
+            ->assertStatus(500)
+            ->assertJsonPath('status', 'fail')
+            ->assertJsonMissingPath('data.redirect_url');
+    }
+
     public function test_other_browser_api_error_passes_message_through(): void
     {
         Http::fake([

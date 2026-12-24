@@ -114,11 +114,11 @@ class TicketSurfaceRemovalTest extends TestCase
         $this->assertSame('', $before['support_bridge_chat_id']);
 
         $this->postJson("/api/v2/{$this->sp}/config/save", [
-            'support_bridge_bot_token' => '123456:TEST-TOKEN',
+            'support_bridge_bot_token' => 'TEST-BOT-TOKEN-PLACEHOLDER',
             'support_bridge_chat_id' => 111222333,
         ])->assertOk()->assertJsonPath('status', 'success');
 
-        $this->assertSame('123456:TEST-TOKEN', admin_setting('support_bridge_bot_token'));
+        $this->assertSame('TEST-BOT-TOKEN-PLACEHOLDER', admin_setting('support_bridge_bot_token'));
         $this->assertEquals(111222333, admin_setting('support_bridge_chat_id'));
 
         $after = $this->getJson("/api/v2/{$this->sp}/config/fetch?key=support_bridge")
@@ -127,7 +127,7 @@ class TicketSurfaceRemovalTest extends TestCase
         // F-V-02-04: only set-marker + 8-char sha256 fingerprint are exposed.
         $this->assertArrayNotHasKey('support_bridge_bot_token', $after);
         $this->assertTrue($after['support_bridge_bot_token_set']);
-        $this->assertSame(substr(hash('sha256', '123456:TEST-TOKEN'), 0, 8), $after['support_bridge_bot_token_fingerprint']);
+        $this->assertSame(substr(hash('sha256', 'TEST-BOT-TOKEN-PLACEHOLDER'), 0, 8), $after['support_bridge_bot_token_fingerprint']);
         $this->assertEquals(111222333, $after['support_bridge_chat_id']);
     }
 
