@@ -4,7 +4,6 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\Facades\Log;
 
 /**
  * @property int $id
@@ -24,6 +23,10 @@ use Illuminate\Support\Facades\Log;
 class Plugin extends Model
 {
     protected $table = 'v2_plugins';
+    // F-P-13-29 checked and rejected: v2_plugins was created with
+    // standard datetime timestamps() columns (migration
+    // 2025_01_18_140511), NOT integer unix columns, so the default
+    // date format is correct and 'U' would corrupt reads/writes.
 
     const TYPE_FEATURE = 'feature';
     const TYPE_PAYMENT = 'payment';

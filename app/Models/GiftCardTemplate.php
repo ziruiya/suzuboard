@@ -2,7 +2,6 @@
 
 namespace App\Models;
 
-use Dflydev\DotAccessData\Data;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 
@@ -93,14 +92,6 @@ class GiftCardTemplate extends Model
      * 关联使用记录
      */
     public function usages(): HasMany
-    {
-        return $this->hasMany(GiftCardUsage::class, 'template_id');
-    }
-
-    /**
-     * 关联统计数据
-     */
-    public function stats(): HasMany
     {
         return $this->hasMany(GiftCardUsage::class, 'template_id');
     }
@@ -197,7 +188,9 @@ class GiftCardTemplate extends Model
             }
 
             if ($validRewards !== [] && $totalWeight > 0) {
-                $random = $totalWeight * (mt_rand(0, 1000000) / 1000000);
+                // F-P-13-06: the draw has real monetary value, so the
+                // proportion comes from a CSPRNG, not mt_rand.
+                $random = $totalWeight * (random_int(0, 1000000) / 1000000);
                 $currentWeight = 0.0;
                 $picked = $validRewards[count($validRewards) - 1];
 

@@ -6,7 +6,6 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use InvalidArgumentException;
-use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 
 /**
@@ -104,6 +103,7 @@ class Plan extends Model
     protected $casts = [
         'show' => 'boolean',
         'renew' => 'boolean',
+        'sell' => 'boolean',
         'enterprise_purpose_required' => 'boolean',
         'machine_region_required' => 'boolean',
         'created_at' => 'timestamp',
@@ -122,7 +122,13 @@ class Plan extends Model
     public static function getResetTrafficMethods(): array
     {
         return [
-            self::RESET_TRAFFIC_FOLLOW_SYSTEM => '跟随系统设置',
+            // F-P-13-25: RESET_TRAFFIC_FOLLOW_SYSTEM is null by
+            // contract (it must compare === to a plan's NULL
+            // reset_traffic_method in TrafficResetService and
+            // PlanResource). PHP coerces a null array key to '',
+            // so the map is written with the explicit '' key;
+            // lookups by the constant are coerced identically.
+            '' => '跟随系统设置',
             self::RESET_TRAFFIC_FIRST_DAY_MONTH => '每月1号',
             self::RESET_TRAFFIC_MONTHLY => '按月重置',
             self::RESET_TRAFFIC_NEVER => '不重置',
@@ -348,8 +354,4 @@ class Plan extends Model
         $this->prices = $prices;
     }
 
-    public function order(): HasMany
-    {
-        return $this->hasMany(Order::class);
-    }
 }

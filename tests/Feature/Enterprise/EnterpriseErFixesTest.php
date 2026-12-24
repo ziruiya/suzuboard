@@ -61,7 +61,7 @@ class EnterpriseErFixesTest extends EnterpriseTestCase
     {
         $machineGroup = $this->makeGroup('独享整机交付组');
         $user = $this->makeUser(['group_id' => $machineGroup->id]);
-        $fulfillment = MachineFulfillment::create([
+        $fulfillment = MachineFulfillment::forceCreate([
             'order_id' => 987101,
             'user_id' => $user->id,
             'plan_id' => $this->enterprisePlan->id,

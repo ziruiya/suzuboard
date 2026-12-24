@@ -35,6 +35,10 @@ class RelayRuleService
             $this->assertMachineCanTakeRules($machine);
             $attrs = $this->validateAndNormalize($machine, $data, null);
             $rule = new RelayRule($attrs);
+            // F-P-13-36: enabled / allowlist fields are not fillable
+            // on the model; the service writes the validated values
+            // explicitly.
+            $rule->forceFill(array_intersect_key($attrs, array_flip(['enabled', 'allowlist_approved', 'allowlist_cidrs'])));
             $rule->machine_id = $machine->id;
             $rule->status = RelayRule::STATUS_NOT_APPLIED;
             $rule->save();
@@ -69,6 +73,9 @@ class RelayRuleService
                 RelayRevocation::record($machine->id, $rule->rule_code, $rule->id, RelayRevocation::REASON_DISABLED);
             }
             $rule->fill($attrs);
+            // F-P-13-36: see create() — validated enabled / allowlist
+            // values are written explicitly, not via fill().
+            $rule->forceFill(array_intersect_key($attrs, array_flip(['enabled', 'allowlist_approved', 'allowlist_cidrs'])));
             $rule->version = $rule->version + 1; // optimistic lock bump
             if ($rule->status === RelayRule::STATUS_APPLIED) {
                 $rule->status = RelayRule::STATUS_NOT_APPLIED;

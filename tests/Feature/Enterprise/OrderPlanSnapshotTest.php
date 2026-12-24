@@ -32,7 +32,7 @@ class OrderPlanSnapshotTest extends EnterpriseTestCase
                 'device_limit' => 2, 'machine_region_required' => false,
             ], $order->plan_snapshot);
             // A real delivery would replace group 5 if the live machine flag leaked in.
-            MachineFulfillment::create([
+            MachineFulfillment::forceCreate([
                 'order_id' => $order->id, 'user_id' => $order->user_id,
                 'plan_id' => $order->plan_id, 'region_code' => 'JP', 'region_name' => '日本',
                 'status' => MachineFulfillment::STATUS_DELIVERED, 'group_id' => 4,

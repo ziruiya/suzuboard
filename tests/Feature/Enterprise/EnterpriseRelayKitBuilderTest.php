@@ -78,7 +78,7 @@ class EnterpriseRelayKitBuilderTest extends EnterpriseTestCase
             $node->update(['port' => $port, 'dns_alias' => $alias, 'landing_port' => $landing]);
             $node->server->update(['host' => $alias, 'port' => $port, 'server_port' => $landing]);
             $rule = $kit->rules()->where('node_role', $role)->sole();
-            $relay = RelayRule::create([
+            $relay = RelayRule::forceCreate([
                 'machine_id' => $machine->id, 'rule_code' => Str::random(24),
                 'name' => app(EnterpriseRelayMigrationService::class)->ruleName($kit, $role),
                 'listen_port' => $port, 'listen_ip' => '0.0.0.0', 'transport' => 'tcp',
@@ -110,7 +110,7 @@ class EnterpriseRelayKitBuilderTest extends EnterpriseTestCase
         foreach ($this->bindings($kit) as $binding) {
             $rule = $binding->relayRule;
             $this->assertGreaterThan(0, $rule->config_version);
-            $rule->update(['status' => RelayRule::STATUS_APPLIED]);
+            $rule->forceFill(['status' => RelayRule::STATUS_APPLIED])->save();
             $binding->relayMachine->update(['relay_applied_version' => $rule->config_version]);
         }
     }
@@ -373,7 +373,7 @@ class EnterpriseRelayKitBuilderTest extends EnterpriseTestCase
         $backup = $bindings['backup'];
         $backupRule = $backup->relayRule;
         $backup->relayMachine->update(['relay_applied_version' => 0]);
-        $binding->relayRule->update(['status' => RelayRule::STATUS_BROKEN]);
+        $binding->relayRule->forceFill(['status' => RelayRule::STATUS_BROKEN])->save();
         $this->fakeDns();
         $this->assertSame('failed', $this->builder->advanceKit($kit)['state']);
         $this->assertSame(Binding::STATUS_FAILED, $binding->refresh()->status);

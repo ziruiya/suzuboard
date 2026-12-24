@@ -7,6 +7,11 @@ use Illuminate\Database\Eloquent\Model;
 class MailTemplate extends Model
 {
     protected $table = 'v2_mail_templates';
+    // F-P-13-18 checked and rejected: v2_mail_templates was created
+    // with standard datetime timestamps() columns (migration
+    // 2026_04_20_000001), NOT the integer unix columns of the older
+    // v2_* tables, so the default date format is correct here and a
+    // $dateFormat of 'U' would corrupt reads/writes.
 
     protected $fillable = ['name', 'subject', 'content'];
 

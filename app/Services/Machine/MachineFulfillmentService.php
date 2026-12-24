@@ -96,7 +96,7 @@ class MachineFulfillmentService
             }
             $this->assertLaunchSlotAvailable((int) $lockedPlan->id, (int) $order->id, null);
 
-            $fulfillment = MachineFulfillment::create([
+            $fulfillment = MachineFulfillment::forceCreate([
                 'order_id' => $order->id,
                 'user_id' => $user->id,
                 'plan_id' => $lockedPlan->id,

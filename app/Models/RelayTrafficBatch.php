@@ -21,4 +21,17 @@ class RelayTrafficBatch extends Model
     protected $casts = [
         'created_at' => 'datetime',
     ];
+
+    protected static function booted(): void
+    {
+        // F-P-13-37: enforce the immutability promised above on the
+        // Eloquent instance path. (Query-builder and DB::table writes
+        // bypass model events, as with RelayRule's port guard.)
+        static::updating(function (): void {
+            throw new \LogicException('Relay traffic batches are immutable and cannot be updated.');
+        });
+        static::deleting(function (): void {
+            throw new \LogicException('Relay traffic batches are immutable and cannot be deleted.');
+        });
+    }
 }

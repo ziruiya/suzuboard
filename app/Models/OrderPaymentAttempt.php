@@ -47,11 +47,22 @@ class OrderPaymentAttempt extends Model
         if ($parts === false) {
             return false;
         }
-        if (!in_array($parts['scheme'] ?? '', ['http', 'https'], true)) {
+        // F-P-13-22: https only — a plaintext http origin would send
+        // the paying user (and the return landing) over an
+        // interceptable hop.
+        if (($parts['scheme'] ?? '') !== 'https') {
             return false;
         }
         $host = $parts['host'] ?? '';
         if ($host === '' || !preg_match('/^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/', $host)) {
+            return false;
+        }
+        // F-P-13-22 (cont.): the host must be a public distribution
+        // name — no IP literals and no single-label/internal names
+        // (localhost, intranet hosts), which shape-only validation
+        // previously waved through as a redirect base.
+        if (!str_contains($host, '.')
+            || filter_var($host, FILTER_VALIDATE_IP) !== false) {
             return false;
         }
         foreach (['user', 'pass', 'query', 'fragment'] as $key) {

@@ -141,7 +141,7 @@ final class CircuitBreakerService
     /** @param array<string, mixed> $detail */
     public function trip(string $scopeType, ?int $scopeId, string $reason, array $detail, CarbonImmutable $at): PoolCircuitBreaker
     {
-        return PoolCircuitBreaker::create([
+        return PoolCircuitBreaker::forceCreate([
             'scope_type' => $scopeType,
             'scope_id' => $scopeId,
             'reason' => $reason,

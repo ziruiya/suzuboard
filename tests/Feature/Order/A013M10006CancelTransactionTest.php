@@ -293,7 +293,7 @@ class A013M10006CancelTransactionTest extends EnterpriseTestCase
             'purpose_id' => $this->purpose->id,
             'status' => EnterpriseOrderIntent::STATUS_DELIVERED,
         ]);
-        $fulfillment2 = MachineFulfillment::create([
+        $fulfillment2 = MachineFulfillment::forceCreate([
             'order_id' => $order2->id,
             'user_id' => $user2->id,
             'plan_id' => $plainPlan->id,

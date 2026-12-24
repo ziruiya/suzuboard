@@ -48,6 +48,14 @@ class OrderOpenObligation extends Model
 
     public function isDueForRetry(?int $nowTimestamp = null): bool
     {
+        // F-P-13-20: only retryable states can be due. STATUS_DONE is
+        // terminal and must never re-run the post-open follow-ups.
+        // STATUS_FAILED stays retryable on purpose: both drain paths
+        // in OrderService deliberately re-run failed obligations
+        // under the attempt cap and the backoff below.
+        if (!in_array($this->status, [self::STATUS_PENDING, self::STATUS_FAILED], true)) {
+            return false;
+        }
         if ($this->attempts >= self::MAX_ATTEMPTS) {
             return false;
         }

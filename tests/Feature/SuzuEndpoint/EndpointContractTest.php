@@ -116,7 +116,7 @@ class EndpointContractTest extends TestCase
             'token' => Str::random(40),
             'role' => ServerMachine::ROLE_RELAY,
         ]);
-        RelayRule::create([
+        RelayRule::forceCreate([
             'machine_id' => $relay->id,
             'name' => 'Endpoint port range relay',
             'listen_port' => 20001,

@@ -32,7 +32,7 @@ class A013M10005ObligationTest extends EnterpriseTestCase
     {
         $this->buildReadyKit();
         $user = $this->makeUser(['group_id' => $this->vipGroup->id]);
-        $machineFulfillment = MachineFulfillment::create([
+        $machineFulfillment = MachineFulfillment::forceCreate([
             'order_id' => 990001,
             'user_id' => $user->id,
             'plan_id' => $this->enterprisePlan->id,
@@ -156,7 +156,7 @@ class A013M10005ObligationTest extends EnterpriseTestCase
     {
         // No READY kit available -> intent goes to PAID_WAITING_INVENTORY.
         $user = $this->makeUser(['group_id' => $this->vipGroup->id]);
-        $machineFulfillment = MachineFulfillment::create([
+        $machineFulfillment = MachineFulfillment::forceCreate([
             'order_id' => 990002,
             'user_id' => $user->id,
             'plan_id' => $this->enterprisePlan->id,

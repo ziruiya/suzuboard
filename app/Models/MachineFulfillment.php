@@ -18,7 +18,31 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 class MachineFulfillment extends Model
 {
     protected $table = 'suzu_machine_fulfillments';
-    protected $guarded = ['id'];
+    // D-P1-19 / F-P-13-17: only creation-time descriptive fields are
+    // fillable. Status, every *_at clock (paid_at, the deadlines,
+    // delivered_at, reclaimed_at, ...), the SLA flags and the user's
+    // choice are written by MachineFulfillmentService via forceFill()
+    // or explicit property assignment, never by mass assignment.
+    protected $fillable = [
+        'order_id',
+        'user_id',
+        'plan_id',
+        'group_id',
+        'machine_id',
+        'reality_server_id',
+        'ss1_server_id',
+        'sw1_server_id',
+        'region_code',
+        'region_name',
+        'public_ip',
+        'vendor_instance_id',
+        'vendor_name',
+        'purchase_note',
+        'admin_note',
+        'verify_report',
+        'reclaim_checklist',
+        'retired_machine_ids',
+    ];
 
     protected $casts = [
         'sla_overdue' => 'boolean',

@@ -75,7 +75,7 @@ class EnterpriseBlueprintEvaluatorTest extends EnterpriseTestCase
             if (!$migrated) {
                 continue;
             }
-            $relayRule = RelayRule::create([
+            $relayRule = RelayRule::forceCreate([
                 'machine_id' => $machine->id, 'rule_code' => Str::random(24),
                 'name' => app(EnterpriseRelayMigrationService::class)->ruleName($kit, $role),
                 'listen_port' => $port, 'listen_ip' => '0.0.0.0', 'transport' => 'tcp',

@@ -97,6 +97,12 @@ class Order extends Model
         $plan->id = $this->plan_id;
         $plan->fill(array_intersect_key((array) $this->plan_snapshot, self::PLAN_DEFAULTS)
             + self::PLAN_DEFAULTS);
+        // F-P-13-19: a legacy order with no stored snapshot falls back
+        // to PLAN_DEFAULTS — a zero-traffic shell. Flag that on the
+        // returned plan so opening/billing callers can tell a real
+        // snapshot from the fallback instead of silently treating
+        // the order as a zero-traffic plan.
+        $plan->setAttribute('plan_snapshot_missing', empty($this->plan_snapshot));
         return $plan;
     }
 

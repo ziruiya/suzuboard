@@ -18,6 +18,19 @@ class LogEntry extends Model
             return Carbon::createFromFormat('Y-m-d H:i:s', $value, 'UTC');
         }
 
+        if (is_string($value)) {
+            // F-P-13-09: every other string form (ISO8601 with T/Z,
+            // fractional seconds, explicit offsets) is also read as a
+            // UTC instant, so one field never mixes two timezone
+            // conventions. Strings Carbon cannot parse keep the
+            // parent behaviour.
+            try {
+                return Carbon::parse($value, 'UTC');
+            } catch (\Throwable) {
+                return parent::asDateTime($value);
+            }
+        }
+
         return parent::asDateTime($value);
     }
 

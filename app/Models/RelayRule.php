@@ -18,7 +18,41 @@ class RelayRule extends Model
 {
     protected $table = 'suzu_relay_rules';
 
-    protected $guarded = ['id'];
+    // D-P1-19 / F-P-13-36: descriptive and target fields are
+    // fillable; enabled, status and the allowlist pair
+    // (allowlist_approved / allowlist_cidrs) are not — RelayRuleService
+    // writes them via forceFill() after validation, so a request-fed
+    // fill() can no longer flip a rule's access control.
+    protected $fillable = [
+        'rule_code',
+        'machine_id',
+        'name',
+        'transport',
+        'listen_ip',
+        'listen_port',
+        'target_type',
+        'target_node_id',
+        'target_host',
+        'target_port',
+        'target_resolve_mode',
+        'target_contract_hash',
+        'target_snapshot_host',
+        'target_snapshot_port',
+        'target_resolved_ip',
+        'health_status',
+        'config_version',
+        'config_hash',
+        'max_connections',
+        'udp_max_sessions',
+        'udp_idle_timeout_sec',
+        'drain_timeout_sec',
+        'buffer_bytes',
+        'rate_in_bps',
+        'rate_out_bps',
+        'burst_bytes',
+        'version',
+        'last_error',
+    ];
 
     protected $casts = [
         'enabled' => 'boolean',
@@ -44,9 +78,12 @@ class RelayRule extends Model
     public const TARGET_MANUAL = 'MANUAL';
 
     /**
-     * DB-layer port-pool guard (second layer under the service validation):
-     * a relay rule can never persist a listen port outside the pool, no
-     * matter which code path writes it.
+     * Port-pool guard (second layer under the service validation) on
+     * the Eloquent instance-save path: a rule saved through the model
+     * can never persist a listen port outside the pool.
+     * F-P-13-35: the saving event does NOT cover query-builder
+     * updates or DB::table writes — those bypass model events, and
+     * on those paths the service-layer validation is the only guard.
      */
     protected static function booted(): void
     {
