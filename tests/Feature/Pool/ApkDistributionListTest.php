@@ -174,4 +174,35 @@ class ApkDistributionListTest extends TestCase
     {
         $this->getJson('/api/v1/user/pool/names')->assertStatus(403);
     }
+
+    // F-TP-15-03: credential-failure paths — a banned account, a
+    // revoked token and a garbage token must all be refused, and none
+    // of them may leak any cohort fqdn.
+    public function test_banned_user_with_valid_token_is_rejected(): void
+    {
+        $cohort = $this->cohorts->createCohort(range(9501, 9513), CarbonImmutable::parse('2026-12-19 11:00:00'));
+        $user = $this->factoryUser(9501);
+        $user->forceFill(['banned' => 1])->save();
+
+        $response = $this->getNames($user);
+        $response->assertStatus(403);
+        foreach ($cohort->activeLabels()->pluck('fqdn')->all() as $fqdn) {
+            $this->assertStringNotContainsString($fqdn, (string) $response->getContent());
+        }
+    }
+
+    public function test_revoked_token_is_rejected(): void
+    {
+        $this->cohorts->createCohort(range(9601, 9613), CarbonImmutable::parse('2026-12-19 11:00:00'));
+        $user = $this->factoryUser(9601);
+        $plain = $user->createToken('s6-apk-test')->plainTextToken;
+        $user->tokens()->delete();
+
+        $this->withToken($plain)->getJson('/api/v1/user/pool/names')->assertStatus(403);
+    }
+
+    public function test_garbage_token_is_rejected(): void
+    {
+        $this->withToken('not-a-real-token')->getJson('/api/v1/user/pool/names')->assertStatus(403);
+    }
 }

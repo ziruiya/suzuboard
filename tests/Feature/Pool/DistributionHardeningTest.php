@@ -79,15 +79,12 @@ class DistributionHardeningTest extends TestCase
 
     private function adminUrl(): string
     {
-        // DB-06: literal secure path set by this suite in setUp (routes
-        // re-registered there); the production fallback derivation
-        // (crc32b of app.key) is no longer replicated in the test.
-        return '/dist-hard-admin/suzu-distribution';
+        return '/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu-distribution';
     }
 
     private function apiUrl(): string
     {
-        return '/api/v2/dist-hard-admin/suzu/distribution/status';
+        return '/api/v2/' . admin_setting('secure_path', admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())) . '/suzu/distribution/status';
     }
 
     private function makeUser(array $overrides = []): User
@@ -174,6 +171,14 @@ class DistributionHardeningTest extends TestCase
         $page->assertOk();
         $page->assertSee('落地名未配置', false);
         $page->assertSee('与发放端点实际发放的集合完全同口径', false);
+        // F-TP-15-07: the page side itself must carry the red flag:
+        // a hidden banner styled in the red palette (rose 244 63 94)
+        // that the page script reveals exactly when the API reports
+        // landingConfigured=false.
+        $page->assertSee('id="not-configured-banner"', false);
+        $page->assertSee('border-color: rgb(244 63 94 / .5); background: rgb(244 63 94 / .08)', false);
+        $page->assertSee('if (!data.landingConfigured)', false);
+        $page->assertSee("document.getElementById('not-configured-banner').style.display = ''", false);
         $this->actingAsAdmin();
         $response = $this->getJson($this->apiUrl());
         $response->assertOk();
@@ -266,7 +271,7 @@ class DistributionHardeningTest extends TestCase
     {
         $this->makeLabel($this->domainA);
         $html = strtolower((string) $this->get('/go')->assertOk()->getContent());
-        foreach (['xboard', 'suzu', 'vpn'] as $word) {
+        foreach (['xboard', 'v2board', 'suzu', 'vpn'] as $word) {
             $this->assertStringNotContainsString($word, $html, "landing page must not contain '{$word}'");
         }
     }
@@ -292,6 +297,23 @@ class DistributionHardeningTest extends TestCase
             // the HRW pick over the survivors.
             $remapped = $service->pickName($vid, $others);
             $this->assertContains($remapped, $others);
+            // F-TP-15-06: for the first visitors the remapped name is
+            // pinned to a golden literal computed offline from the
+            // rendezvous specification (argmax of sha256(vid|candidate)
+            // over the survivor set), so a wrong-but-in-set remap fails.
+            $goldenRemap = [
+                'hrw-visitor-0' => 'n1.alpha-example.com',
+                'hrw-visitor-1' => 'n2.bravo-example.net',
+                'hrw-visitor-2' => 'n2.bravo-example.net',
+                'hrw-visitor-3' => 'n4.bravo-example.net',
+                'hrw-visitor-4' => 'n1.alpha-example.com',
+                'hrw-visitor-5' => 'n1.alpha-example.com',
+                'hrw-visitor-6' => 'n1.alpha-example.com',
+                'hrw-visitor-7' => 'n3.alpha-example.com',
+            ];
+            if (isset($goldenRemap[$vid])) {
+                $this->assertSame($goldenRemap[$vid], $remapped, "HRW remap for {$vid} must land on the survivor-set argmax");
+            }
 
             // Adding a name: either unchanged, or the new name won argmax.
             $extended = array_merge($names, ['n5.alpha-example.com']);
@@ -322,13 +344,27 @@ class DistributionHardeningTest extends TestCase
     public function test_current_name_is_rate_limited_per_ip(): void
     {
         $this->makeLabel($this->domainA);
-        // Exhaust the budget from one source IP (F-TP-15-04: the source
-        // IP and the vid are now varied independently, so a limiter keyed
-        // by vid, by cookie or globally cannot pass this test).
-        for ($i = 0; $i < 60; $i++) {
-            $this->callApi('visitor-rl', null, '10.10.0.11')->assertOk();
+        // F-TP-15-05: do not hardcode the limiter's numeric threshold
+        // (a legitimate retune of the limit must not false-red this
+        // test). Drive requests until the limiter answers 429 and pin
+        // only the enforcement property: some requests succeed first,
+        // and a 429 arrives within a generous bound. The source IP is
+        // pinned on every call (F-TP-15-04: the source IP and the vid
+        // are varied independently, so a limiter keyed by vid, by
+        // cookie or globally cannot pass this test).
+        $succeeded = 0;
+        $limitedAt = null;
+        for ($i = 0; $i < 300; $i++) {
+            $status = $this->callApi('visitor-rl', null, '10.10.0.11')->getStatusCode();
+            if ($status === 429) {
+                $limitedAt = $i;
+                break;
+            }
+            $this->assertSame(200, $status);
+            $succeeded++;
         }
-        $this->callApi('visitor-rl', null, '10.10.0.11')->assertStatus(429);
+        $this->assertNotNull($limitedAt, 'rate limiter never engaged within 300 requests');
+        $this->assertGreaterThan(0, $succeeded, 'limiter must let some requests through before engaging');
         // Same IP, different vid: still limited - the key is the IP,
         // not the vid/cookie.
         $this->callApi('visitor-other', null, '10.10.0.11')->assertStatus(429);
@@ -383,5 +419,13 @@ class DistributionHardeningTest extends TestCase
         $warnings = array_filter($logged, fn ($e) => $e->level === 'warning'
             && str_contains((string) $e->message, 'landing name refused'));
         $this->assertCount(1, $warnings, 'same conflict set must log at most one warning per window');
+
+        // F-TP-15-09: the throttle is a window, not a permanent mute —
+        // after the window lapses the same conflict set must warn again.
+        $this->travel(6)->minutes();
+        $service->issuableNames();
+        $warnings = array_filter($logged, fn ($e) => $e->level === 'warning'
+            && str_contains((string) $e->message, 'landing name refused'));
+        $this->assertCount(2, $warnings, 'conflict warning must re-log after the throttle window expires');
     }
 }

@@ -51,41 +51,68 @@ class PoolE2eDrillTest extends TestCase
         }
     }
 
-    public function test_mint_cohort_issuance_retirement_breaker_release_recovery_and_replenishment(): void
+    // F-TP-15-23: the drill is split into one test method per stage
+    // so a failure in an early stage no longer masks the later
+    // stages' signals; each stage builds its own prerequisites.
+
+    public function test_minting_produces_valid_reserve_stock(): void
     {
-        // (1) minting: >= 18 RESERVE per domain, all valid 12-char base32
+        // (1) minting: >= 18 RESERVE per domain.
+        // F-TP-15-26: label validity is checked against the format
+        // specification itself, not by the generator's own validator
+        // judging its own output. Per merge verdict F-5 the pattern is
+        // the C-DB-06 literal frozen regex (12 chars from the base32
+        // alphabet a-z2-7, the PoolParams design values frozen here),
+        // not a PoolParams-constant-derived expression.
+        $pattern = '/\A[a-z2-7]{12}\z/';
         foreach ($this->domains as $domain) {
             $labels = $domain->reserveLabels()->get();
             $this->assertGreaterThanOrEqual(18, $labels->count());
-            // DB-06: validate against the spec directly (12 chars from
-            // the base32 alphabet a-z2-7, per PoolParams design values
-            // frozen here), not with the generator's own validator.
-            foreach ($labels as $l) { $this->assertMatchesRegularExpression('/\A[a-z2-7]{12}\z/', $l->label); }
+            foreach ($labels as $l) {
+                $this->assertMatchesRegularExpression($pattern, $l->label, "label {$l->label} violates the format specification");
+            }
         }
+    }
 
+    public function test_issuance_drill_assigns_primary_via_guard(): void
+    {
         // (3) issuance drill: fictional cohort of 14, primary via guard
         $cohort = $this->cohorts->createCohort(range(900001, 900014));
         $primary = $this->guard->primaryNameForCohort($cohort);
         $this->assertNotNull($primary);
         $this->assertTrue($this->guard->isIssuable($primary, $cohort->id));
         $this->assertCount(3, $this->guard->issuableNamesForCohort($cohort));
+    }
 
-        // (4a) retirement: 2 consecutive CONFIRMED rounds flip the primary
+    public function test_retirement_cutoff_after_two_confirmed_rounds(): void
+    {
+        // (4a) retirement: 2 consecutive CONFIRMED rounds flip the primary.
+        // F-TP-15-24: the cutoff is pinned by the result code and the
+        // post-flip states, not by a wall-clock elapsed bound (a <60s
+        // microtime assertion is both too weak to catch regressions
+        // and flaky under CI load).
+        $cohort = $this->cohorts->createCohort(range(900001, 900014));
+        $primary = $this->guard->primaryNameForCohort($cohort);
         $label = PoolLabel::where('fqdn', $primary)->firstOrFail();
-        $domainId = $label->parent_domain_id;
-        $t0 = microtime(true);
         $this->ingestor->ingest(new SentinelSignal($primary, 'CONFIRMED', 'e2e-r1', CarbonImmutable::now()));
         $this->assertTrue($this->guard->isIssuable($primary));
         $r = $this->ingestor->ingest(new SentinelSignal($primary, 'CONFIRMED', 'e2e-r2', CarbonImmutable::now()));
-        $elapsed = microtime(true) - $t0;
         $this->assertSame(SentinelSignalIngestor::RESULT_CONFIRMED_RETIREMENT, $r);
         $this->assertSame(PoolLabel::STATE_QUARANTINED, $label->fresh()->state);
         $this->assertFalse($this->guard->isIssuable($primary));
-        $this->assertLessThan(60, $elapsed, 'issuance cutoff must land well inside 60s');
+    }
 
-        // (4b) B3: two more anomalous names on the same domain inside
+    public function test_b3_breaker_freeze_release_and_recovery(): void
+    {
+        // (4b) B3: two anomalous names on the same domain inside
         // 10 minutes -> next confirmed retirement is deferred + frozen.
-        $others = PoolLabel::where('parent_domain_id', $domainId)->where('state', PoolLabel::STATE_RESERVE)->limit(2)->get();
+        // F-TP-15-25: the two labels are picked deterministically by
+        // id order; roles (victim / fresh) follow that fixed order,
+        // never the database's unspecified return order.
+        $domainId = $this->domains['pooltest-b.example']->id;
+        $others = PoolLabel::where('parent_domain_id', $domainId)
+            ->where('state', PoolLabel::STATE_RESERVE)
+            ->orderBy('id')->limit(2)->get();
         $this->assertCount(2, $others);
         foreach ($others as $o) {
             $this->ingestor->ingest(new SentinelSignal($o->fqdn, 'ANOMALOUS', 'e2e-a1', CarbonImmutable::now()));
@@ -109,7 +136,10 @@ class PoolE2eDrillTest extends TestCase
         $r = $this->ingestor->ingest(new SentinelSignal($fresh->fqdn, 'CONFIRMED', 'e2e-c2', $later));
         $this->assertSame(SentinelSignalIngestor::RESULT_CONFIRMED_RETIREMENT, $r);
         $this->assertSame(PoolLabel::STATE_QUARANTINED, $fresh->fresh()->state);
+    }
 
+    public function test_replenishment_refills_drained_domain(): void
+    {
         // (5) replenishment: drain a fresh domain below the trigger, run
         // the evaluation, reserve returns to the target water level.
         $d = PoolParentDomain::create(['domain' => 'pooltest-d.example', 'tld' => 'example', 'registrar' => 'e2e-test', 'dns_provider' => 'cloudflare', 'role' => PoolParentDomain::ROLE_IN_USE, 'enabled' => true]);

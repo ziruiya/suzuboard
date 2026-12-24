@@ -162,8 +162,16 @@ class PoolRegistryTest extends TestCase
     public function test_cohort_size_bounds_enforced(): void
     {
         $this->mintStock();
-        $this->expectException(InvalidPoolTransitionException::class);
-        $this->cohorts->createCohort(range(2001, 2011)); // 11 users < 12
+        // F-TP-15-29: rejection must leave no side effects — no cohort
+        // row persisted, no labels claimed.
+        try {
+            $this->cohorts->createCohort(range(2001, 2011)); // 11 users < 12
+            $this->fail('undersized cohort must be rejected');
+        } catch (InvalidPoolTransitionException $e) {
+            $this->assertNotSame('', $e->getMessage());
+        }
+        $this->assertSame(0, PoolCohort::count(), 'rejected cohort must not persist a cohort row');
+        $this->assertSame(0, PoolLabel::query()->whereNotNull('cohort_id')->count(), 'rejected cohort must not claim labels');
     }
 
     public function test_domain_user_share_cap_binds_at_fleet_scale(): void
@@ -364,15 +372,34 @@ class PoolRegistryTest extends TestCase
             CarbonImmutable::now()
         ));
         $this->assertSame(SentinelSignalIngestor::RESULT_UNKNOWN_LABEL, $result);
+        // F-TP-15-30: unknown input must leave no persisted trace —
+        // no signal row, no label event.
+        $this->assertSame(0, \App\Models\PoolSentinelSignal::count(), 'unknown fqdn must not persist a signal row');
+        $this->assertSame(0, PoolLabelEvent::count(), 'unknown fqdn must not produce label events');
     }
 
     public function test_pool_status_reports_reserve_target_and_diversity(): void
     {
         $this->mintStock();
         $status = $this->replenish->status();
-        $this->assertSame(72, $status['pool_reserve']); // 4 domains x 18
-        $this->assertSame(108, $status['pool_reserve_target']);
-        $this->assertFalse($status['pool_reserve_ok']); // phase-1 full set (7 domains) not seeded here
+        // F-TP-15-31: expectations derived from the seeded fixture and
+        // the named production constant, not magic numbers copied from
+        // the implementation's arithmetic.
+        $expectedReserve = PoolLabel::query()->where('state', PoolLabel::STATE_RESERVE)->count();
+        $this->assertSame(72, $expectedReserve); // fixture sanity: 4 domains x 18
+        $this->assertSame($expectedReserve, $status['pool_reserve']);
+        $this->assertSame(\App\Services\Pool\PoolParams::POOL_RESERVE_TARGET, $status['pool_reserve_target']);
+        $this->assertSame($expectedReserve >= \App\Services\Pool\PoolParams::POOL_RESERVE_TARGET, $status['pool_reserve_ok']);
+        // Diversity is checked field by field against the seeded
+        // domains (2 TLDs / 2 registrars / 2 DNS providers), and 'ok'
+        // must agree with the PoolParams minimums applied to them.
+        $this->assertSame(2, $status['diversity']['tlds']);
+        $this->assertSame(2, $status['diversity']['registrars']);
+        $this->assertSame(2, $status['diversity']['dns_providers']);
+        $expectedOk = $status['diversity']['tlds'] >= \App\Services\Pool\PoolParams::DOMAIN_MIN_TLDS
+            && $status['diversity']['registrars'] >= \App\Services\Pool\PoolParams::DOMAIN_MIN_REGISTRARS
+            && $status['diversity']['dns_providers'] >= \App\Services\Pool\PoolParams::DOMAIN_MIN_DNS_PROVIDERS;
+        $this->assertSame($expectedOk, $status['diversity']['ok']);
         $this->assertTrue($status['diversity']['ok']);
     }
 }

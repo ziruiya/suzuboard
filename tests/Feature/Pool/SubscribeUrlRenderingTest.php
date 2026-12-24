@@ -68,7 +68,11 @@ class SubscribeUrlRenderingTest extends TestCase
     private function mintStock(): void
     {
         foreach ($this->domains as $domain) {
-            $this->replenish->evaluateDomain($domain, CarbonImmutable::parse('2026-12-19 10:00:00'));
+            // F-TP-15-39: a failed mint must fail here, at the fixture,
+            // not surface indirectly in later assertions.
+            $result = $this->replenish->evaluateDomain($domain, CarbonImmutable::parse('2026-12-19 10:00:00'));
+            $this->assertSame(ReplenishmentService::RESULT_MINTED, $result, "mintStock failed for {$domain->domain}");
+            $this->assertSame(18, $domain->reserveLabels()->count(), "mintStock must stock 18 reserve labels for {$domain->domain}");
         }
     }
 
@@ -132,6 +136,10 @@ class SubscribeUrlRenderingTest extends TestCase
         $url = Helper::getSubscribeUrl($token);
         $this->assertNotEmpty($url);
         $this->assertStringContainsString($token, $url);
+        // F-TP-15-36: the fallback target is pinned — the host must be
+        // the application's own URL, not just any host carrying the token.
+        $this->assertSame(parse_url((string) config('app.url'), PHP_URL_HOST), parse_url($url, PHP_URL_HOST));
+        $this->assertStringStartsWith(rtrim((string) config('app.url'), '/') . '/', $url);
     }
 
     public function test_cohort_with_no_issuable_name_falls_back_to_legacy(): void
@@ -164,11 +172,17 @@ class SubscribeUrlRenderingTest extends TestCase
         // Sentinel flip: PRIMARY -> QUARANTINED.
         $this->sm->transition($primary, PoolLabel::STATE_QUARANTINED, PoolLabelEvent::ACTOR_SYSTEM, null, [], CarbonImmutable::now());
 
-        // Within the TTL bound a cached answer is still legal...
+        // F-TP-15-37: the TTL is pinned against the configured value
+        // (not merely self-reported as <= 60), and the within-TTL cache
+        // behaviour is actually exercised: a re-render before expiry
+        // still serves the cached (pre-flip) answer...
+        config(['pool.subscribe.cache_ttl_seconds' => 45]);
         $renderer = new SubscribeUrlRenderer();
-        $this->assertLessThanOrEqual(60, $renderer->cacheTtlSeconds());
-        // ...but once the <=60s cache expires, newly rendered links
-        // must no longer contain the quarantined name.
+        $this->assertSame(45, $renderer->cacheTtlSeconds());
+        $withinTtl = Helper::getSubscribeUrl($token);
+        $this->assertStringContainsString($primary->fqdn, $withinTtl, 'within the TTL the cached answer must still be served');
+        // ...but once the cache expires, newly rendered links must no
+        // longer contain the quarantined name.
         $this->travel(61)->seconds();
         $after = Helper::getSubscribeUrl($token);
         $this->assertStringNotContainsString($primary->fqdn, $after);
@@ -187,14 +201,22 @@ class SubscribeUrlRenderingTest extends TestCase
         $token = bin2hex(random_bytes(16));
         $this->factoryUser(9701, $token);
 
-        $started = microtime(true);
         $this->assertStringContainsString($primary->fqdn, Helper::getSubscribeUrl($token));
         $this->sm->transition($primary, PoolLabel::STATE_QUARANTINED, PoolLabelEvent::ACTOR_SYSTEM, null, [], CarbonImmutable::now());
-        sleep(3);
-        $after = Helper::getSubscribeUrl($token);
-        $elapsed = microtime(true) - $started;
-        $this->assertStringNotContainsString($primary->fqdn, $after);
-        $this->assertLessThan(60, $elapsed);
+        // F-TP-15-38: no fixed sleep + loose elapsed bound. Poll with
+        // a hard deadline until the quarantined name disappears from
+        // newly rendered links; the test passes as soon as propagation
+        // happens and fails only if it never does within the deadline.
+        $deadline = microtime(true) + 15;
+        $after = '';
+        do {
+            $after = Helper::getSubscribeUrl($token);
+            if (!str_contains($after, $primary->fqdn)) {
+                break;
+            }
+            usleep(200000);
+        } while (microtime(true) < $deadline);
+        $this->assertStringNotContainsString($primary->fqdn, $after, 'quarantined primary must disappear from rendered links within the polling deadline');
     }
 
     public function test_subscribe_host_dual_condition(): void
@@ -382,9 +404,15 @@ class SubscribeUrlRenderingTest extends TestCase
         $content = file_get_contents($path);
         $this->assertStringContainsString('"' . $primary->fqdn . '"', $content);
         $this->assertStringContainsString('default "";', $content);
-        // Reserve stock must not leak into the map.
-        $reserve = PoolLabel::where('state', PoolLabel::STATE_RESERVE)->first();
-        $this->assertStringNotContainsString($reserve->fqdn, $content);
+        // F-TP-15-41: full-set filter — EVERY active cohort label must
+        // be in the map and EVERY reserve label must be absent, not a
+        // single-sample spot check.
+        foreach ($cohort->activeLabels()->get() as $active) {
+            $this->assertStringContainsString('"' . $active->fqdn . '"', $content, "active label {$active->fqdn} missing from nginx map");
+        }
+        foreach (PoolLabel::where('state', PoolLabel::STATE_RESERVE)->get() as $reserve) {
+            $this->assertStringNotContainsString($reserve->fqdn, $content, "reserve label {$reserve->fqdn} leaked into nginx map");
+        }
         unlink($path);
     }
 }

@@ -102,7 +102,9 @@ class DistributionNativeTest extends TestCase
             'u' => 0,
             'd' => 0,
             'banned' => 0,
-            'is_admin' => 1,
+            // F-TP-15-15: safe default — non-admin; tests that need an
+            // administrator opt in explicitly via overrides.
+            'is_admin' => 0,
             'is_staff' => 0,
             'expired_at' => 0,
             'remind_expire' => 1,
@@ -136,13 +138,20 @@ class DistributionNativeTest extends TestCase
         $b = $this->makeLabel($this->domainB);
         $c = $this->makeLabel($this->domainA);
         $set = [$a->fqdn, $b->fqdn, $c->fqdn];
-        $seen = [];
+        $hits = array_fill_keys($set, 0);
         for ($i = 0; $i < 40; $i++) {
             $name = $this->callApi('visitor-' . $i)->assertOk()->json('name');
             $this->assertContains($name, $set);
-            $seen[$name] = true;
+            $hits[$name]++;
         }
-        $this->assertGreaterThanOrEqual(2, count($seen), 'distribution should spread over the set');
+        // F-TP-15-14: a merely non-degenerate split is not enough —
+        // every name must carry a real share and no name may absorb
+        // nearly all visitors (bounds are loose vs. the deterministic
+        // HRW outcome, but a collapsed distribution fails).
+        foreach ($hits as $fqdn => $count) {
+            $this->assertGreaterThanOrEqual(4, $count, "{$fqdn} received a degenerate share of visitors");
+            $this->assertLessThanOrEqual(26, $count, "{$fqdn} absorbed a degenerate share of visitors");
+        }
     }
 
     public function test_issuable_set_only_active_with_enabled_parent(): void
@@ -237,17 +246,16 @@ class DistributionNativeTest extends TestCase
 
     public function test_existing_vid_cookie_is_reused_and_not_reset(): void
     {
-        $this->makeLabel($this->domainA);
+        $only = $this->makeLabel($this->domainA);
         $response = $this->callApi('0123456789abcdef');
         $response->assertOk();
         foreach ($response->headers->getCookies() as $c) {
             $this->assertNotSame('vid', $c->getName(), 'existing vid must not be re-set');
         }
-        $service = app(DistributionService::class);
-        $this->assertSame(
-            $service->pickName('0123456789abcdef', $service->issuableNames()),
-            $response->json('name')
-        );
+        // F-TP-15-13: with a single issuable name the expected answer
+        // is pinned to the fixture's literal fqdn, not recomputed
+        // through the service under test at assertion time.
+        $this->assertSame($only->fqdn, $response->json('name'));
     }
 
     public function test_issued_url_is_https_url_of_assigned_name(): void
@@ -358,9 +366,14 @@ class DistributionNativeTest extends TestCase
         config(['distribution.landing_names' => [$landing->fqdn]]);
         $service = app(DistributionService::class);
         $this->assertSame([$normal->fqdn], $service->issuableNames());
-        for ($i = 0; $i < 20; $i++) {
-            $this->assertSame($normal->fqdn, $this->callApi('visitor-l' . $i)->assertOk()->json('name'));
+        // F-TP-15-16: on a single-element issuable set the HRW result
+        // is constant by construction; a handful of distinct visitors
+        // pins the exclusion, a 20x loop adds no coverage.
+        $seen = [];
+        for ($i = 0; $i < 3; $i++) {
+            $seen[] = $this->callApi('visitor-l' . $i)->assertOk()->json('name');
         }
+        $this->assertSame([$normal->fqdn], array_values(array_unique($seen)));
     }
 
     public function test_conflict_name_refused_with_warning_and_flagged_on_status_page(): void

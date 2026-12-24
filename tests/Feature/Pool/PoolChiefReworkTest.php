@@ -391,10 +391,20 @@ class PoolChiefReworkTest extends TestCase
         } catch (\RuntimeException $e) {
             $this->assertStringContainsString('POOL_DNS_PROVIDER', $e->getMessage());
         }
+    }
 
+    // F-TP-15-21: split into its own method (no mid-test
+    // expectException) and held to the same message standard as the
+    // unbound branch above.
+    public function test_dns_provisioner_bogus_binding_is_fail_closed(): void
+    {
         config(['pool.dns.provider' => 'bogus']);
-        $this->expectException(\RuntimeException::class);
-        $this->app->make(DnsProvisioner::class);
+        try {
+            $this->app->make(DnsProvisioner::class);
+            $this->fail('bogus DnsProvisioner provider must throw instead of defaulting to the no-op provisioner');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('POOL_DNS_PROVIDER', $e->getMessage());
+        }
     }
 
     public function test_dns_provisioner_explicit_null_binding_still_resolves(): void
@@ -412,16 +422,38 @@ class PoolChiefReworkTest extends TestCase
         $this->cohorts->createCohort(range(9101, 9113), CarbonImmutable::parse('2026-12-19 11:05:00'));
 
         $status = $this->replenish->status();
+        // F-TP-15-20: independent oracle — recount per-domain primary
+        // users straight from the member/label tables instead of
+        // trusting totals to conserve. total_users is the fleet-wide
+        // active member count, recounted here from raw rows.
+        $expectedTotal = (int) DB::table('pool_cohort_members')->whereNull('left_at')->count();
+        $this->assertSame(26, $expectedTotal);
+        $expectedPrimaryByDomain = [];
+        foreach (PoolLabel::query()->where('state', PoolLabel::STATE_ACTIVE)
+            ->where('slot_role', PoolLabel::SLOT_PRIMARY)->get() as $primary) {
+            $n = (int) DB::table('pool_cohort_members')
+                ->where('cohort_id', $primary->cohort_id)->whereNull('left_at')->count();
+            $expectedPrimaryByDomain[$primary->parent_domain_id] = ($expectedPrimaryByDomain[$primary->parent_domain_id] ?? 0) + $n;
+        }
         $shareSum = 0.0;
         $userSum = 0;
         foreach ($status['per_domain'] as $name => $row) {
             $this->assertArrayHasKey('primary_user_share', $row, "status() must expose primary share for {$name}");
             $this->assertArrayHasKey('primary_users', $row);
-            $this->assertSame(26, $row['total_users']);
+            $this->assertSame($expectedTotal, $row['total_users']);
+            $domain = collect($this->domains)->firstWhere('domain', $name);
+            $expectedPrimary = $expectedPrimaryByDomain[$domain->id] ?? 0;
+            $this->assertSame($expectedPrimary, $row['primary_users'], "primary_users for {$name} must match the DB recount");
+            $this->assertEqualsWithDelta(
+                $expectedTotal > 0 ? $expectedPrimary / $expectedTotal : 0.0,
+                $row['primary_user_share'],
+                1e-9,
+                "primary_user_share for {$name} must match the DB recount"
+            );
             $shareSum += $row['primary_user_share'];
             $userSum += $row['primary_users'];
         }
-        $this->assertSame(26, $userSum);
+        $this->assertSame($expectedTotal, $userSum);
         $this->assertEqualsWithDelta(1.0, $shareSum, 1e-9);
     }
 
@@ -447,8 +479,17 @@ class PoolChiefReworkTest extends TestCase
             'parent_domain_id' => $domain->id, 'requested_count' => 1, 'minted_count' => 0,
             'status' => PoolMintBatch::STATUS_RUNNING, 'started_at' => CarbonImmutable::now(),
         ]);
-        $this->expectException(InvalidPoolTransitionException::class);
-        $this->replenish->forceMint($domain, 1);
+        // F-TP-15-19: the running-batch branch must refuse BEFORE any
+        // side effect — no labels minted, no second batch row.
+        try {
+            $this->replenish->forceMint($domain, 1);
+            $this->fail('forceMint with a RUNNING batch must be refused');
+        } catch (InvalidPoolTransitionException $e) {
+            $this->assertStringContainsString('RUNNING', $e->getMessage());
+        }
+        $this->assertSame(0, $domain->labels()->count(), 'refused forceMint must not mint labels');
+        $this->assertSame(1, PoolMintBatch::query()->where('parent_domain_id', $domain->id)->count(),
+            'refused forceMint must not create a new batch');
     }
 
     // ---- Filing-1: duplicate / already-assigned cohort members ----
@@ -464,7 +505,18 @@ class PoolChiefReworkTest extends TestCase
         }
 
         $this->cohorts->createCohort(range(10001, 10013));
-        $this->expectException(InvalidPoolTransitionException::class);
-        $this->cohorts->createCohort(range(10013, 10025)); // reuses user 10013
+        // F-TP-15-18: the already-assigned branch must be held to the
+        // same standard as the duplicate branch — message checked and
+        // no partial cohort/label side effects left behind.
+        $cohortCountBefore = \App\Models\PoolCohort::count();
+        $assignedBefore = PoolLabel::query()->whereNotNull('cohort_id')->count();
+        try {
+            $this->cohorts->createCohort(range(10013, 10025)); // reuses user 10013
+            $this->fail('reusing an already-assigned user must be rejected');
+        } catch (InvalidPoolTransitionException $e) {
+            $this->assertStringContainsString('already a member', $e->getMessage());
+        }
+        $this->assertSame($cohortCountBefore, \App\Models\PoolCohort::count(), 'rejected createCohort must not persist a cohort row');
+        $this->assertSame($assignedBefore, PoolLabel::query()->whereNotNull('cohort_id')->count(), 'rejected createCohort must not claim labels');
     }
 }
