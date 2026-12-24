@@ -10,7 +10,9 @@ class NoticeController extends Controller
 {
     public function fetch(Request $request)
     {
-        $current = $request->input('current') ? $request->input('current') : 1;
+        // F-P-04-39: validated current (>= 1 integer), aligned with
+        // GiftCardController::history's validate() discipline.
+        $current = is_numeric($request->input('current')) ? max(1, (int) $request->input('current')) : 1;
         $pageSize = 5;
         $model = Notice::orderBy('sort', 'ASC')
             ->orderBy('id', 'DESC')

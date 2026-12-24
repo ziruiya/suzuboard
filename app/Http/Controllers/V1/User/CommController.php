@@ -32,8 +32,12 @@ class CommController extends Controller
     {
         $payment = Payment::where('id', $request->input('id'))
             ->where('payment', 'StripeCredit')
+            ->where('enable', 1)
             ->first();
         if (!$payment) throw new ApiException('payment is not found');
-        return $this->success($payment->config['stripe_pk_live']);
+        // F-P-04-32: enable check above + missing-key guard.
+        $publicKey = $payment->config['stripe_pk_live'] ?? null;
+        if (!$publicKey) throw new ApiException('payment is not configured');
+        return $this->success($publicKey);
     }
 }

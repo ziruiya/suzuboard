@@ -23,7 +23,10 @@ class BusinessController extends Controller
     /** Regions + which plans need one (the checkout picker). */
     public function machineRegions(Request $request)
     {
+        // F-P-04-31: hidden (show=0) or stopped (sell=0) plans are
+        // not disclosed at all; the picker only lists buyable plans.
         $plans = Plan::where('machine_region_required', 1)
+            ->where('show', 1)->where('sell', 1)
             ->get(['id', 'name', 'show', 'sell'])
             ->map(fn(Plan $p) => [
                 'id' => $p->id,

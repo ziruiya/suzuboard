@@ -41,7 +41,7 @@ class KnowledgeController extends Controller
             ->first();
 
         if (!$knowledge) {
-            return $this->fail([500, __('Article does not exist')]);
+            return $this->fail([404, __('Article does not exist')]);
         }
 
         $knowledge = $knowledge->toArray();
@@ -52,12 +52,17 @@ class KnowledgeController extends Controller
 
     private function fetchList(Request $request)
     {
+        // F-P-04-36: only filter by language when one was supplied;
+        // a missing parameter must not degenerate to language IS NULL.
         $builder = $this->buildKnowledgeQuery(['id', 'category', 'title', 'updated_at', 'body'])
-            ->where('language', $request->input('language'))
+            ->when(is_string($request->input('language')) && $request->input('language') !== '',
+                fn($q) => $q->where('language', $request->input('language')))
             ->orderBy('sort', 'ASC');
 
         $keyword = $request->input('keyword');
         if ($keyword) {
+            // F-P-04-38: escape LIKE wildcards in user input.
+            $keyword = str_replace(['\\', '%', '_'], ['\\\\', '\\%', '\\_'], (string) $keyword);
             $builder = $builder->where(function ($query) use ($keyword) {
                 $query->where('title', 'LIKE', "%{$keyword}%")
                     ->orWhere('body', 'LIKE', "%{$keyword}%");

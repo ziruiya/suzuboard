@@ -46,8 +46,11 @@ class InviteController extends Controller
 
     public function details(Request $request)
     {
-        $current = $request->input('current') ? $request->input('current') : 1;
-        $pageSize = $request->input('page_size') >= 10 ? $request->input('page_size') : 10;
+        // F-P-04-35: validated pagination — current >= 1,
+        // page_size clamped to [10, 100].
+        $current = is_numeric($request->input('current')) ? max(1, (int) $request->input('current')) : 1;
+        $pageSize = is_numeric($request->input('page_size'))
+            ? min(100, max(10, (int) $request->input('page_size'))) : 10;
         $builder = CommissionLog::where('invite_user_id', $request->user()->id)
             ->where('get_amount', '>', 0)
             ->orderBy('created_at', 'DESC');

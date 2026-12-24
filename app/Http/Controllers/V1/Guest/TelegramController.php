@@ -29,7 +29,10 @@ class TelegramController extends Controller
         // derived from the bot token. Missing stored secret is
         // fail-closed: every webhook call is rejected.
         $webhookSecret = admin_setting('telegram_webhook_secret');
-        $accessToken = $request->input('access_token');
+        // F-P-04-12: prefer Telegram's official secret-token header;
+        // the access_token parameter remains as a legacy fallback.
+        $accessToken = $request->header('X-Telegram-Bot-Api-Secret-Token')
+            ?? $request->input('access_token');
         if (!is_string($webhookSecret) || trim($webhookSecret) === ''
             || !is_string($accessToken) || !hash_equals($webhookSecret, $accessToken)) {
             throw new ApiException('access_token is error', 401);
@@ -47,8 +50,11 @@ class TelegramController extends Controller
         if (!$this->msg)
             return;
         $msg = $this->msg;
-        $this->processBotName($msg);
         try {
+            // F-P-04-15: bot-name resolution (external getMe call) is
+            // inside the try and cached, so its failure degrades to
+            // the generic error path instead of a webhook 500/retry.
+            $this->processBotName($msg);
             HookManager::call('telegram.message.before', [$msg]);
             $handled = HookManager::filter('telegram.message.handle', false, [$msg]);
             if (!$handled) {
@@ -57,7 +63,10 @@ class TelegramController extends Controller
             HookManager::call('telegram.message.after', [$msg]);
         } catch (\Exception $e) {
             HookManager::call('telegram.message.error', [$msg, $e]);
-            $this->telegramService->sendMessage($msg->chat_id, $e->getMessage());
+            // F-P-04-13: never echo exception text (paths/SQL/config)
+            // back to the chat; log it and send a generic notice.
+            \Illuminate\Support\Facades\Log::error('telegram webhook handle failed', ['exception' => $e::class]);
+            $this->telegramService->sendMessage($msg->chat_id, __('An error occurred while processing your message.'));
         }
     }
 
@@ -75,8 +84,12 @@ class TelegramController extends Controller
 
     private function getBotName(): string
     {
-        $response = $this->telegramService->getMe();
-        return $response->result->username;
+        // F-P-04-15: cache the bot name for an hour instead of a
+        // live getMe call for every @ command.
+        return \Illuminate\Support\Facades\Cache::remember('telegram_bot_name', 3600, function () {
+            $response = $this->telegramService->getMe();
+            return (string) ($response->result->username ?? '');
+        });
     }
 
     private function formatMessage(array $data): void
@@ -85,6 +98,11 @@ class TelegramController extends Controller
             return;
 
         $message = $data['message'];
+        // F-P-04-14: shape guard — incomplete updates (channel posts,
+        // edited messages) are ignored instead of raising warnings.
+        if (!isset($message['chat']['id'], $message['message_id'], $message['chat']['type'])) {
+            return;
+        }
         $text = explode(' ', $message['text']);
 
         $this->msg = (object) [

@@ -21,9 +21,11 @@ class CommController extends Controller
             'tos_url' => $this->tosUrl(),
             'is_email_verify' => (int) admin_setting('email_verify', 0) ? 1 : 0,
             'is_invite_force' => (int) admin_setting('invite_force', 0) ? 1 : 0,
+            // F-P-04-05: always an array (suffix list or empty), never
+            // an int 0 in the disabled case.
             'email_whitelist_suffix' => (int) admin_setting('email_whitelist_enable', 0)
                 ? Helper::getEmailSuffix()
-                : 0,
+                : [],
             'is_captcha' => (int) admin_setting('captcha_enable', 0) ? 1 : 0,
             'captcha_type' => admin_setting('captcha_type', 'recaptcha'),
             'recaptcha_site_key' => admin_setting('recaptcha_site_key'),

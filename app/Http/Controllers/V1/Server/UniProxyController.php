@@ -25,7 +25,15 @@ class UniProxyController extends Controller
 
     public function user(Request $request)
     {
-        ini_set('memory_limit', -1);
+        // F-P-04-20/26/29: bounded raise to 512M instead of removing
+        // the memory limit entirely (-1).
+        $currentLimit = ini_get('memory_limit');
+        if ($currentLimit !== '-1' && $currentLimit !== false) {
+            $bytes = (int) $currentLimit * (str_contains(strtolower((string) $currentLimit), 'g') ? 1073741824 : (str_contains(strtolower((string) $currentLimit), 'k') ? 1024 : 1048576));
+            if ($bytes < 536870912) {
+                ini_set('memory_limit', '512M');
+            }
+        }
         $node = $this->getNodeInfo($request);
 
         ServerService::touchNode($node);
@@ -57,7 +65,9 @@ class UniProxyController extends Controller
     public function config(Request $request)
     {
         $snapshot = $this->snapshot($request, 'sync.config');
-        $response = $snapshot['config'] + ['state_revision' => $snapshot['state_revision']];
+        // F-P-04-30: array_merge so the snapshot's fresh
+        // state_revision always wins over a stale key inside config.
+        $response = array_merge($snapshot['config'], ['state_revision' => $snapshot['state_revision']]);
         // F-C-01-1: cert_config.key_content (TLS private key) is only
         // delivered to credentials bound to this node (per-node
         // credential or owning machine). The legacy global server token

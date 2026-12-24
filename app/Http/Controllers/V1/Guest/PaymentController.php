@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Order;
 use App\Models\OrderPaymentAttempt;
 use App\Models\Payment;
+use App\Services\AppRateLimitService;
 use App\Services\OrderService;
 use App\Services\PaymentService;
 use App\Services\Payment\{PaymentEvents, PaymentSource, PaymentVerdict, VerifiedPaymentFact};
@@ -82,8 +83,18 @@ class PaymentController extends Controller
     public function paymentReturn($method, $uuid, $tradeNo, Request $request)
     {
         $validTradeNo = is_string($tradeNo) && preg_match('/^[A-Za-z0-9]{1,64}$/', $tradeNo);
+        // F-P-04-08: bound the unauthenticated order-status oracle:
+        // per-IP+trade_no budget (auto-refresh of a pending order
+        // stays well inside it).
+        if ($validTradeNo && !app(AppRateLimitService::class)->attempt(
+            'PAYMENT_RETURN_RATE_LIMIT', (string) $request->ip() . '|' . $tradeNo, 600, 3600)) {
+            return response('Too Many Requests', 429)->header('Content-Type', 'text/plain');
+        }
         $origin = $validTradeNo ? $this->storedReturnOrigin($uuid, $tradeNo) : null;
-        $base = $origin ?? $request->getSchemeAndHttpHost();
+        // F-P-04-07: never build the home link from the request Host
+        // header when no stored origin exists; fall back to the
+        // configured app origin, else a relative home link.
+        $base = $origin ?? $this->configuredOrigin() ?? '';
         $order = $validTradeNo ? Order::where('trade_no', $tradeNo)->first() : null;
         $paid = $order !== null && (!empty($order->paid_at) || in_array(
             (int) $order->status,
@@ -166,6 +177,20 @@ HTML;
      * both fall back to null (arrival host). The recorded value is
      * returned verbatim only if it passes the strict origin check.
      */
+    private function configuredOrigin(): ?string
+    {
+        foreach ([admin_setting('app_url'), config('app.url')] as $candidate) {
+            if (is_string($candidate) && $candidate !== '') {
+                $parts = parse_url($candidate);
+                if (is_array($parts) && !empty($parts['scheme']) && !empty($parts['host'])) {
+                    return $parts['scheme'] . '://' . $parts['host']
+                        . (isset($parts['port']) ? ':' . $parts['port'] : '');
+                }
+            }
+        }
+        return null;
+    }
+
     private function storedReturnOrigin($uuid, string $tradeNo): ?string
     {
         try {
@@ -196,7 +221,7 @@ HTML;
         $order = Order::where('trade_no', $verify['trade_no'])->first();
         if (!$order) {
             Log::warning('payment notify order not found', [
-                'trade_no' => $verify['trade_no'], 'callback_no' => $verify['callback_no'],
+                'trade_no' => $verify['trade_no'] ?? null, 'callback_no' => $verify['callback_no'] ?? null,
                 'payment_id' => $gateway->identity()['id'],
             ]);
             PaymentEvents::append(null, PaymentSource::CALLBACK_QUERY,

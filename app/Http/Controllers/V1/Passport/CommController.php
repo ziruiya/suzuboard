@@ -40,7 +40,7 @@ class CommController extends Controller
         if ((int) admin_setting('email_whitelist_enable', 0)) {
             $isRegisteredEmail = User::byEmail($email)->exists();
             if (!$isRegisteredEmail) {
-                if (!Helper::emailSuffixVerify($inputEmail, Helper::getEmailSuffix())) {
+                if (!Helper::emailSuffixVerify($email, Helper::getEmailSuffix())) {
                     return $this->fail([400, __('Email suffix is not in whitelist')]);
                 }
             }
@@ -79,10 +79,13 @@ class CommController extends Controller
 
     public function pv(Request $request)
     {
+        // F-P-04-18: per-IP budget + atomic increment (no read-modify-write).
+        if (!app(AppRateLimitService::class)->attempt('INVITE_PV_IP_RATE_LIMIT', (string) $request->ip(), 60, 3600)) {
+            return $this->fail([429, __('Too many requests')]);
+        }
         $inviteCode = InviteCode::where('code', $request->input('invite_code'))->first();
         if ($inviteCode) {
-            $inviteCode->pv = $inviteCode->pv + 1;
-            $inviteCode->save();
+            InviteCode::where('id', $inviteCode->id)->increment('pv');
         }
 
         return $this->success(true);

@@ -31,6 +31,9 @@ class SupportController extends Controller
         }
 
         $email = User::normalizeEmail((string) $request->input('email'));
+        if (!$this->withinEmailBudget($email)) {
+            return $this->fail([429, __('Too many requests, please try again later')]);
+        }
         $service->verifyEmailCode($email, (string) $request->input('email_code'));
         [$user] = $service->submit($email, (string) $request->input('message'));
         $service->consumeEmailCode($email);
@@ -45,6 +48,9 @@ class SupportController extends Controller
         }
 
         $email = User::normalizeEmail((string) $request->input('email'));
+        if (!$this->withinEmailBudget($email)) {
+            return $this->fail([429, __('Too many requests, please try again later')]);
+        }
         $service->verifyEmailCode($email, (string) $request->input('email_code'));
         $user = $service->access($email);
         $service->consumeEmailCode($email);
@@ -61,6 +67,14 @@ class SupportController extends Controller
     private function successWithAuthCookie(Request $request, array $data)
     {
         return AuthCookie::attach($this->success($data), $request, $data);
+    }
+
+    /** F-P-04-11: second gate — per-email attempt budget (10/hour),
+     * so distributed-IP guessing of one account's code is bounded. */
+    private function withinEmailBudget(string $email): bool
+    {
+        return app(AppRateLimitService::class)
+            ->attempt('GUEST_SUPPORT_EMAIL_RATE_LIMIT', hash('sha256', $email), 10, 3600);
     }
 
     private function withinIpBudget(Request $request): bool

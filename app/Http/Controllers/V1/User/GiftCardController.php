@@ -156,7 +156,8 @@ class GiftCardController extends Controller
 
         return $this->success([
             'id' => $usage->id,
-            'code' => $usage->code->code ?? '',
+            // F-P-04-34: masked like history() — first 8 chars + ****.
+            'code' => ($usage->code->code ?? '') !== '' ? (substr($usage->code->code, 0, 8) . '****') : '',
             'template' => [
                 'name' => $usage->template->name ?? '',
                 'description' => $usage->template->description ?? '',

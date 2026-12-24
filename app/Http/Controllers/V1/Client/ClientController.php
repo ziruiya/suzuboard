@@ -7,6 +7,7 @@ use App\Models\Server;
 use App\Protocols\General;
 use App\Services\Plugin\HookManager;
 use App\Services\ServerService;
+use App\Services\Shard\ShardDeliveryGuard;
 use App\Services\SubscribeUpdateIntervalService;
 use App\Services\UserService;
 use App\Utils\Helper;
@@ -79,12 +80,12 @@ class ClientController extends Controller
             // boundary switch is on, its result is constrained
             // back to the authorised set by ShardDeliveryGuard;
             // while off, the guard returns it untouched.
-            $servers = \App\Services\Shard\ShardDeliveryGuard::constrain($user, $servers, $authorised);
+            $servers = ShardDeliveryGuard::constrain($user, $servers, $authorised);
         } else {
             // Explicit $servers injection is held to the same
             // boundary: it may narrow, never widen, the authorised
             // set (INV-01).
-            $servers = \App\Services\Shard\ShardDeliveryGuard::constrain($user, $servers);
+            $servers = ShardDeliveryGuard::constrain($user, $servers);
         }
 
         $clientInfo = $this->getClientInfo($request);
@@ -101,7 +102,11 @@ class ClientController extends Controller
             filterKeywords: $filterKeywords
         );
 
-        $this->setSubscribeInfoToServers($serversFiltered, $user, count($servers) - count($serversFiltered));
+        // F-P-04-02: the "filtered out" notice counts only servers the
+        // keyword filter removed; servers the user excluded themselves
+        // via the types parameter are not "filtered" by us.
+        $afterTypes = $this->filterServers($servers, $requestedTypes, null);
+        $this->setSubscribeInfoToServers($serversFiltered, $user, count($afterTypes) - count($serversFiltered));
         $serversFiltered = $this->addPrefixToServerName($serversFiltered);
 
         // Instantiate the protocol class with filtered servers and client info
@@ -138,14 +143,19 @@ class ClientController extends Controller
      */
     private function parseFilterKeywords(?string $filterInputString): ?array
     {
-        if (blank($filterInputString) || mb_strlen($filterInputString) > 20) {
+        if (blank($filterInputString)) {
             return null;
         }
 
-        return collect(preg_split('/[|,｜]+/', $filterInputString))
+        // F-P-04-03: the 20-char cap applies per keyword, not to the
+        // whole string; an over-long single keyword is dropped on its
+        // own instead of silently discarding the whole filter.
+        $keywords = collect(preg_split('/[|,｜]+/', $filterInputString))
             ->map(fn($keyword) => trim($keyword))
-            ->filter() // Remove empty strings
+            ->filter(fn($keyword) => $keyword !== '' && mb_strlen($keyword) <= 20)
             ->all();
+
+        return $keywords !== [] ? $keywords : null;
     }
 
     /**
@@ -201,14 +211,28 @@ class ClientController extends Controller
         ];
     }
 
+    // F-P-04-04: info rows are built from the first real server's
+    // shape (protocol renderers need the keys) but must never be
+    // connectable or indistinguishable from a real line: connection
+    // fields are neutralised and the row is flagged subscribe_info.
+    private function infoNode(array $template, string $name): array
+    {
+        return array_merge($template, [
+            'name' => $name,
+            'host' => 'info.invalid',
+            'server_port' => 0,
+            'port' => 0,
+            'uuid' => '00000000-0000-0000-0000-000000000000',
+            'subscribe_info' => true,
+        ]);
+    }
+
     private function setSubscribeInfoToServers(&$servers, $user, $rejectServerCount = 0)
     {
         if (!isset($servers[0]))
             return;
         if ($rejectServerCount > 0) {
-            array_unshift($servers, array_merge($servers[0], [
-                'name' => "过滤掉{$rejectServerCount}条线路",
-            ]));
+            array_unshift($servers, $this->infoNode($servers[0], "过滤掉{$rejectServerCount}条线路"));
         }
         if (!(int) admin_setting('show_info_to_server_enable', 0))
             return;
@@ -218,17 +242,11 @@ class ClientController extends Controller
         $expiredDate = $user['expired_at'] ? date('Y-m-d', $user['expired_at']) : __('长期有效');
         $userService = new UserService();
         $resetDay = $userService->getResetDay($user);
-        array_unshift($servers, array_merge($servers[0], [
-            'name' => "套餐到期：{$expiredDate}",
-        ]));
+        array_unshift($servers, $this->infoNode($servers[0], "套餐到期：{$expiredDate}"));
         if ($resetDay) {
-            array_unshift($servers, array_merge($servers[0], [
-                'name' => "距离下次重置剩余：{$resetDay} 天",
-            ]));
+            array_unshift($servers, $this->infoNode($servers[0], "距离下次重置剩余：{$resetDay} 天"));
         }
-        array_unshift($servers, array_merge($servers[0], [
-            'name' => "剩余流量：{$remainingTraffic}",
-        ]));
+        array_unshift($servers, $this->infoNode($servers[0], "剩余流量：{$remainingTraffic}"));
     }
 
     private function addPrefixToServerName(array $servers): array

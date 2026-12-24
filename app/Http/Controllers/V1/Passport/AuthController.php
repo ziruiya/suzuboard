@@ -139,7 +139,9 @@ class AuthController extends Controller
         $key = 'totp_challenge:' . $params['totp_challenge'];
         $invalid = $this->fail([400, __('Invalid challenge or code')]);
 
-        return Cache::lock($key . ':lock', 30)->get(function () use ($key, $params, $totp, $invalid) {
+        // F-P-04-17: a lock-contention failure is NOT an invalid
+        // challenge: it returns a distinct retryable 429 below.
+        $lockedResult = Cache::lock($key . ':lock', 30)->get(function () use ($key, $params, $totp, $invalid) {
             $ticket = Cache::get($key);
             if (!$ticket || $ticket['expires_at'] <= now()->timestamp) {
                 return $invalid;
@@ -169,7 +171,8 @@ class AuthController extends Controller
                 Log::info('totp.login_challenge_passed', ['user_id' => $user->id]);
                 return $this->successWithAuthCookie(request(), $data);
             });
-        }) ?: $invalid;
+        });
+        return $lockedResult ?: $this->fail([429, __('Concurrent submission, please retry')]);
     }
 
     /**
@@ -179,7 +182,10 @@ class AuthController extends Controller
     {
         // 处理直接通过token重定向
         if ($token = $request->input('token')) {
-            $redirect = '/#/login?verify=' . $token . '&redirect=' . ($request->input('redirect', 'dashboard'));
+            // F-P-04-16: urlencode both user inputs so & / # in the
+            // redirect cannot inject or override fragment parameters.
+            $redirect = '/#/login?verify=' . urlencode((string) $token)
+                . '&redirect=' . urlencode((string) $request->input('redirect', 'dashboard'));
 
             return redirect()->to(
                 admin_setting('app_url')
