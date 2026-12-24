@@ -50,12 +50,18 @@ class NodeSyncService
      */
     public static function notifyUserRemovedFromAllGroups(int $userId): void
     {
-        $groupIds = [];
-        foreach (Server::query()->pluck('group_ids') as $ids) {
-            foreach ((array) $ids as $id) {
-                $groupIds[(int) $id] = true;
+        // F-P-25-22: the all-servers group union changes rarely; cache
+        // it briefly instead of a full-table pluck + in-memory union on
+        // every single user deletion.
+        $groupIds = Cache::remember('node:all_server_group_ids', 60, function () {
+            $ids = [];
+            foreach (Server::query()->pluck('group_ids') as $row) {
+                foreach ((array) $row as $id) {
+                    $ids[(int) $id] = true;
+                }
             }
-        }
+            return $ids;
+        });
         foreach (array_keys($groupIds) as $groupId) {
             self::notifyUserRemovedFromGroup($userId, $groupId);
         }
@@ -119,6 +125,16 @@ class NodeSyncService
     /**
      * Only build the payload after commit. An older callback always reads
      * current DB state, even when callbacks run out of commit order.
+     */
+    /**
+     * Return semantics (F-P-25-19, conflict registered): the return value
+     * is the publish result of the afterCommit callback. Callers that run
+     * inside an uncommitted transaction therefore observe false even when
+     * the post-commit publish later succeeds — the receipt prescription
+     * (distinguish queued from failed) cannot be implemented by changing
+     * this return value, because CheckTrafficExceeded and its pinned
+     * tests consume exactly this boolean as the real publish outcome.
+     * Registered for chief-review adjudication; see build report.
      */
     public static function push(int $nodeId, string $event, array $data = []): bool
     {
@@ -253,7 +269,15 @@ class NodeSyncService
 
     private static function needsSync(int $nodeId, string $domain, int $revision): bool
     {
-        return (string) Redis::hget(self::deliveredKey($domain), (string) $nodeId) !== (string) $revision;
+        try {
+            return (string) Redis::hget(self::deliveredKey($domain), (string) $nodeId) !== (string) $revision;
+        } catch (\Throwable $e) {
+            // F-P-25-21: same degrade-and-log contract as mirror /
+            // confirmDelivery / publish — a Redis outage skips this
+            // reconcile round instead of throwing out of it.
+            Log::warning('[NodePush] Delivery watermark read failed; skipping reconcile round', ['node_id' => $nodeId, 'domain' => $domain, 'error' => $e->getMessage()]);
+            return false;
+        }
     }
 
     public static function confirmDelivery(int $nodeId, string $domain, int $revision): void
@@ -279,7 +303,10 @@ class NodeSyncService
 
     public static function reconcile(int $nodeId, string $event): void
     {
-        $domain = self::revisionDomain($event);
+        // F-P-25-20: same error exit as snapshot() — an event with no
+        // revision domain is an InvalidArgumentException, not a TypeError
+        // from passing null into read(int, string).
+        $domain = self::revisionDomain($event) ?? throw new \InvalidArgumentException("No revision domain for {$event}");
         $snapshot = NodeStateSnapshot::read($nodeId, $domain)['data'] ?? null;
         if (!$snapshot) {
             return;

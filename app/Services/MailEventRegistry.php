@@ -163,9 +163,14 @@ class MailEventRegistry
         if ($text === null) {
             return null;
         }
+        // F-P-25-01: single-pass replacement (strtr never rescans text it
+        // has inserted), so a business value that itself contains a later
+        // variable's {key} literal is rendered verbatim, not substituted
+        // a second time; the result no longer depends on $vars order.
+        $map = [];
         foreach ($vars as $key => $value) {
-            $text = str_replace('{' . $key . '}', (string) $value, $text);
+            $map['{' . $key . '}'] = (string) $value;
         }
-        return $text;
+        return strtr($text, $map);
     }
 }

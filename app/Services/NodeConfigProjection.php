@@ -133,7 +133,10 @@ final class NodeConfigProjection
                 'transport' => data_get($protocolSettings, 'transport', 'TCP'),
                 'traffic_pattern' => data_get($protocolSettings, 'traffic_pattern'),
             ],
-            default => [],
+            // F-P-25-10: an unknown type used to return [] silently,
+            // discarding even baseConfig and leaving the node dead with
+            // no trace. Keep the base config and leave an audit trail.
+            default => self::unknownType($nodeType, $baseConfig),
         };
 
         if (!empty($node['route_ids'])) {
@@ -173,6 +176,12 @@ final class NodeConfigProjection
     private static function arr(mixed $value): ?array
     {
         return is_array($value) ? $value : null;
+    }
+
+    private static function unknownType(string $nodeType, array $baseConfig): array
+    {
+        \Illuminate\Support\Facades\Log::warning('[NodeConfigProjection] unknown node type, serving base config only', ['type' => $nodeType]);
+        return $baseConfig;
     }
 
     private static function tls(?array $settings): ?array

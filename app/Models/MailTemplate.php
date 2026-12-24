@@ -15,6 +15,19 @@ class MailTemplate extends Model
 
     protected $fillable = ['name', 'subject', 'content'];
 
+    // F-P-25-07: any model-level write/delete invalidates the send-path
+    // template cache (MailService caches lookups, including the 'none'
+    // sentinel, for 3600s). The admin controller already forgets on its
+    // own paths; this hook covers every other mutation path as well.
+    protected static function booted(): void
+    {
+        $forget = static function (MailTemplate $template): void {
+            \Illuminate\Support\Facades\Cache::forget("mail_template:{$template->name}");
+        };
+        static::saved($forget);
+        static::deleted($forget);
+    }
+
     /**
      * Template definitions: required/optional vars and default content.
      */

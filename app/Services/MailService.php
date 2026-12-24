@@ -103,16 +103,20 @@ class MailService
 
                 // 检查并发送过期提醒
                 if ($user->remind_expire && $this->shouldSendExpireRemind($user)) {
-                    $this->remindExpire($user);
-                    $statistics['expire_emails']++;
-                    $emailsSent++;
+                    // F-P-25-04: count only reminders actually dispatched;
+                    // a dedup/guard early return is not a sent email.
+                    if ($this->remindExpire($user)) {
+                        $statistics['expire_emails']++;
+                        $emailsSent++;
+                    }
                 }
 
                 // 检查并发送流量提醒
                 if ($user->remind_traffic && $this->shouldSendTrafficRemind($user)) {
-                    $this->remindTraffic($user);
-                    $statistics['traffic_emails']++;
-                    $emailsSent++;
+                    if ($this->remindTraffic($user)) {
+                        $statistics['traffic_emails']++;
+                        $emailsSent++;
+                    }
                 }
 
                 if ($emailsSent === 0) {
@@ -163,17 +167,18 @@ class MailService
         return $usageRatio >= 0.8;
     }
 
-    public function remindTraffic(User $user)
+    public function remindTraffic(User $user): bool
     {
         if (!$user->remind_traffic)
-            return;
+            return false;
         if (!$this->remindTrafficIsWarnValue($user->u, $user->d, $user->transfer_enable))
-            return;
+            return false;
         $flag = CacheKey::get('LAST_SEND_EMAIL_REMIND_TRAFFIC', $user->id);
-        if (Cache::get($flag))
-            return;
-        if (!Cache::put($flag, 1, 24 * 3600))
-            return;
+        // F-P-25-02: Cache::add is atomic — the previous get-then-put
+        // check-then-act let two concurrent calls both pass the check
+        // and dispatch duplicate reminders.
+        if (!Cache::add($flag, 1, 24 * 3600))
+            return false;
 
         $usedBytes = (int) $user->u + (int) $user->d;
         $totalBytes = (int) $user->transfer_enable;
@@ -191,12 +196,21 @@ class MailService
                 'percent' => $percent,
             ]
         ]);
+        return true;
     }
 
-    public function remindExpire(User $user)
+    public function remindExpire(User $user): bool
     {
         if (!$this->shouldSendExpireRemind($user)) {
-            return;
+            return false;
+        }
+
+        // F-P-25-03: same 24h atomic dedup flag as remindTraffic; the
+        // shouldSend window is 24h wide, so without it every scheduler
+        // rerun / manual rerun / concurrent instance re-sent the reminder.
+        $flag = CacheKey::get('LAST_SEND_EMAIL_REMIND_EXPIRE', $user->id);
+        if (!Cache::add($flag, 1, 24 * 3600)) {
+            return false;
         }
 
         SendEmailJob::dispatch([
@@ -209,6 +223,7 @@ class MailService
                 'expired_at' => $user->expired_at ? date('Y-m-d H:i', (int) $user->expired_at) : '',
             ]
         ]);
+        return true;
     }
 
     /** Human-readable byte size, used so mail copy and trigger maths share one source. */
@@ -232,9 +247,10 @@ class MailService
         if (!$transfer_enable)
             return false;
         $percentage = ($ud / $transfer_enable) * 100;
+        // F-P-25-04: aligned with shouldSendTrafficRemind() (>= 0.8); the
+        // former >= 100% cap silently suppressed reminders for exactly
+        // the users most over quota.
         if ($percentage < 80)
-            return false;
-        if ($percentage >= 100)
             return false;
         return true;
     }
@@ -256,6 +272,23 @@ class MailService
      */
     public static function sendEmail(array $params)
     {
+        // F-P-25-05: enforce the docblock contract — a missing recipient
+        // (or neither subject nor event_key to resolve one from, and
+        // neither template_name nor event_key) is an InvalidArgumentException,
+        // not an undefined-key error deep in the send/log path.
+        $missing = [];
+        if (empty($params['email']) || !is_string($params['email'])) {
+            $missing[] = 'email';
+        }
+        if (empty($params['subject']) && empty($params['event_key'])) {
+            $missing[] = 'subject';
+        }
+        if (empty($params['template_name']) && empty($params['event_key'])) {
+            $missing[] = 'template_name';
+        }
+        if ($missing) {
+            throw new \InvalidArgumentException('MailService::sendEmail missing required field(s): ' . implode(', ', $missing));
+        }
         if (admin_setting('email_host')) {
             Config::set('mail.host', admin_setting('email_host', config('mail.host')));
             Config::set('mail.port', admin_setting('email_port', config('mail.port')));
@@ -358,17 +391,28 @@ class MailService
                 );
             }
             $error = null;
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
+            // F-P-25-06: \Error/TypeError must be recorded as a send
+            // failure too, not escape past the MailLog entirely.
             Log::error($e);
             $error = $e->getMessage();
         }
         $log = [
-            'email' => $params['email'],
-            'subject' => $params['subject'],
+            'email' => $email,
+            // F-P-25-05: log the resolved local $subject, not the raw
+            // $params entry that may never have been set.
+            'subject' => $subject,
             'template_name' => $params['template_name'],
             'error' => $error
         ];
-        MailLog::create($log);
+        try {
+            MailLog::create($log);
+        } catch (\Throwable $e) {
+            // F-P-25-06: the log write sits outside the send outcome — a
+            // logging failure after a successful send must not surface as
+            // a send failure (the job would retry and double-deliver).
+            Log::error('[MailService] MailLog write failed: ' . $e->getMessage());
+        }
         return $log;
     }
 

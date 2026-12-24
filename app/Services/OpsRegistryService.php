@@ -216,6 +216,34 @@ class OpsRegistryService
                 $errors[] = "missing required field: {$key}";
             }
         }
+        // F-P-25-31: unknown keys used to pass validation and be baked
+        // into immutable snapshots, then served to in-process consumers.
+        foreach ($config as $key => $_) {
+            if (!in_array($key, ['version', 'updated_at', 'updated_by', 'app_url', 'brand', 'download_urls', 'hosts', 'machine_channel', 'secret_refs'], true)) {
+                $errors[] = "unknown top-level field: {$key}";
+            }
+        }
+        if (is_array($config['brand'] ?? null)) {
+            foreach ($config['brand'] as $sub => $_) {
+                if (!in_array($sub, self::BRAND_KEYS, true)) {
+                    $errors[] = "unknown brand field: {$sub}";
+                }
+            }
+        }
+        if (is_array($config['machine_channel'] ?? null)) {
+            foreach ($config['machine_channel'] as $sub => $_) {
+                if (!in_array($sub, self::MACHINE_CHANNEL_KEYS, true)) {
+                    $errors[] = "unknown machine_channel field: {$sub}";
+                }
+            }
+        }
+        if (is_array($config['download_urls'] ?? null)) {
+            foreach ($config['download_urls'] as $sub => $_) {
+                if (!in_array($sub, self::DOWNLOAD_KEYS, true)) {
+                    $errors[] = "unknown download_urls field: {$sub}";
+                }
+            }
+        }
         if ($errors) {
             return $errors;
         }
@@ -591,7 +619,13 @@ class OpsRegistryService
         $path = $this->snapshotPath($version);
         if (is_file($path)) {
             $existing = json_decode((string) file_get_contents($path), true);
-            if (is_array($existing) && ($existing['effective'] ?? null) != $candidate) {
+            // F-P-25-25: a corrupt / non-snapshot file at the snapshot
+            // path used to fall through silently — publish advanced the
+            // state and returned ok while no usable snapshot existed.
+            if (!is_array($existing) || !is_array($existing['effective'] ?? null)) {
+                return $reject(["snapshot v{$version} already exists but is corrupt (not a decodable snapshot); refusing to publish over it"]);
+            }
+            if (($existing['effective'] ?? null) != $candidate) {
                 return $reject(["snapshot v{$version} already exists with different content (snapshots are immutable)"]);
             }
         } else {
@@ -615,13 +649,17 @@ class OpsRegistryService
         }
 
         $this->lastValid = $candidate;
-        $this->writeState([
-            'version' => $version,
-            'stage' => self::STAGE_GENERATED,
-            'consumers' => [],
-            'last_verified_version' => $this->readState()['last_verified_version'] ?? null,
-            'updated_at' => date('c'),
-        ]);
+        try {
+            $this->writeState([
+                'version' => $version,
+                'stage' => self::STAGE_GENERATED,
+                'consumers' => [],
+                'last_verified_version' => $this->readState()['last_verified_version'] ?? null,
+                'updated_at' => date('c'),
+            ]);
+        } catch (OpsRegistryException $e) {
+            return $reject([$e->getMessage()]);
+        }
         Log::info('[ops-registry] published snapshot', ['version' => $version, 'operator' => $operator, 'stage' => self::STAGE_GENERATED]);
         return ['ok' => true, 'errors' => [], 'version' => $version];
     }
@@ -664,8 +702,14 @@ class OpsRegistryService
             mkdir($dir, 0700, true);
         }
         $tmp = $this->statePath . '.tmp' . getmypid();
-        file_put_contents($tmp, json_encode($state, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n", LOCK_EX);
-        rename($tmp, $this->statePath);
+        // F-P-25-26: unchecked write failures let publish/setStage/
+        // registerConsumerLoad report success while stage and
+        // last_verified_version were never persisted.
+        if (file_put_contents($tmp, json_encode($state, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n", LOCK_EX) === false
+            || !rename($tmp, $this->statePath)) {
+            @unlink($tmp);
+            throw new OpsRegistryException("cannot write publish state file: {$this->statePath}");
+        }
     }
 
     public function setStage(string $stage): void
@@ -711,12 +755,22 @@ class OpsRegistryService
     /** Register that a consumer loaded a version; advances LOADED/VERIFIED. */
     public function registerConsumerLoad(string $consumer, int $version): void
     {
+        // F-P-25-28 (partial): unknown consumers and version mismatches
+        // used to be recorded / silently void-returned. Both now fail
+        // loud so the caller learns the registration did not happen.
+        // The stage-order part of F-P-25-28 (GENERATED may not jump
+        // straight to VERIFIED from here) is NOT changed: existing
+        // OpsRegistryServiceTest cases pin exactly that transition via
+        // this method — see build report, registered for chief review.
+        if (!in_array($consumer, self::KEY_CONSUMERS, true)) {
+            throw new OpsRegistryException("unknown consumer: {$consumer}");
+        }
         $state = $this->readState();
         if (($state['version'] ?? null) !== $version) {
             Log::error('[ops-registry] consumer loaded a version that is not the published one', [
                 'consumer' => $consumer, 'loaded' => $version, 'published' => $state['version'] ?? null,
             ]);
-            return;
+            throw new OpsRegistryException("consumer {$consumer} loaded version {$version}, which is not the published version");
         }
         $state['consumers'][$consumer] = $version;
         $key = self::KEY_CONSUMERS;
@@ -758,7 +812,19 @@ class OpsRegistryService
             return null;
         }
         $data = json_decode((string) file_get_contents($path), true);
-        return is_array($data) && is_array($data['effective'] ?? null) ? $data['effective'] : null;
+        if (!is_array($data) || !is_array($data['effective'] ?? null)) {
+            return null;
+        }
+        // F-P-25-29: a snapshot is trusted because it was VERIFIED; if
+        // its content no longer passes the schema (tampered or corrupt
+        // in a shape-preserving way) it must not be served as the last
+        // valid config on the resolve fallback path either.
+        $errors = $this->validateSchema($data['effective']);
+        if ($errors) {
+            Log::error('[ops-registry] verified snapshot fails schema validation; refusing to serve it', ['version' => $version, 'errors' => $errors]);
+            return null;
+        }
+        return $data['effective'];
     }
 
     // ------------------------------------------------------------------
@@ -783,6 +849,12 @@ class OpsRegistryService
     {
         $public = $this->publicConfig($config);
         $json = json_encode($public, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        if ($json === false) {
+            // F-P-25-30: invalid UTF-8 used to produce the broken JS
+            // 'window.__SUZU_OPS__ = ;' and generateArtifacts wrote it
+            // to disk as a normal artifact.
+            throw new OpsRegistryException('runtime-config payload is not JSON-encodable: ' . json_last_error_msg());
+        }
         // FP-27: the public artifact carries no build comments - internal
         // tool names must not ship in it; version and payload live in the JSON.
         return 'window.__SUZU_OPS__ = ' . $json . ";\n";
@@ -832,15 +904,55 @@ class OpsRegistryService
         if (isset($targets['autoheal'])) {
             $contents[$targets['autoheal']] = $this->renderAutohealDomainsPhp($config);
         }
-        foreach ($contents as $path => $content) {
-            $dir = dirname($path);
-            if (!is_dir($dir) || !is_writable($dir)) {
-                throw new OpsRegistryException("artifact directory is not writable: {$dir}");
+        // F-P-25-27: stage every artifact first, back up the current
+        // pair, then rename as a pair — a failure part-way rolls the
+        // already-replaced artifact back so consumers never read a
+        // mixed-version runtime/autoheal combination.
+        $staged = [];
+        $backups = [];
+        try {
+            foreach ($contents as $path => $content) {
+                $dir = dirname($path);
+                if (!is_dir($dir) || !is_writable($dir)) {
+                    throw new OpsRegistryException("artifact directory is not writable: {$dir}");
+                }
+                $tmp = $path . '.tmp' . getmypid();
+                if (file_put_contents($tmp, $content, LOCK_EX) === false) {
+                    @unlink($tmp);
+                    throw new OpsRegistryException("cannot write artifact: {$path}");
+                }
+                $staged[$path] = $tmp;
             }
-            $tmp = $path . '.tmp' . getmypid();
-            if (file_put_contents($tmp, $content, LOCK_EX) === false || !rename($tmp, $path)) {
+            foreach ($staged as $path => $tmp) {
+                $backups[$path] = is_file($path) ? $path . '.bak' . getmypid() : null;
+                if ($backups[$path] !== null && !copy($path, $backups[$path])) {
+                    throw new OpsRegistryException("cannot back up artifact: {$path}");
+                }
+            }
+            foreach ($staged as $path => $tmp) {
+                if (!rename($tmp, $path)) {
+                    throw new OpsRegistryException("cannot write artifact: {$path}");
+                }
+                unset($staged[$path]);
+            }
+        } catch (\Throwable $e) {
+            foreach ($backups as $path => $backup) {
+                if ($backup !== null && is_file($backup)) {
+                    @copy($backup, $path);
+                } elseif ($backup === null && !isset($staged[$path])) {
+                    // Did not exist before and was already renamed in.
+                    @unlink($path);
+                }
+            }
+            throw $e instanceof OpsRegistryException ? $e : new OpsRegistryException($e->getMessage(), 0, $e);
+        } finally {
+            foreach ($staged as $tmp) {
                 @unlink($tmp);
-                throw new OpsRegistryException("cannot write artifact: {$path}");
+            }
+            foreach ($backups as $backup) {
+                if ($backup !== null) {
+                    @unlink($backup);
+                }
             }
         }
     }

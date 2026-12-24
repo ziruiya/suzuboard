@@ -103,6 +103,14 @@ class NodeRegistry
         // Add newly assigned nodes (via add() to close any stale standalone connection)
         foreach ($newNodeIds as $nodeId) {
             self::add($nodeId, $conn);
+            // F-P-25-15: a node re-bound to this machine must leave the
+            // previous machine connection's reuse list, otherwise that
+            // list keeps serving/closing semantics for a migrated node.
+            foreach (self::$machineConnections as $other) {
+                if ($other !== $conn && !empty($other->machineNodeIds)) {
+                    $other->machineNodeIds = array_values(array_diff($other->machineNodeIds, [$nodeId]));
+                }
+            }
         }
 
         $conn->machineNodeIds = $newNodeIds;
@@ -133,8 +141,11 @@ class NodeRegistry
 
         if ($revisionKey !== null && is_int($revision)) {
             // A dropped sync.nodes message can leave a stale machine mapping.
-            if (isset($conn->machineId) && !Server::query()->useWritePdo()
-                ->whereKey($nodeId)->where('machine_id', $conn->machineId)->where('enabled', true)->exists()) {
+            // F-P-25-14: the exists() probe is cached per connection for a
+            // few seconds (it ran once per revisioned frame) and a DB
+            // failure degrades to a logged refusal instead of escaping
+            // the send path and tearing down connection handling.
+            if (isset($conn->machineId) && !self::machineMappingValid($conn, $nodeId)) {
                 return false;
             }
 
@@ -193,6 +204,24 @@ class NodeRegistry
             $data = NodeCredentialService::withoutKeyContent($data);
         }
         return $data;
+    }
+
+    private static function machineMappingValid(TcpConnection $conn, int $nodeId): bool
+    {
+        $cacheKey = $nodeId . '@' . $conn->machineId;
+        $cached = $conn->machineMappingCache[$cacheKey] ?? null;
+        if ($cached !== null && (time() - $cached[0]) < 5) {
+            return $cached[1];
+        }
+        try {
+            $valid = Server::query()->useWritePdo()
+                ->whereKey($nodeId)->where('machine_id', $conn->machineId)->where('enabled', true)->exists();
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('[NodeRegistry] machine mapping check failed; refusing frame', ['node_id' => $nodeId, 'error' => $e->getMessage()]);
+            return false;
+        }
+        $conn->machineMappingCache[$cacheKey] = [time(), $valid];
+        return $valid;
     }
 
     private static function confirm(TcpConnection $conn, string $key, int $nodeId, string $domain, int $revision): void

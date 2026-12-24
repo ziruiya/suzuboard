@@ -43,12 +43,23 @@ class NodeCredentialService
     {
         $now ??= time();
         $plain = self::generate();
-        $update = ["node_token_hash" => self::hash($plain)];
-        if (!empty($node->node_token_hash)) {
-            $update["node_token_prev_hash"] = $node->node_token_hash;
-            $update["node_token_prev_expires_at"] = $now + self::PREV_GRACE_SECONDS;
-        }
-        $node->forceFill($update)->save();
+        // F-P-25-13: the read-modify-write now runs in a transaction
+        // against a row-locked fresh copy, so two concurrent rotations
+        // serialise instead of the later writer clobbering the prev
+        // slot with a stale in-memory hash and breaking the grace chain.
+        // (Schema note: there is still exactly one prev slot — a second
+        // rotation inside the grace window retires the oldest token.
+        // Widening that needs a schema change; see build report.)
+        \Illuminate\Support\Facades\DB::transaction(function () use ($node, $plain, $now) {
+            $fresh = Server::query()->lockForUpdate()->find($node->id) ?? $node;
+            $update = ["node_token_hash" => self::hash($plain)];
+            if (!empty($fresh->node_token_hash)) {
+                $update["node_token_prev_hash"] = $fresh->node_token_hash;
+                $update["node_token_prev_expires_at"] = $now + self::PREV_GRACE_SECONDS;
+            }
+            $fresh->forceFill($update)->save();
+            $node->forceFill($update);
+        });
         return $plain;
     }
 
@@ -88,8 +99,20 @@ class NodeCredentialService
     public static function legacyDeadlinePassed(?int $now = null): bool
     {
         $until = admin_setting("server_token_legacy_until");
+        if ($until === null || $until === '') {
+            return false; // no deadline configured: transition still open
+        }
         if (!is_numeric($until)) {
-            return false;
+            // F-P-25-12: a configured-but-non-numeric deadline (e.g. a
+            // date string typed into the numeric field) used to fail
+            // open forever. Parse a date string if possible; anything
+            // unparseable fails closed with a warning, never open-ended.
+            $parsed = is_string($until) ? strtotime($until) : false;
+            if ($parsed === false) {
+                \Illuminate\Support\Facades\Log::warning('[NodeCredential] server_token_legacy_until is not numeric or a parseable date; treating the legacy deadline as passed', ['value' => $until]);
+                return true;
+            }
+            $until = $parsed;
         }
         $now ??= time();
         return $now > (int) $until;
@@ -122,6 +145,25 @@ class NodeCredentialService
     {
         if (isset($config['cert_config']) && is_array($config['cert_config'])) {
             unset($config['cert_config']['key_content']);
+        }
+        // F-P-25-09: the projection can also carry two other classes of
+        // private key material that previously had no stripping path at
+        // all — the REALITY private_key and the ECH key inside
+        // tls_settings. Strip them here (top level and one 'config'
+        // nesting level, the shape snapshot consumers pass in) so every
+        // caller using this single stripping tool is fully covered.
+        $strip = static function (array $cfg): array {
+            if (isset($cfg['tls_settings']) && is_array($cfg['tls_settings'])) {
+                unset($cfg['tls_settings']['private_key']);
+                if (isset($cfg['tls_settings']['ech']) && is_array($cfg['tls_settings']['ech'])) {
+                    unset($cfg['tls_settings']['ech']['key']);
+                }
+            }
+            return $cfg;
+        };
+        $config = $strip($config);
+        if (isset($config['config']) && is_array($config['config'])) {
+            $config['config'] = $strip($config['config']);
         }
         return $config;
     }

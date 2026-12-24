@@ -22,6 +22,12 @@ class NodeStateSnapshot
      */
     public static function read(int $nodeId, string $domain, ?callable $allows = null): ?array
     {
+        // F-P-25-16: domain is a closed set. Anything else used to fall
+        // into the users branch, materialising the node's full user
+        // list and minting a revision row under a caller-controlled key.
+        if ($domain !== 'config' && $domain !== 'users') {
+            throw new \InvalidArgumentException("unknown node state domain: {$domain}");
+        }
         $connection = DB::connection();
         if (app('db.transactions')->callbackApplicableTransactions()->contains('connection', $connection->getName())) {
             throw new \LogicException('Node snapshots require a committed database view');
@@ -47,8 +53,14 @@ class NodeStateSnapshot
                 $previous = self::legacyRevision($key);
                 $oldDigest = null;
             } else {
-                [$revision, $oldDigest] = explode(':', $value, 2);
-                $previous = (int) $revision;
+                // F-P-25-17: legacy/malformed values without ':' used to
+                // raise an undefined-key warning and be treated as a
+                // digest change by accident. Parse defensively; the
+                // digest comparison below rewrites the record in the
+                // current "{revision}:{digest}" format (controlled migration).
+                $parts = explode(':', $value, 2);
+                $previous = is_numeric($parts[0]) ? (int) $parts[0] : 0;
+                $oldDigest = $parts[1] ?? null;
             }
 
             $revision = $previous;
@@ -86,10 +98,12 @@ class NodeStateSnapshot
         try {
             return (int) Redis::get($key);
         } catch (\Throwable $e) {
-            // A failed read cannot distinguish a new node from a legacy
-            // counter. Retry bootstrap when Redis is reachable.
-            Log::warning('[NodePush] Legacy revision unavailable', ['key' => $key]);
-            throw $e;
+            // F-P-25-18: the DB record is the authoritative revision
+            // source; Redis only seeds a pre-upgrade counter. A Redis
+            // outage must not fail every first read for new nodes —
+            // degrade to a zero seed and keep serving from the DB.
+            Log::warning('[NodePush] Legacy revision unavailable; seeding from 0', ['key' => $key, 'error' => $e->getMessage()]);
+            return 0;
         }
     }
 }
