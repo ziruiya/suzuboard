@@ -76,8 +76,12 @@ class Ss2022ServerKeyTest extends TestCase
     {
         $a = $this->makeSsNode('2022-blake3-aes-256-gcm');
         $b = $this->makeSsNode('2022-blake3-aes-256-gcm');
-        // created_at is cast to a unix timestamp int in this model.
-        $this->assertSame($a->created_at, $b->created_at);
+        // created_at is cast to a unix timestamp int in this model;
+        // pin each node to the fixture timestamp independently
+        // (1767294245 = '2026-01-02 03:04:05' Asia/Shanghai) instead
+        // of asserting the two fixture values against each other.
+        $this->assertSame(1767294245, $a->created_at);
+        $this->assertSame(1767294245, $b->created_at);
         $this->assertNotSame($a->ss2022_key, $b->ss2022_key);
 
         $keyA = ServerKeyResolver::effectiveKey($a);
@@ -149,10 +153,17 @@ class Ss2022ServerKeyTest extends TestCase
     public function test_legacy_fallback_matches_the_old_formula_until_backfilled(): void
     {
         $node = $this->clearStoredKey($this->makeSsNode('2022-blake3-aes-128-gcm'));
-        $this->assertSame(
-            Helper::getServerKey($node->created_at, 16),
-            ServerKeyResolver::effectiveKey($node)
-        );
+        // Known vector, derived independently of the implementation:
+        // the legacy formula is base64_encode(substr(md5((string)
+        // $created_at), 0, 16)); this fixture's created_at is the unix
+        // timestamp 1767294245 ('2026-01-02 03:04:05' Asia/Shanghai),
+        // whose md5 hex digest starts 153b40df6e9ab774, giving the
+        // literal below. Pinning the literal -- instead of calling
+        // Helper::getServerKey, the very function the resolver
+        // delegates to -- means a formula change can no longer move
+        // both sides of the assertion at once.
+        $this->assertSame(1767294245, $node->created_at);
+        $this->assertSame('MTUzYjQwZGY2ZTlhYjc3NA==', ServerKeyResolver::effectiveKey($node));
     }
 
     public function test_backfill_command_is_idempotent_and_rollback_reverts(): void

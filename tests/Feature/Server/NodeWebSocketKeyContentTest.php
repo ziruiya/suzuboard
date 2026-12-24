@@ -3,6 +3,7 @@
 namespace Tests\Feature\Server;
 
 use App\Models\Server;
+use App\Models\ServerMachine;
 use App\Services\DeviceStateService;
 use App\Services\NodeCredentialService;
 use App\Services\NodeRegistry;
@@ -196,6 +197,39 @@ class NodeWebSocketKeyContentTest extends TestCase
         $this->assertSame(8443, $frame['data']['config']['server_port'] ?? null);
         $this->assertArrayNotHasKey('key_content', $frame['data']['config']['cert_config'] ?? []);
         $this->assertStringNotContainsString(self::KEY, json_encode($frames));
+    }
+
+    public function test_machine_credential_ws_connection_snapshot_includes_key_content(): void
+    {
+        $machine = ServerMachine::create([
+            'name' => 'MACHINE-WS',
+            'token' => 'machine-token',
+            'is_active' => true,
+        ]);
+        $node = $this->makeServer(['machine_id' => $machine->id]);
+        $frames = [];
+        $conn = $this->recordingConnection($frames);
+        $worker = new NodeWorker('127.0.0.1', 0);
+        $worker->onWebSocketConnect($conn, '/?' . http_build_query([
+            'machine_id' => $machine->id,
+            'token' => 'machine-token',
+        ]));
+        $this->registeredNodeIds[] = (int) $node->id;
+
+        // Machine connections are stamped 'machine' at authentication
+        // time and registered for every node the machine owns.
+        $this->assertSame('machine', $conn->credentialClass);
+        $this->assertSame($conn, NodeRegistry::get((int) $node->id));
+
+        ($conn->onWebSocketConnected)($conn);
+
+        // The WS snapshot path applies the same rule as the HTTP side
+        // (NodeConfigKeyContentTest machine case): the owning machine
+        // receives the full config, key_content included.
+        $frame = $this->configFrame($frames);
+        $this->assertSame(self::KEY, $frame['data']['config']['cert_config']['key_content'] ?? null);
+
+        NodeRegistry::removeMachine((int) $machine->id, $conn);
     }
 
     public function test_unclassified_connection_snapshot_omits_key_content(): void

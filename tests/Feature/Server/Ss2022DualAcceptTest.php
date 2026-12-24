@@ -192,6 +192,9 @@ class Ss2022DualAcceptTest extends TestCase
         // No stored key: backfill must come first.
         $legacy = $this->makeLegacyNode();
         $this->assertNotSame(0, Artisan::call('ss2022:advance-key', ['server' => $legacy->id]));
+        $legacy = $legacy->refresh();
+        $this->assertSame(ServerKeyResolver::STAGE_UNSTAGED, ServerKeyResolver::stage($legacy));
+        $this->assertEmpty($legacy->ss2022_key);
 
         // Stage skipping (1 -> 3) is refused.
         Artisan::call('ss2022:backfill-keys');
@@ -326,17 +329,24 @@ class Ss2022DualAcceptTest extends TestCase
         // F-BFA-1: exactly one UPDATE against v2_server for the
         // backfilled node — key and stage travel in the same write,
         // so no crash can strand the node at "key written, stage 0".
-        $updates = 0;
+        $updates = [];
         DB::listen(function ($query) use (&$updates) {
             if (str_starts_with(strtolower($query->sql), 'update')
                 && str_contains($query->sql, 'v2_server')) {
-                $updates++;
+                $updates[] = $query;
             }
         });
         $this->assertSame(0, Artisan::call('ss2022:backfill-keys'));
 
-        $this->assertSame(1, $updates);
+        $this->assertCount(1, $updates);
         $node = $node->refresh();
+        // The one write must itself carry both fields together -- a
+        // count alone cannot distinguish that from a write that set
+        // only one of them.
+        $this->assertStringContainsString('ss2022_key', $updates[0]->sql);
+        $this->assertStringContainsString('ss2022_key_stage', $updates[0]->sql);
+        $this->assertContains($node->ss2022_key, $updates[0]->bindings);
+        $this->assertContains(ServerKeyResolver::STAGE_DUAL_SUBSCRIPTION_LEGACY, $updates[0]->bindings);
         $this->assertNotEmpty($node->ss2022_key);
         $this->assertSame(ServerKeyResolver::STAGE_DUAL_SUBSCRIPTION_LEGACY, ServerKeyResolver::stage($node));
     }

@@ -2,9 +2,12 @@
 
 namespace Tests\Feature\Server;
 
+use App\Models\Server;
 use App\Models\ServerMachine;
+use App\Support\Setting;
 use App\WebSocket\NodeWorker;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Cache;
 use Mockery;
 use Tests\TestCase;
 use Workerman\Connection\TcpConnection;
@@ -12,6 +15,16 @@ use Workerman\Connection\TcpConnection;
 class PanelDTokenTest extends TestCase
 {
     use RefreshDatabase;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // Same Redis-less test-environment workaround as
+        // NodeCredentialTest: Setting hardcodes the redis cache store.
+        config()->set('cache.stores.redis', ['driver' => 'array']);
+        Cache::forgetDriver('redis');
+        app()->forgetInstance(Setting::class);
+    }
 
     public function test_machine_credentials_fail_closed_across_http_and_websocket(): void
     {
@@ -50,6 +63,38 @@ class PanelDTokenTest extends TestCase
             ]));
             $worker->onWebSocketConnect($conn, '/?' . http_build_query($payload));
         }
+    }
+
+    public function test_valid_machine_and_server_token_credentials_are_accepted(): void
+    {
+        // Positive controls for the fail-closed cases below: correctly
+        // presented credentials must still be accepted, so an
+        // implementation that degenerated into rejecting everything
+        // would fail here.
+        $machine = ServerMachine::create([
+            'name' => 'panel-d-ok-machine',
+            'token' => 'Machine-Token',
+            'is_active' => true,
+        ]);
+        $payload = ['machine_id' => $machine->id, 'token' => 'Machine-Token'];
+
+        $this->postJson('/api/v2/server/machine/nodes', $payload)->assertOk();
+        $this->postJson('/api/v2/server/handshake', $payload)
+            ->assertOk()
+            ->assertJsonPath('websocket.enabled', false);
+
+        admin_setting(['server_token' => 'Server-Token', 'server_ws_enable' => 0]);
+        $this->postJson('/api/v2/server/handshake', ['token' => 'Server-Token'])
+            ->assertOk()
+            ->assertJsonPath('websocket.enabled', false);
+
+        $node = Server::create([
+            'name' => 'panel-d-node', 'type' => Server::TYPE_VMESS, 'host' => '127.0.0.1',
+            'port' => 443, 'server_port' => 443, 'rate' => '1', 'group_id' => [1], 'enabled' => true,
+        ]);
+        $this->postJson('/api/v2/server/report', ['token' => 'Server-Token', 'node_id' => $node->id])
+            ->assertOk()
+            ->assertJson(['data' => true]);
     }
 
     public function test_server_tokens_fail_closed_in_both_middleware_versions(): void

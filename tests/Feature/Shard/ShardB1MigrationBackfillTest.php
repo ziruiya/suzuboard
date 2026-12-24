@@ -208,7 +208,7 @@ class ShardB1MigrationBackfillTest extends TestCase
             ['id' => 1, 'name' => '基础套餐', 'created_at' => time(), 'updated_at' => time()],
             ['id' => 2, 'name' => '高级套餐', 'created_at' => time(), 'updated_at' => time()],
             ['id' => 5, 'name' => '企业专用', 'created_at' => time(), 'updated_at' => time()],
-            ['id' => 8, 'name' => '[STOCK] ENT-JP_TIKTOK-#003', 'created_at' => time(), 'updated_at' => time()],
+            ['id' => 8, 'name' => '[FIXTURE] ENT-GROUP-#008', 'created_at' => time(), 'updated_at' => time()],
         ]);
         DB::table('v2_plan')->insert([
             'id' => 6, 'group_id' => 5, 'name' => 'ent', 'transfer_enable' => 1, 'show' => 0, 'sell' => 0,
@@ -284,13 +284,16 @@ class ShardB1MigrationBackfillTest extends TestCase
 
     private function kitRow(int $group): array
     {
-        $row = ['stock_group_id' => $group, 'sequence' => 1, 'status' => 'stock',
-            'created_at' => now(), 'updated_at' => now()];
-        $cols = Schema::getColumnListing('suzu_enterprise_inventory_kits');
-        if (in_array('purpose_id', $cols, true)) {
-            $row['purpose_id'] = 1;
-        }
-        return $row;
+        // purpose_id is a real column of the kits table (enterprise
+        // inventory migration): assert it exists instead of adapting
+        // to its absence, which would let a migration that dropped
+        // the column pass this whole suite unnoticed.
+        $this->assertTrue(
+            Schema::hasColumn('suzu_enterprise_inventory_kits', 'purpose_id'),
+            'suzu_enterprise_inventory_kits.purpose_id must exist'
+        );
+        return ['stock_group_id' => $group, 'sequence' => 1, 'status' => 'stock',
+            'purpose_id' => 1, 'created_at' => now(), 'updated_at' => now()];
     }
 
     private function log(string $reason, ?int $orderId): void

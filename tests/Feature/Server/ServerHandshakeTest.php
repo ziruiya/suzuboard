@@ -4,8 +4,11 @@ namespace Tests\Feature\Server;
 
 use App\Models\Server;
 use App\Models\ServerMachine;
+use App\Support\Setting;
+use App\WebSocket\NodeWorker;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Cache;
 use Tests\TestCase;
 
 class ServerHandshakeTest extends TestCase
@@ -16,6 +19,11 @@ class ServerHandshakeTest extends TestCase
     {
         parent::setUp();
 
+        // Same Redis-less test-environment workaround as
+        // NodeCredentialTest: Setting hardcodes the redis cache store.
+        config()->set('cache.stores.redis', ['driver' => 'array']);
+        Cache::forgetDriver('redis');
+        app()->forgetInstance(Setting::class);
         config()->set('app.key', 'base64:' . base64_encode(str_repeat('a', 32)));
         admin_setting([
             'server_token' => 'server-token',
@@ -29,7 +37,21 @@ class ServerHandshakeTest extends TestCase
             'token' => 'server-token',
         ]);
 
-        $response->assertOk()->assertJsonStructure(['websocket' => ['enabled']]);
+        $response->assertOk()
+            ->assertJsonStructure(['websocket' => ['enabled']])
+            ->assertJsonPath('websocket.enabled', false);
+    }
+
+    public function test_v2_handshake_reports_websocket_enabled_with_live_worker_heartbeat(): void
+    {
+        admin_setting(['server_ws_enable' => 1]);
+        Cache::put(NodeWorker::HEARTBEAT_CACHE_KEY, time(), 60);
+
+        $this->postJson('/api/v2/server/handshake', [
+            'token' => 'server-token',
+        ])->assertOk()
+            ->assertJsonPath('websocket.enabled', true)
+            ->assertJsonPath('websocket.ws_url', 'ws://localhost/ws');
     }
 
     public function test_v2_handshake_rejects_invalid_token(): void
@@ -95,7 +117,9 @@ class ServerHandshakeTest extends TestCase
             'token' => 'machine-token',
         ]);
 
-        $response->assertOk();
+        $response->assertOk()
+            ->assertJsonStructure(['websocket' => ['enabled']])
+            ->assertJsonPath('websocket.enabled', false);
     }
 
     public function test_v2_machine_report_requires_node_id(): void

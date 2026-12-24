@@ -133,6 +133,7 @@ class NodeCertCredentialTest extends TestCase
         $config = CertCredentialReference::dnsCertConfig('hkb.example.test');
 
         $this->assertArrayNotHasKey('dns_env', $config);
+        $this->assertFalse(CertCredentialReference::isComplete($config));
     }
 
     public function test_domain_outside_all_zones_issues_no_credential(): void

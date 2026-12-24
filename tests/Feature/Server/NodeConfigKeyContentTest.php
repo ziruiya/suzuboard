@@ -173,14 +173,14 @@ class NodeConfigKeyContentTest extends TestCase
         $other = $this->makeServer();
 
         // A machine credential is bound to the nodes it owns: asking for
-        // another node's config must be refused or, at minimum, stripped.
+        // another node's config is refused outright (400, no config at
+        // all) -- not merely stripped of key_content.
         $response = $this->v2Config(['machine_id' => $machine->id, 'token' => 'machine-token', 'node_id' => $other->id]);
 
+        $response->assertStatus(400)
+            ->assertJsonPath('message', 'Node not found on this machine');
+        $this->assertArrayNotHasKey('cert_config', $response->json() ?? []);
         $this->assertStringNotContainsString(self::KEY, $response->getContent());
-        $this->assertTrue(
-            $response->getStatusCode() !== 200 || !isset($response->json('cert_config')['key_content']),
-            'machine credential received another node key_content (status ' . $response->getStatusCode() . ')'
-        );
 
         // Sanity: the owned node still receives its full config.
         $this->v2Config(['machine_id' => $machine->id, 'token' => 'machine-token', 'node_id' => $owned->id])

@@ -4,6 +4,7 @@ namespace Tests\Feature\Server;
 
 use App\Models\Server;
 use App\Services\NodeCredentialService;
+use App\Services\NodeRegistry;
 use App\WebSocket\NodeWorker;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
@@ -18,9 +19,8 @@ class NodeCredentialTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        // App\Support\Setting hardcodes Cache::store('redis'); the test
-        // environment has no Redis (same reason ServerHandshakeTest is an
-        // environmental baseline failure), so back that store with array.
+        // App\Support\Setting hardcodes Cache::store('redis'); back that
+        // store with array so the suite runs without a Redis server.
         // Pattern copied from AgentNodeVisibilityTest.
         config()->set('cache.stores.redis', ['driver' => 'array']);
         \Illuminate\Support\Facades\Cache::forgetDriver('redis');
@@ -184,6 +184,13 @@ class NodeCredentialTest extends TestCase
             'data' => ['message' => 'invalid token'],
         ]));
         $worker->onWebSocketConnect($conn, '/?' . http_build_query(['token' => $plainA, 'node_id' => $b->id]));
+
+        // The rejection must be side-effect free: the connection was
+        // never registered for either node, so it holds no node
+        // session state in the registry.
+        $this->assertNull(NodeRegistry::get((int) $b->id));
+        $this->assertNull(NodeRegistry::get((int) $a->id));
+        $this->assertSame(0, NodeRegistry::count());
     }
 
     public function test_handshake_without_node_still_accepts_global_token(): void
