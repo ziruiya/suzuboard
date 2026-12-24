@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Server;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use App\Utils\CacheKey;
 
 /**
@@ -80,7 +81,20 @@ class GovSpeedEnforcementService
      */
     private function decisionExpired(int $now): bool
     {
-        return $this->transactionNow() - $now > (int) config('gov.decision_validity_seconds');
+        // F-P-21-01: a missing/invalid validity config must never
+        // collapse to 0 — with validity 0 every decision older than
+        // one second is "expired" and all four state-write paths
+        // silently discard their rounds (fail-closed governance
+        // outage with no signal). Fall back to the frozen design
+        // default (config/gov.php ships 120) and say so in the log.
+        $validity = config('gov.decision_validity_seconds');
+        if (!is_numeric($validity) || (int) $validity <= 0) {
+            Log::warning('governance: gov.decision_validity_seconds missing or invalid, falling back to 120', [
+                'configured' => $validity,
+            ]);
+            $validity = 120;
+        }
+        return $this->transactionNow() - $now > (int) $validity;
     }
 
     public function evaluate(?int $now = null): array
@@ -164,8 +178,13 @@ class GovSpeedEnforcementService
             }
         }
 
-        $overThreshold = $overThreshold->reject(function ($total, $userId) use ($exemptUsers, $now) {
-            return isset($exemptUsers[$userId]) || $this->suppressionUntil((int) $userId, $now) !== null;
+        // F-P-21-02: suppression is resolved for all candidates in
+        // two batched queries (overrides + latest audit event per
+        // override), not one suppressionUntil() call per candidate
+        // (which cost two queries per user on the main path).
+        $suppressed = $this->suppressionUntilBatch($overThreshold->keys()->map(fn ($id) => (int) $id)->all(), $now);
+        $overThreshold = $overThreshold->reject(function ($total, $userId) use ($exemptUsers, $suppressed) {
+            return isset($exemptUsers[$userId]) || ($suppressed[(int) $userId] ?? null) !== null;
         });
         foreach ($overThreshold as $userId => $total) {
             if ($limitedByUser->has($userId)) {
@@ -257,6 +276,14 @@ class GovSpeedEnforcementService
             if ($now < (int) $row->evaluated_at) {
                 return ['released' => false, 'reason' => 'stale_decision'];
             }
+            // F-P-21-03: the bounded-validity invariant in the class
+            // header ("every decision has a bounded validity") binds
+            // this path too — the other four write paths all check
+            // decisionExpired; the admin release was the only one
+            // missing it.
+            if ($this->decisionExpired($now)) {
+                return ['released' => false, 'reason' => 'stale_decision'];
+            }
 
             $expiresAt = (int) $row->expires_at;
             DB::table('suzu_gov_speed_overrides')->where('id', $row->id)->update([
@@ -275,6 +302,42 @@ class GovSpeedEnforcementService
     {
         $row = DB::table('suzu_gov_speed_overrides')->where('user_id', $userId)->first();
         return $this->suppressionUntilForRow($row, $now);
+    }
+
+    /**
+     * Batched twin of suppressionUntil() (F-P-21-02): same semantics
+     * (RELEASED row whose original expiry is still ahead AND whose
+     * latest audit event for the current generation is
+     * admin_released), resolved for many users with two queries.
+     *
+     * @return array<int, int|null> user_id => suppressed_until
+     */
+    private function suppressionUntilBatch(array $userIds, int $now): array
+    {
+        if (!$userIds) {
+            return [];
+        }
+        $rows = DB::table('suzu_gov_speed_overrides')->whereIn('user_id', $userIds)->get();
+        $released = $rows->filter(fn ($row) => $row->status === 'RELEASED' && (int) $row->expires_at > $now);
+        if ($released->isEmpty()) {
+            return [];
+        }
+        $latestEvent = [];
+        DB::table('suzu_gov_speed_audit')
+            ->whereIn('override_id', $released->pluck('id')->all())
+            ->orderByDesc('id')->get(['override_id', 'generation', 'event'])
+            ->each(function ($audit) use (&$latestEvent) {
+                // Rows arrive newest-first; the first sighting per
+                // (override, generation) is the latest event.
+                $latestEvent[$audit->override_id . ':' . $audit->generation] ??= $audit->event;
+            });
+        $result = [];
+        foreach ($released as $row) {
+            $result[(int) $row->user_id] = ($latestEvent[$row->id . ':' . $row->generation] ?? null) === 'admin_released'
+                ? (int) $row->expires_at
+                : null;
+        }
+        return $result;
     }
 
     private function suppressionUntilForRow(?object $row, int $now): ?int
@@ -314,19 +377,32 @@ class GovSpeedEnforcementService
 
     private function auditSkip(int $now, string $reason): void
     {
-        $recent = DB::table('suzu_gov_speed_audit')
-            ->where('event', 'evaluation_skipped')
-            ->where('detail', $reason)
-            ->where('created_at', '>', $now - 600)
-            ->exists();
-        if ($recent) {
-            return;
+        // F-P-21-04: the exists-then-insert dedupe was a non-atomic
+        // check-then-act — two concurrent evaluate() rounds could
+        // both pass the exists check and double-write the skip row
+        // (the audit table has no unique constraint to catch it).
+        // Serialise the check+insert under a cache lock keyed by the
+        // reason; a round that cannot take the lock in time stands
+        // down (another round is recording the same skip).
+        try {
+            Cache::lock('gov_audit_skip_' . hash('sha256', $reason), 10)->block(5, function () use ($now, $reason) {
+                $recent = DB::table('suzu_gov_speed_audit')
+                    ->where('event', 'evaluation_skipped')
+                    ->where('detail', $reason)
+                    ->where('created_at', '>', $now - 600)
+                    ->exists();
+                if ($recent) {
+                    return;
+                }
+                DB::table('suzu_gov_speed_audit')->insert([
+                    'event' => 'evaluation_skipped',
+                    'detail' => $reason,
+                    'created_at' => $now,
+                ]);
+            });
+        } catch (\Illuminate\Contracts\Cache\LockTimeoutException) {
+            // Another executor is recording this skip concurrently.
         }
-        DB::table('suzu_gov_speed_audit')->insert([
-            'event' => 'evaluation_skipped',
-            'detail' => $reason,
-            'created_at' => $now,
-        ]);
     }
 
     /**
@@ -585,34 +661,47 @@ class GovSpeedEnforcementService
         }
         $groupIds = $limitedUsers->pluck('group_id')->unique();
         $alerts = 0;
-        $nodes = Server::query()->where('enabled', true)->get();
-        foreach ($nodes as $node) {
-            $nodeGroups = collect($node->group_ids ?? []);
-            if ($nodeGroups->intersect($groupIds)->isEmpty()) {
-                continue;
-            }
-            $metrics = Cache::get(CacheKey::get('SERVER_' . strtoupper($node->type) . '_METRICS', $node->id));
-            if (!is_array($metrics)) {
-                continue; // node not reporting; liveness is patrolled elsewhere
-            }
-            if (($metrics['speed_limiter']['bps_supported'] ?? false) === true) {
-                continue;
-            }
-            $detail = json_encode(['node_id' => (int) $node->id, 'machine_id' => $node->machine_id ? (int) $node->machine_id : null]);
-            $recent = DB::table('suzu_gov_speed_audit')
+        // F-P-21-05: nodes are walked in chunks (never one unbounded
+        // get() of every enabled node) and the per-node "alerted in
+        // the last 24h" exists() probes are replaced by ONE batched
+        // lookup of recent alert details, so a round's cost no
+        // longer grows per node x per query.
+        $candidateDetails = [];
+        Server::query()->where('enabled', true)
+            ->select(['id', 'type', 'machine_id', 'group_ids'])
+            ->chunkById(200, function ($nodes) use ($groupIds, &$candidateDetails) {
+                foreach ($nodes as $node) {
+                    $nodeGroups = collect($node->group_ids ?? []);
+                    if ($nodeGroups->intersect($groupIds)->isEmpty()) {
+                        continue;
+                    }
+                    $metrics = Cache::get(CacheKey::get('SERVER_' . strtoupper($node->type) . '_METRICS', $node->id));
+                    if (!is_array($metrics)) {
+                        continue; // node not reporting; liveness is patrolled elsewhere
+                    }
+                    if (($metrics['speed_limiter']['bps_supported'] ?? false) === true) {
+                        continue;
+                    }
+                    $candidateDetails[] = json_encode(['node_id' => (int) $node->id, 'machine_id' => $node->machine_id ? (int) $node->machine_id : null]);
+                }
+            });
+        if ($candidateDetails) {
+            $alreadyAlerted = DB::table('suzu_gov_speed_audit')
                 ->where('event', 'bps_downgrade_alert')
-                ->where('detail', $detail)
+                ->whereIn('detail', $candidateDetails)
                 ->where('created_at', '>', $now - 86400)
-                ->exists();
-            if ($recent) {
-                continue;
+                ->pluck('detail')->flip();
+            foreach ($candidateDetails as $detail) {
+                if ($alreadyAlerted->has($detail)) {
+                    continue;
+                }
+                DB::table('suzu_gov_speed_audit')->insert([
+                    'event' => 'bps_downgrade_alert',
+                    'detail' => $detail,
+                    'created_at' => $now,
+                ]);
+                $alerts++;
             }
-            DB::table('suzu_gov_speed_audit')->insert([
-                'event' => 'bps_downgrade_alert',
-                'detail' => $detail,
-                'created_at' => $now,
-            ]);
-            $alerts++;
         }
         return $alerts;
     }

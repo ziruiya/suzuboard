@@ -98,7 +98,14 @@ class Mappings
 
     private function current(LogEntry $entry): ?LogEntryMapping
     {
-        return LogEntryMapping::query()->confirmed()->where('entry_id', $entry->getKey())->whereNull('valid_to')->first();
+        // F-P-21-16: deterministic pick when corrupt data leaves
+        // several open mappings — the newest effective mapping
+        // (greatest valid_from, then greatest key) is the current
+        // one, instead of whichever row the storage engine happens
+        // to return first. appendLocked's close step and
+        // candidates()' baseline both depend on this choice.
+        return LogEntryMapping::query()->confirmed()->where('entry_id', $entry->getKey())->whereNull('valid_to')
+            ->orderByDesc('valid_from')->orderByDesc('mapping_id')->first();
     }
 
     private function appendLocked(LogEntry $entry, ?LogEntryMapping $current, array $mapping): LogEntryMapping
@@ -113,8 +120,19 @@ class Mappings
         }
 
         $next = new LogEntryMapping();
+        // F-P-21-15: forceFill bypasses the model's mass-assignment
+        // guard, so the caller-supplied array is whitelisted here:
+        // only the fields the admin mapping form may set survive.
+        // Without this, a caller could inject id / provenance /
+        // mapping_confidence / created_by directly and forge the
+        // mapping's trust markers (the one caller today,
+        // Log0Controller::appendMapping, validates exactly this
+        // field set before calling).
         $next->forceFill([
-            ...$mapping,
+            ...array_intersect_key($mapping, array_flip([
+                'entry_ip', 'ingress_port', 'relay_rule_id', 'backend_node_id',
+                'backend_port', 'valid_from', 'provenance', 'mapping_confidence', 'created_by',
+            ])),
             'entry_id' => $entry->getKey(),
             'valid_to' => null,
             'created_at' => now('UTC')->format('Y-m-d H:i:s'),

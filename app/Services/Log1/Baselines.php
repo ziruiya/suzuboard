@@ -80,6 +80,15 @@ class Baselines
 
     public static function rank(array $sorted, float $quantile): int|float|null
     {
-        return $sorted ? $sorted[(int) ceil(count($sorted) * $quantile) - 1] : null;
+        if (!$sorted) {
+            return null;
+        }
+        // F-P-21-21: clamp the quantile into (0, 1] locally instead
+        // of trusting config (Anomalies passes log1.*_quantile
+        // straight through). quantile <= 0 used to index -1 —
+        // undefined key, warning, null — and quantile > 1 indexed
+        // past the end the same way.
+        $quantile = max(0.01, min(1.0, $quantile));
+        return $sorted[(int) ceil(count($sorted) * $quantile) - 1];
     }
 }

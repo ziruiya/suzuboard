@@ -9,8 +9,9 @@ use Illuminate\Support\Str;
 /**
  * Self-hosted image captcha for the App "local" captcha mode (AUD-001).
  *
- * The challenge answer is only ever stored server-side as a SHA-256
- * hash in the cache; the client receives an id plus a PNG data URI.
+ * The challenge answer is only ever stored server-side as an
+ * HMAC-SHA-256 (keyed with the app key and bound to the challenge
+ * id) in the cache; the client receives an id plus a PNG data URI.
  * Challenges live for TTL_SECONDS and are single-use: any verify
  * attempt (right or wrong) consumes the challenge, so one challenge
  * buys exactly one guess.
@@ -36,7 +37,7 @@ class LocalCaptchaService
     public const RESULT_INVALID = 'invalid';
     public const RESULT_EXPIRED = 'expired';
 
-    private const IMAGE_WIDTH = 140;
+    private const IMAGE_WIDTH = 176;
     private const IMAGE_HEIGHT = 52;
     private const GLYPH_SCALE = 4;
 
@@ -101,7 +102,7 @@ class LocalCaptchaService
         $id = Str::random(40);
         Cache::put(
             CacheKey::get('LOCAL_CAPTCHA_CHALLENGE', $id),
-            $this->hashAnswer($code),
+            $this->hashAnswer($id, $code),
             self::TTL_SECONDS
         );
 
@@ -134,14 +135,20 @@ class LocalCaptchaService
             return self::RESULT_EXPIRED;
         }
 
-        return hash_equals($stored, $this->hashAnswer($answer))
+        return hash_equals($stored, $this->hashAnswer($id, $answer))
             ? self::RESULT_OK
             : self::RESULT_INVALID;
     }
 
-    private function hashAnswer(string $answer): string
+    private function hashAnswer(string $id, string $answer): string
     {
-        return hash('sha256', strtoupper(trim($answer)));
+        // F-P-21-14: the answer space is small enough that a bare
+        // SHA-256 of the answer is offline-reversible from any cache
+        // dump (enumerate the whole space, match hashes). Key the
+        // hash with the app key and bind it to the challenge id, so
+        // a leaked cache snapshot yields nothing without the key
+        // and precomputed tables do not transfer across challenges.
+        return hash_hmac('sha256', $id . ':' . strtoupper(trim($answer)), (string) config('app.key'));
     }
 
     /**

@@ -114,12 +114,20 @@ class GuestSupportService
      */
     public function submit(string $email, string $message): array
     {
-        $existing = User::byEmail($email)->first();
-        if ($existing && !GuestIdentity::isGuest($existing->id)) {
-            throw new ApiException(__('This email is already registered, please log in to contact support'));
-        }
-
-        return DB::transaction(function () use ($email, $message, $existing) {
+        return DB::transaction(function () use ($email, $message) {
+            // F-P-21-11: the registered-account check and the guest
+            // lookup used to run OUTSIDE the transaction on a stale
+            // snapshot (check-then-act): two concurrent submits for
+            // the same new email both saw "no user" and both walked
+            // into createGuestUser, the loser surfacing a raw DB
+            // unique-constraint error instead of a clean outcome.
+            // The lookup now happens inside the transaction under a
+            // row lock, so the second submit serialises behind the
+            // first and sees the committed guest row.
+            $existing = User::byEmail($email)->lockForUpdate()->first();
+            if ($existing && !GuestIdentity::isGuest($existing->id)) {
+                throw new ApiException(__('This email is already registered, please log in to contact support'));
+            }
             $user = $existing ?? $this->createGuestUser($email);
 
             $ticketService = new TicketService();
@@ -196,25 +204,36 @@ class GuestSupportService
             if (!$user) {
                 return;
             }
+            $doorbellKey = CacheKey::get('GUEST_SUPPORT_DOORBELL', (string) $ticket->id);
             $sent = Cache::add(
-                CacheKey::get('GUEST_SUPPORT_DOORBELL', (string) $ticket->id),
+                $doorbellKey,
                 time(),
                 self::DOORBELL_INTERVAL
             );
             if (!$sent) {
                 return;
             }
-            SendEmailJob::dispatch([
-                'email' => $user->email,
-                'event_key' => 'guest_support_reply',
-                'template_name' => 'notify',
-                'template_value' => [
-                    'name' => admin_setting('app_name', 'Suzu'),
-                    'content' => MailEventRegistry::contentFor('guest_support_reply', 'zh'),
-                    'content_en' => MailEventRegistry::contentFor('guest_support_reply', 'en'),
-                    'url' => admin_setting('app_url')
-                ]
-            ]);
+            try {
+                SendEmailJob::dispatch([
+                    'email' => $user->email,
+                    'event_key' => 'guest_support_reply',
+                    'template_name' => 'notify',
+                    'template_value' => [
+                        'name' => admin_setting('app_name', 'Suzu'),
+                        'content' => MailEventRegistry::contentFor('guest_support_reply', 'zh'),
+                        'content_en' => MailEventRegistry::contentFor('guest_support_reply', 'en'),
+                        'url' => admin_setting('app_url')
+                    ]
+                ]);
+            } catch (\Throwable $dispatchError) {
+                // F-P-21-12: the throttle slot was claimed BEFORE
+                // dispatch; a dispatch failure used to leave the
+                // slot consumed, silently losing this ticket's
+                // reply notification for a full hour. Release the
+                // slot so the next staff reply can retry the bell.
+                Cache::forget($doorbellKey);
+                throw $dispatchError;
+            }
         } catch (\Throwable $e) {
             Log::warning('guest support doorbell failed: ' . $e->getMessage());
         }

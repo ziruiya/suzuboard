@@ -76,7 +76,7 @@ class Rollups
                 }
                 if ($round['success'] !== null) {
                     $successes[] = $round['success'];
-                    // Only successes in the last six buckets can be later than
+                    // Only successes in the last seven buckets can be later than
                     // the start of a newly confirmed failure.
                     if (count($successes) > 7) {
                         array_shift($successes);
@@ -204,8 +204,14 @@ class Rollups
                 $date = $local->toDateString();
                 $days[$date][] = $round;
                 if ($round['failed'] !== null) {
-                    $first = CarbonImmutable::parse($round['failed'], 'UTC')->setTimezone('Asia/Shanghai');
-                    $failures[$first->toDateString()][$first->format('H:i')] = true;
+                    // F-P-21-18: a failed minute belongs to exactly
+                    // one CST day — the day of the round minute that
+                    // confirmed it (the same $date its round is
+                    // bucketed under above). The failure timestamp
+                    // itself points five minutes earlier and can fall
+                    // on the previous CST day; keying by it as well
+                    // double-counted the minute on both days whenever
+                    // the pair straddled CST midnight.
                     $failures[$date][$local->format('H:i')] = true;
                 }
             }
@@ -236,13 +242,24 @@ class Rollups
                 $ips[$sample->target_ip] = true;
             }
         }
+        // F-P-21-19: when the id list does not fit the 255-char
+        // column, mark the truncation explicitly ('…' suffix,
+        // budgeted inside the 255) instead of silently cutting —
+        // readers must be able to tell "these were all the events"
+        // from "the list was truncated".
         $eventIds = '';
+        $truncated = false;
         foreach ($events as $id) {
             $next = $eventIds === '' ? $id : $eventIds . ',' . $id;
             if (strlen($next) > 255) {
+                $truncated = true;
                 break;
             }
             $eventIds = $next;
+        }
+        if ($truncated) {
+            $suffix = ',…';
+            $eventIds = rtrim(substr($eventIds, 0, 255 - strlen($suffix)), ',') . $suffix;
         }
 
         LogEntryDaily::query()->upsert([[

@@ -187,7 +187,29 @@ class GovUsageProjector
         $usageService = app(GovUsageService::class);
         $rawData = $usageService->rawBatchData($batch->batch_identity);
         $events = [];
-        foreach (json_decode($batch->applied_deltas, true, 512, JSON_THROW_ON_ERROR) as $userId => [$up, $down]) {
+        foreach (json_decode($batch->applied_deltas, true, 512, JSON_THROW_ON_ERROR) as $userId => $delta) {
+            // F-P-21-07: validate the fallback delta with the same
+            // strictness GovUsageService::rawUserBytes applies to
+            // the raw path (a two-element list of integral,
+            // non-negative, bounded numerics). The old destructuring
+            // accepted any shape silently: a malformed delta raised
+            // PHP warnings and landed null bytes in the event row
+            // (or, under strict mode, rolled the whole batch back
+            // without the dead-letter quarantine). A malformed delta
+            // is deterministic poison: throwing RuntimeException
+            // routes the batch through run()'s dead-letter path.
+            if (!is_array($delta) || count($delta) !== 2 || !is_numeric($delta[0] ?? null) || !is_numeric($delta[1] ?? null)) {
+                throw new \RuntimeException('governance usage: malformed applied delta for batch '
+                    . $batch->batch_identity . ' user ' . $userId);
+            }
+            [$up, $down] = [$delta[0] + 0, $delta[1] + 0];
+            if ($up != floor($up) || $down != floor($down) || $up < 0 || $down < 0
+                || $up > \App\Services\UserService::MAX_TRAFFIC_DELTA || $down > \App\Services\UserService::MAX_TRAFFIC_DELTA) {
+                throw new \RuntimeException('governance usage: out-of-contract applied delta for batch '
+                    . $batch->batch_identity . ' user ' . $userId);
+            }
+            $up = (int) $up;
+            $down = (int) $down;
             $rawBytes = $rawData !== null ? $usageService->rawUserBytes($rawData, (int) $userId) : null;
             if ($rawBytes !== null) {
                 [$up, $down] = $rawBytes;
@@ -276,6 +298,13 @@ class GovUsageProjector
     {
         if ((int) ($e->errorInfo[1] ?? 0) === 1062) {
             return true; // MySQL ER_DUP_ENTRY
+        }
+        // F-P-21-08: PostgreSQL unique_violation (SQLSTATE 23505),
+        // aligned with GovSpeedEnforcementService::isDuplicateKey —
+        // without it a PG deployment would treat a real duplicate
+        // key as a generic write error and abort the whole run.
+        if ((string) $e->getCode() === '23505') {
+            return true; // PostgreSQL unique_violation
         }
         $message = $e->getMessage();
         return str_contains($message, 'Duplicate entry')

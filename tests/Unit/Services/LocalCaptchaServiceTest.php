@@ -26,7 +26,7 @@ class LocalCaptchaServiceTest extends TestCase
     {
         Cache::put(
             CacheKey::get('LOCAL_CAPTCHA_CHALLENGE', $id),
-            hash('sha256', strtoupper($code)),
+            hash_hmac('sha256', $id . ':' . strtoupper($code), (string) config('app.key')),
             LocalCaptchaService::TTL_SECONDS
         );
     }

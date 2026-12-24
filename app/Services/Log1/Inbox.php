@@ -9,6 +9,25 @@ class Inbox
 {
     public function receive(array $report, CarbonImmutable $received): string
     {
+        // F-P-21-22: validate the report envelope locally instead of
+        // letting missing/mistyped keys surface as ErrorException /
+        // TypeError deep inside digest assembly. A malformed report
+        // is rejected cleanly with InvalidArgumentException before
+        // any state is touched.
+        foreach (['node_id', 'agent_generation', 'window_start_utc'] as $key) {
+            if (!array_key_exists($key, $report)) {
+                throw new \InvalidArgumentException("log1 report missing required key: {$key}");
+            }
+        }
+        if (!is_array($report['category_rows'] ?? null)) {
+            throw new \InvalidArgumentException('log1 report category_rows must be an array');
+        }
+        if (!is_numeric($report['observed_connections'] ?? null)) {
+            throw new \InvalidArgumentException('log1 report observed_connections must be numeric');
+        }
+        if (!is_numeric($report['dropped_total'] ?? null)) {
+            throw new \InvalidArgumentException('log1 report dropped_total must be numeric');
+        }
         $identity = array_intersect_key($report, array_flip(['node_id', 'agent_generation', 'window_start_utc']));
         $payload = array_diff_key($report, $identity, ['dropped_total' => true, 'observed_connections' => true, 'category_rows' => true]);
         $categories = json_encode($report['category_rows'], JSON_THROW_ON_ERROR);
@@ -146,18 +165,33 @@ class Inbox
         if ($prior->isEmpty()) {
             return;
         }
-        $first = $prior->first();
-        $rows = $prior->map(fn ($row) => array_diff_key((array) $row, $slot, [
-            'window_end_utc' => true, 'agent_generation' => true,
-        ]));
-        DB::table('log_m1_inbox')->where($slot)->where('agent_generation', $first->agent_generation)
-            ->update(['report_rows' => json_encode([
-                'window_end_utc' => $first->window_end_utc, 'user_node_rows' => $rows,
-            ], JSON_THROW_ON_ERROR)]);
+        // F-P-21-23: archive PER agent_generation, not just the
+        // first row's. Replaced activity rows can span several
+        // generations (mixed-generation window); the old code wrote
+        // back only the first generation's inbox row and merged all
+        // rows into it, leaving the other generations' inbox rows
+        // without an archive copy once apply() overwrites them.
+        foreach ($prior->groupBy('agent_generation') as $generation => $group) {
+            $first = $group->first();
+            $rows = $group->map(fn ($row) => array_diff_key((array) $row, $slot, [
+                'window_end_utc' => true, 'agent_generation' => true,
+            ]));
+            DB::table('log_m1_inbox')->where($slot)->where('agent_generation', $generation)
+                ->update(['report_rows' => json_encode([
+                    'window_end_utc' => $first->window_end_utc, 'user_node_rows' => $rows->values(),
+                ], JSON_THROW_ON_ERROR)]);
+        }
     }
 
     public function lock(): object
     {
+        // F-P-21-24: the state row is seeded by the log1 migration,
+        // but a missing row (wiped/rebuilt state table) used to make
+        // first() return null straight into the declared object
+        // return type — a TypeError for every caller. Self-heal the
+        // same way GovUsageProjector treats its projection state:
+        // insertOrIgnore the singleton, then lock it.
+        DB::table('log_m1_state')->insertOrIgnore(['id' => 1, 'started_at' => now('UTC')->format('Y-m-d H:i:s')]);
         return DB::table('log_m1_state')->where('id', 1)->lockForUpdate()->first();
     }
 }

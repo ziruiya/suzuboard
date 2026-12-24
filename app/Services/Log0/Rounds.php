@@ -53,7 +53,30 @@ class Rounds
 
         $points = [];
         foreach ($samples as $sample) {
-            $points[$sample->probe_point] = $sample;
+            // F-P-21-20: when one probe point reports several samples
+            // in the same minute, do not let arrival order silently
+            // pick the winner (the old last-write-wins dropped an
+            // earlier conflicting state, so the minute verdict could
+            // diverge from daily()'s all-samples counting). Merge
+            // deterministically, worst-state-wins: a point counts as
+            // healthy only if EVERY sample from it is healthy, and
+            // the merged loss/RTT keep the worst observed values —
+            // the verdict then never claims more health than the
+            // full sample set supports.
+            $existing = $points[$sample->probe_point] ?? null;
+            if ($existing === null) {
+                $points[$sample->probe_point] = $sample;
+                continue;
+            }
+            $existingHealthy = $existing->tcp_state === 'ok' && $existing->handshake_state === 'ok';
+            $sampleHealthy = $sample->tcp_state === 'ok' && $sample->handshake_state === 'ok';
+            if ($existingHealthy && !$sampleHealthy) {
+                $points[$sample->probe_point] = $sample;
+                $existing = $sample;
+            }
+            $existing->loss_pct = max($existing->loss_pct ?? 0, $sample->loss_pct ?? 0);
+            $existing->rtt_ms = max($existing->rtt_ms ?? 0, $sample->rtt_ms ?? 0);
+            $existing->checked_at = max($existing->checked_at, $sample->checked_at);
         }
         $mainlandPoints = count(array_filter(array_keys($points), fn ($point) => str_starts_with($point, 'cn-')));
         $overseasPoints = count($points) - $mainlandPoints;
