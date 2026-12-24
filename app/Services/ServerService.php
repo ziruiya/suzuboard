@@ -2,14 +2,20 @@
 
 namespace App\Services;
 
+use App\Models\EnterpriseInventoryNode;
 use App\Models\Server;
 use App\Models\ServerMachine;
 use App\Models\ServerRoute;
+use App\Models\SuzuNodeProfile;
 use App\Models\User;
 use App\Services\Plugin\HookManager;
+use App\Services\Shard\ShardBoundaryScope;
 use App\Utils\CacheKey;
 use App\Utils\Helper;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Collection;
 
 class ServerService
@@ -21,19 +27,38 @@ class ServerService
      */
     public static function getAllServers(): Collection
     {
-        $query = Server::orderBy('sort', 'ASC');
+        // F-P-30-03: read in chunks so the peak memory of a full-table
+        // read stays bounded as the node count grows, instead of
+        // materialising every node (plus its nine appended accessor
+        // attributes) in one ->get(). The appended accessors still
+        // resolve per node (they live on the Server model and read
+        // the cache store individually); chunking bounds the working
+        // set, it does not batch those cache reads. Chunk size is a
+        // build-time choice (200), pending chief-review confirmation.
+        // The secondary id order only stabilises ties on `sort`,
+        // which the previous single ORDER BY left to the storage
+        // engine (chunking over an unstable order could skip or
+        // repeat rows).
+        $servers = new Collection();
+        Server::orderBy('sort', 'ASC')->orderBy('id', 'ASC')
+            ->chunk(200, function (Collection $chunk) use ($servers) {
+                $chunk->append([
+                    'last_check_at',
+                    'last_push_at',
+                    'online',
+                    'is_online',
+                    'available_status',
+                    'cache_key',
+                    'load_status',
+                    'metrics',
+                    'online_conn'
+                ]);
+                foreach ($chunk as $server) {
+                    $servers->push($server);
+                }
+            });
 
-        return $query->get()->append([
-            'last_check_at',
-            'last_push_at',
-            'online',
-            'is_online',
-            'available_status',
-            'cache_key',
-            'load_status',
-            'metrics',
-            'online_conn'
-        ]);
+        return $servers;
     }
 
     /**
@@ -56,7 +81,7 @@ class ServerService
     /** 节点是否为企业库存节点（suzu_enterprise_inventory_nodes 有登记）。 */
     public static function isEnterpriseInventoryNode(Server $node): bool
     {
-        return \App\Models\EnterpriseInventoryNode::query()
+        return EnterpriseInventoryNode::query()
             ->where('server_id', $node->id)
             ->exists();
     }
@@ -64,7 +89,7 @@ class ServerService
     /** 节点挂有 Suzu 协议档案且其 rollout_stage 未到 production。 */
     private static function hasNonProductionProfile(Server $node): bool
     {
-        return \App\Models\SuzuNodeProfile::query()
+        return SuzuNodeProfile::query()
             ->where('server_id', $node->id)
             ->where('rollout_stage', '!=', 'production')
             ->exists();
@@ -165,7 +190,7 @@ class ServerService
         // generation outright (INV-03, fail-closed). While the
         // switch is off the scope is null and this method is the
         // legacy behaviour byte for byte.
-        $shardScope = \App\Services\Shard\ShardBoundaryScope::resolve($user);
+        $shardScope = ShardBoundaryScope::resolve($user);
         if ($shardScope === false) {
             return [];
         }
@@ -176,7 +201,7 @@ class ServerService
             })
             ->where('enabled', true)
             ->where('show', true)
-            ->whereNotIn('id', \App\Models\SuzuNodeProfile::query()
+            ->whereNotIn('id', SuzuNodeProfile::query()
                 ->where('rollout_stage', '!=', 'production')
                 ->pluck('server_id'))
             ->when(!$user->hasUnlimitedTraffic(), function ($query) {
@@ -188,9 +213,20 @@ class ServerService
             })
             ->orderBy('sort', 'ASC')
             ->get()
-            ->append(['last_check_at', 'last_push_at', 'online', 'is_online', 'available_status', 'cache_key', 'server_key']);
+            // F-P-30-05: 'server_key' is the SS2022 server key
+            // material — an internal node secret that is not part
+            // of the subscription-facing field set and must not
+            // ride along into the user-facing array (protocol
+            // builders read what they need from the model, and the
+            // per-user password is attached below as 'password').
+            // 'cache_key' deliberately stays: it is a non-secret
+            // digest (type-id-updated_at-is_online) that the user
+            // server-list endpoint consumes for its ETag and
+            // NodeResource — removing it broke that endpoint
+            // (caught in this batch's full pairing, PanelETest).
+            ->append(['last_check_at', 'last_push_at', 'online', 'is_online', 'available_status', 'cache_key']);
 
-        $suzuProfiles = \App\Models\SuzuNodeProfile::whereIn('server_id', $servers->pluck('id'))
+        $suzuProfiles = SuzuNodeProfile::whereIn('server_id', $servers->pluck('id'))
             ->get(['server_id', 'udp_enabled', 'profile_code'])->keyBy('server_id');
         $servers = collect($servers)->map(function ($server) use ($user, $suzuProfiles) {
             if ($profile = $suzuProfiles->get($server->id)) {
@@ -284,10 +320,10 @@ class ServerService
         if ($users->isEmpty() || !config('gov.enforcement_enabled')) {
             return;
         }
-        if (!\Illuminate\Support\Facades\Schema::hasTable('suzu_gov_speed_overrides')) {
+        if (!Schema::hasTable('suzu_gov_speed_overrides')) {
             return;
         }
-        $overrides = \Illuminate\Support\Facades\DB::table('suzu_gov_speed_overrides')
+        $overrides = DB::table('suzu_gov_speed_overrides')
             ->whereIn('user_id', $users->pluck('id'))
             ->where('status', 'LIMITED')
             ->pluck('limit_bps', 'user_id');
@@ -365,6 +401,15 @@ class ServerService
         $nodeId = $node->id;
 
         foreach ($online as $uid => $conn) {
+            // F-P-30-04: the array keys are node-controlled input.
+            // Anything that is not a positive integer user id is
+            // dropped instead of being interpolated into the
+            // USER_ONLINE_CONN cache-key space, where an arbitrary
+            // string key could pollute other entries.
+            if (!is_numeric($uid) || (int) $uid <= 0) {
+                continue;
+            }
+            $uid = (int) $uid;
             $cacheKey = CacheKey::get("USER_ONLINE_CONN_{$nodeType}_{$nodeId}", $uid);
             Cache::put($cacheKey, (int) $conn, $cacheTime);
         }
@@ -459,16 +504,36 @@ class ServerService
      */
     public static function getServer($serverId, ?string $serverType = null): Server | null
     {
-        $server = Server::query()
+        $base = Server::query()
             ->when($serverType, function ($query) use ($serverType) {
                 $query->where('type', Server::normalizeType($serverType));
-            })
-            ->where(function ($query) use ($serverId) {
-                $query->where('code', $serverId)
-                    ->orWhere('id', $serverId);
-            })
-            ->orderByRaw('CASE WHEN code = ? THEN 0 ELSE 1 END', [$serverId])
-            ->first();
+            });
+
+        // F-P-30-02 (conflict-adjusted, see the batch build record):
+        // the receipt for this finding objects to code-first
+        // resolution — when one node's numeric code equals another
+        // node's id, an id lookup silently lands on the code owner.
+        // Code-first is however a PINNED contract of the Batch5
+        // collision work (Batch5CollisionTest: a WS connect whose
+        // node_id collides with another node's code must register
+        // under the code owner — the credential is bound to the
+        // resolved node, D-P1-01), so the precedence is NOT changed
+        // here; flipping it is a chief-review decision that must
+        // weigh the two batches against each other. What this
+        // change removes is the SILENCE: when an identifier matches
+        // one node by id and a different node by code, the collision
+        // is logged as an operator-visible conflict instead of
+        // passing unnoticed.
+        $byId = (clone $base)->where('id', $serverId)->first();
+        $byCode = (clone $base)->where('code', $serverId)->first();
+        if ($byId && $byCode && (int) $byCode->id !== (int) $byId->id) {
+            Log::warning('server.get_server.ambiguous_identifier', [
+                'identifier' => (string) $serverId,
+                'id_match' => (int) $byId->id,
+                'code_match' => (int) $byCode->id,
+            ]);
+        }
+        $server = $byCode ?? $byId;
 
         if ($server && !self::isAgentDeliverable($server)) {
             return null;

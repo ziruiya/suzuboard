@@ -323,12 +323,12 @@ class R2P3051P08PanelTest extends TestCase
         $this->assertSame([1 => ShardAttributionService::KIND_FORMAL,
             2 => ShardAttributionService::KIND_LEGACY,
             4 => ShardAttributionService::KIND_TEMPORARY],
-            ShardAttributionService::PLAN_KIND_REQUIREMENTS);
+            array_intersect_key(ShardAttributionService::PLAN_REQUIRED_KIND, array_flip([1, 2, 4])));
         $src = file_get_contents(app_path('Http/Controllers/V2/Admin/ShardController.php'));
         $start = strpos($src, 'function subscriptionRefusals');
         $body = substr($src, $start, strpos($src, "\n    public function ", $start + 10) - $start);
         $this->assertStringNotContainsString("where('plan_id', 1)", $body);
-        $this->assertStringContainsString('PLAN_KIND_REQUIREMENTS', $body);
+        $this->assertStringContainsString('PLAN_REQUIRED_KIND', $body);
     }
 
     // F-P-08-19: repair happy path; order re-read inside the

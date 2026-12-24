@@ -47,24 +47,19 @@ final class ShardBoundaryScope
             return null; // enterprise identity branch (§1.2 / §9)
         }
 
-        if ($planId === 3 || $planId === 5 || $planId === 1) {
-            // plan 3/5 formal attribution; plan 1 administrator
-            // self-view is its formal attribution (§1.2).
-            if ($kind !== ShardBackfillClassifier::KIND_FORMAL) {
-                return false;
-            }
-            return self::servable($shardId);
-        }
-
-        if ($planId === 4) {
-            if ($kind !== ShardBackfillClassifier::KIND_TEMPORARY) {
-                return false;
-            }
-            return self::servable($shardId);
-        }
-
-        if ($planId === 2) {
-            if ($kind !== ShardBackfillClassifier::KIND_LEGACY) {
+        // F-P-30-26: the plan -> required-kind pairing is read from
+        // the single canonical map on ShardAttributionService
+        // (PLAN_REQUIRED_KIND: plan 3/5 formal, plan 1 administrator
+        // self-view as its formal attribution §1.2, plan 4
+        // temporary, plan 2 legacy) instead of being re-listed
+        // here, so this scope cannot drift from the activation
+        // gate, the compare expectation or the backfill classifier
+        // when the plan system changes.
+        $requiredKind = $planId === null
+            ? null
+            : (ShardAttributionService::PLAN_REQUIRED_KIND[$planId] ?? null);
+        if ($requiredKind !== null) {
+            if ($kind !== $requiredKind) {
                 return false;
             }
             return self::servable($shardId);

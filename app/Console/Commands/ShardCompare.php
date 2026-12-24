@@ -8,6 +8,7 @@ use App\Models\Setting;
 use App\Models\User;
 use App\Services\ServerService;
 use App\Services\Shard\ShardCompareExpectation;
+use App\Services\Shard\ShardEnterpriseGuard;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
 
@@ -196,8 +197,12 @@ class ShardCompare extends Command
                 $same++;
                 continue;
             }
+            // F-P-30-30: form 1 (enterprise stock group) is decided
+            // by the structured enterprise group set, not by the
+            // group id's numeric range.
             $expect = ShardCompareExpectation::classify(
-                $act['plan_id'], $act['group_id'], $act['shard_id'], $act['shard_kind'], $shardStatuses
+                $act['plan_id'], $act['group_id'], $act['shard_id'], $act['shard_kind'], $shardStatuses,
+                app(ShardEnterpriseGuard::class)->enterpriseGroupIds()
             );
             $added = array_values(array_diff($actIds, $baseIds));
             $removed = array_values(array_diff($baseIds, $actIds));

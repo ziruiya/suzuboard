@@ -38,28 +38,85 @@ final class ShardBackfillClassifier
     public const S_EXCLUDED_STAGING = 'excluded_staging';
     public const S_UNCLASSIFIED = 'unclassified_pending';
 
-    /** Plugin (browser extension) nodes delivered over the agent channel (修-6 / F20). */
+    /**
+     * Plugin (browser extension) nodes delivered over the agent
+     * channel (修-6 / F20).
+     *
+     * F-P-30-24 (partial, see the build record's conflict entry):
+     * these three id sets are deployment-specific classification
+     * data. They remain class constants because the B1/B3 ruling
+     * record and its pinned tests treat the values as part of the
+     * backfill contract for this deployment; each set can however
+     * be overridden per deployment via its SUZU_SHARD_* env var
+     * (comma-separated ids) through the accessors below, and all
+     * internal classification paths read through those accessors.
+     * Removing the defaults from source entirely is a chief-review
+     * decision (it invalidates the pinned ruling tests).
+     */
     public const AGENT_INFRA_SERVER_IDS = [52, 53, 54, 55];
 
     /**
      * B3 per-row final dispositions for the two stock rows B1 left
      * unclassified (chief-review-b1 items 4/5, discharged in B3;
-     * replica rows read back 2026-12-18, see B3 BUILD-RECORD):
+     * see B3 BUILD-RECORD for the replica read-back):
      *
-     *  - Server 15: vless, group_ids ["2"], rate 3, enabled=0,
-     *    show=1, machine 19 (retired). A disabled line node of the
-     *    serving fleet - same nature as the 44 delivered line
-     *    nodes, only switched off. Final classification: shard 1
-     *    (S_LINE). Were it re-enabled it would serve shard-1
-     *    group-2 users.
-     *  - Server 118: "BF-STAGING central-cert rehearsal (keep)",
-     *    group_ids [], enabled=0, show=0, no machine. A rehearsal
-     *    node with no tier groups: the tier predicate can never
-     *    deliver it. Final disposition: deliberately excluded,
-     *    shard_id stays NULL by ruling (S_EXCLUDED_STAGING).
+     *  - A disabled line node of the serving fleet — same nature
+     *    as the delivered line nodes, only switched off, on a
+     *    retired machine. Final classification: shard 1 (S_LINE).
+     *    Were it re-enabled it would serve shard-1 users of its
+     *    group.
+     *  - A rehearsal node with no tier groups and no machine: the
+     *    tier predicate can never deliver it. Final disposition:
+     *    deliberately excluded, shard_id stays NULL by ruling
+     *    (S_EXCLUDED_STAGING).
+     *
+     * (F-P-30-25: the per-row protocol/group/rate/machine details
+     * and live stock counts that used to be spelled out here and
+     * in the basis strings below were production inventory data;
+     * they live in the B3 build record, not in source.)
      */
     public const LINE_RETIRED_SERVER_IDS = [15];
     public const STAGING_SERVER_IDS = [118];
+
+    /** @return int[] agent-infrastructure server ids (env-overridable, F-P-30-24) */
+    public static function agentInfraServerIds(): array
+    {
+        return self::idSetFromEnv('SUZU_SHARD_AGENT_INFRA_SERVER_IDS', self::AGENT_INFRA_SERVER_IDS);
+    }
+
+    /** @return int[] retired line server ids (env-overridable, F-P-30-24) */
+    public static function lineRetiredServerIds(): array
+    {
+        return self::idSetFromEnv('SUZU_SHARD_LINE_RETIRED_SERVER_IDS', self::LINE_RETIRED_SERVER_IDS);
+    }
+
+    /** @return int[] staging server ids (env-overridable, F-P-30-24) */
+    public static function stagingServerIds(): array
+    {
+        return self::idSetFromEnv('SUZU_SHARD_STAGING_SERVER_IDS', self::STAGING_SERVER_IDS);
+    }
+
+    /**
+     * @param  int[]  $default
+     * @return int[]
+     */
+    private static function idSetFromEnv(string $name, array $default): array
+    {
+        $raw = env($name);
+        if (!is_string($raw) || trim($raw) === '') {
+            return $default;
+        }
+        $ids = [];
+        foreach (preg_split('/[\s,]+/', trim($raw), -1, PREG_SPLIT_NO_EMPTY) as $token) {
+            if (!preg_match('/^[1-9][0-9]*$/', $token)) {
+                throw new \InvalidArgumentException("{$name}: invalid server id token: {$token}");
+            }
+            $ids[(int) $token] = true;
+        }
+        $ids = array_keys($ids);
+        sort($ids);
+        return $ids;
+    }
 
     /**
      * @return array{category: string, assign: bool, shard_id: ?int, kind: int, basis: string}
@@ -67,10 +124,10 @@ final class ShardBackfillClassifier
     public static function classifyUser(?int $planId): array
     {
         return match (true) {
-            $planId === 3 || $planId === 5 => self::assign(self::U_PAID, self::KIND_FORMAL, '§5.1 plan 3/5 (含已过期) -> (1, 正式)'),
-            $planId === 4 => self::assign(self::U_TRIAL, self::KIND_TEMPORARY, '§5.1 plan 4 试用 -> (1, 临时)'),
-            $planId === 2 => self::assign(self::U_LEGACY, self::KIND_LEGACY, '§5.1 plan 2 遗留 -> (1, 遗留)'),
-            $planId === 1 => self::assign(self::U_ADMIN, self::KIND_FORMAL, '§5.1 plan 1 管理员 -> (1, 正式)'),
+            $planId === 3 || $planId === 5 => self::assign(self::U_PAID, ShardAttributionService::PLAN_REQUIRED_KIND[3], '§5.1 plan 3/5 (含已过期) -> (1, 正式)'),
+            $planId === 4 => self::assign(self::U_TRIAL, ShardAttributionService::PLAN_REQUIRED_KIND[4], '§5.1 plan 4 试用 -> (1, 临时)'),
+            $planId === 2 => self::assign(self::U_LEGACY, ShardAttributionService::PLAN_REQUIRED_KIND[2], '§5.1 plan 2 遗留 -> (1, 遗留)'),
+            $planId === 1 => self::assign(self::U_ADMIN, ShardAttributionService::PLAN_REQUIRED_KIND[1], '§5.1 plan 1 管理员 -> (1, 正式)'),
             $planId === 6 || $planId === 7 => self::keep(self::U_ENTERPRISE, '§5.1 plan 6/7 企业: shard 不动、不落审计'),
             $planId === null => self::keep(self::U_PLAN_NULL, '主线裁定#3: 归属只在首次付费时建立, plan_id 为 NULL 不回填, 列待裁'),
             default => self::keep(self::U_OTHER_PLAN, '施工单§1.2: 其他 plan_id 不自动处理, 逐个列入报告待裁'),
@@ -106,29 +163,29 @@ final class ShardBackfillClassifier
      * @param int[]|string[]|null $groupIds  server.group_ids (decoded JSON)
      * @param int[] $enterpriseGroupIds
      * @param int[] $enterpriseServerIds     servers registered as enterprise inventory nodes
-     * @param int[] $lineIds                 the 429 HTTP pull set
+     * @param int[] $lineIds                 the pre-migration HTTP pull set
      * @return array{category: string, shard_id: ?int, basis: string}
      */
     public static function classifyServer(int $serverId, ?array $groupIds, array $enterpriseGroupIds, array $enterpriseServerIds, array $lineIds): array
     {
         $groups = array_map('intval', array_values($groupIds ?? []));
         $hitGroups = array_values(array_intersect($groups, $enterpriseGroupIds));
-        $isAgent = in_array($serverId, self::AGENT_INFRA_SERVER_IDS, true);
+        $isAgent = in_array($serverId, self::agentInfraServerIds(), true);
         $isEnterprise = $hitGroups !== [] || in_array($serverId, $enterpriseServerIds, true);
         $isLine = in_array($serverId, $lineIds, true);
 
-        if (in_array($serverId, self::STAGING_SERVER_IDS, true)) {
-            return ['category' => self::S_EXCLUDED_STAGING, 'shard_id' => null, 'basis' => 'B3 逐行裁定: BF-STAGING 演练节点 (group_ids 空、enabled=0), 按裁定排除, 保持 NULL'];
+        if (in_array($serverId, self::stagingServerIds(), true)) {
+            return ['category' => self::S_EXCLUDED_STAGING, 'shard_id' => null, 'basis' => 'B3 逐行裁定: 演练节点 (无 tier 组、未启用), 按裁定排除, 保持 NULL'];
         }
-        if (in_array($serverId, self::LINE_RETIRED_SERVER_IDS, true)) {
-            return ['category' => self::S_LINE, 'shard_id' => self::SHARD_ONE, 'basis' => 'B3 逐行裁定: 停用线路节点 (机 19 已退役), 与在役 44 条同性质 -> 1'];
+        if (in_array($serverId, self::lineRetiredServerIds(), true)) {
+            return ['category' => self::S_LINE, 'shard_id' => self::SHARD_ONE, 'basis' => 'B3 逐行裁定: 停用线路节点, 与在役线路节点同性质 -> 1'];
         }
         if ($isLine && ($isAgent || $isEnterprise)) {
-            throw new \DomainException("server {$serverId}: in the 429 line set but also classified as "
+            throw new \DomainException("server {$serverId}: in the pre-migration line set but also classified as "
                 . ($isAgent ? 'agent infrastructure' : 'enterprise exclusive') . ' - refusing to guess');
         }
         if ($isAgent) {
-            return ['category' => self::S_AGENT_INFRA, 'shard_id' => null, 'basis' => '修-6/F20 插件节点 52-55, agent 通道交付, 保持 NULL'];
+            return ['category' => self::S_AGENT_INFRA, 'shard_id' => null, 'basis' => '修-6/F20 插件节点 (agent 基础设施集), agent 通道交付, 保持 NULL'];
         }
         if ($isEnterprise) {
             $basis = $hitGroups !== []
@@ -137,9 +194,9 @@ final class ShardBackfillClassifier
             return ['category' => self::S_ENTERPRISE, 'shard_id' => null, 'basis' => $basis];
         }
         if ($isLine) {
-            return ['category' => self::S_LINE, 'shard_id' => self::SHARD_ONE, 'basis' => '429 迁移前真实 HTTP 拉取集合成员 -> 1'];
+            return ['category' => self::S_LINE, 'shard_id' => self::SHARD_ONE, 'basis' => '迁移前真实 HTTP 拉取集合成员 -> 1'];
         }
-        return ['category' => self::S_UNCLASSIFIED, 'shard_id' => null, 'basis' => '不属 429 拉取集合、非企业、非插件节点: 保持 NULL, 未分类待裁'];
+        return ['category' => self::S_UNCLASSIFIED, 'shard_id' => null, 'basis' => '不属迁移拉取集合、非企业、非插件节点: 保持 NULL, 未分类待裁'];
     }
 
     /**

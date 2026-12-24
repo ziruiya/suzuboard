@@ -57,10 +57,10 @@ final class ShardAdminService
                 );
             }
             if ($shardId !== null) {
-                if (in_array($serverId, ShardBackfillClassifier::AGENT_INFRA_SERVER_IDS, true)) {
+                if (in_array($serverId, ShardBackfillClassifier::agentInfraServerIds(), true)) {
                     throw new DomainException('插件/agent 基础设施节点不进组别分片 (C11 通道), shard_id 必须保持 NULL');
                 }
-                if (in_array($serverId, ShardBackfillClassifier::STAGING_SERVER_IDS, true)) {
+                if (in_array($serverId, ShardBackfillClassifier::stagingServerIds(), true)) {
                     throw new DomainException('演练节点按 B3 裁定排除在分片之外, shard_id 必须保持 NULL');
                 }
                 ServerShard::findOrFail($shardId);
@@ -84,6 +84,25 @@ final class ShardAdminService
             $this->guard->assertMachineOperationAllowed($machine, ShardEnterpriseGuard::OP_REASSIGN);
             if ($shardId !== null) {
                 ServerShard::findOrFail($shardId);
+            }
+            // F-P-30-16: refuse to move a machine to a shard while
+            // servers hosted on it carry a different shard_id — that
+            // would persist a machine/server attribution contradiction
+            // and every later reader would derive a different topology
+            // depending on which side it reads. Servers with a NULL
+            // shard (enterprise / agent-infra / staging, which must
+            // stay NULL) do not block the move. Reassign or clear the
+            // hosted servers first.
+            $conflicting = Server::query()
+                ->where('machine_id', $machine->id)
+                ->whereNotNull('shard_id')
+                ->when($shardId !== null, fn ($q) => $q->where('shard_id', '!=', $shardId))
+                ->pluck('id')
+                ->all();
+            if ($conflicting !== []) {
+                throw new DomainException(
+                    'machine ' . $machine->id . ' hosts servers whose shard attribution conflicts with the target shard: '
+                    . implode(',', $conflicting) . '; reassign those servers first');
             }
             $oldShardId = $machine->shard_id === null ? null : (int) $machine->shard_id;
             $machine->shard_id = $shardId;
@@ -158,9 +177,19 @@ final class ShardAdminService
                 $clean = [];
                 foreach ((array) $hosts as $host) {
                     $host = strtolower(trim((string) $host));
-                    if ($host !== '') {
-                        $clean[$host] = $host;
+                    if ($host === '') {
+                        continue;
                     }
+                    // F-P-30-14: these values feed subscription
+                    // hostnames, so this service is the last gate before
+                    // they reach the subscription surface. Only plain
+                    // hostnames are accepted: no URLs (scheme/port/path),
+                    // no wildcards, no bare IPs, no leading/trailing
+                    // dots or hyphens per label.
+                    if (!self::isValidSubscribeHostname($host)) {
+                        throw new DomainException("subscribe_hosts entry is not a valid hostname: {$host}");
+                    }
+                    $clean[$host] = $host;
                 }
                 $shard->subscribe_hosts = array_values($clean);
             }
@@ -188,7 +217,24 @@ final class ShardAdminService
             // code is the shard's stable unique identifier (design
             // §2.1); generated here, operator-renamable later only via
             // a dedicated change (codes feed subscription hostnames).
-            $shard->code = 'shard-' . strtolower(\Illuminate\Support\Str::random(10));
+            // F-P-30-15: check for a code collision before saving and
+            // retry with a fresh code instead of letting the DB unique
+            // constraint surface as an unhandled exception. The retry
+            // bound (5 attempts) is a build-time choice pending
+            // chief-review confirmation; exhausting it fails with a
+            // DomainException naming the real cause.
+            $code = null;
+            for ($attempt = 0; $attempt < 5; $attempt++) {
+                $candidate = 'shard-' . strtolower(\Illuminate\Support\Str::random(10));
+                if (!ServerShard::query()->where('code', $candidate)->exists()) {
+                    $code = $candidate;
+                    break;
+                }
+            }
+            if ($code === null) {
+                throw new DomainException('could not generate a unique shard code after 5 attempts');
+            }
+            $shard->code = $code;
             $shard->status = ServerShard::STATUS_PREPARING;
             $shard->capacity = null;
             $shard->subscribe_hosts = [];
@@ -223,5 +269,26 @@ final class ShardAdminService
             'created_at' => time(),
             'updated_at' => time(),
         ]);
+    }
+    /**
+     * Plain-hostname gate for subscribe_hosts (F-P-30-14): labels of
+     * letters/digits with interior hyphens, at least one dot, total
+     * length within the DNS limit; IP literals are rejected because
+     * a subscription hostname must be a name, not an address.
+     */
+    private static function isValidSubscribeHostname(string $host): bool
+    {
+        if (strlen($host) > 253 || !str_contains($host, '.')) {
+            return false;
+        }
+        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            return false;
+        }
+        foreach (explode('.', $host) as $label) {
+            if (!preg_match('/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/', $label)) {
+                return false;
+            }
+        }
+        return true;
     }
 }

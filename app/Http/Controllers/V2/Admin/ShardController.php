@@ -508,12 +508,16 @@ class ShardController extends Controller
             ->where(function ($q) {
                 $q->where(fn ($w) => $w->whereIn('plan_id', ShardAttributionService::PAID_PLAN_IDS)
                         ->whereIn('shard_kind', [ShardAttributionService::KIND_TEMPORARY, ShardAttributionService::KIND_LEGACY]))
-                    // F-P-08-18: the per-plan required-kind rules live
-                    // in ShardAttributionService::PLAN_KIND_REQUIREMENTS
+                    // F-P-08-18 + F-P-30-12: the per-plan required-kind
+                    // rules live in the canonical
+                    // ShardAttributionService::PLAN_REQUIRED_KIND map
                     // alongside PAID_PLAN_IDS, not as plan-id literals
-                    // hardcoded in this controller.
+                    // hardcoded in this controller. The G class covers
+                    // plans 1/2/4 only (the {1,2,4} subset of the
+                    // canonical map); plans 3/5 stay on the paid branch
+                    // above, exactly as before the canonicalisation.
                     ->orWhere(function ($w) {
-                        foreach (ShardAttributionService::PLAN_KIND_REQUIREMENTS as $planId => $requiredKind) {
+                        foreach (array_intersect_key(ShardAttributionService::PLAN_REQUIRED_KIND, array_flip([1, 2, 4])) as $planId => $requiredKind) {
                             $w->orWhere(fn ($x) => $x->where('plan_id', $planId)
                                 ->where('shard_kind', '!=', $requiredKind));
                         }

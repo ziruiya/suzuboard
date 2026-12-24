@@ -69,15 +69,28 @@ final class ShardAttributionService
     public const PAID_PLAN_IDS = [3, 5];
 
     /**
-     * F-P-08-18: plan-id -> required shard_kind for the G-class
-     * subscription-refusal check. Centralised here with
-     * PAID_PLAN_IDS so plan-topology rules live in exactly one
-     * place (ShardController::subscriptionRefusals consumes this).
+     * Canonical plan -> required attribution kind map (design
+     * §1.2/§3.2/§5.1). This is the ONE place the plan/kind pairing
+     * is listed (F-P-30-12 / F-P-30-22 / F-P-30-26):
+     * ShardBoundaryScope, ShardActivationService's class-G gate,
+     * ShardCompareExpectation and ShardBackfillClassifier all take
+     * their pairings from here, so a plan-system change edits this
+     * map (and PAID_PLAN_IDS above) instead of hunting four
+     * separately hard-coded copies. Plans 6/7 are deliberately
+     * absent: the enterprise identity branch carries no shard-kind
+     * requirement. The plan ids themselves remain design constants
+     * of the deployed plan system — externalising them into
+     * settings would change operator-facing semantics and is a
+     * chief-review decision, not a build-time one.
+     *
+     * @var array<int, int>
      */
-    public const PLAN_KIND_REQUIREMENTS = [
+    public const PLAN_REQUIRED_KIND = [
         1 => self::KIND_FORMAL,
         2 => self::KIND_LEGACY,
+        3 => self::KIND_FORMAL,
         4 => self::KIND_TEMPORARY,
+        5 => self::KIND_FORMAL,
     ];
 
     /** Legal shard status transitions (design §10.3: 0→1→(1⇄2)→3). */
@@ -189,8 +202,20 @@ final class ShardAttributionService
             if ((int) $locked->shard_kind !== self::KIND_UNASSIGNED || $locked->shard_id !== null) {
                 return false;
             }
-            if (!ServerShard::query()->where('id', 1)->exists()) {
+            // F-P-30-20: existence alone is not enough — a trial
+            // attribution written onto a preparing/disabled (or
+            // exit-only) shard 1 is born unusable, because
+            // ShardBoundaryScope refuses those statuses. Only a
+            // serving shard may receive new trial attributions.
+            $shardOneStatus = ServerShard::query()->where('id', 1)->value('status');
+            if ($shardOneStatus === null) {
                 Log::warning('shard.trial_grant.no_shard_one', ['user_id' => (int) $locked->id]);
+                return false;
+            }
+            if ((int) $shardOneStatus !== ServerShard::STATUS_SERVING) {
+                Log::warning('shard.trial_grant.shard_one_not_serving', [
+                    'user_id' => (int) $locked->id, 'status' => (int) $shardOneStatus,
+                ]);
                 return false;
             }
             $this->writeAttribution($locked, 1, self::KIND_TEMPORARY,
@@ -216,6 +241,19 @@ final class ShardAttributionService
      *    qualification + capacity rules as an automatic first
      *    purchase (INV-12: no bypass). The autosign switch is NOT
      *    consulted — an admin act is already the manual path.
+     *
+     * F-P-30-21 (deliberate asymmetry, recorded so it is not
+     * mistaken for an oversight): unlike ensureAttributionForOpen
+     * this method does NOT consult phase->isActivated(). The
+     * INV-14 stage gate governs the AUTOMATED order-open path —
+     * pre-activation it must leave every order on the legacy flow
+     * untouched. An admin assignment is the opposite case: an
+     * explicit, audited manual act (§4.1 row 4) performed precisely
+     * so the account is not left in an illegal attribution state
+     * during the compatibility period; suppressing the write here
+     * would leave the admin's own assignment unregistered. The
+     * write is therefore real (attribution row + audit log) in
+     * both phases.
      *
      * @return array{shard_id: int, kind: int, created: bool}|null null for non-attribution plans
      * @throws ShardException when no qualified shard exists or the
@@ -437,7 +475,13 @@ final class ShardAttributionService
 
     /**
      * Change a shard's status through the coordination lock — never a
-     * bare field write (S14). Enforces the §10.3 transition map and
+     * bare field write (S14). This method is the single status
+     * enforcement point (F-P-30-23): ShardLifecycleService::changeStatus
+     * is the admin-facing entry (it adds the disable preflight) and
+     * delegates every actual transition to this method, so the
+     * transition map below is enforced exactly once, here.
+     * Enforces the §10.3 transition map, the
+     * §2.1 rule that an uncalibrated shard may not enter service, and
      * the disable preconditions (no attributed users, no in-flight
      * moves). The attributed-user count is a committed-state read
      * taken while holding the shard row lock: any open that has
@@ -493,6 +537,17 @@ final class ShardAttributionService
     public function setShardCapacity(int $shardId, ?int $capacity, string $actor,
         bool $allowClearServing = false): ServerShard
     {
+        // F-P-30-18: a negative capacity is never a legitimate
+        // value — it would silently freeze every new allocation
+        // for the shard (evaluateCandidates' occupancy >= capacity
+        // is then always true) with no trace of intent. Refuse it
+        // at this single coordination entry so both write paths
+        // (direct admin + ShardCapacityCalibrator::apply) share the
+        // guard; the calibrator's below-occupancy force gate is a
+        // separate, deliberate-freeze mechanism and is unchanged.
+        if ($capacity !== null && $capacity < 0) {
+            throw new \DomainException("shard capacity may not be negative (got {$capacity})");
+        }
         return DB::transaction(function () use ($shardId, $capacity, $actor, $allowClearServing) {
             $shard = ServerShard::query()->where('id', $shardId)->lockForUpdate()->first();
             if (!$shard) {
@@ -527,7 +582,15 @@ final class ShardAttributionService
     public function recordException(int $orderId, int $userId, string $reason): ShardFulfillmentException
     {
         return DB::transaction(function () use ($orderId, $userId, $reason) {
-            Order::query()->where('id', $orderId)->lockForUpdate()->first();
+            // F-P-30-19: the order row was locked but the result
+            // never checked, so a non-existent order id produced an
+            // orphan exception row that pollutes the fulfilment
+            // queue. Refuse to record an exception for an order
+            // that does not exist.
+            $order = Order::query()->where('id', $orderId)->lockForUpdate()->first();
+            if ($order === null) {
+                throw new RuntimeException("shard exception: order {$orderId} does not exist");
+            }
             $existing = ShardFulfillmentException::query()
                 ->where('order_id', $orderId)
                 ->where('state', ShardFulfillmentException::STATE_OPEN)

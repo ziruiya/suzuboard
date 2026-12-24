@@ -83,7 +83,12 @@ final class ShardDeliveryGuard
             }
             $seen[$id] = true;
             $clean = $byId[$id];
-            if (is_array($entry) && array_key_exists('name', $entry)) {
+            // F-P-30-33: the 'name' exception passes the candidate's
+            // value through verbatim; a non-string name (array /
+            // object) would enter the output set as-is and break or
+            // pollute downstream string handling in subscription
+            // generation. Only a string name may override.
+            if (is_array($entry) && array_key_exists('name', $entry) && is_string($entry['name'])) {
                 $clean['name'] = $entry['name'];
             }
             $out[] = $clean;

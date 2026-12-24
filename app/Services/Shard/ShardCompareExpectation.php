@@ -32,6 +32,12 @@ final class ShardCompareExpectation
 
     /**
      * @param  array<int,int> $shardStatuses  shard id => status (ServerShard)
+     * @param  int[] $enterpriseGroupIds  enterprise (stock/exclusive) group
+     *                                    ids from the structured sources
+     *                                    (ShardEnterpriseGuard::enterpriseGroupIds);
+     *                                    F-P-30-30: form 1 is decided by
+     *                                    membership in this set, never by
+     *                                    the group id's numeric range.
      * @return array{disposition: string, basis: string}
      */
     public static function classify(
@@ -39,17 +45,29 @@ final class ShardCompareExpectation
         ?int $groupId,
         ?int $shardId,
         int $shardKind,
-        array $shardStatuses
+        array $shardStatuses,
+        array $enterpriseGroupIds = []
     ): array {
         // 修-1 special forms first: they are classified explicitly and
         // keep their current behaviour (zero-difference rule, C16).
         // Form 1: group is an enterprise STOCK group while the plan is
-        // not an enterprise plan (stock object, plan NULL).
-        // Form 2: group_id empty (stock object, plan NULL).
+        // not an enterprise plan (a plan-NULL account whose group is a
+        // stock/exclusive group).
+        // Form 2: group_id empty (a plan-NULL account with no group).
         // Both are plan-NULL accounts: outside the shard authorisation
         // model until their first purchase builds an attribution (B1
         // chief ruling item 1 / B2 first-purchase path).
-        if ($planId === null && $groupId !== null && $groupId !== 0 && $groupId !== 1 && $groupId !== 2) {
+        // (F-P-30-31: the production user ids of the original stock
+        // objects were removed from this comment — they are
+        // deployment-specific account data, not classification logic.
+        // F-P-30-30: form 1 is NOT inferred from the group id range.
+        // A group id >= 3 says nothing about whether the group is an
+        // enterprise stock group — any newly created ordinary group
+        // would be misclassified. The caller-supplied enterprise
+        // group set decides, exactly as in
+        // ShardBackfillClassifier::isEnterpriseGroupNonEnterprisePlan.)
+        if ($planId === null
+            && ShardBackfillClassifier::isEnterpriseGroupNonEnterprisePlan($planId, $groupId, $enterpriseGroupIds)) {
             return self::serve('修-1 form 1 (enterprise group, non-enterprise plan, plan NULL): classified, behaviour unchanged');
         }
         if ($planId === null && ($groupId === null || $groupId === 0)) {
@@ -62,14 +80,14 @@ final class ShardCompareExpectation
 
         if ($planId === 1) {
             // Administrator self-view follows its formal attribution (§1.2).
-            if ($shardKind !== ShardBackfillClassifier::KIND_FORMAL) {
+            if ($shardKind !== ShardAttributionService::PLAN_REQUIRED_KIND[1]) {
                 return self::reject('INV-03: administrator without a formal attribution is an illegal state');
             }
             return self::attributed($shardId, $shardKind, $shardStatuses, '§1.2 plan 1 administrator = formal attribution view');
         }
 
         if ($planId === 3 || $planId === 5) {
-            if ($shardKind === ShardBackfillClassifier::KIND_FORMAL) {
+            if ($shardKind === ShardAttributionService::PLAN_REQUIRED_KIND[3]) {
                 return self::attributed($shardId, $shardKind, $shardStatuses, '§1.2 plan 3/5 + kind=1 formal attribution');
             }
             if ($shardKind === ShardBackfillClassifier::KIND_UNASSIGNED || $shardId === null) {
@@ -79,14 +97,14 @@ final class ShardCompareExpectation
         }
 
         if ($planId === 4) {
-            if ($shardKind === ShardBackfillClassifier::KIND_TEMPORARY && $shardId !== null) {
+            if ($shardKind === ShardAttributionService::PLAN_REQUIRED_KIND[4] && $shardId !== null) {
                 return self::attributed($shardId, $shardKind, $shardStatuses, '§1.2 plan 4 trial + kind=2 temporary attribution');
             }
             return self::reject('INV-03: trial plan without a temporary attribution is an illegal state');
         }
 
         if ($planId === 2) {
-            if ($shardKind === ShardBackfillClassifier::KIND_LEGACY) {
+            if ($shardKind === ShardAttributionService::PLAN_REQUIRED_KIND[2]) {
                 return self::attributed($shardId, $shardKind, $shardStatuses, '§1.2 plan 2 legacy + kind=3 (zero stock, defensive path per 修-1)');
             }
             return self::reject('INV-03: legacy plan without legacy attribution is an illegal state');
