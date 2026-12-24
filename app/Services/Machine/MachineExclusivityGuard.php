@@ -13,7 +13,7 @@ use App\Models\MachineFulfillment;
 class MachineExclusivityGuard
 {
     /**
-     * F-01f lock-order evidence map:
+     * Lock-order evidence map:
      * provision adoption/creation — machine row, then fulfilment row
      * backfillIp — machine row, then fulfilment row
      * deliver/assignWithinOpen — machine row (when present), then fulfilment/user rows
@@ -24,21 +24,45 @@ class MachineExclusivityGuard
      */
     public static function ownerFulfillmentId(int $machineId): ?int
     {
+        // F-P-23-19: take row locks on the fulfilment rows read here so the
+        // check itself participates in the lock order when the caller runs
+        // inside a transaction (outside one the clause is a no-op and the
+        // documented caller contract still applies).
         $id = MachineFulfillment::where('machine_id', $machineId)
             ->orderBy('id')
+            ->lockForUpdate()
             ->value('id');
         if ($id !== null) {
             return (int) $id;
         }
-        foreach (MachineFulfillment::whereNotNull('retired_machine_ids')->orderBy('id')->get(['id', 'retired_machine_ids']) as $fulfillment) {
-            $retired = is_array($fulfillment->retired_machine_ids) ? $fulfillment->retired_machine_ids : [];
-            if (in_array($machineId, array_map('intval', $retired), true)) {
-                $id = $fulfillment->id;
-                break;
+        // F-P-23-20: push the retired-id match into the JSON column query
+        // instead of loading and scanning every fulfilment row in PHP.
+        $retiredId = MachineFulfillment::whereNotNull('retired_machine_ids')
+            ->whereJsonContains('retired_machine_ids', $machineId)
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->value('id');
+        if ($retiredId !== null) {
+            return (int) $retiredId;
+        }
+        // Storage written before the array cast (plain JSON strings of
+        // numbers) is not matched by every driver's JSON-contains; keep a
+        // narrowed fallback scan only over rows whose JSON text mentions
+        // the id, so behaviour for legacy rows is unchanged.
+        foreach (MachineFulfillment::whereNotNull('retired_machine_ids')
+            ->where('retired_machine_ids', 'like', '%' . $machineId . '%')
+            ->orderBy('id')->lockForUpdate()->get(['id', 'retired_machine_ids']) as $fulfillment) {
+            $retired = $fulfillment->retired_machine_ids;
+            if (is_string($retired)) {
+                $decoded = json_decode($retired, true);
+                $retired = is_array($decoded) ? $decoded : [];
+            }
+            if (is_array($retired) && in_array($machineId, array_map('intval', $retired), true)) {
+                return (int) $fulfillment->id;
             }
         }
 
-        return $id === null ? null : (int) $id;
+        return null;
     }
 
     public static function assertNotFulfillmentMachine(int $machineId, string $context): void

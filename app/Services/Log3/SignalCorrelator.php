@@ -124,13 +124,16 @@ final class SignalCorrelator
 
     private function forensicCells(object $mapping, CarbonImmutable $from, CarbonImmutable $to): array
     {
+        // F-P-23-17 (scale surface): stream windows and facts with cursors
+        // instead of materialising each full result set; the aggregated
+        // cells themselves are the algorithm's working set and stay in memory.
         $windows = DB::table('log_forensic_windows')
             ->where('window_start_utc', '>=', $from->toDateTimeString())
             ->where('window_start_utc', '<', $to->toDateTimeString())
             ->where('applied_shard_count', '>', 0)
             ->whereNull('superseded_by_generation')
             ->orderBy('window_start_utc')->orderBy('node_id')->orderBy('agent_generation')
-            ->get();
+            ->cursor();
         $cells = [];
 
         foreach ($windows as $window) {
@@ -153,7 +156,7 @@ final class SignalCorrelator
                 'node_id' => $window->node_id,
                 'agent_generation' => $window->agent_generation,
                 'window_start_utc' => $window->window_start_utc,
-            ])->orderBy('user_id')->get();
+            ])->orderBy('user_id')->cursor();
             foreach ($facts as $fact) {
                 $association = [
                     'forensic_entry_mapping_id' => $fact->entry_mapping_id,
@@ -212,7 +215,9 @@ final class SignalCorrelator
                 $destinations,
                 (float) ($fact->dest_ip_est_v4 ?? 0) + (float) ($fact->dest_ip_est_v6 ?? 0),
             );
-            $ports += (float) ($fact->dest_port_est ?? 0);
+            // F-P-23-14: dest_port_est is a per-node estimate like destinations;
+            // summing estimates across nodes systematically over-counts, so take max.
+            $ports = max($ports, (float) ($fact->dest_port_est ?? 0));
             if ($fact->dest_top1_share !== null) {
                 $shares[] = [(float) $fact->dest_top1_share, max(1, $this->attempts($fact))];
             }
@@ -333,7 +338,9 @@ final class SignalCorrelator
         array $baseline,
     ): array {
         $thresholds = config('log3.signal_thresholds');
-        $s2BaselineAbsent = $baseline['destinations'] === null;
+        // F-P-23-16: use the same truthiness semantics as userBaseline()'s
+        // 'absent' flag — a zero median baseline is absent, not a real baseline.
+        $s2BaselineAbsent = empty($baseline['destinations']);
         $s2Multiple = $baseline['destinations'] > 0
             ? $current['distinct_destinations'] / $baseline['destinations']
             : null;
@@ -353,7 +360,7 @@ final class SignalCorrelator
             && $current['fail_rate'] !== null
             && $current['fail_rate'] >= (float) $thresholds['S3']['minimum_dial_fail_share'];
 
-        $s5BaselineAbsent = $baseline['fail_rate'] === null;
+        $s5BaselineAbsent = empty($baseline['fail_rate']);
         $s5Triggered = !$s5BaselineAbsent
             && $this->s5Triggered($current['fail_rate'], $baseline['fail_rate'], $current['attempts']);
 
@@ -402,11 +409,15 @@ final class SignalCorrelator
         string $scope,
         array $extraMetrics = [],
     ): array {
+        // F-P-23-15: S3 triggers on a composite (distinct_ips/distinct_ports/
+        // fail_share), so its observed value is the ports dimension and no
+        // single fail-rate deviation multiple is meaningful for it.
         $observedValue = match ($kind) {
             'S2' => $current['distinct_destinations'],
+            'S3' => $current['distinct_ports'],
             default => $current['fail_rate'],
         };
-        $deviationMultiple = $baseline !== null && (float) $baseline > 0 && $observedValue !== null
+        $deviationMultiple = $kind !== 'S3' && $baseline !== null && (float) $baseline > 0 && $observedValue !== null
             ? (float) $observedValue / (float) $baseline
             : null;
         $metrics = [
@@ -487,8 +498,12 @@ final class SignalCorrelator
         $rank = ['LOW' => 1, 'MED' => 2, 'HIGH' => 3];
         $quality = 'HIGH';
         foreach ($qualities as $item) {
-            if (($rank[$item] ?? 1) < $rank[$quality]) {
-                $quality = $item;
+            // F-P-23-13: normalise unknown quality strings to LOW instead of
+            // returning the unknown value verbatim (and never index $rank
+            // with an unvalidated key on later iterations).
+            $normalised = isset($rank[$item]) ? $item : 'LOW';
+            if ($rank[$normalised] < $rank[$quality]) {
+                $quality = $normalised;
             }
         }
 

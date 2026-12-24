@@ -23,7 +23,14 @@ class RetentionPurge
 
     public function days(): int
     {
-        return max(1, (int) config('log3.retention_days', 7));
+        // F-P-23-10: a destructive job must fail loudly on an illegal retention
+        // value instead of silently clamping it to a near-total 1-day purge.
+        $days = (int) config('log3.retention_days', 7);
+        if ($days < 1) {
+            throw new \InvalidArgumentException("log3.retention_days must be >= 1, got {$days}.");
+        }
+
+        return $days;
     }
 
     public function cutoff(CarbonImmutable $now, ?int $days = null): CarbonImmutable
@@ -40,7 +47,10 @@ class RetentionPurge
      */
     public function purge(CarbonImmutable $now, ?int $days = null, ?callable $output = null): array
     {
-        $days = max(1, $days ?? $this->days());
+        if ($days !== null && $days < 1) {
+            throw new \InvalidArgumentException("retention days must be >= 1, got {$days}.");
+        }
+        $days = $days ?? $this->days();
         $cutoff = $this->cutoff($now, $days);
         $cutoffString = $cutoff->toDateTimeString();
         $batch = max(100, (int) config('log3.retention_batch', 5000));
@@ -274,7 +284,13 @@ class RetentionPurge
             if ($ids->isEmpty()) {
                 break;
             }
-            $deleted['browse_dests'] += DB::table('browse_dests')->whereIn('id', $ids)->delete();
+            // F-P-23-08: re-check the orphan guard inside the DELETE itself so a
+            // fact inserted after selection cannot lose its destination row.
+            $deleted['browse_dests'] += DB::table('browse_dests')->whereIn('id', $ids)
+                ->whereNotExists(function ($sub): void {
+                    $sub->selectRaw('1')->from('browse_facts')
+                        ->whereColumn('browse_facts.dest_id', 'browse_dests.id');
+                })->delete();
             if ($ids->count() < $batch) {
                 break;
             }
@@ -284,16 +300,26 @@ class RetentionPurge
         }
 
         // Staging orphans: parts that never assembled within 72h.
+        // F-P-23-11: walk orphan keys in $batch-sized rounds like every other
+        // section instead of loading the whole orphan set at once.
         $stageOrphans = [];
         $stageThreshold = $now->timestamp - 72 * 3600;
-        $orphanKeys = DB::table('browse_stage_parts')->where('received_at', '<', $stageThreshold)
-            ->distinct()->get(['node_id', 'hour_ts']);
-        foreach ($orphanKeys as $key) {
-            $stageOrphans[] = ['node_id' => (int) $key->node_id, 'hour_ts' => (int) $key->hour_ts];
-            $deleted['browse_stage_rows'] += DB::table('browse_stage_rows')
-                ->where('node_id', (int) $key->node_id)->where('hour_ts', (int) $key->hour_ts)->delete();
-            $deleted['browse_stage_parts'] += DB::table('browse_stage_parts')
-                ->where('node_id', (int) $key->node_id)->where('hour_ts', (int) $key->hour_ts)->delete();
+        while (true) {
+            $orphanKeys = DB::table('browse_stage_parts')->where('received_at', '<', $stageThreshold)
+                ->distinct()->orderBy('node_id')->orderBy('hour_ts')->limit($batch)->get(['node_id', 'hour_ts']);
+            if ($orphanKeys->isEmpty()) {
+                break;
+            }
+            foreach ($orphanKeys as $key) {
+                $stageOrphans[] = ['node_id' => (int) $key->node_id, 'hour_ts' => (int) $key->hour_ts];
+                $deleted['browse_stage_rows'] += DB::table('browse_stage_rows')
+                    ->where('node_id', (int) $key->node_id)->where('hour_ts', (int) $key->hour_ts)->delete();
+                $deleted['browse_stage_parts'] += DB::table('browse_stage_parts')
+                    ->where('node_id', (int) $key->node_id)->where('hour_ts', (int) $key->hour_ts)->delete();
+            }
+            if ($orphanKeys->count() < $batch) {
+                break;
+            }
         }
         if ($output) {
             $output("browse_stage orphans=" . count($stageOrphans)

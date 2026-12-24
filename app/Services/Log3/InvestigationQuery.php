@@ -9,27 +9,59 @@ use Illuminate\Support\Facades\Schema;
 
 final class InvestigationQuery
 {
+    /** GOV usage table name: single convergence point for the hasTable guard and the query. */
+    private const GOV_USAGE_TABLE = 'suzu_gov_usage_events';
+
     public function __construct(private readonly EntryMappingResolver $mappings)
     {
     }
 
+    /** F-P-23-03: decode metrics tolerantly; a corrupt row is skipped, never aborts the query. */
+    private function decodeMetrics(object $event): ?array
+    {
+        try {
+            $decoded = json_decode($event->metrics, true, 16, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return null;
+        }
+
+        return is_array($decoded) ? $decoded : null;
+    }
+
+    /** F-P-23-04: reject non-positive windows like SignalCorrelator::correlate(). */
+    private function assertWindow(CarbonImmutable $from, CarbonImmutable $to): void
+    {
+        if (!$to->gt($from)) {
+            throw new \InvalidArgumentException('The investigation window must have a positive duration.');
+        }
+    }
+
     public function l1(int $mappingId, CarbonImmutable $from, CarbonImmutable $to): array
     {
-        $events = DB::table('log3_signal_events')->where('entry_mapping_id', $mappingId)
+        $this->assertWindow($from, $to);
+        // F-P-23-05: stream in chunks instead of materialising the whole result set at once.
+        $decoded = [];
+        DB::table('log3_signal_events')->where('entry_mapping_id', $mappingId)
             ->where('window_start_utc', '>=', $from->utc()->toDateTimeString())
             ->where('window_start_utc', '<', $to->utc()->toDateTimeString())
             ->orderBy('window_start_utc')->orderBy('signal_kind')->orderBy('subject_user_id')
-            ->get();
-        $triggered = $events->filter(function (object $event): bool {
-            $metrics = json_decode($event->metrics, true, 16, JSON_THROW_ON_ERROR);
-
-            return (bool) ($metrics['triggered'] ?? false);
-        })->values();
+            ->chunk(500, function ($chunk) use (&$decoded): void {
+                foreach ($chunk as $event) {
+                    $metrics = $this->decodeMetrics($event);
+                    if ($metrics === null || !($metrics['triggered'] ?? false)) {
+                        continue;
+                    }
+                    $decoded[] = [$event, $metrics];
+                }
+            });
+        $triggered = collect(array_column($decoded, 0));
 
         $users = $triggered->whereNotNull('subject_user_id')->pluck('subject_user_id')->unique()->count();
         $windows = $triggered->pluck('window_start_utc')->unique()->values();
         $composition = $triggered->countBy('signal_kind')->all();
-        $items = $triggered->map(function (object $event): array {
+        $items = collect($decoded)->map(function (array $pair): array {
+            [$event, $metrics] = $pair;
+
             return [
                 'id' => (int) $event->id,
                 'entry_mapping_id' => (int) $event->entry_mapping_id,
@@ -37,7 +69,7 @@ final class InvestigationQuery
                 'window_start_utc' => $event->window_start_utc,
                 'signal_kind' => $event->signal_kind,
                 'subject_user_id' => $event->subject_user_id === null ? null : (int) $event->subject_user_id,
-                'metrics' => json_decode($event->metrics, true, 16, JSON_THROW_ON_ERROR),
+                'metrics' => $metrics,
                 'evidence_quality' => $event->evidence_quality,
             ];
         });
@@ -56,12 +88,15 @@ final class InvestigationQuery
 
     public function l2(int $mappingId, CarbonImmutable $from, CarbonImmutable $to): array
     {
+        $this->assertWindow($from, $to);
         $mapping = DB::table('log3_entry_mappings')->where('id', $mappingId)->first();
         if (!$mapping) {
             throw new \InvalidArgumentException('Unknown LOG-3 entry mapping.');
         }
-        $source = $this->forensicRows($mapping, $from, $to);
-        $govUsage = $this->govUsage($mapping, $from, $to);
+        // F-P-23-05: load the authoritative window set once and share it.
+        $windows = $this->authoritativeWindows($from, $to);
+        $source = $this->forensicRows($mapping, $windows);
+        $govUsage = $this->govUsage($mapping, $windows);
         $deviations = $this->eventMetrics($mappingId, $from, $to);
         /** @var list<array<string, mixed>> $rows */
         $rows = [];
@@ -107,14 +142,19 @@ final class InvestigationQuery
         ];
     }
 
-    private function forensicRows(object $mapping, CarbonImmutable $from, CarbonImmutable $to): array
+    /** @return \Illuminate\Support\Collection<int, object> */
+    private function authoritativeWindows(CarbonImmutable $from, CarbonImmutable $to)
     {
-        $windows = DB::table('log_forensic_windows')
+        return DB::table('log_forensic_windows')
             ->where('window_start_utc', '>=', $from->utc()->toDateTimeString())
             ->where('window_start_utc', '<', $to->utc()->toDateTimeString())
             ->where('applied_shard_count', '>', 0)
             ->whereNull('superseded_by_generation')
             ->orderBy('window_start_utc')->orderBy('node_id')->orderBy('agent_generation')->get();
+    }
+
+    private function forensicRows(object $mapping, $windows): array
+    {
         $rows = [];
         $ambiguous = [];
 
@@ -136,7 +176,7 @@ final class InvestigationQuery
                 'node_id' => $window->node_id,
                 'agent_generation' => $window->agent_generation,
                 'window_start_utc' => $window->window_start_utc,
-            ])->orderBy('user_id')->get();
+            ])->orderBy('user_id')->cursor();
 
             foreach ($facts as $fact) {
                 if (!$resolution['mapping']) {
@@ -160,16 +200,11 @@ final class InvestigationQuery
         return ['rows' => $rows, 'ambiguous_users' => $ambiguous];
     }
 
-    private function govUsage(object $mapping, CarbonImmutable $from, CarbonImmutable $to): array
+    private function govUsage(object $mapping, $windows): array
     {
-        if (!Schema::hasTable('suzu_gov_usage_events')) {
+        if (!Schema::hasTable(self::GOV_USAGE_TABLE)) {
             return [];
         }
-        $windows = DB::table('log_forensic_windows')
-            ->where('window_start_utc', '>=', $from->utc()->toDateTimeString())
-            ->where('window_start_utc', '<', $to->utc()->toDateTimeString())
-            ->where('applied_shard_count', '>', 0)
-            ->whereNull('superseded_by_generation')->orderBy('window_start_utc')->orderBy('node_id')->get();
         $usage = [];
 
         foreach ($windows as $window) {
@@ -192,7 +227,7 @@ final class InvestigationQuery
             $end = $start + 300;
             // GOV batches lack generation and mapping columns; allocate their bytes only inside this
             // authoritative node/window context, which supplies the generation and resolved mapping version.
-            $batches = DB::table('suzu_gov_usage_events')->where('node_id', $window->node_id)
+            $batches = DB::table(self::GOV_USAGE_TABLE)->where('node_id', $window->node_id)
                 ->where('collected_from', '<', $end)->where('collected_to', '>', $start)
                 ->get(['id', 'user_id', 'collected_from', 'collected_to', 'bytes_up', 'bytes_down']);
             foreach ($batches as $batch) {
@@ -225,8 +260,8 @@ final class InvestigationQuery
             ->whereNotNull('subject_user_id')->get();
         $result = [];
         foreach ($events as $event) {
-            $metrics = json_decode($event->metrics, true, 16, JSON_THROW_ON_ERROR);
-            if (!($metrics['triggered'] ?? false) || ($metrics['baseline_absent'] ?? true)) {
+            $metrics = $this->decodeMetrics($event);
+            if ($metrics === null || !($metrics['triggered'] ?? false) || ($metrics['baseline_absent'] ?? true)) {
                 continue;
             }
             $multiple = $metrics['deviation_multiple'] ?? $metrics['baseline_multiple'] ?? null;
