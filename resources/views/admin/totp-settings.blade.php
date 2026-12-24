@@ -203,10 +203,27 @@
   });
 
   el('btn-copy-codes').addEventListener('click', function () {
-    if (navigator.clipboard && lastCodes.length) {
-      navigator.clipboard.writeText(lastCodes.join('\n')).then(function () {
-        setMsg('codes-msg', '已复制。');
-      });
+    if (!lastCodes.length) { setMsg('codes-msg', '没有可复制的恢复码。', true); return; }
+    var text = lastCodes.join('\n');
+    function fallbackCopy() {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
+      document.body.removeChild(ta);
+      return ok;
+    }
+    function done(ok) {
+      if (ok) { setMsg('codes-msg', '已复制。'); }
+      else { setMsg('codes-msg', '复制失败：请手动选中上方恢复码复制保存，确认保存前不要关闭本页。', true); }
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { done(true); }, function () { done(fallbackCopy()); });
+    } else {
+      done(fallbackCopy());
     }
   });
 

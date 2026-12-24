@@ -31,7 +31,12 @@
       .then(function (r) { if (!r.ok) throw new Error('bad'); return r.json(); })
       .then(function (d) {
         if (!d || !d.url) throw new Error('empty');
-        window.location.href = d.url;
+        var target;
+        try { target = new URL(d.url); } catch (e) { throw new Error('bad url'); }
+        if (target.protocol !== 'https:' || target.username || target.password || target.port) throw new Error('bad url');
+        if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/i.test(target.hostname)) throw new Error('bad url');
+        if (target.hostname === window.location.hostname) throw new Error('bad url');
+        window.location.href = target.href;
       })
       .catch(function () {
         goEl.disabled = false;

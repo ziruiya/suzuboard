@@ -3,7 +3,7 @@
 
 <head>
     <meta charset="UTF-8">
-    <title>邮箱验证码</title>
+    <title>登录链接</title>
     <style type="text/css">
         img {
             max-width: 100%;
@@ -78,7 +78,7 @@
     </style>
 </head>
 
-<body itemscope itemtype="http://schema.org/EmailMessage"
+<body
     style="font-family: 'Helvetica Neue',Helvetica,Arial,sans-serif; box-sizing: border-box; font-size: 14px; -webkit-font-smoothing: antialiased; -webkit-text-size-adjust: none; width: 100% !important; height: 100%; line-height: 1.6em; background-color: #f6f6f6; margin: 0;"
     bgcolor="#f6f6f6">
     <table class="body-wrap"
@@ -117,7 +117,7 @@
                                         <td class="content-block"
                                             style="font-family: 'Helvetica Neue',Helvetica,Arial,sans-serif; box-sizing: border-box; font-size: 34px; vertical-align: top; line-height: 1em; margin: 0; padding: 20px 0 30px;"
                                             valign="top">
-                                            Dear Customer
+                                            尊敬的用户
                                         </td>
                                     </tr>
                                     <tr

@@ -218,7 +218,7 @@
       <div class="info-item">
         <div class="info-label">{{ __('Status') }}</div>
         <div class="info-value">
-          <span class="status {{ $status }}">
+          <span class="status {{ $status === 'active' ? 'active' : 'inactive' }}">
             {{ $status === 'active' ? __('Active') : __('Inactive') }}
           </span>
         </div>
@@ -246,7 +246,7 @@
         </div>
       @endif
 
-      @if ($reset_day)
+      @if (isset($reset_day) && $reset_day)
         <div class="info-item">
           <div class="info-label">{{ __('Reset In') }}</div>
           <div class="info-value">{{ $reset_day }} {{ __('Days') }}</div>
@@ -274,9 +274,24 @@
   <script>
     function copyToClipboard(elementId) {
       const element = document.getElementById(elementId);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(element.value).then(() => {
+          showCopiedFeedback(element);
+        }).catch(() => {
+          legacyCopy(element);
+          showCopiedFeedback(element);
+        });
+        return;
+      }
+      legacyCopy(element);
+      showCopiedFeedback(element);
+    }
+    function legacyCopy(element) {
       element.select();
       document.execCommand('copy');
       element.blur();
+    }
+    function showCopiedFeedback(element) {
 
       const btn = element.nextElementSibling;
       const span = btn.querySelector('span');

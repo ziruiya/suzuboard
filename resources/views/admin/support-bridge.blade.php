@@ -1,14 +1,14 @@
-@extends('admin.layout', ['pageTitle' => '客服桥设置', 'pageDesc' => '在线咨询浮窗 ↔ Telegram 客服机器人（@suzucs_bot）桥接配置 · 工单系统已于 v1.4.57 删除，客服只走浮窗', 'active' => 'support'])
+@extends('admin.layout', ['pageTitle' => '客服桥设置', 'pageDesc' => '在线咨询浮窗 ↔ Telegram 客服机器人桥接配置 · 工单系统已删除，客服只走浮窗', 'active' => 'support'])
 
 @section('content')
-<div class="sz-banner">用户在面板右下角「在线咨询」浮窗发送的消息，会经客服桥转发到机主的 Telegram（机器人 @suzucs_bot）；机主在 Telegram 里回复那条转发消息，内容即回写到用户的浮窗。在这里填写机器人密钥后，桥会在数秒内自动重启并应用新配置，无需再改服务器上的文件。</div>
+<div class="sz-banner">用户在面板右下角「在线咨询」浮窗发送的消息，会经客服桥转发到机主的 Telegram；机主在 Telegram 里回复那条转发消息，内容即回写到用户的浮窗。在这里填写机器人密钥后，桥会在数秒内自动重启并应用新配置，无需再改服务器上的文件。</div>
 
 <section>
   <h2>桥接配置</h2>
-  <div class="sub">两个字段都留空＝沿用桥本机现行配置（.env / state.json）。填写后以本页为准。</div>
+  <div class="sub">两个字段都留空＝沿用桥本机现行配置。填写后以本页为准。</div>
   <div class="sz-form">
-    <label for="sb-token">机器人 Token（@suzucs_bot）</label>
-    <input id="sb-token" type="password" autocomplete="off" spellcheck="false" placeholder="未配置（沿用桥本机 .env）">
+    <label for="sb-token">机器人 Token</label>
+    <input id="sb-token" type="password" autocomplete="off" spellcheck="false" placeholder="未配置（沿用桥本机配置）">
     <label for="sb-chat">机主 Chat ID</label>
     <input id="sb-chat" type="number" inputmode="numeric" placeholder="未配置（沿用桥的绑定结果）">
   </div>

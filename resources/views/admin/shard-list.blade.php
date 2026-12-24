@@ -124,12 +124,12 @@
         return '<tr>' +
           '<td>' + m.id + '</td>' +
           '<td>' + esc(m.user_email || ('#' + m.user_id)) + '</td>' +
-          '<td>' + (m.from_shard_id == null ? '—' : m.from_shard_id) + '</td>' +
-          '<td>' + m.to_shard_id + '</td>' +
+          '<td>' + (m.from_shard_id == null ? '—' : esc(m.from_shard_id)) + '</td>' +
+          '<td>' + esc(m.to_shard_id) + '</td>' +
           '<td><span class="badge">' + esc(MOVESTATE[m.state] || m.state) + '</span></td>' +
-          '<td>' + (m.prepared_at || '—') + '</td>' +
-          '<td>' + (m.committed_at || '—') + '</td>' +
-          '<td>' + (m.converged_at || '—') + '</td>' +
+          '<td>' + esc(m.prepared_at || '—') + '</td>' +
+          '<td>' + esc(m.committed_at || '—') + '</td>' +
+          '<td>' + esc(m.converged_at || '—') + '</td>' +
           '<td>' + esc(m.failure_reason || '') + '</td>' +
           '<td>' + acts + '</td>' +
           '</tr>';

@@ -104,9 +104,9 @@
       var body = document.getElementById('queue-body');
       body.innerHTML = data.items.length ? data.items.map(function (e) {
         return '<tr><td>' + e.id + '</td>' +
-          '<td>' + esc(e.trade_no || ('#' + e.order_id)) + '<br><span class="muted">订单状态 ' + e.order_status + '</span></td>' +
+          '<td>' + esc(e.trade_no || ('#' + e.order_id)) + '<br><span class="muted">订单状态 ' + esc(e.order_status) + '</span></td>' +
           '<td>' + esc(e.user_email || ('#' + e.user_id)) + '</td>' +
-          '<td>' + (e.user_shard_id === null ? '未归属' : '#' + e.user_shard_id) + ' / ' + (KIND[e.user_shard_kind] || e.user_shard_kind) + '</td>' +
+          '<td>' + (e.user_shard_id === null ? '未归属' : '#' + e.user_shard_id) + ' / ' + (KIND[e.user_shard_kind] || esc(e.user_shard_kind)) + '</td>' +
           '<td>' + esc(REASONS[e.reason] || e.reason) + '</td>' +
           '<td><span class="badge">' + esc(e.state) + '</span></td>' +
           '<td>' + fmtTs(e.created_at) + '</td>' +
@@ -116,8 +116,8 @@
       var rbody = document.getElementById('refusals-body');
       rbody.innerHTML = data.refusals.length ? data.refusals.map(function (r) {
         return '<tr><td>' + esc(r.email || ('#' + r.user_id)) + '</td>' +
-          '<td>' + r.classes.map(function (c) { return '<span class="badge">' + c + '</span>'; }).join(' ') + '</td>' +
-          '<td>' + (r.shard_id === null ? '未归属' : '#' + r.shard_id) + ' / ' + (KIND[r.shard_kind] || r.shard_kind) + '</td>' +
+          '<td>' + r.classes.map(function (c) { return '<span class="badge">' + esc(c) + '</span>'; }).join(' ') + '</td>' +
+          '<td>' + (r.shard_id === null ? '未归属' : '#' + r.shard_id) + ' / ' + (KIND[r.shard_kind] || esc(r.shard_kind)) + '</td>' +
           '<td>' + (r.plan_id || '—') + '</td><td>' + fmtTs(r.expired_at) + '</td>' +
           '<td><select data-refusal-target="' + r.user_id + '">' + shardOptions(null) + '</select></td>' +
           '<td><button data-refusal-repair="' + r.user_id + '">修复归属</button></td></tr>';
@@ -133,16 +133,16 @@
       document.getElementById('detail-section').classList.remove('hidden');
       document.getElementById('detail-title').textContent = '#' + e.id + ' · ' + (REASONS[e.reason] || e.reason);
       document.getElementById('detail-summary').innerHTML =
-        '订单 ' + esc(e.trade_no || ('#' + e.order_id)) + '（状态 ' + e.order_status + '） · 用户 ' +
+        '订单 ' + esc(e.trade_no || ('#' + e.order_id)) + '（状态 ' + esc(e.order_status) + '） · 用户 ' +
         esc(e.user_email || ('#' + e.user_id)) + ' · 当前归属 ' +
-        (e.user_shard_id === null ? '未归属' : '#' + e.user_shard_id) + ' / ' + (KIND[e.user_shard_kind] || e.user_shard_kind) +
+        (e.user_shard_id === null ? '未归属' : '#' + e.user_shard_id) + ' / ' + (KIND[e.user_shard_kind] || esc(e.user_shard_kind)) +
         ' · 进入队列 ' + fmtTs(e.created_at);
       document.getElementById('repair-target').innerHTML = shardOptions(e.user_shard_id);
       document.getElementById('repair-result').innerHTML = '';
       document.getElementById('audit-body').innerHTML = data.audit.length ? data.audit.map(function (log) {
         return '<tr><td>' + fmtTs(log.created_at) + '</td>' +
-          '<td>' + (log.from_shard_id === null ? '—' : '#' + log.from_shard_id) + '/' + (KIND[log.from_kind] || log.from_kind) +
-          ' → ' + (log.to_shard_id === null ? '—' : '#' + log.to_shard_id) + '/' + (KIND[log.to_kind] || log.to_kind) + '</td>' +
+          '<td>' + (log.from_shard_id === null ? '—' : '#' + log.from_shard_id) + '/' + (KIND[log.from_kind] || esc(log.from_kind)) +
+          ' → ' + (log.to_shard_id === null ? '—' : '#' + log.to_shard_id) + '/' + (KIND[log.to_kind] || esc(log.to_kind)) + '</td>' +
           '<td>' + esc(log.reason) + '</td><td>' + (log.order_id || '—') + '</td><td>' + esc(log.actor) + '</td></tr>';
       }).join('') : '<tr><td colspan="5" class="muted">暂无审计记录</td></tr>';
     }).catch(function (e) { msg(e.message, true); });
@@ -167,10 +167,10 @@
     var target = parseInt(document.getElementById('repair-target').value, 10);
     post('/exceptions/' + currentId + '/repair', { target_shard_id: target }).then(function (data) {
       document.getElementById('repair-result').innerHTML =
-        '<b>' + (data.closed ? '闭环完成' : '未闭环') + '</b> · 订单状态 ' + (data.order ? data.order.status : '—') +
+        '<b>' + (data.closed ? '闭环完成' : '未闭环') + '</b> · 订单状态 ' + (data.order ? esc(data.order.status) : '—') +
         ' · 归属 ' + (data.attribution ? ('#' + data.attribution.shard_id + ' / ' + (KIND[data.attribution.shard_kind] || '')) : '—') +
         ' · 权益 plan ' + (data.entitlement ? data.entitlement.plan_id : '—') + ' 到期 ' + fmtTs(data.entitlement ? data.entitlement.expired_at : null) +
-        ' · 异常状态 ' + data.exception.state +
+        ' · 异常状态 ' + esc(data.exception.state) +
         (data.open_error ? '<br><span class="err">重开失败：' + esc(data.open_error) + '</span>' : '');
       return load().then(function () { return openDetail(currentId); });
     }).catch(function (e) { msg(e.message + (e.data && e.data.reason ? '（' + e.data.reason + '）' : ''), true); });

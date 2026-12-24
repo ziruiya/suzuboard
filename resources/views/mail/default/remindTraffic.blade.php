@@ -16,8 +16,8 @@
         <table width="100%" cellpadding="0" cellspacing="0">
             <tr><td style="font-size:22px;font-weight:700;color:#18181b;padding-bottom:4px;">流量使用提醒</td></tr>
             <tr><td style="font-size:14px;font-weight:600;color:#71717a;padding-bottom:8px;">Traffic Usage Alert</td></tr>
-            <tr><td style="font-size:15px;color:#52525b;line-height:1.7;padding-bottom:4px;">您的套餐流量已使用 <strong style="color:#18181b;">{{$percent ?? 80}}%</strong>@isset($used)（{{$used}} / {{$total}}）@endisset。</td></tr>
-            <tr><td style="font-size:13px;color:#71717a;line-height:1.7;padding-bottom:12px;">You have used <strong>{{$percent ?? 80}}%</strong> of your plan traffic @isset($used)({{$used}} / {{$total}})@endisset.</td></tr>
+            <tr><td style="font-size:15px;color:#52525b;line-height:1.7;padding-bottom:4px;">您的套餐流量已使用 <strong style="color:#18181b;">{{$percent ?? 80}}%</strong>@if(isset($used) && isset($total))（{{$used}} / {{$total}}）@endif。</td></tr>
+            <tr><td style="font-size:13px;color:#71717a;line-height:1.7;padding-bottom:12px;">You have used <strong>{{$percent ?? 80}}%</strong> of your plan traffic @if(isset($used) && isset($total))({{$used}} / {{$total}})@endif.</td></tr>
             <tr><td style="font-size:15px;color:#52525b;line-height:1.7;padding-bottom:28px;">请合理安排使用，避免提前耗尽。如需更多流量，可前往面板升级套餐。<br><span style="font-size:13px;color:#71717a;">Please plan your usage to avoid running out early. For more traffic, you can upgrade your plan in the panel.</span></td></tr>
             <tr><td align="center" style="padding-bottom:8px;">
                 <a href="{{$url}}" style="display:inline-block;background:#18181b;color:#ffffff;font-size:14px;font-weight:600;text-decoration:none;padding:12px 28px;border-radius:8px;">查看用量 / View Usage</a>
