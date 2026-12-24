@@ -4,8 +4,7 @@
      These pages are server-rendered Blade pages, but they must look and
      navigate like native pages of the prebuilt admin SPA. This layout
      replicates the SPA shell (sidebar with all native groups plus the
-     运维管理 group for the custom pages, topbar with menu search, footer
-     with the real backend version) using the SPA's own dist stylesheet
+     运维管理 group for the custom pages, topbar with menu search, footer) using the SPA's own dist stylesheet
      and design tokens, so a dist replacement keeps the look in sync.
 
      The sidebar menu entries injected into the live SPA itself live in
@@ -247,7 +246,7 @@
       @endif
     @endforeach
   </nav>
-  <div class="sz-ver"><span class="sz-dot"></span><span>v{{ $appVersion }}</span></div>
+  <div class="sz-ver"><span class="sz-dot"></span></div>
 </aside>
 <div class="sz-main">
   <div class="sz-mobilebar">

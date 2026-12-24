@@ -4,8 +4,8 @@
 <div class="bar"><span>日常查询（谁看了什么）请用<a href="suzu-browse-log">浏览记录</a>，本页仅作取证深挖。</span></div>
 <div class="bar">
   <label>入口映射 <select id="mapping"></select></label>
-  <label>开始（UTC） <input id="from" value="2026-12-02T00:00:00Z"></label>
-  <label>结束（UTC） <input id="to" value="2026-12-03T00:00:00Z"></label>
+  <label>开始（UTC） <input id="from"></label>
+  <label>结束（UTC） <input id="to"></label>
   <label>访问理由 <input id="reason" placeholder="必填，例如：确认入口封禁事件"></label>
   <button id="refresh" class="primary">加载</button>
   <span id="msg" class="muted"></span>
@@ -31,7 +31,7 @@
 <section>
   <h2>冻结操作与生命周期</h2>
   <div class="form">
-    <label>事件引用 <input id="freeze-event" value="investigation-event"></label>
+    <label>事件引用 <input id="freeze-event" placeholder="必填，填写真实事件引用"></label>
     <label>用户 ID（逗号分隔） <input id="freeze-users" placeholder="42,43"></label>
     <button id="freeze" class="danger">冻结切片</button>
   </div>
@@ -76,8 +76,16 @@
 @section('scripts')
 <script>
 (function () {
-  var base = @json($apiBase);
+  var base = @json($apiBase, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES);
   @include('admin.partials.api-token')
+  // Default query window: the last 24 hours ending now (was a hard-coded
+  // historical window that made the page always load stale data).
+  (function () {
+    function isoZ(d) { return d.toISOString().replace(/\.\d{3}Z$/, 'Z'); }
+    var now = new Date();
+    document.getElementById('from').value = isoZ(new Date(now.getTime() - 24 * 60 * 60 * 1000));
+    document.getElementById('to').value = isoZ(now);
+  })();
   var l1Events = [];
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]; }); }
   function reason() { return document.getElementById('reason').value.trim(); }
@@ -90,7 +98,7 @@
   }
   function mappingLoad() {
     return api('/entry-mappings').then(function (list) {
-      document.getElementById('mapping').innerHTML = list.map(function (m) { return '<option value="'+m.id+'">'+esc(m.mapping_version)+' · '+esc(m.entry_kind)+' · #'+m.id+'</option>'; }).join('');
+      document.getElementById('mapping').innerHTML = list.map(function (m) { return '<option value="'+esc(m.id)+'">'+esc(m.mapping_version)+' · '+esc(m.entry_kind)+' · #'+m.id+'</option>'; }).join('');
     });
   }
   function loadAll() {
@@ -103,14 +111,14 @@
     ]).then(function (r) {
       l1Events = r[0].events || [];
       document.getElementById('l1-body').innerHTML = l1Events.length ? l1Events.map(function(e) {
-        return '<tr><td>'+esc(e.window_start_utc)+'</td><td>#'+e.entry_mapping_id+' · '+esc(e.mapping_version)+'</td><td>'+esc(e.signal_kind)+'</td><td>'+esc(e.subject_user_id ?? '-')+'</td><td>'+esc(e.evidence_quality)+'</td><td><button data-event="'+e.id+'">查看 L3</button> '+esc(JSON.stringify(e.metrics))+'</td></tr>';
+        return '<tr><td>'+esc(e.window_start_utc)+'</td><td>#'+esc(e.entry_mapping_id)+' · '+esc(e.mapping_version)+'</td><td>'+esc(e.signal_kind)+'</td><td>'+esc(e.subject_user_id ?? '-')+'</td><td>'+esc(e.evidence_quality)+'</td><td><button data-event="'+esc(e.id)+'">查看 L3</button> '+esc(JSON.stringify(e.metrics))+'</td></tr>';
       }).join('') : '<tr><td colspan="6" class="muted">暂无触发事件</td></tr>';
       document.getElementById('l2-body').innerHTML = (r[1].rows || []).length ? r[1].rows.map(function(x) {
-        return '<tr><td>'+x.subject_user_id+'</td><td>'+esc(x.window_start_utc)+'</td><td>'+((x.flow_share == null)?'-':(x.flow_share*100).toFixed(2)+'%')+'</td><td>'+((x.dial_fail_rate == null)?'-':(x.dial_fail_rate*100).toFixed(2)+'%')+'</td><td>'+esc(x.concentration_top1)+'</td><td>'+esc(x.distinct_destinations_ip_estimate)+'</td><td>'+esc(x.deviation_multiple)+'</td><td>'+esc(x.evidence_quality)+'</td></tr>';
+        return '<tr><td>'+esc(x.subject_user_id)+'</td><td>'+esc(x.window_start_utc)+'</td><td>'+((x.flow_share == null)?'-':(x.flow_share*100).toFixed(2)+'%')+'</td><td>'+((x.dial_fail_rate == null)?'-':(x.dial_fail_rate*100).toFixed(2)+'%')+'</td><td>'+esc(x.concentration_top1)+'</td><td>'+esc(x.distinct_destinations_ip_estimate)+'</td><td>'+esc(x.deviation_multiple)+'</td><td>'+esc(x.evidence_quality)+'</td></tr>';
       }).join('') : '<tr><td colspan="8" class="muted">暂无逐用户形态</td></tr>';
       var ambiguous = r[1].ambiguous_users || [];
       document.getElementById('ambiguous-body').innerHTML = ambiguous.length ? ambiguous.map(function(x) {
-        return '<tr><td>'+x.subject_user_id+'</td><td>'+x.node_id+' / '+esc(x.agent_generation)+'</td><td>'+esc(x.window_start_utc)+'</td><td>AMBIGUOUS · '+esc(x.reason)+'</td></tr>';
+        return '<tr><td>'+esc(x.subject_user_id)+'</td><td>'+esc(x.node_id)+' / '+esc(x.agent_generation)+'</td><td>'+esc(x.window_start_utc)+'</td><td>AMBIGUOUS · '+esc(x.reason)+'</td></tr>';
       }).join('') : '<tr><td colspan="4" class="muted">无 AMBIGUOUS 用户</td></tr>';
       document.getElementById('freeze-body').innerHTML = r[2].length ? r[2].map(function(x) {
         return '<tr><td>#'+x.command_id+'</td><td>'+esc(x.event_ref)+'</td><td>'+esc(x.status)+'</td><td>'+esc('pin '+x.pinned+' / upload '+x.uploaded+' / ack '+x.acknowledged)+'</td><td>'+esc(x.slice_id||'-')+'</td><td>'+esc(x.expires_at||'-')+'</td></tr>';
@@ -120,15 +128,15 @@
   }
   function renderCases(list) {
     document.getElementById('cases-body').innerHTML = list.length ? list.map(function(c) {
-      var ops = c.state === 'open' ? '<button data-case-state="'+c.id+'" data-state="evidence-gathering">进入证据收集</button>'
-        : c.state === 'evidence-gathering' ? '<button data-case-state="'+c.id+'" data-state="adjudication">进入研判</button>'
-        : c.state === 'adjudication' ? '<select data-conclusion="'+c.id+'"><option value="temporal_correlation">temporal_correlation</option><option value="behavioral_anomaly">behavioral_anomaly</option><option value="external_block_evidence">external_block_evidence</option><option value="confirmed_cause">confirmed_cause</option></select><input data-ref="'+c.id+'" placeholder="confirmed_cause 必填外部证据引用"><button data-adjudicate="'+c.id+'">提交结论</button> <button data-case-state="'+c.id+'" data-state="closed">关闭</button>' : '-';
-      return '<tr><td>#'+c.id+'</td><td>'+c.event_id+'</td><td>'+esc(c.state)+'</td><td>'+esc(c.conclusion||'-')+'</td><td>'+esc(c.rule_version||'-')+'</td><td>'+esc(c.external_evidence_ref||'-')+'</td><td>'+ops+'</td></tr>';
+      var ops = c.state === 'open' ? '<button data-case-state="'+esc(c.id)+'" data-state="evidence-gathering">进入证据收集</button>'
+        : c.state === 'evidence-gathering' ? '<button data-case-state="'+esc(c.id)+'" data-state="adjudication">进入研判</button>'
+        : c.state === 'adjudication' ? '<select data-conclusion="'+esc(c.id)+'"><option value="temporal_correlation">temporal_correlation</option><option value="behavioral_anomaly">behavioral_anomaly</option><option value="external_block_evidence">external_block_evidence</option><option value="confirmed_cause">confirmed_cause</option></select><input data-ref="'+esc(c.id)+'" placeholder="confirmed_cause 必填外部证据引用"><button data-adjudicate="'+esc(c.id)+'">提交结论</button> <button data-case-state="'+esc(c.id)+'" data-state="closed">关闭</button>' : '-';
+      return '<tr><td>#'+esc(c.id)+'</td><td>'+esc(c.event_id)+'</td><td>'+esc(c.state)+'</td><td>'+esc(c.conclusion||'-')+'</td><td>'+esc(c.rule_version||'-')+'</td><td>'+esc(c.external_evidence_ref||'-')+'</td><td>'+ops+'</td></tr>';
     }).join('') : '<tr><td colspan="7" class="muted">暂无案例</td></tr>';
   }
   function renderRules(list) {
     document.getElementById('rules-body').innerHTML = list.length ? list.map(function(r) {
-      return '<tr><td>'+esc(r.name)+'</td><td>v'+r.rule_version+'</td><td>'+esc(r.match_type)+' / '+esc(r.match_value)+'</td><td>'+esc(r.active?'active':'historical')+'</td><td>'+esc(r.basis)+'</td><td>'+esc(r.false_positive_notes||'-')+'</td><td>'+esc(r.updated_at)+'</td></tr>';
+      return '<tr><td>'+esc(r.name)+'</td><td>v'+esc(r.rule_version)+'</td><td>'+esc(r.match_type)+' / '+esc(r.match_value)+'</td><td>'+esc(r.active?'active':'historical')+'</td><td>'+esc(r.basis)+'</td><td>'+esc(r.false_positive_notes||'-')+'</td><td>'+esc(r.updated_at)+'</td></tr>';
     }).join('') : '<tr><td colspan="7" class="muted">暂无规则</td></tr>';
   }
   function loadL3(eventId) {
@@ -141,7 +149,7 @@
       document.getElementById('l3-summary').textContent = d.slice_available
         ? ('切片 #'+d.slice_id+' · 质量 '+d.evidence_quality+' · omitted_count '+d.omitted_count+' · '+coverageLabel)
         : ('暂无事件限定切片 · 质量 '+d.evidence_quality+' · '+esc(d.reason || (d.coverage_gaps || []).join(','))+' · '+coverageLabel);
-      var rows=[]; Object.keys(d.facts_by_source||{}).forEach(function(source) { d.facts_by_source[source].forEach(function(r) { rows.push('<tr><td>'+esc(source)+'</td><td>'+esc(r.resolved_category)+'</td><td>'+esc(r.dest_domain||r.dest_ip||'-')+' / '+r.dest_port+'</td><td>'+esc(r.window_start_utc)+' / '+r.node_id+' / '+r.user_id+'</td><td>sessions='+r.sessions+' established='+r.established+' dial_fail='+r.dial_fail+'</td><td>overflow='+esc(r.overflow?'true':'false')+' / omitted_count='+r.omitted_count+'</td><td>'+esc(r.evidence_quality)+'</td></tr>'); }); });
+      var rows=[]; Object.keys(d.facts_by_source||{}).forEach(function(source) { d.facts_by_source[source].forEach(function(r) { rows.push('<tr><td>'+esc(source)+'</td><td>'+esc(r.resolved_category)+'</td><td>'+esc(r.dest_domain||r.dest_ip||'-')+' / '+esc(r.dest_port)+'</td><td>'+esc(r.window_start_utc)+' / '+esc(r.node_id)+' / '+esc(r.user_id)+'</td><td>sessions='+esc(r.sessions)+' established='+esc(r.established)+' dial_fail='+esc(r.dial_fail)+'</td><td>overflow='+esc(r.overflow?'true':'false')+' / omitted_count='+esc(r.omitted_count)+'</td><td>'+esc(r.evidence_quality)+'</td></tr>'); }); });
       document.getElementById('l3-body').innerHTML = rows.length ? rows.join('') : '<tr><td colspan="7" class="muted">没有可用事实；请检查冻结切片或覆盖缺口</td></tr>';
     }).catch(function(e) { document.getElementById('l3-summary').textContent=e.message; });
   }

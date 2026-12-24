@@ -1,4 +1,4 @@
-@extends('admin.layout', ['pageTitle' => '组别详情', 'pageDesc' => '组内服务器/机器管理收口于本页 · 企业承载的停用/删除/退役/改归属在页面与服务端双层拦截 · 停用前置 §10.3 由生命周期层强制', 'active' => 'shards'])
+@extends('admin.layout', ['pageTitle' => '组别详情', 'pageDesc' => '组内服务器/机器管理收口于本页 · 企业承载的停用/删除/退役/改归属在页面与服务端双层拦截 · 停用前置由生命周期层强制', 'active' => 'shards'])
 
 @section('content')
 <div class="bar">
@@ -24,13 +24,13 @@
       <button data-status="1">启用接客</button>
       <button data-status="2">只出不进</button>
       <button data-status="3" id="btn-disable">停用</button>
-      <span class="muted">合法流转 0→1/3、1→2/3、2→1/3（设计 §10.3）；停用须过下方全前置。</span>
+      <span class="muted">合法流转 0→1/3、1→2/3、2→1/3；停用须过下方全前置。</span>
     </div>
   </div>
 </section>
 
 <section>
-  <h2>停用前置清单（§10.3）</h2>
+  <h2>停用前置清单</h2>
   <div class="sz-tablewrap"><table>
     <thead><tr><th>前置</th><th>计数</th><th>状态</th><th>说明</th></tr></thead>
     <tbody id="preflight-body"><tr><td colspan="4" class="muted">加载中…</td></tr></tbody>
@@ -92,7 +92,7 @@
 <script>
 (function () {
   var base = @json($apiBase, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES);
-  var SHARD_ID = @json($shardId);
+  var SHARD_ID = @json($shardId, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES);
   @include('admin.partials.api-token')
   var STATUS = { 0: '未启用', 1: '接客中', 2: '只出不进', 3: '已停用' };
   var KIND = { 0: '未归属', 1: '正式', 2: '临时', 3: '历史' };
@@ -145,8 +145,7 @@
   function machineRow(m, inShard) {
     var ops = '';
     if (m.carries_enterprise) {
-      ops = '<span class="muted">企业承载：归属锁定（' + depsText(m.enterprise_dependencies) + '）</span>' +
-        (inShard ? '' : '');
+      ops = '<span class="muted">企业承载：归属锁定（' + depsText(m.enterprise_dependencies) + '）</span>';
     } else if (inShard) {
       ops = '<button data-unassign-machine="' + esc(m.id) + '">移出本组</button>';
     } else {
@@ -217,7 +216,7 @@
   document.querySelectorAll('[data-status]').forEach(function (btn) {
     btn.addEventListener('click', function () {
       var target = parseInt(btn.getAttribute('data-status'), 10);
-      if (target === 3 && !window.confirm('确认停用本组？停用前置 §10.3 将由服务端强制校验。')) return;
+      if (target === 3 && !window.confirm('确认停用本组？停用前置将由服务端强制校验。')) return;
       post('/' + SHARD_ID + '/status', { status: target })
         .then(function () { msg('状态已更新'); return load(); })
         .catch(function (e) {

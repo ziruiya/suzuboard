@@ -1,4 +1,4 @@
-@extends('admin.layout', ['pageTitle' => '中转管理', 'pageDesc' => 'SB-RELAY-01 · 站内原生中转（gost 融合）· 端口池 20000–28999 · 配置通道 relay.config.v1（Outbox + 全量拉取 + 应用回执）', 'active' => 'relay'])
+@extends('admin.layout', ['pageTitle' => '中转管理', 'pageDesc' => '站内原生中转 · 端口池 20000–28999 · 配置通道（Outbox + 全量拉取 + 应用回执）', 'active' => 'relay'])
 
 @section('content')
 <div class="bar">
@@ -44,7 +44,7 @@
     <label id="wrap-manual-host" style="display:none">目标主机 <input id="f-target-host" type="text" placeholder="IP 或域名"></label>
     <label id="wrap-manual-port" style="display:none">目标端口 <input id="f-target-port" type="number" min="1" max="65535"></label>
     <label id="wrap-allowlist" style="display:none">来源白名单 CIDR（逗号分隔，手动目标必填）
-      <input id="f-allowlist" type="text" placeholder="0.0.0.0/0">
+      <input id="f-allowlist" type="text" placeholder="如 203.0.113.0/24（仅填可信来源网段）">
     </label>
     <label id="wrap-allowlist-ok" style="display:none">白名单已审批
       <input id="f-allowlist-approved" type="checkbox">
@@ -78,7 +78,7 @@
 (function () {
   var base = @json($apiBase, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES);
   @include('admin.partials.api-token')
-  var roleUrl = @json($roleUrl);
+  var roleUrl = @json($roleUrl, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES);
   var currentMachine = null;
   var selection = 0;
   var detailRequest = 0;
@@ -115,28 +115,31 @@
         var op = m.relay_status === 'DRAINING'
           ? '<span class="muted">排空…</span>'
           : (m.relay_enabled
-              ? '<button data-act="disable" data-id="' + m.id + '" class="danger">取消中转机</button>'
+              ? '<button data-act="disable" data-id="' + esc(m.id) + '" class="danger">取消中转机</button>'
               : (m.role === 'relay'
-                  ? '<button data-act="enable" data-id="' + m.id + '">设为中转机</button>'
+                  ? '<button data-act="enable" data-id="' + esc(m.id) + '">设为中转机</button>'
                   : '<span class="muted">落地机 · 角色二选一</span>'));
         var nextRole = m.role === 'relay' ? 'landing' : 'relay';
-        var roleButton = '<button data-role="' + nextRole + '" data-id="' + m.id + '">'
+        var roleButton = '<button data-role="' + esc(nextRole) + '" data-id="' + esc(m.id) + '">'
           + (nextRole === 'relay' ? '切换为中转机' : '切换为落地机') + '</button>';
-        return '<tr data-mid="' + m.id + '" style="cursor:pointer">'
-          + '<td>' + esc(m.name) + ' <span class="muted">#' + m.id + '</span><br><span class="muted">'
+        var limits = m.limits || {};
+        var trafficToday = m.traffic_today || {};
+        var trafficMonth = m.traffic_month || {};
+        return '<tr data-mid="' + esc(m.id) + '" style="cursor:pointer">'
+          + '<td>' + esc(m.name) + ' <span class="muted">#' + esc(m.id) + '</span><br><span class="muted">'
           + (m.role === 'relay' ? '中转机' : '落地机') + ' · ' + esc(m.public_address || '未填公网地址') + '</span>'
           + (m.role === 'relay' && !m.relay_enabled && m.notes
               ? '<br><span class="muted">' + esc(m.notes) + '</span>' : '')
           + '</td>'
           + '<td>' + (m.last_seen_at ? new Date(m.last_seen_at * 1000).toLocaleString() : '<span class="muted">未见</span>') + '</td>'
           + '<td>' + badge(m.relay_status) + '</td>'
-          + '<td>' + esc(m.relay_tier) + ' · 规则≤' + m.limits.rules + ' TCP≤' + m.limits.tcp + ' UDP≤' + m.limits.udp + '</td>'
-          + '<td>' + m.rule_count + '</td>'
-          + '<td>v' + m.config_version + ' / v' + m.applied_version + '</td>'
-          + '<td>' + fmtBytes((m.traffic_today.u || 0) + (m.traffic_today.d || 0)) + '</td>'
-          + '<td>' + fmtBytes((m.traffic_month.u || 0) + (m.traffic_month.d || 0)) + '</td>'
+          + '<td>' + esc(m.relay_tier) + ' · 规则≤' + esc(limits.rules == null ? '-' : limits.rules) + ' TCP≤' + esc(limits.tcp == null ? '-' : limits.tcp) + ' UDP≤' + esc(limits.udp == null ? '-' : limits.udp) + '</td>'
+          + '<td>' + esc(m.rule_count) + '</td>'
+          + '<td>v' + esc(m.config_version) + ' / v' + esc(m.applied_version) + '</td>'
+          + '<td>' + fmtBytes((trafficToday.u || 0) + (trafficToday.d || 0)) + '</td>'
+          + '<td>' + fmtBytes((trafficMonth.u || 0) + (trafficMonth.d || 0)) + '</td>'
           + '<td class="err">' + esc(m.last_error || '') + '</td>'
-          + '<td>' + op + ' ' + roleButton + ' <button data-act="rules" data-id="' + m.id + '">线路</button></td></tr>';
+          + '<td>' + op + ' ' + roleButton + ' <button data-act="rules" data-id="' + esc(m.id) + '">线路</button></td></tr>';
       }).join('');
       body.querySelectorAll('button').forEach(function (b) {
         b.addEventListener('click', function (ev) {
@@ -199,16 +202,16 @@
       if (!list.length) { body.innerHTML = '<tr><td colspan="10" class="muted">暂无线路</td></tr>'; return; }
       body.innerHTML = list.map(function (r) {
         var target = r.target_type === 'NODE'
-          ? esc(r.target_node_name || ('节点 #' + r.target_node_id)) + ' <span class="muted">(' + esc(r.snapshot_host || r.target_host) + ':' + (r.snapshot_port || r.target_port) + ')</span>'
-          : esc(r.target_host) + ':' + r.target_port;
+          ? esc(r.target_node_name || ('节点 #' + r.target_node_id)) + ' <span class="muted">(' + esc(r.snapshot_host || r.target_host) + ':' + esc(r.snapshot_port || r.target_port) + ')</span>'
+          : esc(r.target_host) + ':' + esc(r.target_port);
         return '<tr><td>' + esc(r.rule_code) + '</td><td>' + esc(r.name) + '</td><td>' + esc(r.transport) + '</td>'
-          + '<td>' + esc(r.listen_ip) + ':' + r.listen_port + '</td><td>' + target + '</td>'
+          + '<td>' + esc(r.listen_ip) + ':' + esc(r.listen_port) + '</td><td>' + target + '</td>'
           + '<td>' + badge(r.status) + (r.enabled ? '' : ' <span class="muted">已停用</span>') + '</td>'
-          + '<td>v' + r.config_version + '</td>'
-          + '<td>' + fmtBytes(r.traffic_today.u + r.traffic_today.d) + ' / ' + fmtBytes(r.traffic_month.u + r.traffic_month.d) + '</td>'
+          + '<td>v' + esc(r.config_version) + '</td>'
+          + '<td>' + fmtBytes(((r.traffic_today || {}).u || 0) + ((r.traffic_today || {}).d || 0)) + ' / ' + fmtBytes(((r.traffic_month || {}).u || 0) + ((r.traffic_month || {}).d || 0)) + '</td>'
           + '<td class="err">' + esc(r.last_error || '') + '</td>'
-          + '<td><button data-act="' + (r.enabled ? 'off' : 'on') + '" data-id="' + r.id + '">' + (r.enabled ? '停用' : '启用') + '</button> '
-          + '<button data-act="drop" data-id="' + r.id + '" class="danger">删除</button></td></tr>';
+          + '<td><button data-act="' + (r.enabled ? 'off' : 'on') + '" data-id="' + esc(r.id) + '">' + (r.enabled ? '停用' : '启用') + '</button> '
+          + '<button data-act="drop" data-id="' + esc(r.id) + '" class="danger">删除</button></td></tr>';
       }).join('');
       body.querySelectorAll('button').forEach(function (b) {
         b.addEventListener('click', function () {
@@ -232,9 +235,9 @@
       var body = document.getElementById('outbox-body');
       if (!list.length) { body.innerHTML = '<tr><td colspan="5" class="muted">暂无发布</td></tr>'; return; }
       body.innerHTML = list.map(function (o) {
-        return '<tr><td>v' + o.version + '</td><td class="muted">' + esc(String(o.config_hash).slice(0, 12)) + '…</td>'
+        return '<tr><td>v' + esc(o.version) + '</td><td class="muted">' + esc(String(o.config_hash).slice(0, 12)) + '…</td>'
           + '<td>' + badge(o.status) + '</td><td>' + esc(o.created_at || '') + '</td>'
-          + '<td><button data-ver="' + o.version + '">回滚到此版内容</button></td></tr>';
+          + '<td><button data-ver="' + esc(o.version) + '">回滚到此版内容</button></td></tr>';
       }).join('');
       body.querySelectorAll('button').forEach(function (b) {
         b.addEventListener('click', function () {
@@ -254,7 +257,7 @@
       var body = document.getElementById('audit-body');
       if (!list.length) { body.innerHTML = '<tr><td colspan="4" class="muted">暂无记录</td></tr>'; return; }
       body.innerHTML = list.map(function (l) {
-        return '<tr><td>' + esc(l.created_at || '') + '</td><td>' + esc(l.actor_type) + (l.actor_id ? ' #' + l.actor_id : '') + '</td>'
+        return '<tr><td>' + esc(l.created_at || '') + '</td><td>' + esc(l.actor_type) + (l.actor_id ? ' #' + esc(l.actor_id) : '') + '</td>'
           + '<td>' + esc(l.action) + '</td><td class="muted">' + esc(l.detail || '') + '</td></tr>';
       }).join('');
     });
@@ -265,7 +268,7 @@
       if (generation !== detailRequest) return;
       var sel = document.getElementById('f-node');
       sel.innerHTML = (list || []).map(function (n) {
-        return '<option value="' + n.id + '">' + esc(n.name) + ' (' + esc(n.host) + ':' + n.server_port + ')</option>';
+        return '<option value="' + esc(n.id) + '">' + esc(n.name) + ' (' + esc(n.host) + ':' + esc(n.server_port) + ')</option>';
       }).join('');
     });
   }

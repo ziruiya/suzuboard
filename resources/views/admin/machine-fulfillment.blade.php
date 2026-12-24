@@ -24,7 +24,7 @@
   <div class="form">
     <div id="detail-summary" style="margin-bottom:10px"></div>
     <div id="install-wrap" class="hidden">
-      <div class="muted">节点安装命令（钉死版本 v1.13，粘贴到 VPS 执行）：</div>
+      <div class="muted">节点安装命令（粘贴到 VPS 执行）：</div>
       <code class="cmd" id="install-command"></code>
     </div>
     <fieldset style="border:1px solid #e5e7eb;border-radius:8px;margin:10px 0">
@@ -109,7 +109,7 @@
         if (f.lease_expiring_soon) flags.push('<span class="badge waiting_install">租期将到期</span>');
         if (f.user_choice) flags.push(esc(f.user_choice));
         return '<tr>' +
-          '<td>' + f.id + '</td>' +
+          '<td>' + esc(f.id) + '</td>' +
           '<td>' + esc(f.trade_no || ('订单 ' + f.order_id)) + '<br><span class="muted">' + esc(f.user_email || '') + '</span></td>' +
           '<td>' + esc(f.region_name || '') + '</td>' +
           '<td>' + badge(f.status) + '</td>' +
@@ -118,7 +118,7 @@
           '<td>' + esc(f.public_ip || '—') + '<br><span class="muted">' + esc(f.machine_name || '') + '</span></td>' +
           '<td>' + esc(f.resource_expires_at || '—') + '</td>' +
           '<td>' + flags.join(' ') + '</td>' +
-          '<td><button data-open="' + f.id + '">查看</button></td>' +
+          '<td><button data-open="' + esc(f.id) + '">查看</button></td>' +
           '</tr>';
       }).join('');
       body.querySelectorAll('[data-open]').forEach(function (b) {

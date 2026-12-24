@@ -1,4 +1,4 @@
-@extends('admin.layout', ['pageTitle' => '企业专属线路库存', 'pageDesc' => 'SB-ENT-INV-01 · 每 SKU 目标库存 3 套（主线+备线）· 分配后自动补库 · 库存节点对普通用户不可见 · 企业线路可按购买用户筛选', 'active' => 'enterprise'])
+@extends('admin.layout', ['pageTitle' => '企业专属线路库存', 'pageDesc' => '每 SKU 目标库存 3 套（主线+备线）· 分配后自动补库 · 库存节点对普通用户不可见 · 企业线路可按购买用户筛选', 'active' => 'enterprise'])
 
 @section('content')
 <div class="bar">

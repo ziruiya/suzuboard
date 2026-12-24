@@ -1,4 +1,4 @@
-@extends('admin.layout', ['pageTitle' => '线路健康', 'pageDesc' => 'SB-AUTOHEAL 线路自愈（影子运行）＋ SB-LOG 入口探针 · 全部只读', 'active' => 'health'])
+@extends('admin.layout', ['pageTitle' => '线路健康', 'pageDesc' => '线路自愈（影子运行）＋ 入口探针 · 全部只读', 'active' => 'health'])
 
 @section('content')
 <div class="sz-banner" id="shadow-banner">影子运行状态待确认（正在加载运行证据）。H0 的设计约束为零自动处置；本页只展示检测与评估证据，不执行任何动作。</div>
