@@ -26,7 +26,7 @@ class ForensicInbox
         $identity = array_intersect_key($report, array_flip([
             'node_id', 'agent_generation', 'window_start_utc', 'shard_index',
         ]));
-        $digestPayload = array_diff_key($report, $identity, ['dropped_total' => true]);
+        $digestPayload = array_diff_key($report, $identity, ['dropped_total' => true, 'token' => true, 'machine_id' => true]);
         $digest = hash('sha256', json_encode($digestPayload, JSON_THROW_ON_ERROR));
         $mapping = $this->mappingAtIngest(
             (int) $report['node_id'],
@@ -136,6 +136,7 @@ class ForensicInbox
                     'dropped_total' => $report['dropped_total'],
                     'sketch_overflow_users' => $report['sketch_overflow_users'],
                     'sketch_overflow_saturated' => $report['sketch_overflow_saturated'],
+                    'dropped_counter_base_unverified' => $report['dropped_counter_base_unverified'] ?? null,
                     'clock_offset_ms' => $report['clock_offset_ms'],
                     'clock_sync_state' => $report['clock_sync_state'],
                     'entry_mapping_id' => $mapping['entry_mapping_id'],
@@ -346,10 +347,12 @@ class ForensicInbox
             static fn (array $row): int => (int) $row['user_id'],
             $payload['forensic_rows'],
         );
+        // The upsert below keys on (window, node, user) without generation,
+        // so the conflict pre-check must use the same key: a fact already
+        // landed by another generation is a conflict, not a silent re-generation.
         if ($incomingUserIds && DB::table('log_user_node_forensic_5m')
             ->where('window_start_utc', $windowStart)
             ->where('node_id', $node)
-            ->where('agent_generation', $generation)
             ->whereIn('user_id', $incomingUserIds)
             ->exists()) {
             return 'conflict';
@@ -460,56 +463,62 @@ class ForensicInbox
             ->when($windowOnly, fn ($query) => $query->where('window_start_utc', $from))
             ->whereNull('superseded_by_generation')->orderBy('window_start_utc')->get();
         foreach ($windows as $window) {
-            $window = DB::table('log_forensic_windows')->where([
-                'node_id' => $node,
-                'window_start_utc' => $window->window_start_utc,
-                'agent_generation' => $generation,
-            ])->lockForUpdate()->first();
-            if (!$window) {
-                continue;
-            }
-            $m1Snapshot = ($snapshots !== null && isset($snapshots[$window->window_start_utc]))
-                ? $snapshots[$window->window_start_utc]
-                : $this->effectiveM1Snapshot($node, $generation, $window->window_start_utc);
-            $coverage = $this->coverageForWindow($window);
-            $dropped = $this->droppedReference($window);
-            $fingerprint = $this->m1FingerprintFromSnapshot($window, $m1Snapshot);
-            DB::table('log_forensic_windows')->where([
-                'node_id' => $node,
-                'window_start_utc' => $window->window_start_utc,
-                'agent_generation' => $generation,
-            ])->update([
-                'coverage_ratio' => $coverage['ratio'] === null ? null : number_format($coverage['ratio'], 6, '.', ''),
-                'coverage_state' => $coverage['state'],
-                'dropped_events_ref' => $dropped,
-                'm1_fingerprint' => $fingerprint,
-            ]);
-            $fresh = DB::table('log_forensic_windows')->where([
-                'node_id' => $node,
-                'window_start_utc' => $window->window_start_utc,
-                'agent_generation' => $generation,
-            ])->first();
-            $slot = ['window_start_utc' => $fresh->window_start_utc, 'node_id' => $node];
-            foreach (DB::table('log_user_node_forensic_5m')->where($slot)
-                ->where('agent_generation', $generation)->get() as $fact) {
-                $row = (array) $fact;
-                unset($row['window_start_utc'], $row['node_id'], $row['window_end_utc'], $row['user_id'],
-                    $row['agent_generation'], $row['entry_mapping_id'], $row['entry_mapping_version'],
-                    $row['mapping_confidence'], $row['coverage_ratio'],
-                    $row['coverage_state'], $row['evidence_quality'], $row['sampled']);
-                $updated = $this->factRow(
-                    $row + ['user_id' => (int) $fact->user_id],
-                    $fresh,
-                    $coverage,
-                    $m1Snapshot,
-                );
-                DB::table('log_user_node_forensic_5m')->where($slot)->where('user_id', $fact->user_id)
-                    ->where('agent_generation', $generation)->update([
-                        'coverage_ratio' => $updated['coverage_ratio'],
-                        'coverage_state' => $updated['coverage_state'],
-                        'evidence_quality' => $updated['evidence_quality'],
-                    ]);
-            }
+            // One transaction per window and chunked fact handling: a late
+            // shard can no longer leave a window half-recomputed, and fact
+            // rows are loaded/updated in bounded chunks instead of all at once.
+            DB::transaction(function () use ($node, $generation, $window, $snapshots) {
+                $window = DB::table('log_forensic_windows')->where([
+                    'node_id' => $node,
+                    'window_start_utc' => $window->window_start_utc,
+                    'agent_generation' => $generation,
+                ])->lockForUpdate()->first();
+                if (!$window) {
+                    return;
+                }
+                $m1Snapshot = ($snapshots !== null && isset($snapshots[$window->window_start_utc]))
+                    ? $snapshots[$window->window_start_utc]
+                    : $this->effectiveM1Snapshot($node, $generation, $window->window_start_utc);
+                $coverage = $this->coverageForWindow($window);
+                $fingerprint = $this->m1FingerprintFromSnapshot($window, $m1Snapshot);
+                DB::table('log_forensic_windows')->where([
+                    'node_id' => $node,
+                    'window_start_utc' => $window->window_start_utc,
+                    'agent_generation' => $generation,
+                ])->update([
+                    'coverage_ratio' => $coverage['ratio'] === null ? null : number_format($coverage['ratio'], 6, '.', ''),
+                    'coverage_state' => $coverage['state'],
+                    'm1_fingerprint' => $fingerprint,
+                ]);
+                $fresh = DB::table('log_forensic_windows')->where([
+                    'node_id' => $node,
+                    'window_start_utc' => $window->window_start_utc,
+                    'agent_generation' => $generation,
+                ])->first();
+                $slot = ['window_start_utc' => $fresh->window_start_utc, 'node_id' => $node];
+                DB::table('log_user_node_forensic_5m')->where($slot)
+                    ->where('agent_generation', $generation)->orderBy('user_id')
+                    ->chunk(100, function ($facts) use ($slot, $generation, $fresh, $coverage, $m1Snapshot) {
+                        foreach ($facts as $fact) {
+                            $row = (array) $fact;
+                            unset($row['window_start_utc'], $row['node_id'], $row['window_end_utc'], $row['user_id'],
+                                $row['agent_generation'], $row['entry_mapping_id'], $row['entry_mapping_version'],
+                                $row['mapping_confidence'], $row['coverage_ratio'],
+                                $row['coverage_state'], $row['evidence_quality'], $row['sampled']);
+                            $updated = $this->factRow(
+                                $row + ['user_id' => (int) $fact->user_id],
+                                $fresh,
+                                $coverage,
+                                $m1Snapshot,
+                            );
+                            DB::table('log_user_node_forensic_5m')->where($slot)->where('user_id', $fact->user_id)
+                                ->where('agent_generation', $generation)->update([
+                                    'coverage_ratio' => $updated['coverage_ratio'],
+                                    'coverage_state' => $updated['coverage_state'],
+                                    'evidence_quality' => $updated['evidence_quality'],
+                                ]);
+                        }
+                    });
+            }, 3);
         }
     }
 
@@ -530,13 +539,8 @@ class ForensicInbox
         ];
     }
 
-    private function droppedReference(object $window): ?int
-    {
-        // There is no boot/instance identity or persistent counter token in the
-        // wire or persisted state. Monotonicity and five-minute adjacency alone
-        // cannot prove that a counter was not reinitialised or restored.
-        return null;
-    }
+    // dropped_events_ref is no longer written: there is no boot/instance identity
+    // or persistent counter token that could prove a reference value (ex-stub removed).
 
     private function mappingAtIngest(int $nodeId, string $windowStart, string $windowEnd): array
     {

@@ -5,6 +5,7 @@ namespace App\Services\Log1;
 use Carbon\CarbonImmutable;
 use App\Services\Log2\Schema as Log2Schema;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema as DatabaseSchema;
 use RuntimeException;
@@ -76,6 +77,15 @@ class Retention
         if ($mysql && !(int) DB::selectOne('SELECT GET_LOCK(?, 0) AS acquired', [$lock], false)->acquired) {
             throw new RuntimeException('LOG-1 retention is already running');
         }
+        // Non-MySQL drivers have no GET_LOCK; hold a cache lock for the
+        // whole clean (state writes included) so prune cannot re-enter.
+        $cacheLock = null;
+        if (!$mysql) {
+            $cacheLock = Cache::lock($lock, 3600);
+            if (!$cacheLock->acquire()) {
+                throw new RuntimeException('LOG-1 retention is already running');
+            }
+        }
 
         $state = DB::table('log_m1_state')->where('id', 1);
         try {
@@ -96,15 +106,20 @@ class Retention
             if ($mysql) {
                 DB::selectOne('SELECT RELEASE_LOCK(?) AS released', [$lock], false);
             }
+            $cacheLock?->release();
         }
     }
 
     public function status(callable $output): void
     {
         $state = DB::table('log_m1_state')->where('id', 1)->first();
-        $output("cleanup_status=$state->cleanup_status started_at=" . ($state->cleanup_started_at ?? 'none')
-            . ' finished_at=' . ($state->cleanup_finished_at ?? 'none') . ' (UTC)');
-        $output("pending=$state->pending_count refused_reports=$state->refused_reports expired_reports=$state->expired_reports");
+        if ($state === null) {
+            $output('cleanup_status=missing (log_m1_state state row is absent)');
+        } else {
+            $output("cleanup_status=$state->cleanup_status started_at=" . ($state->cleanup_started_at ?? 'none')
+                . ' finished_at=' . ($state->cleanup_finished_at ?? 'none') . ' (UTC)');
+            $output("pending=$state->pending_count refused_reports=$state->refused_reports expired_reports=$state->expired_reports");
+        }
 
         if (DB::getDriverName() === 'mysql') {
             foreach (array_keys(self::partitionsRegistry()) as $table) {
@@ -185,7 +200,14 @@ class Retention
             throw new RuntimeException("Missing LOG-1 partitions for $table");
         }
         $latest = end($names);
-        $next = CarbonImmutable::createFromFormat('!Ymd', substr($latest, 1), 'UTC')->addDay();
+        if (!is_string($latest) || !preg_match('/\Ap[0-9]{8}\z/', $latest)) {
+            throw new RuntimeException("Unexpected LOG-1 partition name $latest for $table");
+        }
+        $latestDate = CarbonImmutable::createFromFormat('!Ymd', substr($latest, 1), 'UTC');
+        if ($latestDate === false) {
+            throw new RuntimeException("Unparseable LOG-1 partition name $latest for $table");
+        }
+        $next = $latestDate->addDay();
         if ($next->lte($through)) {
             $daily = self::definitions($next, $through);
             DB::statement("ALTER TABLE `$table` REORGANIZE PARTITION p_future INTO ($daily, PARTITION p_future VALUES LESS THAN (MAXVALUE))");

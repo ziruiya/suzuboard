@@ -69,9 +69,10 @@ class Rollups
 
     public static function mapping(string $window): Collection
     {
+        $windowEnd = CarbonImmutable::parse($window, 'UTC')->addMinutes(5)->toDateTimeString();
         $mappings = LogEntryMapping::query()->confirmed()
             ->where('valid_from', '<=', $window)
-            ->where(fn ($query) => $query->whereNull('valid_to')->orWhere('valid_to', '>', $window))
+            ->where(fn ($query) => $query->whereNull('valid_to')->orWhere('valid_to', '>=', $windowEnd))
             ->get(['mapping_id', 'entry_id', 'backend_node_id', 'mapping_confidence']);
         $byEntry = $mappings->countBy('entry_id');
 
@@ -122,9 +123,10 @@ class Rollups
             $mapping = $mappings[$receipt->node_id];
             $rows = json_decode($receipt->categories, true, 8, JSON_THROW_ON_ERROR);
             if ($rows) {
+                $allowed = array_flip(['category', ...Schema::CATEGORY_COUNTS, 'asn_table_version']);
                 $category->insert(array_map(fn ($row) => [
                     'window_start_utc' => $window, 'entry_id' => $mapping->entry_id, 'mapping_id' => $mapping->mapping_id,
-                    ...$row,
+                    ...array_intersect_key($row, $allowed),
                 ], $rows));
             }
         }

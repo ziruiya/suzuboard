@@ -99,6 +99,12 @@ final class EntryMappingResolver
             ->where('effective_from', '<=', $start->toDateTimeString())
             ->where(fn ($query) => $query->whereNull('effective_to')
                 ->orWhere('effective_to', '>=', $end->toDateTimeString()))
+            ->when(DB::getDriverName() === 'mysql', fn ($query) => $query->whereRaw(
+                "JSON_VALID(alias_set) AND (JSON_CONTAINS(alias_set, CAST(? AS JSON), '$.node_ids') OR JSON_CONTAINS(alias_set, CAST(? AS JSON), '$'))",
+                [(string) $nodeId, (string) $nodeId]))
+            ->when(DB::getDriverName() === 'sqlite', fn ($query) => $query->whereRaw(
+                "json_valid(alias_set) AND (EXISTS (SELECT 1 FROM json_each(alias_set, '$.node_ids') WHERE value = ?) OR EXISTS (SELECT 1 FROM json_each(alias_set) WHERE value = ?))",
+                [$nodeId, $nodeId]))
             ->orderBy('id')->get();
         $matches = $matches->filter(fn (object $mapping): bool => $this->includesNode($mapping->alias_set, $nodeId))
             ->values();
@@ -140,19 +146,25 @@ final class EntryMappingResolver
             'original_association_key' => $originalAssociationKey,
         ];
         $key = hash('sha256', json_encode($association, JSON_THROW_ON_ERROR));
-        DB::table('log3_ambiguous_entries')->updateOrInsert(
-            ['observation_key' => $key],
-            [
-                'node_id' => $nodeId,
-                'agent_generation' => $agentGeneration,
-                'subject_user_id' => $subjectUserId,
-                'entry_identifier' => (string) $nodeId,
-                'window_start_utc' => CarbonImmutable::parse($windowStart, 'UTC')->toDateTimeString(),
-                'reason' => $reason,
-                'original_association_key' => json_encode($originalAssociationKey, JSON_THROW_ON_ERROR),
+        // created_at records the FIRST observation of this ambiguity; a
+        // repeat observation updates the mutable fields only.
+        $values = [
+            'node_id' => $nodeId,
+            'agent_generation' => $agentGeneration,
+            'subject_user_id' => $subjectUserId,
+            'entry_identifier' => (string) $nodeId,
+            'window_start_utc' => CarbonImmutable::parse($windowStart, 'UTC')->toDateTimeString(),
+            'reason' => $reason,
+            'original_association_key' => json_encode($originalAssociationKey, JSON_THROW_ON_ERROR),
+        ];
+        if (DB::table('log3_ambiguous_entries')->where('observation_key', $key)->exists()) {
+            DB::table('log3_ambiguous_entries')->where('observation_key', $key)->update($values);
+        } else {
+            DB::table('log3_ambiguous_entries')->insert($values + [
+                'observation_key' => $key,
                 'created_at' => now('UTC')->toDateTimeString(),
-            ],
-        );
+            ]);
+        }
     }
 
     public function retire(int $mappingId): bool
@@ -178,8 +190,18 @@ final class EntryMappingResolver
 
     private function includesNode(string $aliases, int $nodeId): bool
     {
-        $decoded = json_decode($aliases, true, 16, JSON_THROW_ON_ERROR);
+        try {
+            $decoded = json_decode($aliases, true, 16, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return false; // one corrupt alias_set row must not break every resolve()
+        }
+        if (!is_array($decoded)) {
+            return false;
+        }
         $nodeIds = $decoded['node_ids'] ?? (array_is_list($decoded) ? $decoded : []);
+        if (!is_array($nodeIds)) {
+            return false;
+        }
 
         return in_array($nodeId, $nodeIds, true) || in_array((string) $nodeId, $nodeIds, true);
     }
@@ -190,10 +212,19 @@ final class EntryMappingResolver
             throw ValidationException::withMessages([$field => "$field is required."]);
         }
 
-        try {
-            return CarbonImmutable::parse($value, 'UTC')->utc();
-        } catch (InvalidFormatException) {
-            throw ValidationException::withMessages([$field => "$field must be a valid UTC timestamp."]);
+        // Strict formats only (ISO-Z or 'Y-m-d H:i:s', round-trip checked);
+        // relative strings such as 'tomorrow' are not UTC timestamps.
+        foreach (['Y-m-d\TH:i:s\Z', 'Y-m-d H:i:s'] as $format) {
+            try {
+                $parsed = CarbonImmutable::createFromFormat($format, $value, 'UTC');
+            } catch (\Throwable) {
+                continue;
+            }
+            if ($parsed && $parsed->format($format) === $value) {
+                return $parsed;
+            }
         }
+
+        throw ValidationException::withMessages([$field => "$field must be a valid UTC timestamp."]);
     }
 }

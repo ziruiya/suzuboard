@@ -101,8 +101,7 @@ class BrowseReconcile
                 'gaps' => $gaps,
             ]);
             if ($persistent !== []) {
-                $result['escalated'] = true;
-                $this->escalate($persistent);
+                $result['escalated'] = $this->escalate($persistent);
             }
         }
 
@@ -132,9 +131,10 @@ class BrowseReconcile
             return [];
         }
         $latestDisputeAt = [];
+        // No age cutoff: a dispute stays continuously visible until a
+        // genuine re-application resolves it, however old it is.
         DB::table('log3_access_audit')
             ->where('action', 'ingest')->where('target_type', 'browse_hour')
-            ->where('created_at', '>=', $now->subHours(48)->toDateTimeString())
             ->orderBy('id')
             ->get(['target_id', 'scope', 'created_at'])
             ->each(function (object $row) use (&$latestDisputeAt): void {
@@ -197,7 +197,7 @@ class BrowseReconcile
     }
 
     /** @param list<array{node_id:int, hour_ts:int}> $persistent */
-    private function escalate(array $persistent): void
+    private function escalate(array $persistent): bool
     {
         $lines = array_map(
             static fn (array $gap): string => 'node ' . $gap['node_id'] . ' hour '
@@ -207,10 +207,14 @@ class BrowseReconcile
         try {
             app(TelegramService::class)->sendMessageWithAdmin(
                 "BrowseLog 对账告警：以下节点小时连续两轮缺报未补齐：\n" . implode("\n", $lines));
+
+            return true;
         } catch (\Throwable $e) {
             Log::warning('browse-log reconcile escalation failed', [
                 'event' => 'browse_reconcile_escalation_failed', 'error' => $e->getMessage(),
             ]);
+
+            return false;
         }
     }
 }

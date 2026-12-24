@@ -90,7 +90,9 @@ final class ForensicReport
             self::integer($row['domain_target_sessions'], 'domain_target_sessions', 0, self::MAX_INTEGER);
             foreach (Schema::ESTIMATES as $field) {
                 self::nullableNumber($row[$field], $field, 0, self::MAX_INTEGER);
-                if ($row[$field] !== null) {
+                if ($row[$field] !== null && !is_int($row[$field])) {
+                    // Integers keep their exact integer form; only genuinely
+                    // fractional estimates are normalised to float.
                     $row[$field] = (float) $row[$field];
                 }
             }

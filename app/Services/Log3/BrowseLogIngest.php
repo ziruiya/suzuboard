@@ -49,6 +49,7 @@ use Illuminate\Support\Facades\Schema as DatabaseSchema;
 class BrowseLogIngest
 {
     public const MAX_PART_ROWS = 20000;
+    public const MAX_REPAIR_UNAVAILABLE_HOURS = 168;
 
     /** @return array{status:int, body:array<string,mixed>} */
     public function handle(ServerMachine $machine, array $payload): array
@@ -100,14 +101,14 @@ class BrowseLogIngest
         }
 
         $partSha = BrowseHash::forRows($rows);
-        if (!hash_equals($partSha, strtolower((string) $payload['part_sha256']))) {
+        if (!hash_equals($partSha, strtolower((string) ($payload['part_sha256'] ?? '')))) {
             $this->audit('agent', (string) $machine->id, 'ingest', 'browse_hour', $nodeId . ':' . $hourTs,
                 ['outcome' => 'rejected', 'reason' => 'part_sha_mismatch', 'node_id' => $nodeId], null);
 
             return $this->reply(422, ['status' => 'rejected', 'reason' => 'part_sha_mismatch'], $nodeId);
         }
 
-        $fullSha = strtolower((string) $payload['full_sha256']);
+        $fullSha = strtolower((string) ($payload['full_sha256'] ?? ''));
 
         // F-P-22-21: serialize the check-and-stage sequence per
         // (node, hour). The applied check, the first-part authority check
@@ -244,6 +245,10 @@ class BrowseLogIngest
         if (!$this->nodeBelongsToMachine($machine, $nodeId)) {
             return $this->reply(403, ['status' => 'rejected', 'reason' => 'node_not_owned_by_machine'], $nodeId);
         }
+        if (is_array($payload['repair_unavailable'] ?? null)
+            && count($payload['repair_unavailable']) > self::MAX_REPAIR_UNAVAILABLE_HOURS) {
+            return $this->reply(422, ['status' => 'rejected', 'reason' => 'repair_unavailable_too_many'], $nodeId);
+        }
         if (!$this->nodeWhitelisted($nodeId)) {
             $hours = $payload['repair_unavailable'] ?? [];
             if (is_array($hours)) {
@@ -261,7 +266,7 @@ class BrowseLogIngest
         $hours = $payload['repair_unavailable'] ?? [];
         if (is_array($hours)) {
             foreach ($hours as $hourTs) {
-                if (!is_int($hourTs)) {
+                if (!is_int($hourTs) || $this->hourBoundsError($hourTs, $now) !== null) {
                     continue;
                 }
                 $deleted = DB::table('browse_repair_requests')

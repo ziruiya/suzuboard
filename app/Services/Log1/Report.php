@@ -67,8 +67,8 @@ final class Report
             $row['active_average'] = number_format($average, 2, '.', '');
 
             return [$row['user_id'], $row];
-        });
-        $report['node_auth_rows'] = self::rows($report['node_auth_rows'], 'node_auth_rows', 96, function ($row) {
+        }, SORT_NUMERIC);
+        $report['node_auth_rows'] = self::rows($report['node_auth_rows'], 'node_auth_rows', (count(Server::VALID_TYPES) + count(Server::TYPE_ALIASES)) * count(Schema::RESULTS), function ($row) {
             $row = self::fields($row, ['inbound_protocol', 'result_class', 'auth_rejected_count', 'connections_total']);
             self::choice($row['inbound_protocol'], 'inbound_protocol', [...Server::VALID_TYPES, ...array_keys(Server::TYPE_ALIASES)]);
             self::choice($row['result_class'], 'result_class', Schema::RESULTS);
@@ -108,7 +108,7 @@ final class Report
         return $data;
     }
 
-    private static function rows(mixed $rows, string $field, int $max, callable $validate): array
+    private static function rows(mixed $rows, string $field, int $max, callable $validate, int $sort = SORT_STRING): array
     {
         if (!is_array($rows) || count($rows) > $max) {
             self::invalid("Invalid $field list.");
@@ -121,7 +121,7 @@ final class Report
             }
             $result[$key] = $data;
         }
-        ksort($result, SORT_STRING);
+        ksort($result, $sort);
 
         return array_values($result);
     }

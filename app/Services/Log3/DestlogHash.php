@@ -9,7 +9,14 @@ final class DestlogHash
         $encodedRows = [];
         foreach ($rows as $row) {
             if (!is_array($row)) {
-                continue;
+                throw new \InvalidArgumentException('DestlogHash rows must be arrays.');
+            }
+            foreach (['window_start_utc', 'node_id', 'user_id', 'agent_generation', 'dest_domain', 'dest_ip',
+                'dest_port', 'fact_source', 'sessions', 'established', 'dial_fail', 'bytes_up', 'bytes_down',
+                'evidence_quality', 'overflow', 'omitted_count', 'category'] as $field) {
+                if (!array_key_exists($field, $row)) {
+                    throw new \InvalidArgumentException("DestlogHash row is missing field $field.");
+                }
             }
             $canonical = [
                 'window_start_utc' => (string) ($row['window_start_utc'] ?? ''),
@@ -54,6 +61,7 @@ final class DestlogHash
             );
             $encodedRows[] = $json;
         }
+        sort($encodedRows, SORT_STRING);
 
         return hash('sha256', '[' . implode(',', $encodedRows) . ']');
     }
