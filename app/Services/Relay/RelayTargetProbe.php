@@ -19,6 +19,16 @@ namespace App\Services\Relay;
  */
 class RelayTargetProbe
 {
+    /**
+     * F-P-29-19: overall wall-clock budget for one probe call, across
+     * ALL items. Per-item timeout alone lets a gate block for
+     * items × timeout as endpoint counts grow; once the budget is
+     * exhausted the remaining items are reported as failed (fail
+     * closed) without being probed. Construction value chosen by the
+     * builder, pending chief-review confirmation: 30 seconds.
+     */
+    public const DEFAULT_TOTAL_BUDGET_SECONDS = 30.0;
+
     /** The production prober: a real TCP connect via fsockopen. */
     public static function tcp(): \Closure
     {
@@ -38,11 +48,16 @@ class RelayTargetProbe
      * answer. Returns ['passed' => int[], 'failed' => int[]] preserving
      * the input order.
      */
-    public static function probeAllPorts(callable $prober, string $host, array $ports, float $timeout = 2.0): array
+    public static function probeAllPorts(callable $prober, string $host, array $ports, float $timeout = 2.0, float $budgetSeconds = self::DEFAULT_TOTAL_BUDGET_SECONDS): array
     {
         $passed = [];
         $failed = [];
+        $started = microtime(true);
         foreach ($ports as $port) {
+            if (microtime(true) - $started > $budgetSeconds) {
+                $failed[] = (int) $port;
+                continue;
+            }
             if ($prober($host, (int) $port, $timeout)) {
                 $passed[] = (int) $port;
             } else {
@@ -56,11 +71,13 @@ class RelayTargetProbe
      * Probe a list of ['host' => string, 'port' => int, 'label' => string]
      * endpoints; returns the subset that did NOT answer, in input order.
      */
-    public static function probeEndpoints(callable $prober, array $endpoints, float $timeout = 2.0): array
+    public static function probeEndpoints(callable $prober, array $endpoints, float $timeout = 2.0, float $budgetSeconds = self::DEFAULT_TOTAL_BUDGET_SECONDS): array
     {
         $failed = [];
+        $started = microtime(true);
         foreach ($endpoints as $endpoint) {
-            if (!$prober((string) $endpoint['host'], (int) $endpoint['port'], $timeout)) {
+            if (microtime(true) - $started > $budgetSeconds
+                || !$prober((string) $endpoint['host'], (int) $endpoint['port'], $timeout)) {
                 $failed[] = $endpoint;
             }
         }

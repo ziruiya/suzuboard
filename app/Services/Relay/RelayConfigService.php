@@ -159,7 +159,7 @@ class RelayConfigService
             $document = $this->buildDocument($machine);
             $version = (int) $machine->relay_config_version + 1;
             $document['version'] = $version;
-            $payload = json_encode($document, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            $payload = json_encode($document, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
             $hash = hash('sha256', $payload);
 
             RelayConfigOutbox::where('machine_id', $machine->id)
@@ -203,80 +203,80 @@ class RelayConfigService
      */
     private function recordPublishEffects(ServerMachine $machine, array $document, int $version, string $hash, array $previouslyApplied, string $actorType, ?int $actorId): void
     {
-            $included = collect($document['rules'])->pluck('rule_code')->all();
-            RelayRule::where('machine_id', $machine->id)->where('enabled', true)
-                ->whereIn('rule_code', $included)
-                ->where('status', '!=', RelayRule::STATUS_BROKEN)
-                ->update([
-                    'status' => RelayRule::STATUS_APPLYING,
-                    'config_version' => $version,
-                    'config_hash' => $hash,
-                ]);
-            // R03 + B01: previously-serving rules excluded from this
-            // document enter the revocation-pending window — the agent is
-            // only known to have stopped serving them once it ACKs a
-            // document without them. The revoked set is computed from the
-            // DOCUMENTS, not only from rule-row statuses: the agent is
-            // known to serve exactly the document it last ACKed as
-            // applied (relay_applied_version), so any code in that
-            // document but not in the new one is an unconfirmed
-            // revocation — including rules whose row was flipped to
-            // DISABLED before this publish ran (round 1's status-only
-            // capture, kept below as a second net, missed those) and
-            // rules whose row was deleted outright (no row remains to
-            // carry a marker — the obligation table is the only record).
-            $appliedDocCodes = [];
-            if ((int) $machine->relay_applied_version > 0) {
-                $appliedOutbox = RelayConfigOutbox::where('machine_id', $machine->id)
-                    ->where('version', (int) $machine->relay_applied_version)->first();
-                if ($appliedOutbox) {
-                    $appliedDoc = json_decode($appliedOutbox->payload, true);
-                    $appliedDocCodes = collect($appliedDoc['rules'] ?? [])->pluck('rule_code')->all();
-                }
+        $included = collect($document['rules'])->pluck('rule_code')->all();
+        RelayRule::where('machine_id', $machine->id)->where('enabled', true)
+            ->whereIn('rule_code', $included)
+            ->where('status', '!=', RelayRule::STATUS_BROKEN)
+            ->update([
+                'status' => RelayRule::STATUS_APPLYING,
+                'config_version' => $version,
+                'config_hash' => $hash,
+            ]);
+        // R03 + B01: previously-serving rules excluded from this
+        // document enter the revocation-pending window — the agent is
+        // only known to have stopped serving them once it ACKs a
+        // document without them. The revoked set is computed from the
+        // DOCUMENTS, not only from rule-row statuses: the agent is
+        // known to serve exactly the document it last ACKed as
+        // applied (relay_applied_version), so any code in that
+        // document but not in the new one is an unconfirmed
+        // revocation — including rules whose row was flipped to
+        // DISABLED before this publish ran (round 1's status-only
+        // capture, kept below as a second net, missed those) and
+        // rules whose row was deleted outright (no row remains to
+        // carry a marker — the obligation table is the only record).
+        $appliedDocCodes = [];
+        if ((int) $machine->relay_applied_version > 0) {
+            $appliedOutbox = RelayConfigOutbox::where('machine_id', $machine->id)
+                ->where('version', (int) $machine->relay_applied_version)->first();
+            if ($appliedOutbox) {
+                $appliedDoc = json_decode($appliedOutbox->payload, true);
+                $appliedDocCodes = collect($appliedDoc['rules'] ?? [])->pluck('rule_code')->all();
             }
-            $revoked = array_values(array_unique(array_merge(
-                array_diff($previouslyApplied, $included),
-                array_diff($appliedDocCodes, $included)
-            )));
-            foreach ($revoked as $code) {
-                $rule = RelayRule::where('machine_id', $machine->id)->where('rule_code', $code)->first();
-                $reason = match (true) {
-                    $rule === null => RelayRevocation::REASON_DELETED,
-                    $rule->status === RelayRule::STATUS_BROKEN => RelayRevocation::REASON_BROKEN,
-                    !$rule->enabled => RelayRevocation::REASON_DISABLED,
-                    default => RelayRevocation::REASON_EXCLUDED,
-                };
-                $wasOpen = RelayRevocation::openFor($machine->id, $code) !== null;
-                RelayRevocation::record($machine->id, $code, $rule?->id, $reason, $version);
-                if ($rule && $rule->revocation_pending_at === null) {
-                    $rule->forceFill(['revocation_pending_at' => now()])->save();
-                }
-                if (!$wasOpen) {
-                    RelayAuditLog::record($machine->id, $rule?->id, $actorType, $actorId, 'rule.revocation_pending', $code . ' excluded from v' . $version . ' (' . $reason . '); awaiting agent ack');
-                }
+        }
+        $revoked = array_values(array_unique(array_merge(
+            array_diff($previouslyApplied, $included),
+            array_diff($appliedDocCodes, $included)
+        )));
+        foreach ($revoked as $code) {
+            $rule = RelayRule::where('machine_id', $machine->id)->where('rule_code', $code)->first();
+            $reason = match (true) {
+                $rule === null => RelayRevocation::REASON_DELETED,
+                $rule->status === RelayRule::STATUS_BROKEN => RelayRevocation::REASON_BROKEN,
+                !$rule->enabled => RelayRevocation::REASON_DISABLED,
+                default => RelayRevocation::REASON_EXCLUDED,
+            };
+            $wasOpen = RelayRevocation::openFor($machine->id, $code) !== null;
+            RelayRevocation::record($machine->id, $code, $rule?->id, $reason, $version);
+            if ($rule && $rule->revocation_pending_at === null) {
+                $rule->forceFill(['revocation_pending_at' => now()])->save();
             }
-            // B01: a rule published again closes any open obligation for
-            // it — the agent serving it is once more exactly what the
-            // panel wants, so the revocation premise no longer exists.
-            $republished = RelayRevocation::where('machine_id', $machine->id)
-                ->whereNull('confirmed_at')
-                ->whereIn('rule_code', $included)
-                ->get();
-            if ($republished->isNotEmpty()) {
-                foreach ($republished as $obligation) {
-                    $obligation->forceFill([
-                        'confirmed_at' => now(),
-                        'confirmed_version' => $version,
-                        'confirm_note' => 'rule published again in v' . $version,
-                    ])->save();
-                    RelayRule::where('machine_id', $machine->id)
-                        ->where('rule_code', $obligation->rule_code)
-                        ->whereNotNull('revocation_pending_at')
-                        ->update(['revocation_pending_at' => null]);
-                }
-                RelayAuditLog::record($machine->id, null, $actorType, $actorId, 'rule.revocation_confirmed',
-                    'republished in v' . $version . ': ' . $republished->pluck('rule_code')->implode(','));
+            if (!$wasOpen) {
+                RelayAuditLog::record($machine->id, $rule?->id, $actorType, $actorId, 'rule.revocation_pending', $code . ' excluded from v' . $version . ' (' . $reason . '); awaiting agent ack');
             }
+        }
+        // B01: a rule published again closes any open obligation for
+        // it — the agent serving it is once more exactly what the
+        // panel wants, so the revocation premise no longer exists.
+        $republished = RelayRevocation::where('machine_id', $machine->id)
+            ->whereNull('confirmed_at')
+            ->whereIn('rule_code', $included)
+            ->get();
+        if ($republished->isNotEmpty()) {
+            foreach ($republished as $obligation) {
+                $obligation->forceFill([
+                    'confirmed_at' => now(),
+                    'confirmed_version' => $version,
+                    'confirm_note' => 'rule published again in v' . $version,
+                ])->save();
+                RelayRule::where('machine_id', $machine->id)
+                    ->where('rule_code', $obligation->rule_code)
+                    ->whereNotNull('revocation_pending_at')
+                    ->update(['revocation_pending_at' => null]);
+            }
+            RelayAuditLog::record($machine->id, null, $actorType, $actorId, 'rule.revocation_confirmed',
+                'republished in v' . $version . ': ' . $republished->pluck('rule_code')->implode(','));
+        }
     }
 
     /** Republish an older version's content under a new, higher version. */
@@ -370,6 +370,19 @@ class RelayConfigService
         }
         return DB::transaction(function () use ($machine, $source, $document, $actorType, $actorId) {
             $machine = ServerMachine::where('id', $machine->id)->lockForUpdate()->first() ?? $machine;
+            // F-P-29-03: the enabled/status gate and the TCP probe ran
+            // OUTSIDE this transaction (the probe must, so a refusal can
+            // leave its audit row). Re-check the machine state gate
+            // against the LOCKED row before writing: a machine drained
+            // or disabled between the pre-check and here must not have
+            // a rollback document published over its new state.
+            if (!$machine->relay_enabled
+                || in_array($machine->relay_status, [ServerMachine::RELAY_STATUS_DRAINING, ServerMachine::RELAY_STATUS_DISABLED], true)) {
+                throw new RelayValidationException(
+                    'rollback refused: machine relay state changed to ' . ($machine->relay_enabled ? $machine->relay_status : 'DISABLED')
+                    . ' while the rollback was being validated; nothing was republished'
+                );
+            }
             // SB-ER-012: capture the serving set before the rollback
             // publish, then run the SAME bookkeeping as a normal
             // publish (recordPublishEffects): restored rules move to
@@ -383,7 +396,7 @@ class RelayConfigService
             $document['version'] = $version;
             $document['generated_at'] = now()->toIso8601String();
             $document['rolled_back_from'] = (int) $source->version;
-            $payload = json_encode($document, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            $payload = json_encode($document, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
             $hash = hash('sha256', $payload);
 
             RelayConfigOutbox::where('machine_id', $machine->id)

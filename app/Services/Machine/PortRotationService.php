@@ -295,7 +295,7 @@ class PortRotationService
     /** First free port from the relay pool satisfying $free. */
     private function allocatePoolPort(callable $free): int
     {
-        for ($port = RelayPorts::POOL_MIN; $port <= RelayPorts::POOL_MAX; $port++) {
+        for ($port = RelayPorts::poolMin(); $port <= RelayPorts::poolMax(); $port++) {
             if ($free($port)) {
                 return $port;
             }

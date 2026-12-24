@@ -33,10 +33,11 @@ class RelayReconcileService
 
     public function run(): array
     {
-        $summary = ['drained' => 0, 'unknown' => 0, 'republished' => 0, 'revocation_pending' => 0];
+        $summary = ['drained' => 0, 'unknown' => 0, 'republished' => 0, 'revocation_pending' => 0, 'failed' => 0, 'address_changes_failed' => 0];
 
         ServerMachine::where('relay_status', ServerMachine::RELAY_STATUS_DRAINING)->get()
             ->each(function (ServerMachine $machine) use (&$summary) {
+              try {
                 $ackedEmpty = (int) $machine->relay_applied_version >= (int) $machine->relay_config_version
                     && (int) $machine->relay_config_version > 0;
                 $maxDrain = (int) (RelayRule::where('machine_id', $machine->id)->max('drain_timeout_sec') ?? 300);
@@ -49,12 +50,23 @@ class RelayReconcileService
                     $this->machines->finishDisable($machine, 'drain timeout ' . $maxDrain . 's exceeded, forced cleanup recorded');
                     $summary['drained']++;
                 }
+              } catch (\Throwable $e) {
+                // F-P-29-09: one machine's failure must not abort the
+                // whole round — later machines and the address-change
+                // recovery below still run, and the failure is counted.
+                $summary['failed']++;
+                \Illuminate\Support\Facades\Log::warning('relay reconcile machine failed', [
+                    'machine_id' => $machine->id, 'error' => $e->getMessage(),
+                ]);
+                RelayAuditLog::record($machine->id, null, 'system', null, 'config.reconcile_machine_failed', $e->getMessage());
+              }
             });
 
         ServerMachine::where('relay_enabled', true)
             ->where('relay_status', ServerMachine::RELAY_STATUS_ENABLED)
             ->get()
             ->each(function (ServerMachine $machine) use (&$summary) {
+              try {
                 // Stale applies: config moved on, agent silent for >15 min.
                 if ((int) $machine->relay_applied_version < (int) $machine->relay_config_version
                     && $machine->last_seen_at !== null
@@ -100,17 +112,44 @@ class RelayReconcileService
                 // mismatch re-triggers it next round — visible and
                 // self-retrying, never silently dropped.
                 $document = $this->config->buildDocument($machine);
-                $desired = collect($document['rules'] ?? [])->pluck('rule_code')->all();
-                sort($desired);
+                // F-P-29-10: drift is judged on the full rule CONTENT,
+                // not only the rule_code set. Fields outside the NODE
+                // contract hash (a MANUAL target's host/port, listen
+                // port, caps changed out-of-band) used to be invisible
+                // here as long as the code set stayed the same, so the
+                // panel's desired state and the agent's served state
+                // could diverge forever. Canonical form: rules sorted
+                // by rule_code, keys sorted, machine-level fields
+                // compared alongside (generated_at/version excluded —
+                // they change on every publish by construction).
+                $canon = static function (array $rules): array {
+                    $out = [];
+                    foreach ($rules as $r) {
+                        $r = is_array($r) ? $r : [];
+                        ksort($r, SORT_STRING);
+                        $out[] = $r;
+                    }
+                    usort($out, fn ($a, $b) => strcmp((string) ($a['rule_code'] ?? ''), (string) ($b['rule_code'] ?? '')));
+                    return $out;
+                };
+                $desired = $canon($document['rules'] ?? []);
                 $latest = RelayConfigOutbox::where('machine_id', $machine->id)
                     ->orderByDesc('version')->first();
                 $published = [];
+                $publishedMachine = null;
                 if ($latest) {
-                    $published = collect(json_decode((string) $latest->payload, true)['rules'] ?? [])
-                        ->pluck('rule_code')->all();
-                    sort($published);
+                    $payload = json_decode((string) $latest->payload, true) ?: [];
+                    $published = $canon($payload['rules'] ?? []);
+                    $publishedMachine = [
+                        'relay_enabled' => $payload['relay_enabled'] ?? null,
+                        'machine_status' => $payload['machine_status'] ?? null,
+                    ];
                 }
-                if ($desired !== $published || $hashDrift) {
+                $desiredMachine = [
+                    'relay_enabled' => $document['relay_enabled'] ?? null,
+                    'machine_status' => $document['machine_status'] ?? null,
+                ];
+                if ($desired !== $published || $publishedMachine !== $desiredMachine || $hashDrift) {
                     try {
                         $this->config->publish($machine);
                         $summary['republished']++;
@@ -123,6 +162,14 @@ class RelayReconcileService
                         RelayAuditLog::record($machine->id, null, 'system', null, 'config.reconcile_publish_failed', $e->getMessage());
                     }
                 }
+              } catch (\Throwable $e) {
+                // F-P-29-09: per-machine isolation, as in the drain loop.
+                $summary['failed']++;
+                \Illuminate\Support\Facades\Log::warning('relay reconcile machine failed', [
+                    'machine_id' => $machine->id, 'error' => $e->getMessage(),
+                ]);
+                RelayAuditLog::record($machine->id, null, 'system', null, 'config.reconcile_machine_failed', $e->getMessage());
+              }
             });
 
         // R03 + B01: revocations the fleet has published but no agent
@@ -145,10 +192,20 @@ class RelayReconcileService
             RelayAddressChange::STATUS_IN_PROGRESS,
         ])->orderBy('id')->limit(20)->get()
             ->each(function (RelayAddressChange $change) use (&$summary, $roles) {
-                $after = $roles->resumeAddressChange($change, 'system');
-                $summary['address_changes_resumed']++;
-                if ($after->status === RelayAddressChange::STATUS_COMPLETE) {
-                    $summary['address_changes_completed']++;
+                // F-P-29-11: one failing change must not abort the
+                // remaining open changes or lose the accumulated
+                // summary — isolate, count, continue.
+                try {
+                    $after = $roles->resumeAddressChange($change, 'system');
+                    $summary['address_changes_resumed']++;
+                    if ($after->status === RelayAddressChange::STATUS_COMPLETE) {
+                        $summary['address_changes_completed']++;
+                    }
+                } catch (\Throwable $e) {
+                    $summary['address_changes_failed']++;
+                    \Illuminate\Support\Facades\Log::warning('relay reconcile address change failed', [
+                        'change_id' => $change->id, 'error' => $e->getMessage(),
+                    ]);
                 }
             });
 

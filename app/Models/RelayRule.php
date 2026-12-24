@@ -91,7 +91,7 @@ class RelayRule extends Model
             if ($rule->listen_port !== null && !RelayPorts::inPool((int) $rule->listen_port)) {
                 throw new \InvalidArgumentException(
                     'Relay listen port ' . $rule->listen_port . ' is outside the pool '
-                    . RelayPorts::POOL_MIN . '-' . RelayPorts::POOL_MAX
+                    . RelayPorts::poolMin() . '-' . RelayPorts::poolMax()
                 );
             }
         });

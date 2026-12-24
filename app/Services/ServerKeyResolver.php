@@ -323,7 +323,22 @@ final class ServerKeyResolver
         if ($stage !== null) {
             $fill['ss2022_key_stage'] = $stage;
         }
-        $node->forceFill($fill)->saveQuietly();
+        // F-P-29-24: the "write only when empty" promise must hold
+        // across processes, not only in this process's memory view.
+        // The write is a single conditional UPDATE (key still null or
+        // empty at write time): a concurrent backfill that lands
+        // first makes this update affect zero rows, and its key —
+        // never ours — is what stays. The in-memory model is synced
+        // only when our write actually landed.
+        $affected = Server::whereKey($node->id)
+            ->where(function ($q) {
+                $q->whereNull('ss2022_key')->orWhere('ss2022_key', '');
+            })
+            ->update($fill);
+        if ($affected !== 1) {
+            return false;
+        }
+        $node->forceFill($fill);
         return true;
     }
 }

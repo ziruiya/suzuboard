@@ -42,6 +42,16 @@ class RelayTrafficService
      * happened and poison the per-day stats those days later accrue.
      */
     public const MAX_PERIOD_FUTURE_SECONDS = 3600;
+
+    /**
+     * F-P-29-21: hard cap on batches per ingest request. Each batch
+     * opens its own transaction, so an unbounded batches array makes
+     * one request's processing time unbounded; batches beyond the cap
+     * are rejected individually (reason batch_limit_exceeded), never
+     * silently dropped. Construction value chosen by the builder,
+     * pending chief-review confirmation: 1000.
+     */
+    public const MAX_BATCHES_PER_INGEST = 1000;
     /**
      * @param array $batches each: rule_code, boot_id, seq, period_start,
      *                        period_end, bytes_in, bytes_out, connections?
@@ -64,7 +74,17 @@ class RelayTrafficService
         $rejected = 0;
         $rejectedBatches = [];
 
-        foreach ($batches as $batch) {
+        foreach ($batches as $batchIndex => $batch) {
+            if ($batchIndex >= self::MAX_BATCHES_PER_INGEST) {
+                $rejected++;
+                $rejectedBatches[] = [
+                    'rule_code' => (string) ($batch['rule_code'] ?? ''),
+                    'boot_id' => (string) ($batch['boot_id'] ?? ''),
+                    'seq' => (int) ($batch['seq'] ?? -1),
+                    'reason' => 'batch_limit_exceeded',
+                ];
+                continue;
+            }
             $ruleCode = (string) ($batch['rule_code'] ?? '');
             $bootId = (string) ($batch['boot_id'] ?? '');
             $seq = (int) ($batch['seq'] ?? -1);
@@ -99,7 +119,24 @@ class RelayTrafficService
                 'bytes_in' => $bytesIn, 'bytes_out' => $bytesOut,
                 'connections' => max(0, (int) ($batch['connections'] ?? 0)),
             ];
-            $digest = self::digest($metering + $batch);
+            // F-P-29-21: the digest is computed per batch and a batch
+            // whose fields cannot be JSON-encoded (e.g. invalid UTF-8)
+            // is rejected INDIVIDUALLY — the JsonException must not
+            // escape ingest() and fail every other, valid batch in
+            // the request with it (the class design is per-batch
+            // independent judgement, SB-ER-014).
+            try {
+                $digest = self::digest($metering + $batch);
+            } catch (\JsonException $e) {
+                $rejected++;
+                $rejectedBatches[] = [
+                    'rule_code' => $ruleCode,
+                    'boot_id' => $bootId,
+                    'seq' => $seq,
+                    'reason' => 'unencodable_batch',
+                ];
+                continue;
+            }
 
             $booked = DB::transaction(function () use ($machine, $ruleCode, $bootId, $seq, $start, $end, $bytesIn, $bytesOut, $metering, $digest) {
                 $rule = RelayRule::where('machine_id', $machine->id)->where('rule_code', $ruleCode)

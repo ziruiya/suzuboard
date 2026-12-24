@@ -24,6 +24,17 @@ use Illuminate\Support\Facades\DB;
  */
 class RelayRuleService
 {
+    /**
+     * F-P-29-13: rule id whose claim write hit the DB unique
+     * constraint inside syncClaims(). The CONFLICT status cannot be
+     * written inside the caller's transaction (the exception rolls
+     * the whole transaction back, taking the status write with it —
+     * the old in-catch forceFill was dead code). update() reads this
+     * after its transaction has rolled back and persists the
+     * CONFLICT status in a fresh transaction.
+     */
+    private ?int $claimConflictRuleId = null;
+
     public function __construct(private RelayConfigService $config)
     {
     }
@@ -53,6 +64,26 @@ class RelayRuleService
     public function update(RelayRule $rule, array $data, string $actorType = 'admin', ?int $actorId = null): RelayRule
     {
         $machine = $rule->machine;
+        try {
+            return $this->updateInTransaction($rule, $machine, $data, $actorType, $actorId);
+        } catch (RelayValidationException $e) {
+            // F-P-29-13: a claim conflict detected by syncClaims() can
+            // only become visible AFTER the failed transaction has
+            // rolled back — persist STATUS_CONFLICT now, in a fresh
+            // transaction, then let the operator see the same error.
+            if ($this->claimConflictRuleId === (int) $rule->id) {
+                $this->claimConflictRuleId = null;
+                DB::transaction(function () use ($rule) {
+                    RelayRule::whereKey($rule->id)->lockForUpdate()->first()
+                        ?->forceFill(['status' => RelayRule::STATUS_CONFLICT, 'last_error' => 'port claim conflict'])->save();
+                });
+            }
+            throw $e;
+        }
+    }
+
+    private function updateInTransaction(RelayRule $rule, ServerMachine $machine, array $data, string $actorType, ?int $actorId): RelayRule
+    {
         return DB::transaction(function () use ($rule, $machine, $data, $actorType, $actorId) {
             $machine = ServerMachine::whereKey($machine->id)->lockForUpdate()->firstOrFail();
             $rule = RelayRule::whereKey($rule->id)->lockForUpdate()->firstOrFail();
@@ -76,7 +107,7 @@ class RelayRuleService
             // F-P-13-36: see create() — validated enabled / allowlist
             // values are written explicitly, not via fill().
             $rule->forceFill(array_intersect_key($attrs, array_flip(['enabled', 'allowlist_approved', 'allowlist_cidrs'])));
-            $rule->version = $rule->version + 1; // optimistic lock bump
+            $rule->version = $rule->version + 1; // version counter bump under the row lock held above (audit/history only — no optimistic-lock check is performed against the old version)
             if ($rule->status === RelayRule::STATUS_APPLIED) {
                 $rule->status = RelayRule::STATUS_NOT_APPLIED;
             }
@@ -109,11 +140,23 @@ class RelayRuleService
                 $this->assertMachineIsActiveRelay($machine);
                 // Re-validate the target: a node that lost eligibility while the
                 // rule was disabled must not come back (it goes BROKEN instead).
-                $this->validateAndNormalize($machine, $rule->only([
+                // F-P-29-18: the normalized result is PERSISTED, not
+                // discarded — the target snapshot, contract hash and
+                // tier-tightened caps computed from CURRENT state are
+                // what the rule is re-enabled with. (Previously the
+                // return value was dropped, so caps tightened by a
+                // tier downgrade while the rule was disabled never
+                // landed and the stale, over-limit values revived
+                // with the rule; only publish()'s document build
+                // refreshed the endpoint snapshot, as a side effect.)
+                $normalized = $this->validateAndNormalize($machine, $rule->only([
                     'name', 'transport', 'listen_ip', 'listen_port', 'target_type',
                     'target_node_id', 'target_host', 'target_port', 'allowlist_cidrs',
                     'allowlist_approved', 'max_connections', 'udp_max_sessions',
+                    'udp_idle_timeout_sec', 'drain_timeout_sec', 'buffer_bytes',
+                    'rate_in_bps', 'rate_out_bps', 'burst_bytes',
                 ]), $rule);
+                $rule->fill($normalized);
                 $this->assertClaimsAvailable($rule);
             }
             // B01 (GPT round 2, reproduced defect): capture the revocation
@@ -222,7 +265,7 @@ class RelayRuleService
         $listenPort = (int) ($data['listen_port'] ?? 0);
         if (!RelayPorts::inPool($listenPort)) {
             throw new RelayValidationException(
-                'listen_port must be inside the relay pool ' . RelayPorts::POOL_MIN . '-' . RelayPorts::POOL_MAX
+                'listen_port must be inside the relay pool ' . RelayPorts::poolMin() . '-' . RelayPorts::poolMax()
             );
         }
 
@@ -316,6 +359,16 @@ class RelayRuleService
             throw new RelayValidationException('udp_max_sessions exceeds the machine tier cap (' . $machine->relayUdpLimit() . ')');
         }
 
+        // F-P-29-14: rate/burst are quantities, not signed values —
+        // a negative rate or burst stored here would be published to
+        // the agent verbatim (its handling of a negative cap is
+        // undefined). Null still means "unset" and stays allowed.
+        foreach (['rate_in_bps', 'rate_out_bps', 'burst_bytes'] as $field) {
+            if (isset($data[$field]) && $data[$field] !== null && (int) $data[$field] < 0) {
+                throw new RelayValidationException($field . ' must not be negative');
+            }
+        }
+
         $candidate = [
             'name' => $name,
             'transport' => $transport,
@@ -377,27 +430,37 @@ class RelayRuleService
             // Walk the chain of this machine's listeners starting at tPort:
             // if following targets ever lands back on the candidate's own
             // listen port (or revisits a port), the chain is a loop.
-            $edges = [];
+            // F-P-29-16: edges are kept as a LIST, not a map keyed by
+            // listen_port alone — several rules can share a port with
+            // different listen_ip/transport, and a port-keyed map kept
+            // only the last one, so a loop running through an
+            // overwritten rule was missed and the verdict depended on
+            // iteration order. The walk is a DFS over every rule
+            // listening on the current port.
+            $byPort = [];
             foreach ($ownRules as $r) {
-                $edges[(int) $r->listen_port] = $r;
+                $byPort[(int) $r->listen_port][] = $r;
             }
-            $seen = [];
-            $port = $tPort;
-            while (isset($edges[$port])) {
-                if (isset($seen[$port])) {
+            $stack = [$tPort];
+            $seenPorts = [];
+            while ($stack) {
+                $port = array_pop($stack);
+                if (isset($seenPorts[$port])) {
                     throw new RelayValidationException('target creates a relay loop on this machine');
                 }
-                $seen[$port] = true;
-                $next = $edges[$port];
-                if ($next->target_type === RelayRule::TARGET_NODE) {
-                    break; // chain leaves via a node; cross-machine check below covers cycles
-                }
-                if (!$this->hostPointsAtMachine($machine, (string) $next->target_host, null)) {
-                    break;
-                }
-                $port = (int) $next->target_port;
-                if ($port === (int) $candidate['listen_port']) {
-                    throw new RelayValidationException('target creates a relay loop on this machine');
+                $seenPorts[$port] = true;
+                foreach ($byPort[$port] ?? [] as $next) {
+                    if ($next->target_type === RelayRule::TARGET_NODE) {
+                        continue; // chain leaves via a node; cross-machine check below covers cycles
+                    }
+                    if (!$this->hostPointsAtMachine($machine, (string) $next->target_host, null)) {
+                        continue;
+                    }
+                    $nextPort = (int) $next->target_port;
+                    if ($nextPort === (int) $candidate['listen_port']) {
+                        throw new RelayValidationException('target creates a relay loop on this machine');
+                    }
+                    $stack[] = $nextPort;
                 }
             }
         }
@@ -460,7 +523,70 @@ class RelayRuleService
         if ($targetMachineId !== null) {
             return $targetMachineId === (int) $machine->id;
         }
-        return Server::where('machine_id', $machine->id)->where('host', $host)->exists();
+        if (Server::where('machine_id', $machine->id)->where('host', $host)->exists()) {
+            return true;
+        }
+        // F-P-29-15 (defence in depth): the string checks above miss a
+        // hostname that RESOLVES to this machine — loopback, the
+        // machine's public_address, or the address of one of its own
+        // nodes — while target_resolve_mode=auto has the agent resolve
+        // per connection. Resolution here is best-effort: a name that
+        // does not resolve proves nothing and keeps the old verdict;
+        // a name that resolves to loopback or to this machine is
+        // treated as pointing home. (Non-self private addresses are
+        // NOT treated as home: a MANUAL target may legitimately live
+        // on a LAN the panel cannot attribute to this machine.)
+        $ips = self::resolveHostIps($host);
+        foreach ($ips as $ip) {
+            if (in_array(strtolower($ip), ['127.0.0.1', '::1', '0.0.0.0', '::'], true)
+                || str_starts_with($ip, '127.')) {
+                return true;
+            }
+            if (($machine->public_address ?? null) && $ip === (string) $machine->public_address) {
+                return true;
+            }
+        }
+        if ($ips) {
+            $ownHosts = Server::where('machine_id', $machine->id)->pluck('host')->all();
+            foreach ($ownHosts as $ownHost) {
+                foreach (self::resolveHostIps((string) $ownHost) as $ownIp) {
+                    if (in_array($ownIp, $ips, true)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Best-effort A/AAAA resolution; [] when the name does not resolve. */
+    private static function resolveHostIps(string $host): array
+    {
+        $host = trim($host);
+        if ($host === '') {
+            return [];
+        }
+        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            return [$host];
+        }
+        static $cache = [];
+        if (isset($cache[$host])) {
+            return $cache[$host];
+        }
+        $ips = [];
+        $a = @gethostbynamel($host);
+        if (is_array($a)) {
+            $ips = array_merge($ips, $a);
+        }
+        $aaaa = @dns_get_record($host, DNS_AAAA);
+        if (is_array($aaaa)) {
+            foreach ($aaaa as $rec) {
+                if (!empty($rec['ipv6'])) {
+                    $ips[] = (string) $rec['ipv6'];
+                }
+            }
+        }
+        return $cache[$host] = array_values(array_unique($ips));
     }
 
     private function isPublicBind(string $listenIp): bool
@@ -630,10 +756,23 @@ class RelayRuleService
                         'listen_port' => $rule->listen_port,
                     ]);
                 } catch (\Illuminate\Database\QueryException $e) {
-                    $rule->forceFill(['status' => RelayRule::STATUS_CONFLICT, 'last_error' => 'port claim conflict'])->save();
-                    throw new RelayValidationException(
-                        'listen port ' . $rule->listen_port . '/' . $transport . ' on ' . $rule->listen_ip . ' is already claimed on this machine'
-                    );
+                // F-P-29-13: do NOT write the CONFLICT status here —
+                // the throw below rolls back the caller's whole
+                // transaction, so an in-transaction status write can
+                // never persist (the previous forceFill+save was dead
+                // code that misled readers into thinking the conflict
+                // was visible on the panel). Record the rule id on the
+                // service and log outside the DB instead; update()
+                // persists STATUS_CONFLICT in a fresh transaction
+                // after the rollback (see claimConflictRuleId).
+                $this->claimConflictRuleId = (int) $rule->id;
+                \Illuminate\Support\Facades\Log::warning('relay port claim conflict', [
+                    'rule_id' => $rule->id, 'machine_id' => $rule->machine_id,
+                    'listen_port' => $rule->listen_port, 'transport' => $transport,
+                ]);
+                throw new RelayValidationException(
+                    'listen port ' . $rule->listen_port . '/' . $transport . ' on ' . $rule->listen_ip . ' is already claimed on this machine'
+                );
                 }
             }
         });
