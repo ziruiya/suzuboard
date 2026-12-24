@@ -87,12 +87,19 @@ class EnterpriseAssignmentService
     }
 
     /** Release a hold (order cancelled or hold timed out). */
-    public function releaseHold(EnterpriseOrderIntent $intent, string $reason): void
+    /**
+     * @return bool true when this call actually released the hold
+     *              (intent was still HELD and is now FAILED); false
+     *              when it no-opped because the intent had already
+     *              moved on (F-P-19-21: callers that count releases
+     *              must count only real ones).
+     */
+    public function releaseHold(EnterpriseOrderIntent $intent, string $reason): bool
     {
-        DB::transaction(function () use ($intent, $reason) {
+        return DB::transaction(function () use ($intent, $reason) {
             $intent = EnterpriseOrderIntent::lockForUpdate()->find($intent->id);
             if (!$intent || $intent->status !== EnterpriseOrderIntent::STATUS_HELD) {
-                return;
+                return false;
             }
             if ($intent->kit_id) {
                 $kit = EnterpriseInventoryKit::lockForUpdate()->find($intent->kit_id);
@@ -108,6 +115,7 @@ class EnterpriseAssignmentService
             $intent->status = EnterpriseOrderIntent::STATUS_FAILED;
             $intent->note = $reason;
             $intent->save();
+            return true;
         });
     }
 

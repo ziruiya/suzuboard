@@ -34,7 +34,18 @@ use Illuminate\Support\Str;
  */
 class EnterpriseInventoryHealthService
 {
+    /** Historical default; the live value comes from config (F-P-19-01). */
     public const PROBE_EMAIL = 'enterprise-probe@suzu.internal';
+
+    private function probeEmail(): string
+    {
+        // F-P-19-01: the probe identity mailbox (including its
+        // deployment-specific internal domain) is a deployment
+        // parameter (config suzu_enterprise.probe_email /
+        // SUZU_ENT_PROBE_EMAIL), not a source literal, so the source
+        // tree and its fingerprints no longer identify the deployment.
+        return (string) config('suzu_enterprise.probe_email', self::PROBE_EMAIL);
+    }
 
     public function __construct(
         private KitProbe $probe,
@@ -58,12 +69,12 @@ class EnterpriseInventoryHealthService
         // account back beyond the configured cap/TTL.
         $cap = max(1, (int) config('suzu_enterprise.probe_transfer_enable_bytes', 10 * 1024 * 1024));
         $ttlDays = max(1, (int) config('suzu_enterprise.probe_credential_ttl_days', 7));
-        $user = User::where('email', self::PROBE_EMAIL)->first();
+        $user = User::where('email', $this->probeEmail())->first();
         if (!$user) {
             // D-P1-18: system-internal probe identity; privileged fields are
             // written via forceCreate() (the create-form of forceFill()).
             return User::forceCreate([
-                'email' => self::PROBE_EMAIL,
+                'email' => $this->probeEmail(),
                 'password' => bcrypt(Str::random(48)),
                 'uuid' => Str::uuid()->toString(),
                 'token' => Str::random(32),
@@ -200,7 +211,13 @@ class EnterpriseInventoryHealthService
             $checks[] = ['name' => 'probe_lock', 'ok' => false, 'classification' => 'infrastructure', 'detail' => 'probe identity lock contention; verification deferred (not a health result)'];
             return ['ok' => false, 'deferred' => true, 'checks' => $checks];
         } catch (\Throwable $e) {
-            $checks[] = ['name' => 'probe_lock', 'ok' => false, 'detail' => $e->getMessage()];
+            // F-P-19-03: a REAL execution error (DB failure, code error)
+            // is not lock contention. It gets its own check name and
+            // classification plus a kit-log event, so post-hoc log
+            // analysis can tell "never ran (deferred)" apart from
+            // "ran and blew up" — previously both wore 'probe_lock'.
+            EnterpriseInventoryLog::record($kit->id, 'health.probe_error', 'verification execution error: ' . $e->getMessage());
+            $checks[] = ['name' => 'probe_error', 'ok' => false, 'classification' => 'error', 'detail' => $e->getMessage()];
         } finally {
             $lock->release();
         }
@@ -264,7 +281,15 @@ class EnterpriseInventoryHealthService
                 $checks[] = [
                     'name' => "tunnel204_{$invNode->node_role}",
                     'ok' => $result['ok'] && $result['status'] === 204,
-                    'detail' => $result['ok'] ? 'generate_204 through tunnel' : ('probe failed: ' . ($result['error'] ?? 'unknown')),
+                    // F-P-19-04: the detail must describe the actual
+                    // verdict — a tunnel that answered a non-204 status
+                    // FAILED this check, so its detail says so instead
+                    // of repeating the success wording.
+                    'detail' => !$result['ok']
+                        ? ('probe failed: ' . ($result['error'] ?? 'unknown'))
+                        : ($result['status'] === 204
+                            ? 'generate_204 through tunnel'
+                            : 'tunnel answered status ' . ($result['status'] ?? 'unknown') . ' (expected 204)'),
                 ];
                 $expectedExit = $this->expectedExitIp($kit, $invNode->node_role);
                 if ($result['ok'] && $expectedExit) {
@@ -272,6 +297,21 @@ class EnterpriseInventoryHealthService
                         'name' => "exit_ip_{$invNode->node_role}",
                         'ok' => $result['exit_ip'] === $expectedExit,
                         'detail' => "exit {$result['exit_ip']} " . ($result['exit_ip'] === $expectedExit ? 'matches' : "!= expected {$expectedExit}"),
+                    ];
+                } elseif ($mode === 'full') {
+                    // F-P-19-05: the exit-IP check must never be silently
+                    // ABSENT in full mode. With no recorded expectation
+                    // (kit rule missing / target_ip empty) or a failed
+                    // tunnel, the exit was not verified — that is a
+                    // failed check, not a missing one, so an
+                    // every()-style aggregate can no longer pass a kit
+                    // whose exit was never compared.
+                    $checks[] = [
+                        'name' => "exit_ip_{$invNode->node_role}",
+                        'ok' => false,
+                        'detail' => $result['ok']
+                            ? 'no exit IP expectation recorded for this kit (inventory rule missing or target_ip empty); exit not verified'
+                            : 'exit IP not verified: tunnel probe did not succeed',
                     ];
                 }
             }
@@ -314,13 +354,28 @@ class EnterpriseInventoryHealthService
                         $checks[] = [
                             'name' => "delivery204_{$invNode->node_role}",
                             'ok' => $result['ok'] && $result['status'] === 204,
-                            'detail' => $result['ok'] ? 'generate_204 through tunnel' : ('probe failed: ' . ($result['error'] ?? 'unknown')),
+                            // F-P-19-04: same truthful-detail rule as probeNodes.
+                            'detail' => !$result['ok']
+                                ? ('probe failed: ' . ($result['error'] ?? 'unknown'))
+                                : ($result['status'] === 204
+                                    ? 'generate_204 through tunnel'
+                                    : 'tunnel answered status ' . ($result['status'] ?? 'unknown') . ' (expected 204)'),
                         ];
                     }
                 }
             } finally {
                 $probeUser->group_id = $originalGroup;
                 $probeUser->save();
+                // F-P-19-06: same restore verification probeKit() has —
+                // read the group back, re-apply and log if the save did
+                // not land, so the probe identity can never silently
+                // stay parked inside a kit's stock group.
+                $probeUser->refresh();
+                if ((int) $probeUser->group_id !== (int) $originalGroup) {
+                    $probeUser->group_id = $originalGroup;
+                    $probeUser->save();
+                    EnterpriseInventoryLog::record($kit->id, 'delivery.probe_group_restore_failed', 'probe user group restore did not read back after delivery verification; re-applied');
+                }
             }
         } catch (LockTimeoutException $e) {
             // ENT-PROBE-01: same classification as probeKit — lock
@@ -331,7 +386,10 @@ class EnterpriseInventoryHealthService
             $deferred = true;
             $checks[] = ['name' => 'probe_lock', 'ok' => false, 'classification' => 'infrastructure', 'detail' => 'probe identity lock contention; delivery verification deferred (not a delivery result)'];
         } catch (\Throwable $e) {
-            $checks[] = ['name' => 'probe_lock', 'ok' => false, 'detail' => $e->getMessage()];
+            // F-P-19-03: real execution errors are not lock contention
+            // (see probeKit) — distinct name/classification here too.
+            EnterpriseInventoryLog::record($kit->id, 'delivery.probe_error', 'delivery verification execution error: ' . $e->getMessage());
+            $checks[] = ['name' => 'delivery_error', 'ok' => false, 'classification' => 'error', 'detail' => $e->getMessage()];
         } finally {
             $lock->release();
         }
@@ -376,10 +434,15 @@ class EnterpriseInventoryHealthService
             ->orderByDesc('contract_version')
             ->first();
         if ($kit->purpose?->protocol === EnterprisePurpose::PROTOCOL_SW1) {
+            // F-P-19-07: the qualifying WS path is the deployment's
+            // configured path (config suzu_enterprise.sw1_ws_path),
+            // shared with the builder — not a brand literal frozen
+            // into the health check.
+            $wsPath = (string) config('suzu_enterprise.sw1_ws_path', '/SuzuWebSocket');
             $checks[] = [
                 'name' => "sw1_path_{$role}",
-                'ok' => ($settings['network_settings']['path'] ?? null) === '/SuzuWebSocket'
-                    && ($snapshot?->ws_path === null || $snapshot->ws_path === '/SuzuWebSocket'),
+                'ok' => ($settings['network_settings']['path'] ?? null) === $wsPath
+                    && ($snapshot?->ws_path === null || $snapshot->ws_path === $wsPath),
                 'detail' => 'ws path ' . ($settings['network_settings']['path'] ?? 'null'),
             ];
             $checks[] = [

@@ -395,7 +395,8 @@ class EnterpriseRecoveryR1Test extends EnterpriseTestCase
         $this->assertSame(EnterpriseInventoryKit::STATUS_QUARANTINED, $kit->status);
         $this->assertNull($kit->recovery_episode_id);
         $attempt = EnterpriseRecoveryAttempt::where('kit_id', $kit->id)->first();
-        $this->assertSame(EnterpriseRecoveryAttempt::OUTCOME_FAIL, $attempt->outcome);
+        // R2-P3-063 (F-P-19-20): a stale-discarded round produced no health fact, so it finalizes DEFERRED (streak-invisible), not FAIL.
+        $this->assertSame(EnterpriseRecoveryAttempt::OUTCOME_DEFERRED, $attempt->outcome);
         $this->assertStringContainsString('stale', (string) $attempt->checks_ref);
     }
 

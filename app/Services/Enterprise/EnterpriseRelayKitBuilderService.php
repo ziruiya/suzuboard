@@ -72,7 +72,9 @@ class EnterpriseRelayKitBuilderService
         }
 
         $sequence = $this->inventory->nextSequence($purpose->id);
-        $groupName = sprintf('[STOCK] ENT-%s-#%d', $purpose->code, $sequence);
+        // F-P-19-30: same [STOCK] naming system as the legacy builder —
+        // zero-padded #%03d there and here.
+        $groupName = sprintf('[STOCK] ENT-%s-#%03d', $purpose->code, $sequence);
         if (ServerGroup::where('name', $groupName)->exists()) {
             throw new EnterpriseKitBuildException("Stock group already exists: {$groupName}");
         }
@@ -104,6 +106,13 @@ class EnterpriseRelayKitBuilderService
                 'kit_id' => $kit->id,
                 'node_role' => $role,
                 'provider' => 'relay',
+                // F-P-19-28 (clarified): rule_slot is NOT the pair
+                // discriminator — the pair is distinguished by
+                // node_role (primary/backup), and rule_slot keeps its
+                // schema default (1) for both relay rules, matching
+                // the migration default and the existing test
+                // contract. No consumer reads rule_slot to tell the
+                // pair apart.
                 'rule_slot' => 1,
                 'public_entry_port' => $ingress,
                 'target_ip' => $target,
@@ -154,11 +163,17 @@ class EnterpriseRelayKitBuilderService
         $servers = Server::where('machine_id', $machineId);
         $entPorts = Node::whereIn('server_id', (clone $servers)->select('id'))->pluck('landing_port');
         $used = array_fill_keys($servers->pluck('server_port')->merge($entPorts)->map(fn ($port) => (int) $port)->all(), true);
-        $backup = (int) ($entPorts->max() ?? 8500) + 1;
+        // F-P-19-29: the landing port window is a deployment
+        // parameter (config suzu_enterprise.relay_landing_port_*);
+        // the defaults reproduce the historical 8501-9999 odd-pair
+        // window exactly.
+        $portBase = (int) config('suzu_enterprise.relay_landing_port_base', 8500);
+        $portMax = (int) config('suzu_enterprise.relay_landing_port_max', 10000);
+        $backup = (int) ($entPorts->max() ?? $portBase) + 1;
         if ($backup % 2 === 0) {
             $backup++;
         }
-        for (; $backup + 1 < 10000; $backup += 2) {
+        for (; $backup + 1 < $portMax; $backup += 2) {
             if (!isset($used[$backup]) && !isset($used[$backup + 1])) {
                 return $backup;
             }
@@ -182,7 +197,10 @@ class EnterpriseRelayKitBuilderService
             try {
                 $this->builder->verifyKit($kit);
                 $this->inventory->refreshLevel($kit->purpose_id);
-            } catch (\Exception $e) {
+            } catch (\Throwable $e) {
+                // F-P-19-31: catch \Throwable, not only \Exception —
+                // an \Error from verifyKit previously escaped with no
+                // kit-log trace for direct advanceKit() callers.
                 EnterpriseInventoryLog::record($kit->id, 'kit.advance_error', $e->getMessage());
             }
             $result['state'] = $kit->refresh()->status === Kit::STATUS_READY ? 'ready' : 'verifying';

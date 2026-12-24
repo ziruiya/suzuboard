@@ -88,4 +88,21 @@ return [
      */
     'recovery_batch_registration_enabled' => filter_var(env('SUZU_ENT_RECOVERY_BATCH_REGISTRATION', false), FILTER_VALIDATE_BOOLEAN),
     'recovery_batch_id_allowlist' => array_values(array_filter(array_map('trim', explode(',', (string) env('SUZU_ENT_RECOVERY_BATCH_ALLOWLIST', ''))))),
+/*
+     * R2-P3-063 (F-P-19-01/-07/-16/-17/-29): deployment fingerprints that
+     * used to be literals scattered through the enterprise services —
+     * the probe identity mailbox, the SW1 websocket path, the Reality
+     * camouflage server name / uTLS fingerprint and the relay landing
+     * port window — are deployment parameters, not code constants.
+     * Defaults reproduce the historical literals exactly, so an
+     * unconfigured deployment behaves (and looks) exactly as before;
+     * a deployment that wants a different fingerprint sets the env
+     * values instead of forking the source.
+     */
+    'probe_email' => (string) env('SUZU_ENT_PROBE_EMAIL', 'enterprise-probe@suzu.internal'),
+    'sw1_ws_path' => (string) env('SUZU_ENT_SW1_WS_PATH', '/SuzuWebSocket'),
+    'reality_server_name' => (string) env('SUZU_ENT_REALITY_SERVER_NAME', 'www.icloud.com'),
+    'reality_utls_fingerprint' => (string) env('SUZU_ENT_REALITY_UTLS_FINGERPRINT', 'chrome'),
+    'relay_landing_port_base' => (int) env('SUZU_ENT_RELAY_LANDING_PORT_BASE', 8500),
+    'relay_landing_port_max' => (int) env('SUZU_ENT_RELAY_LANDING_PORT_MAX', 10000),
 ];

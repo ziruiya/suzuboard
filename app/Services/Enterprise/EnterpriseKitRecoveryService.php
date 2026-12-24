@@ -438,10 +438,15 @@ class EnterpriseKitRecoveryService
             // Stale result: finalize the attempt as evidence of the
             // discarded run and touch nothing else — whoever owns the
             // kit's current state decides what happens next.
+            // F-P-19-20: the discarded round is finalized DEFERRED, not
+            // FAIL. consecutivePassStreak() derives promotion from the
+            // attempt outcome sequence and a FAIL breaks the streak —
+            // a round that produced no health fact must not break it
+            // (DEFERRED is the streak-invisible outcome, ENT-PROBE-01).
             DB::transaction(function () use ($attempt, $episodeId) {
                 $row = EnterpriseRecoveryAttempt::lockForUpdate()->find($attempt->id);
                 if ($row && $row->outcome === EnterpriseRecoveryAttempt::OUTCOME_PENDING) {
-                    $row->outcome = EnterpriseRecoveryAttempt::OUTCOME_FAIL;
+                    $row->outcome = EnterpriseRecoveryAttempt::OUTCOME_DEFERRED;
                     $row->finished_at = now();
                     $row->checks_ref = json_encode(['error' => 'stale result discarded: episode, status or assignment changed during verification']);
                     $row->save();

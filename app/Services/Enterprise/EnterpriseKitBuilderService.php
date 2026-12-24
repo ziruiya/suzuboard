@@ -255,13 +255,26 @@ class EnterpriseKitBuilderService
             $purpose->dns_alias_suffix
         );
 
-        DB::transaction(function () use ($purpose, $kit, $pair, $alias, $rebuild) {
+        // F-P-19-13: a rebuild captures a NEW contract version
+        // (max existing + 1, the same rule the assignment snapshot
+        // rotation uses) instead of stamping version 1 again — multiple
+        // v1 snapshot sets for one kit made "latest by contract_version
+        // desc" nondeterministic. A first build still lands on v1.
+        $contractVersion = (int) (EnterpriseKitContractSnapshot::where('kit_id', $kit->id)->max('contract_version') ?? 0) + 1;
+        DB::transaction(function () use ($purpose, $kit, $pair, $alias, $rebuild, $contractVersion) {
             $roles = [EnterpriseInventoryNode::ROLE_PRIMARY, EnterpriseInventoryNode::ROLE_BACKUP];
             foreach ($pair as $i => $rule) {
                 $role = $roles[$i];
                 $server = $this->createNodeServer($purpose, $kit, $rule, $role, $alias);
                 if ($rebuild) {
                     $invNode = EnterpriseInventoryNode::where('kit_id', $kit->id)->where('node_role', $role)->first();
+                    if (!$invNode) {
+                        // F-P-19-12: a missing node row is damaged
+                        // data, not a code error — fail the build with
+                        // a business-readable message instead of an
+                        // Error on a null property write.
+                        throw new EnterpriseKitBuildException("kit {$kit->id} is missing its {$role} inventory node row; cannot rebuild from incomplete data");
+                    }
                     $invNode->server_id = $server->id;
                     $invNode->port = $rule->public_entry_port;
                     $invNode->landing_port = $rule->target_port;
@@ -277,9 +290,9 @@ class EnterpriseKitBuilderService
                         'dns_alias' => $alias,
                     ]);
                 }
-                $this->captureSnapshot($purpose, $kit, $server, $rule, $alias);
+                $this->captureSnapshot($purpose, $kit, $server, $rule, $alias, $contractVersion);
             }
-            $kit->current_contract_version = 1;
+            $kit->current_contract_version = $contractVersion;
             $kit->save();
         });
 
@@ -316,8 +329,16 @@ class EnterpriseKitBuilderService
         $maxAttempts = count($backoff) + 1;
         for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
             $result = $health->verifyKit($kit->fresh(), 'full');
+            if (!empty($result['deferred'])) {
+                // F-P-19-14: a probe-lock DEFERRAL is neither a pass nor
+                // a failure (ENT-PROBE-01) — it must not burn the build
+                // verification budget as backoff retries. Stop here;
+                // the kit stays VERIFYING and the patrol re-verifies.
+                EnterpriseInventoryLog::record($kit->id, 'kit.verify.deferred', "build verification deferred at attempt {$attempt}/{$maxAttempts} (probe identity busy); not counted as a failure");
+                return;
+            }
             if ($kit->fresh()->status === EnterpriseInventoryKit::STATUS_READY) {
-                break;
+                return;
             }
             if ($result['ok']) {
                 continue;
@@ -329,6 +350,13 @@ class EnterpriseKitBuilderService
                     sleep($delay);
                 }
             }
+        }
+        // F-P-19-15: the loop ended without READY — write the terminal
+        // conclusion (log + alert) instead of leaving only per-attempt
+        // retry lines for the patrol to trip over.
+        if ($kit->fresh()->status !== EnterpriseInventoryKit::STATUS_READY) {
+            EnterpriseInventoryLog::record($kit->id, 'kit.verify.failed', "build verification exhausted {$maxAttempts} attempts without reaching READY; kit remains VERIFYING for patrol");
+            EnterpriseInventoryAlert::raise($kit->purpose_id, $kit->id, EnterpriseInventoryAlert::TYPE_KIT_VERIFY_FAILED, "Kit #{$kit->id} did not reach READY after {$maxAttempts} build verification attempts; left VERIFYING for patrol");
         }
     }
 
@@ -393,14 +421,18 @@ class EnterpriseKitBuilderService
             'network_settings' => null,
             'tls_settings' => ['server_name' => null, 'allow_insecure' => false],
             'reality_settings' => [
-                'server_name' => 'www.icloud.com',
+                // F-P-19-16: camouflage target + uTLS fingerprint are
+                // deployment parameters (config suzu_enterprise.*), so
+                // every kit of a deployment no longer has to share one
+                // source-frozen Reality fingerprint.
+                'server_name' => (string) config('suzu_enterprise.reality_server_name', 'www.icloud.com'),
                 'server_port' => '443',
                 'public_key' => $encode(sodium_crypto_box_publickey($keypair)),
                 'private_key' => $encode(sodium_crypto_box_secretkey($keypair)),
                 'short_id' => bin2hex(random_bytes(8)),
                 'allow_insecure' => false,
             ],
-            'utls' => ['enabled' => true, 'fingerprint' => 'chrome'],
+            'utls' => ['enabled' => true, 'fingerprint' => (string) config('suzu_enterprise.reality_utls_fingerprint', 'chrome')],
             'multiplex' => ['enabled' => false],
             'encryption' => null,
         ];
@@ -433,7 +465,10 @@ class EnterpriseKitBuilderService
             'flow' => null,
             'network' => 'ws',
             'network_settings' => [
-                'path' => '/SuzuWebSocket',
+                // F-P-19-17: the SW1 WS path comes from the single
+                // configured value shared with the health check and
+                // the snapshot (config suzu_enterprise.sw1_ws_path).
+                'path' => (string) config('suzu_enterprise.sw1_ws_path', '/SuzuWebSocket'),
                 'headers' => ['Host' => $alias],
             ],
             'tls_settings' => ['server_name' => $alias, 'allow_insecure' => false],
@@ -444,22 +479,31 @@ class EnterpriseKitBuilderService
         ];
     }
 
-    public function captureSnapshot(EnterprisePurpose $purpose, EnterpriseInventoryKit $kit, Server $server, EnterpriseInventoryRule $rule, string $alias): void
+    public function captureSnapshot(EnterprisePurpose $purpose, EnterpriseInventoryKit $kit, Server $server, EnterpriseInventoryRule $rule, string $alias, ?int $contractVersion = null): void
     {
         $settings = $server->protocol_settings ?? [];
         $isSw1 = $purpose->protocol === EnterprisePurpose::PROTOCOL_SW1;
+        // F-P-19-13: callers that materialize a kit pass the version
+        // they computed for the whole build; a standalone capture keeps
+        // the historical v1 behaviour.
         EnterpriseKitContractSnapshot::create([
             'kit_id' => $kit->id,
             'server_id' => $server->id,
-            'contract_version' => 1,
+            'contract_version' => $contractVersion ?? 1,
             'entry_address' => $alias,
             'entry_port' => $rule->public_entry_port,
             'protocol' => $purpose->protocol,
+            // F-P-19-18: '' is the NOT-NULL column's explicit
+            // "not yet bound" sentinel (the uuid column is string NOT
+            // NULL in the creating migration, so null is not storable
+            // without a schema change); the per-user credential is
+            // bound at assignment (contract v2). Readers must treat
+            // '' as UNBOUND, never as a real credential value.
             'uuid' => '', // per-user credential by panel design; bound at assignment (contract v2)
             'short_id' => $isSw1 ? null : ($settings['reality_settings']['short_id'] ?? null),
             'sni' => $isSw1 ? ($settings['tls_settings']['server_name'] ?? null) : ($settings['reality_settings']['server_name'] ?? null),
             'public_key' => $isSw1 ? null : ($settings['reality_settings']['public_key'] ?? null),
-            'ws_path' => $isSw1 ? '/SuzuWebSocket' : null,
+            'ws_path' => $isSw1 ? (string) config('suzu_enterprise.sw1_ws_path', '/SuzuWebSocket') : null,
             'service_name' => null,
             'target_ip' => $rule->target_ip,
             'target_port' => $rule->target_port,

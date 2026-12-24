@@ -66,11 +66,22 @@ class EnterpriseRelayDnsService
         if ($type !== null) {
             $query['type'] = $type;
         }
-        $response = $this->client()->get("/zones/{$this->zoneId()}/dns_records", $query);
-        $records = $response->json('result');
-        if (!$response->successful() || !is_array($records)) {
-            throw new RuntimeException('Cloudflare record lookup failed for ' . $name);
-        }
+        // F-P-19-26: walk ALL pages. The Cloudflare list endpoint
+        // truncates to one page by default; a truncated result could
+        // slip past findRecord()'s ">1 record = refuse" ambiguity
+        // guard and the relay builder's count checks.
+        $records = [];
+        $page = 1;
+        do {
+            $response = $this->client()->get("/zones/{$this->zoneId()}/dns_records", $query + ['page' => $page, 'per_page' => 100]);
+            $batch = $response->json('result');
+            if (!$response->successful() || !is_array($batch)) {
+                throw new RuntimeException('Cloudflare record lookup failed for ' . $name);
+            }
+            $records = array_merge($records, $batch);
+            $totalPages = (int) ($response->json('result_info.total_pages') ?? 1);
+            $page++;
+        } while ($page <= $totalPages);
         return array_values($records);
     }
 

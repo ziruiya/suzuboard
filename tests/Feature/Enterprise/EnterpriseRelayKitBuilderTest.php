@@ -185,7 +185,8 @@ class EnterpriseRelayKitBuilderTest extends EnterpriseTestCase
         $this->assertSame(Kit::STATUS_BUILDING, $kit->status);
         $this->assertSame(2, $kit->sequence);
         $this->assertSame(1, $kit->current_contract_version);
-        $this->assertSame('[STOCK] ENT-JP_TIKTOK-#2', $kit->group->name);
+        // R2-P3-063 (F-P-19-30): relay group names use the same zero-padded #%03d format as the legacy builder.
+        $this->assertSame('[STOCK] ENT-JP_TIKTOK-#002', $kit->group->name);
         $this->assertDatabaseHas((new EnterpriseInventoryLog())->getTable(), ['kit_id' => $kit->id, 'event' => 'kit.built']);
         $this->assertCount(2, $this->bindings($kit));
         $this->assertCount(2, $kit->nodes);

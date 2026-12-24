@@ -75,6 +75,14 @@ class EnterpriseInventoryService
     public function transitionInLock(EnterpriseInventoryKit $kit, string $to, string $event, ?string $detail = null, string $actorType = EnterpriseInventoryLog::ACTOR_SYSTEM, ?int $actorId = null, bool $recovery = false): EnterpriseInventoryKit
     {
         if ($kit->status === $to) {
+            // F-P-19-08: a same-state "transition" is a NO-OP, and it
+            // must say so in the audit chain. Previously it returned
+            // silently — no state change AND no log — so callers (and
+            // auditors) could not distinguish "moved and logged" from
+            // "was already there, nothing happened". The requested
+            // event is deliberately NOT written (no transition
+            // occurred); this explicit noop event is written instead.
+            EnterpriseInventoryLog::record($kit->id, 'kit.transition_noop', "already {$to}; same-state call via event {$event} changed nothing", $actorType, $actorId);
             return $kit;
         }
         if ($recovery) {
@@ -202,8 +210,16 @@ class EnterpriseInventoryService
         $ready = EnterpriseInventoryKit::where('purpose_id', $purposeId)
             ->where('status', EnterpriseInventoryKit::STATUS_READY)
             ->count();
-        EnterpriseInventoryConfig::where('purpose_id', $purposeId)
+        $affected = EnterpriseInventoryConfig::where('purpose_id', $purposeId)
             ->update(['current_level' => $ready]);
+        if ($affected === 0 && !EnterpriseInventoryConfig::where('purpose_id', $purposeId)->exists()) {
+            // F-P-19-09: updating a purpose with NO config row affects
+            // 0 rows — the recount used to vanish silently while the
+            // caller still saw a plausible READY count. The count is
+            // still returned (it is true), but the missing persistence
+            // is now on the record.
+            EnterpriseInventoryLog::record(null, 'inventory.level_config_missing', "refreshLevel: no EnterpriseInventoryConfig row for purpose {$purposeId}; READY count {$ready} could not be persisted");
+        }
         return $ready;
     }
 
@@ -281,12 +297,30 @@ class EnterpriseInventoryService
         return max(0, $metrics['target_level'] - $metrics['ready_level'] - $metrics['in_flight_count']);
     }
 
-    /** Next per-purpose sequence number (#001, #002, ...), row-locked. */
+    /**
+     * Next per-purpose sequence number (#001, #002, ...).
+     *
+     * F-P-19-10: the previous shape put lockForUpdate() on the
+     * max('sequence') AGGREGATE query — an aggregate locks no kit rows,
+     * so two concurrent builders could both read the same max and both
+     * hand out the same sequence. The lock now anchors on real rows:
+     * the purpose's config row (the per-purpose serialization point,
+     * when one exists) and every existing kit row of the purpose are
+     * selected FOR UPDATE inside the transaction before the max is
+     * read, so a concurrent nextSequence()/kit creation for the same
+     * purpose waits until this transaction commits.
+     */
     public function nextSequence(int $purposeId): int
     {
         return DB::transaction(function () use ($purposeId) {
-            $max = EnterpriseInventoryKit::where('purpose_id', $purposeId)
+            EnterpriseInventoryConfig::where('purpose_id', $purposeId)
                 ->lockForUpdate()
+                ->first();
+            EnterpriseInventoryKit::where('purpose_id', $purposeId)
+                ->select('id')
+                ->lockForUpdate()
+                ->get();
+            $max = EnterpriseInventoryKit::where('purpose_id', $purposeId)
                 ->max('sequence');
             return (int) $max + 1;
         });

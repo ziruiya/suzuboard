@@ -39,8 +39,11 @@ class EnterpriseLifecycleService
             if ($order && in_array((int) $order->status, [Order::STATUS_PROCESSING, Order::STATUS_COMPLETED], true)) {
                 continue; // payment won the race; assignment owns the kit now
             }
-            $this->assignment->releaseHold($intent, 'hold expired unpaid');
-            $released++;
+            // F-P-19-21: count only releases that actually happened
+            // (the intent may have been moved concurrently).
+            if ($this->assignment->releaseHold($intent, 'hold expired unpaid')) {
+                $released++;
+            }
         }
         return $released;
     }
@@ -101,10 +104,13 @@ class EnterpriseLifecycleService
             ->where('grace_until', '<', now())
             ->get();
         foreach ($kits as $kit) {
-            DB::transaction(function () use ($kit) {
+            // F-P-19-24: same counting rule as expireAssignedKits —
+            // only kits actually quarantined inside the transaction
+            // are counted.
+            $quarantined = DB::transaction(function () use ($kit) {
                 $kit = EnterpriseInventoryKit::lockForUpdate()->find($kit->id);
                 if (!$kit || $kit->status !== EnterpriseInventoryKit::STATUS_GRACE_HELD) {
-                    return;
+                    return false;
                 }
                 $this->membership->removeGroupFromVipServers($kit->stock_group_id);
                 Server::whereIn('id', $kit->nodes()->pluck('server_id')->filter()->all())
@@ -120,8 +126,11 @@ class EnterpriseLifecycleService
                 $kit->save();
                 $this->inventory->quarantineWithSourceLocked($kit, 'kit.quarantined', 'grace window elapsed', EnterpriseInventoryKit::SOURCE_UNKNOWN, EnterpriseInventoryLog::ACTOR_SYSTEM, null, 'grace window elapsed (lifecycle expiry, not a health failure)');
                 $this->inventory->refreshLevel($kit->purpose_id);
+                return true;
             });
-            $done++;
+            if ($quarantined) {
+                $done++;
+            }
         }
         return $done;
     }
