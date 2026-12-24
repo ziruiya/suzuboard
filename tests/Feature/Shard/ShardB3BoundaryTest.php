@@ -182,7 +182,7 @@ class ShardB3BoundaryTest extends TestCase
         $this->shardRow(2, ServerShard::STATUS_SERVING);
         $a = $this->server(1, [1]);
         $b = $this->server(2, [1]);
-        // 451/479 stock forms are plan-NULL: outside the shard model
+        // The stock forms are plan-NULL: outside the shard model
         // until first purchase (B1 ruling 1 / B2). Behaviour unchanged.
         $user = $this->userModel(null, ['group_id' => 1, 'shard_id' => null, 'shard_kind' => 0]);
 
@@ -245,8 +245,8 @@ class ShardB3BoundaryTest extends TestCase
         $this->assertSame($serve, ShardCompareExpectation::classify(6, 5, 1, 1, $statuses)['disposition'], 'enterprise');
         $this->assertSame($serve, ShardCompareExpectation::classify(4, 1, 1, 2, $statuses)['disposition'], 'trial');
         // 修-1 stock forms: classified, behaviour unchanged.
-        $this->assertSame($serve, ShardCompareExpectation::classify(null, 8, null, 0, $statuses)['disposition'], '修-1 form 1 (451)');
-        $this->assertSame($serve, ShardCompareExpectation::classify(null, null, null, 0, $statuses)['disposition'], '修-1 form 2 (479)');
+        $this->assertSame($serve, ShardCompareExpectation::classify(null, 8, null, 0, $statuses)['disposition'], '修-1 form 1');
+        $this->assertSame($serve, ShardCompareExpectation::classify(null, null, null, 0, $statuses)['disposition'], '修-1 form 2');
 
         // DB-06 cross-check: the production predicate (ServerService)
         // must actually reject the three REJECT combos above — the

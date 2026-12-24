@@ -218,11 +218,11 @@ class ShardB2AttributionTest extends TestCase
     public function test_plan_id_null_user_first_purchase_allocates(): void
     {
         // Chief-mandated case (B1 ruling §二-1): a stock account with
-        // plan_id NULL (the 451/479 shape) builds its attribution at
+        // plan_id NULL (the stock plan-NULL shape) builds its attribution at
         // its first paid purchase, driven by the order's plan.
         $this->activate();
         $this->shard(2, 1, 10, [1, 2]);
-        $u = $this->userModel(null, ['group_id' => 8]); // 451 shape: STOCK group, no plan
+        $u = $this->userModel(null, ['group_id' => 8]); // stock form 1 shape: STOCK group, no plan
         $order = $this->orderRow($u->id, 3);
         $r = $this->service()->ensureAttributionForOpen($u, Plan::find(3), $order, time());
         $this->assertSame(2, $r['shard_id']);

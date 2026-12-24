@@ -44,8 +44,8 @@ final class ShardCompareExpectation
         // 修-1 special forms first: they are classified explicitly and
         // keep their current behaviour (zero-difference rule, C16).
         // Form 1: group is an enterprise STOCK group while the plan is
-        // not an enterprise plan (stock object: user 451, plan NULL).
-        // Form 2: group_id empty (stock object: user 479, plan NULL).
+        // not an enterprise plan (stock object, plan NULL).
+        // Form 2: group_id empty (stock object, plan NULL).
         // Both are plan-NULL accounts: outside the shard authorisation
         // model until their first purchase builds an attribution (B1
         // chief ruling item 1 / B2 first-purchase path).
