@@ -58,8 +58,10 @@ final class PoolIssuanceGuard
      * The cohort's issuable labels as structured entries (fqdn +
      * slot_role + state), PRIMARY first — the APK remote-list shape
      * (S6). Same guard conditions as issuableNamesForCohort(): ACTIVE
-     * state (so QUARANTINED / RESERVE / RETIRED never pass) and an
-     * enabled parent domain.
+     * state (so QUARANTINED / RESERVE / RETIRED never pass), an
+     * enabled parent domain, AND the parent domain in the IN_USE
+     * role (F-P-28-08: the role condition was already enforced in
+     * code but missing from this docblock).
      *
      * @return list<array{fqdn: string, slot_role: ?string, state: string}>
      */

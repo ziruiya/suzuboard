@@ -9,6 +9,7 @@ use App\Models\PoolMintBatch;
 use App\Models\PoolParentDomain;
 use App\Models\PoolWorkOrder;
 use Carbon\CarbonImmutable;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -34,6 +35,16 @@ final class ReplenishmentService
     public const RESULT_NOT_TRIGGERED = 'NOT_TRIGGERED';
     public const RESULT_SKIPPED_CONCURRENT = 'SKIPPED_CONCURRENT_BATCH';
     public const RESULT_DOMAIN_DISABLED = 'DOMAIN_DISABLED';
+
+    /** F-P-28-15: hard ceiling for a single forceMint call. */
+    public const FORCE_MINT_MAX_COUNT = 1000;
+
+    /**
+     * F-P-28-14: a RUNNING batch older than this is presumed dead
+     * (the process died before marking it COMPLETED/FAILED) and is
+     * reclaimed as FAILED so the domain is not frozen forever.
+     */
+    public const RUNNING_BATCH_STALE_MINUTES = 60;
 
     public function __construct(
         private readonly LabelGenerator $generator,
@@ -72,6 +83,10 @@ final class ReplenishmentService
             return self::RESULT_NOT_TRIGGERED;
         }
 
+        // F-P-28-14: reclaim stale RUNNING batches (presumed dead)
+        // before claiming, so a crashed batch cannot freeze the
+        // domain forever; claimBatch's lock then serializes the rest.
+        $this->reclaimStaleRunningBatches($domain, $at);
         // F-P-28-10: the RUNNING check and the batch create are claimed
         // atomically (see claimBatch()); two concurrent evaluations of
         // the same domain can no longer both pass the throttle.
@@ -93,6 +108,9 @@ final class ReplenishmentService
         } catch (\Throwable $e) {
             $batch->status = PoolMintBatch::STATUS_FAILED;
             $batch->finished_at = CarbonImmutable::now();
+            // F-P-28-12: on failure the batch records the count that
+            // actually committed, not an in-memory increment.
+            $batch->minted_count = $this->committedMintedCount($batch);
             $batch->save();
             throw $e;
         }
@@ -209,6 +227,16 @@ final class ReplenishmentService
     public function forceMint(PoolParentDomain $domain, int $count, ?CarbonImmutable $at = null): array
     {
         $at ??= CarbonImmutable::now();
+        // F-P-28-15: validate the ops-supplied count before any batch
+        // row or external DNS write exists. count <= 0 previously
+        // created a zero/negative-request batch that "completed"
+        // successfully; an unbounded count would mint (and create
+        // external DNS records) without limit on a typo.
+        if ($count < 1 || $count > self::FORCE_MINT_MAX_COUNT) {
+            throw new InvalidPoolTransitionException(
+                "forceMint refused: count must be between 1 and " . self::FORCE_MINT_MAX_COUNT . ", got {$count}"
+            );
+        }
         // Filing-4 (chief review): forceMint is a manual ops entry
         // point only. It still bypasses the water-level trigger, but
         // it no longer bypasses the enabled gate or the per-domain
@@ -217,6 +245,8 @@ final class ReplenishmentService
         if (!$domain->enabled) {
             throw new InvalidPoolTransitionException("forceMint refused: parent domain {$domain->domain} is disabled");
         }
+        // F-P-28-14: reclaim stale RUNNING batches before claiming.
+        $this->reclaimStaleRunningBatches($domain, $at);
         // F-P-28-16: same atomic claim as evaluateDomain (claimBatch).
         $batch = $this->claimBatch($domain, $count, $at);
         if ($batch === null) {
@@ -232,6 +262,7 @@ final class ReplenishmentService
         } catch (\Throwable $e) {
             $batch->status = PoolMintBatch::STATUS_FAILED;
             $batch->finished_at = CarbonImmutable::now();
+            $batch->minted_count = $this->committedMintedCount($batch);
             $batch->save();
             throw $e;
         }
@@ -274,14 +305,36 @@ final class ReplenishmentService
             return DB::transaction(function () use ($domain, $prepared, $at) {
                 $out = [];
                 foreach ($prepared as $item) {
-                    $label = PoolLabel::create([
-                        'label' => $item['value'],
-                        'parent_domain_id' => $domain->id,
-                        'fqdn' => $item['value'] . '.' . $domain->domain,
-                        'state' => PoolLabel::STATE_RESERVE,
-                        'dns_record_ref' => $item['ref'],
-                        'minted_at' => $at,
-                    ]);
+                    try {
+                        $label = PoolLabel::create([
+                            'label' => $item['value'],
+                            'parent_domain_id' => $domain->id,
+                            'fqdn' => $item['value'] . '.' . $domain->domain,
+                            'state' => PoolLabel::STATE_RESERVE,
+                            'dns_record_ref' => $item['ref'],
+                            'minted_at' => $at,
+                        ]);
+                    } catch (QueryException $e) {
+                        // F-P-28-13: prepareLabel's exists() probe is
+                        // not the authority — a concurrent insert of
+                        // the same value between the probe and this
+                        // create surfaces as a unique-key
+                        // QueryException. That IS the collision the
+                        // retry exists for: drop the orphaned DNS
+                        // record (no registry row references it),
+                        // prepare a fresh value and retry the create
+                        // once instead of exploding the whole batch.
+                        $this->deletePreparedRecords($domain, [$item]);
+                        $item = $this->prepareLabel($domain, array_column($prepared, 'value'));
+                        $label = PoolLabel::create([
+                            'label' => $item['value'],
+                            'parent_domain_id' => $domain->id,
+                            'fqdn' => $item['value'] . '.' . $domain->domain,
+                            'state' => PoolLabel::STATE_RESERVE,
+                            'dns_record_ref' => $item['ref'],
+                            'minted_at' => $at,
+                        ]);
+                    }
                     PoolLabelEvent::create([
                         'label_id' => $label->id,
                         'event' => PoolLabelEvent::EVENT_MINTED,
@@ -345,5 +398,35 @@ final class ReplenishmentService
                 // Best effort: the batch failure is already propagating.
             }
         }
+    }
+
+    private function committedMintedCount(PoolMintBatch $batch): int
+    {
+        return PoolLabel::query()
+            ->where('parent_domain_id', $batch->parent_domain_id)
+            ->where('minted_at', $batch->started_at)
+            ->count();
+    }
+
+    /**
+     * F-P-28-14: mark RUNNING batches older than the stale window as
+     * FAILED (with their true committed minted_count) so a process
+     * that died mid-batch does not freeze the domain's replenishment
+     * forever. Fresh RUNNING batches are untouched.
+     */
+    private function reclaimStaleRunningBatches(PoolParentDomain $domain, CarbonImmutable $at): void
+    {
+        $staleBefore = $at->subMinutes(self::RUNNING_BATCH_STALE_MINUTES);
+        PoolMintBatch::query()
+            ->where('parent_domain_id', $domain->id)
+            ->where('status', PoolMintBatch::STATUS_RUNNING)
+            ->where('started_at', '<', $staleBefore)
+            ->get()
+            ->each(function (PoolMintBatch $batch) {
+                $batch->status = PoolMintBatch::STATUS_FAILED;
+                $batch->finished_at = CarbonImmutable::now();
+                $batch->minted_count = $this->committedMintedCount($batch);
+                $batch->save();
+            });
     }
 }

@@ -120,7 +120,18 @@ final class RetirementService
         $wasActive = $label->state === PoolLabel::STATE_ACTIVE;
         $cohortId = $label->cohort_id;
         $slotRole = $label->slot_role;
+        // F-P-28-06 companion: the quarantine flip now vacates the
+        // label's cohort slot on the row itself, so the cohort model
+        // must be captured BEFORE the transition — afterwards
+        // $label->cohort() resolves to null by design.
+        $cohort = $label->cohort()->first();
 
+        // F-P-28-18: the state machine is handed the FLIP time, not
+        // the sentinel observation time — quarantined_at starts the
+        // 72h review clock, and stamping it with the (earlier)
+        // observation time would open the review before 72h of
+        // actual quarantine have elapsed. The observation time stays
+        // in the payload (observed_at / confirmed_at) per Filing-7.
         $this->stateMachine->transition($label, PoolLabel::STATE_QUARANTINED, PoolLabelEvent::ACTOR_SENTINEL, null, [
             'reason' => $reason,
             'confirmed_at' => $confirmedAt->toIso8601String(),
@@ -135,7 +146,7 @@ final class RetirementService
             'list_removed_at' => $flippedAt->toIso8601String(),
             'sla_issuance_reject_minutes' => PoolParams::SLA_ISSUANCE_REJECT_MINUTES,
             'sla_list_removal_minutes' => PoolParams::SLA_LIST_REMOVAL_MINUTES,
-        ], $confirmedAt);
+        ], $flippedAt);
 
         // S4 filing F2 wiring: the flip just landed — proactively drop
         // the cohort's cached subscribe primary so the quarantined
@@ -152,7 +163,6 @@ final class RetirementService
         }
 
         if ($wasActive && $cohortId !== null && $slotRole !== null) {
-            $cohort = $label->cohort()->first();
             if ($cohort !== null) {
                 $replacement = $this->cohorts->backfillSlot($cohort, $slotRole, $confirmedAt, [$label->parent_domain_id]);
                 if ($replacement === null) {
@@ -204,24 +214,46 @@ final class RetirementService
     public function reviewQuarantine(PoolLabel $label, string $decision, int $adminId, ?CarbonImmutable $at = null): PoolLabel
     {
         $at ??= CarbonImmutable::now();
-        if ($label->state !== PoolLabel::STATE_QUARANTINED) {
-            throw new InvalidPoolTransitionException("pool label {$label->id}: quarantine review requires QUARANTINED state");
-        }
-        $reviewAt = CarbonImmutable::parse($label->quarantined_at)->addHours(PoolParams::QUARANTINE_REVIEW_HOURS);
-        if ($at->lessThan($reviewAt)) {
-            throw new InvalidPoolTransitionException(
-                "pool label {$label->id}: quarantine review opens at {$reviewAt->toIso8601String()} (72h)"
-            );
-        }
+        // F-P-28-19: the state check, the 72h check and the flip run
+        // in one transaction on a lockForUpdate re-read, so two
+        // admins reviewing the same label concurrently cannot both
+        // act on a stale in-memory state. A missing or unparseable
+        // quarantined_at exits through InvalidPoolTransitionException
+        // like every other refusal here, not a Carbon type/format
+        // error.
+        return DB::transaction(function () use ($label, $decision, $adminId, $at) {
+            $locked = PoolLabel::query()->whereKey($label->id)->lockForUpdate()->first();
+            if ($locked === null) {
+                throw new InvalidPoolTransitionException("pool label {$label->id}: label no longer exists");
+            }
+            $label->setRawAttributes($locked->getAttributes(), true);
 
-        return match ($decision) {
-            'REVIVE' => $this->stateMachine->transition($label, PoolLabel::STATE_RESERVE, PoolLabelEvent::ACTOR_ADMIN, $adminId, [
-                'review' => 'REVIVE',
-            ], $at),
-            'RETIRE' => $this->stateMachine->transition($label, PoolLabel::STATE_RETIRED, PoolLabelEvent::ACTOR_ADMIN, $adminId, [
-                'review' => 'RETIRE',
-            ], $at),
-            default => throw new InvalidPoolTransitionException("unknown quarantine review decision: {$decision}"),
-        };
+            if ($label->state !== PoolLabel::STATE_QUARANTINED) {
+                throw new InvalidPoolTransitionException("pool label {$label->id}: quarantine review requires QUARANTINED state");
+            }
+            if ($label->quarantined_at === null) {
+                throw new InvalidPoolTransitionException("pool label {$label->id}: quarantined_at is missing; the 72h review clock cannot be established");
+            }
+            try {
+                $reviewAt = CarbonImmutable::parse($label->quarantined_at)->addHours(PoolParams::QUARANTINE_REVIEW_HOURS);
+            } catch (\Throwable) {
+                throw new InvalidPoolTransitionException("pool label {$label->id}: quarantined_at is unparseable; the 72h review clock cannot be established");
+            }
+            if ($at->lessThan($reviewAt)) {
+                throw new InvalidPoolTransitionException(
+                    "pool label {$label->id}: quarantine review opens at {$reviewAt->toIso8601String()} (72h)"
+                );
+            }
+
+            return match ($decision) {
+                'REVIVE' => $this->stateMachine->transition($label, PoolLabel::STATE_RESERVE, PoolLabelEvent::ACTOR_ADMIN, $adminId, [
+                    'review' => 'REVIVE',
+                ], $at),
+                'RETIRE' => $this->stateMachine->transition($label, PoolLabel::STATE_RETIRED, PoolLabelEvent::ACTOR_ADMIN, $adminId, [
+                    'review' => 'RETIRE',
+                ], $at),
+                default => throw new InvalidPoolTransitionException("unknown quarantine review decision: {$decision}"),
+            };
+        });
     }
 }

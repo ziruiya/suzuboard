@@ -39,6 +39,15 @@ use RuntimeException;
  * The `class` field is deliberately ignored: pool-reserve names are
  * emitted like any other name; what a signal means for a RESERVE label
  * is the registry's own policy, not the source's.
+ *
+ * TRUST BOUNDARY (F-P-28-24): this file carries NO signature and NO
+ * provenance check — its contents are trusted as retirement-driving
+ * verdicts purely because the deployment restricts who can write
+ * the configured path. Anything that can write to that path can
+ * forge CONFIRMED verdicts and drive real labels into quarantine.
+ * Deployments MUST keep the state path writable only by the
+ * sentinel process itself; do not point this source at a shared or
+ * upload-writable location.
  */
 final class StateJsonSentinelSource implements SentinelSignalSource
 {
@@ -100,17 +109,7 @@ final class StateJsonSentinelSource implements SentinelSignalSource
         $this->skippedByState = [];
         $this->producedCount = 0;
 
-        if (! is_readable($this->statePath)) {
-            throw new RuntimeException("StateJsonSentinelSource: state file not readable: {$this->statePath}");
-        }
-        $raw = file_get_contents($this->statePath);
-        if ($raw === false) {
-            throw new RuntimeException("StateJsonSentinelSource: failed reading state file: {$this->statePath}");
-        }
-        $decoded = json_decode($raw, true);
-        if (! is_array($decoded) || ! isset($decoded['domains']) || ! is_array($decoded['domains'])) {
-            throw new RuntimeException("StateJsonSentinelSource: malformed state file (no domains map): {$this->statePath}");
-        }
+        $decoded = $this->readStateFile();
 
         $updatedAt = isset($decoded['updated_at']) && is_string($decoded['updated_at'])
             ? $decoded['updated_at']
@@ -129,7 +128,16 @@ final class StateJsonSentinelSource implements SentinelSignalSource
                 continue;
             }
 
-            [$roundKey, $observedAt] = $this->roundIdentity($entry, $updatedAt, (string) $fqdn);
+            // F-P-28-22: a single name's bad timestamp must not lose
+            // the whole round — skip that name (counted, like other
+            // unusable entries) and keep the rest of the file's
+            // signals.
+            try {
+                [$roundKey, $observedAt] = $this->roundIdentity($entry, $updatedAt, (string) $fqdn);
+            } catch (\Throwable) {
+                $this->countSkip('(bad-timestamp)');
+                continue;
+            }
             $signals[] = new SentinelSignal((string) $fqdn, $verdict, $roundKey, $observedAt);
         }
 
@@ -138,6 +146,48 @@ final class StateJsonSentinelSource implements SentinelSignalSource
 
         $this->producedCount = count($signals);
         return $signals;
+    }
+
+    /**
+     * Read and decode the state file under a shared lock, with one
+     * retry (F-P-28-23): the sentinel rewrites the file in place, and
+     * a reader that catches it mid-write would otherwise see torn
+     * JSON and lose the whole round to a RuntimeException that is
+     * indistinguishable from real corruption. LOCK_SH cooperates
+     * with a writer holding LOCK_EX; if the decoded content is still
+     * malformed after one re-read, it is reported as corruption.
+     *
+     * @return array<string, mixed>
+     */
+    private function readStateFile(): array
+    {
+        if (! is_readable($this->statePath)) {
+            throw new RuntimeException("StateJsonSentinelSource: state file not readable: {$this->statePath}");
+        }
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            $handle = fopen($this->statePath, 'rb');
+            if ($handle === false) {
+                throw new RuntimeException("StateJsonSentinelSource: failed reading state file: {$this->statePath}");
+            }
+            try {
+                flock($handle, LOCK_SH);
+                $raw = stream_get_contents($handle);
+            } finally {
+                flock($handle, LOCK_UN);
+                fclose($handle);
+            }
+            if ($raw === false) {
+                throw new RuntimeException("StateJsonSentinelSource: failed reading state file: {$this->statePath}");
+            }
+            $decoded = json_decode($raw, true);
+            if (is_array($decoded) && isset($decoded['domains']) && is_array($decoded['domains'])) {
+                return $decoded;
+            }
+            if ($attempt === 0) {
+                usleep(50000); // one brief retry against a mid-write read
+            }
+        }
+        throw new RuntimeException("StateJsonSentinelSource: malformed state file (no domains map): {$this->statePath}");
     }
 
     private function countSkip(string $state): void

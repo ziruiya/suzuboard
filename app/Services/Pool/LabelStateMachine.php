@@ -101,6 +101,18 @@ final class LabelStateMachine
             case PoolLabel::STATE_QUARANTINED:
                 $label->quarantined_at = $at;
                 $label->quarantine_reason = $payload['reason'] ?? PoolLabel::REASON_MANUAL;
+                // F-P-28-06: quarantine vacates the cohort slot on the
+                // label row itself. Slot release must not depend on a
+                // caller-side backfill orchestration happening to run:
+                // a direct transition() caller otherwise leaves an
+                // isolated label still occupying cohort_id/slot_role
+                // with a stale rotation_due_at. (Callers that backfill
+                // capture the cohort/slot BEFORE calling transition —
+                // see RetirementService.)
+                $label->cohort_id = null;
+                $label->slot_role = null;
+                $label->activated_at = null;
+                $label->rotation_due_at = null;
                 break;
             case PoolLabel::STATE_RETIRED:
                 $label->retired_at = $at;

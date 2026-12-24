@@ -87,6 +87,12 @@ final class PoolParams
      * in-service names (whichever is reached first)". Implemented as the
      * stricter of the two floors so both readings hold simultaneously;
      * flagged for chief review in the design note.
+     *
+     * R2-P3-072 / F-P-28-09: the deviation from the literal verdict
+     * reading (first-reached = the lower floor) is registered as a
+     * pending chief ruling — the existing unit contract pins the
+     * stricter reading (reserveTarget(100) === 30), so the semantics
+     * are NOT changed by the fix batch; see the batch build note.
      */
     public static function reserveTarget(int $inServiceCount): int
     {

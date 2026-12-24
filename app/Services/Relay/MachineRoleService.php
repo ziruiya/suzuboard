@@ -171,7 +171,7 @@ class MachineRoleService
      *    until every follower is confirmed under the content standard
      *    in refreshChangeStatus(), and the change completes.
      *
-     * @return array{machine: ServerMachine, followers: array<int, array{machine_id: int, status: string, version?: int, error?: string}>, precheck: ?array, address_change_id: int, address_change_status: string}
+     * @return array{machine: ServerMachine, followers: array<int, array{machine_id: int, status: string, version?: int, error?: string}>, precheck: ?array, address_change_id: ?int, address_change_status: ?string}
      */
     public function setPublicAddressWithReport(ServerMachine $machine, ?string $address, string $actorType = 'admin', ?int $actorId = null): array
     {
@@ -183,7 +183,17 @@ class MachineRoleService
             throw new RelayValidationException('public_address must be an IP address or a hostname');
         }
         if ($machine->public_address === $address) {
-            return ['machine' => $machine, 'followers' => []];
+            // F-P-28-33: the unchanged-address early return carries
+            // the same key set as the full report (with nulls for the
+            // change-specific fields), so callers reading the
+            // documented shape never hit an undefined key.
+            return [
+                'machine' => $machine,
+                'followers' => [],
+                'precheck' => null,
+                'address_change_id' => null,
+                'address_change_status' => null,
+            ];
         }
 
         $followerIds = RelayRule::where('target_type', RelayRule::TARGET_NODE)
@@ -327,7 +337,28 @@ class MachineRoleService
             // current document genuinely embodies THIS change's
             // retarget. Otherwise the follower is superseded, exactly
             // like a published follower overtaken by a newer change.
-            if ($landingMachine && $landingMachine->public_address !== $change->address) {
+            if (!$landingMachine) {
+                // F-P-28-37: the guard below is conditioned on the
+                // landing machine existing; when its row has been
+                // deleted the guard used to be skipped entirely and
+                // the follower was adopted/published for a machine
+                // that no longer exists. A change whose landing
+                // machine is gone can never be embodied by a current
+                // document: close the follower as superseded and
+                // publish/adopt nothing, per the guard's own rule.
+                $this->noteFollowerOutcome($change, $relayMachineId, [
+                    'status' => 'superseded',
+                    'error' => null,
+                    'attempts' => (int) ($state['attempts'] ?? 0),
+                    'note' => 'superseded before publish: landing machine ' . $change->machine_id . ' no longer exists; this change targeted '
+                        . ($change->address ?? '(cleared)') . ' and never published it',
+                ]);
+                RelayAuditLog::record($relayMachineId, null, $actorType, $actorId, 'machine.public_address.follow',
+                    'superseded: address change #' . $change->id . ' targeted machine ' . $change->machine_id
+                    . ' (' . ($change->address ?? '(cleared)') . ') but that machine no longer exists; nothing published or adopted for the stale change');
+                continue;
+            }
+            if ($landingMachine->public_address !== $change->address) {
                 $this->noteFollowerOutcome($change, $relayMachineId, [
                     'status' => 'superseded',
                     'error' => null,
@@ -500,7 +531,15 @@ class MachineRoleService
             'rules' => $doc['rules'] ?? [],
         ];
         $current = $this->config->buildDocument($relayMachine);
-        return $shape($current) === $shape($published) ? (int) $latest->version : null;
+        // F-P-28-38: compare canonicalised shapes, not raw decoded
+        // arrays — JSON decoding and a freshly built document can
+        // differ in key order and in int-vs-string typing for the
+        // same logical document, and a strict === then reports
+        // "not covered" on every resume, republishing and inflating
+        // the config version each time. Canonicalisation sorts keys
+        // recursively and normalises numeric strings to numbers.
+        return self::canonicalise($shape($current)) === self::canonicalise($shape($published))
+            ? (int) $latest->version : null;
     }
 
     /**
@@ -639,7 +678,51 @@ class MachineRoleService
 
     public static function isValidPublicAddress(string $address): bool
     {
-        return filter_var($address, FILTER_VALIDATE_IP) !== false
-            || (bool) preg_match('/^(?=.{1,253}$)([a-zA-Z0-9-]+\.)*[a-zA-Z0-9-]+$/', $address);
+        if (filter_var($address, FILTER_VALIDATE_IP) !== false) {
+            return true;
+        }
+        // F-P-28-36: the hostname fallback used to accept IP-shaped
+        // garbage ('999.999.999.999'), single-label names, labels
+        // starting/ending with a hyphen and labels over 63 chars —
+        // and with no followers there is no precheck behind it, so a
+        // bad address landed as the machine's authoritative public
+        // address. Anything that looks like an IPv4 literal but is
+        // not a valid IP is refused outright; hostnames must be
+        // multi-label with each label a valid DNS label.
+        if (preg_match('/^[0-9.]+$/', $address) === 1) {
+            return false;
+        }
+        if (strlen($address) > 253 || !str_contains($address, '.')) {
+            return false;
+        }
+        foreach (explode('.', $address) as $label) {
+            if (preg_match('/\A(?=.{1,63}$)[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?\z/', $label) !== 1) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * F-P-28-38 helper: recursively sort array keys and normalise
+     * numeric strings to int/float so two encodings of the same
+     * logical document compare equal.
+     */
+    private static function canonicalise(mixed $value): mixed
+    {
+        if (is_array($value)) {
+            $out = [];
+            foreach ($value as $k => $v) {
+                $out[$k] = self::canonicalise($v);
+            }
+            if (!array_is_list($out)) {
+                ksort($out);
+            }
+            return $out;
+        }
+        if (is_string($value) && is_numeric($value)) {
+            return $value + 0;
+        }
+        return $value;
     }
 }

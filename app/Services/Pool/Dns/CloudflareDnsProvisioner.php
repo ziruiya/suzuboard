@@ -54,24 +54,37 @@ final class CloudflareDnsProvisioner implements DnsProvisioner
         $target = $this->target();
 
         // Idempotent: an existing record for this label is reused when
-        // it already points at the pool edge name.
-        $existing = $this->request('GET', "/zones/{$zoneId}/dns_records?name=" . urlencode($fqdn));
-        foreach ($existing as $record) {
-            if (($record['type'] ?? null) === 'CNAME' && ($record['name'] ?? null) === $fqdn) {
-                if (($record['content'] ?? null) !== $target) {
-                    throw new RuntimeException("CloudflareDnsProvisioner: {$fqdn} exists with unexpected target");
-                }
-                return (string) $record['id'];
-            }
+        // it already matches the full creation spec (type/name/content
+        // AND proxied/ttl — F-P-28-04: a record drifted to proxied=true
+        // or another ttl must not be silently reused).
+        $reused = $this->findReusableRecord($zoneId, $fqdn, $target);
+        if ($reused !== null) {
+            return $reused;
         }
 
-        $created = $this->request('POST', "/zones/{$zoneId}/dns_records", [
-            'type' => 'CNAME',
-            'name' => $fqdn,
-            'content' => $target,
-            'proxied' => false,
-            'ttl' => 60,
-        ]);
+        try {
+            $created = $this->request('POST', "/zones/{$zoneId}/dns_records", [
+                'type' => 'CNAME',
+                'name' => $fqdn,
+                'content' => $target,
+                'proxied' => false,
+                'ttl' => 60,
+            ]);
+        } catch (RuntimeException $e) {
+            // F-P-28-02: check-then-act race — a concurrent mint of the
+            // same label may have created the record between our GET
+            // and POST. Cloudflare answers with a duplicate-record
+            // error (code 81057); re-read and reuse the winner's record
+            // when it matches the spec instead of failing the batch.
+            if (!str_contains($e->getMessage(), '81057') && !str_contains($e->getMessage(), 'already exists')) {
+                throw $e;
+            }
+            $reused = $this->findReusableRecord($zoneId, $fqdn, $target);
+            if ($reused === null) {
+                throw $e;
+            }
+            return $reused;
+        }
         $id = $created['id'] ?? null;
         if (!is_string($id) || $id === '') {
             throw new RuntimeException("CloudflareDnsProvisioner: create for {$fqdn} returned no record id");
@@ -89,8 +102,37 @@ final class CloudflareDnsProvisioner implements DnsProvisioner
         if ($domain === null) {
             throw new RuntimeException('CloudflareDnsProvisioner: label has no parent domain loaded');
         }
+        // F-P-28-03: the stored ref becomes a URL path segment; a
+        // poisoned ref (containing /, ?, .. etc.) could redirect the
+        // DELETE at another record in the zone. Cloudflare record ids
+        // are opaque alphanumeric tokens — refuse anything else.
+        if (preg_match('/\A[A-Za-z0-9_-]+\z/', $ref) !== 1) {
+            throw new RuntimeException('CloudflareDnsProvisioner: label has a malformed dns_record_ref; refusing to build a DELETE path from it');
+        }
         $zoneId = $this->zoneIdFor($domain->domain);
-        $this->request('DELETE', "/zones/{$zoneId}/dns_records/{$ref}", null, allowMissing: true);
+        $this->request('DELETE', "/zones/{$zoneId}/dns_records/" . urlencode($ref), null, allowMissing: true);
+    }
+
+    /**
+     * The id of an existing CNAME for $fqdn when it matches the full
+     * creation spec, null when no such record exists. A same-name
+     * CNAME whose content/proxied/ttl drifted from the spec is a
+     * hard error, never a silent reuse (F-P-28-04).
+     */
+    private function findReusableRecord(string $zoneId, string $fqdn, string $target): ?string
+    {
+        $existing = $this->request('GET', "/zones/{$zoneId}/dns_records?name=" . urlencode($fqdn));
+        foreach ($existing as $record) {
+            if (($record['type'] ?? null) === 'CNAME' && ($record['name'] ?? null) === $fqdn) {
+                if (($record['content'] ?? null) !== $target
+                    || ($record['proxied'] ?? false) !== false
+                    || (int) ($record['ttl'] ?? 60) !== 60) {
+                    throw new RuntimeException("CloudflareDnsProvisioner: {$fqdn} exists with unexpected target/proxied/ttl");
+                }
+                return (string) $record['id'];
+            }
+        }
+        return null;
     }
 
     private static function configValue(string $key): mixed

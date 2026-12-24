@@ -33,7 +33,14 @@ final class SubscribeHostValidator
         try {
             $host = strtolower(trim($host));
             // Strip an optional :port suffix; reject anything else odd.
-            if (preg_match('/\A(.+):\d{1,5}\z/', $host, $m)) {
+            // F-P-28-29: the digit count alone is not a port check —
+            // :0 and :99999 are not ports. The numeric range is
+            // validated before the suffix is stripped.
+            if (preg_match('/\A(.+):(\d{1,5})\z/', $host, $m)) {
+                $port = (int) $m[2];
+                if ($port < 1 || $port > 65535) {
+                    return false;
+                }
                 $host = $m[1];
             }
             if ($host === '' || str_contains($host, '/') || str_contains($host, '..')) {

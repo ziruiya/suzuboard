@@ -3,6 +3,7 @@
 namespace App\Services\Pool\Sentinel;
 
 use Carbon\CarbonImmutable;
+use InvalidArgumentException;
 
 /**
  * One sentinel observation of one pool name in one sentinel round.
@@ -33,5 +34,20 @@ final class SentinelSignal
         public readonly string $roundKey,
         public readonly CarbonImmutable $observedAt,
     ) {
+        // F-P-28-20: enforce the contract this class documents — the
+        // verdict vocabulary and non-empty identity fields. An
+        // arbitrary verdict string would otherwise be persisted
+        // verbatim and silently break the consecutive-round chain
+        // logic downstream; an empty fqdn/roundKey corrupts the
+        // (label, round) dedupe the whole chain relies on.
+        if (!in_array($verdict, [self::VERDICT_CONFIRMED, self::VERDICT_ANOMALOUS, self::VERDICT_HEALTHY], true)) {
+            throw new InvalidArgumentException("SentinelSignal: unknown verdict '{$verdict}'");
+        }
+        if (trim($fqdn) === '') {
+            throw new InvalidArgumentException('SentinelSignal: fqdn must not be empty');
+        }
+        if (trim($roundKey) === '') {
+            throw new InvalidArgumentException('SentinelSignal: roundKey must not be empty');
+        }
     }
 }

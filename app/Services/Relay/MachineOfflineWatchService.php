@@ -22,9 +22,27 @@ class MachineOfflineWatchService
                 if (!$machine) {
                     return null;
                 }
-                $offline = $machine->last_seen_at !== null && $machine->last_seen_at < $cutoff->timestamp;
+                // F-P-28-31: ServerMachine casts last_seen_at to
+                // integer (verified against the model), but the
+                // comparison is written defensively — a value is
+                // normalised to a unix timestamp first, so a future
+                // cast change to datetime cannot silently turn this
+                // into an object<int comparison that never fires.
+                $lastSeenAt = self::asTimestamp($machine->last_seen_at);
+                if ($lastSeenAt !== null) {
+                    $offline = $lastSeenAt < $cutoff->timestamp;
+                } else {
+                    // F-P-28-30: never-seen machines (registered,
+                    // active, relay-enabled, but no heartbeat ever
+                    // arrived) are exactly what an offline watch
+                    // exists to catch. They age from registration:
+                    // once created_at is older than the cutoff, the
+                    // machine is offline with last_seen_at=never.
+                    $createdAt = self::asTimestamp($machine->created_at);
+                    $offline = $createdAt !== null && $createdAt < $cutoff->timestamp;
+                }
                 $alert = $offline && $this->observe($machine->id, 'machine.offline_alert',
-                    'last_seen_at=' . $machine->last_seen_at);
+                    'last_seen_at=' . ($machine->last_seen_at ?? 'never'));
                 $observations = 0;
                 $overdue = RelayRevocation::where('machine_id', $machine->id)
                     ->whereNull('confirmed_at')->where('created_at', '<', $cutoff)->get();
@@ -44,6 +62,22 @@ class MachineOfflineWatchService
                 yield $row;
             }
         }
+    }
+
+    /** Normalise an int timestamp / Carbon / date string to a unix timestamp. */
+    private static function asTimestamp(mixed $value): ?int
+    {
+        if ($value === null) {
+            return null;
+        }
+        if ($value instanceof \DateTimeInterface) {
+            return $value->getTimestamp();
+        }
+        if (is_numeric($value)) {
+            return (int) $value;
+        }
+        $parsed = strtotime((string) $value);
+        return $parsed === false ? null : $parsed;
     }
 
     private function observe(int $id, string $action, string $detail, ?RelayRevocation $open = null): bool
