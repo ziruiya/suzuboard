@@ -82,9 +82,16 @@ class P11ConsoleCommandsTest extends TestCase
 
     public function test_migrate_from_v2b_failure_returns_failure_exit_code(): void
     {
-        // On an empty schema the first dev231027 DDL cannot apply; the
-        // command must surface FAILURE instead of swallowing the error.
-        $exit = \Illuminate\Support\Facades\Artisan::call('migrateFromV2b', ['version' => 'dev231027', '--force' => true]);
+        // R2-P3-044 (F-P-02-02) contract sync: DDL application is now
+        // idempotent, so on the fully migrated schema the dev231027
+        // statements are already applied and no longer fail. A genuine
+        // failure needs a statement whose effect is neither present
+        // nor producible: drop v2_order so the first ADD COLUMN has
+        // no table to land on. The pinned contract is unchanged - a
+        // DDL failure surfaces FAILURE plus the no-rollback warning
+        // instead of being swallowed.
+        \Illuminate\Support\Facades\Schema::drop('v2_order');
+        $exit = \Illuminate\Support\Facades\Artisan::call('migrateFromV2b', ['version' => 'dev231027']);
         $this->assertSame(1, $exit);
         $output = \Illuminate\Support\Facades\Artisan::output();
         $this->assertStringContainsString('无法自动回滚', $output);
