@@ -74,7 +74,15 @@ class ServerMachine extends Model
 
     public function isLandingRole(): bool
     {
-        return $this->role !== self::ROLE_RELAY;
+        // F-P-14-11: strict match - an unknown/misspelled role is not
+        // silently treated as landing; it is neither role (see
+        // hasValidRole()) so dirty values surface instead of passing.
+        return $this->role === self::ROLE_LANDING;
+    }
+
+    public function hasValidRole(): bool
+    {
+        return in_array($this->role, [self::ROLE_LANDING, self::ROLE_RELAY], true);
     }
 
     public const RELAY_STATUS_DISABLED = 'DISABLED';

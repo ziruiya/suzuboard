@@ -24,6 +24,10 @@ class TicketMessage extends Model
     protected $dateFormat = 'U';
     protected $guarded = ['id'];
     protected $casts = [
+        // F-P-14-20: integer casts so the strict === comparisons in the
+        // is_from_* accessors hold regardless of PDO string typing.
+        'ticket_id' => 'integer',
+        'user_id' => 'integer',
         'created_at' => 'timestamp',
         'updated_at' => 'timestamp'
     ];
@@ -44,7 +48,12 @@ class TicketMessage extends Model
      */
     public function getIsFromUserAttribute(): bool
     {
-        return $this->ticket && $this->ticket->user_id === $this->user_id;
+        // F-P-14-21: orphan messages (no ticket row) are neither from
+        // the user nor from an admin; the (bool) cast keeps the
+        // declared bool return instead of leaking the && short-circuit
+        // null into a TypeError. Callers listing messages should eager
+        // load 'ticket' to avoid per-row lazy loads via $appends.
+        return (bool) ($this->ticket && (int) $this->ticket->user_id === (int) $this->user_id);
     }
 
     /**
@@ -52,6 +61,6 @@ class TicketMessage extends Model
      */
     public function getIsFromAdminAttribute(): bool
     {
-        return $this->ticket && $this->ticket->user_id !== $this->user_id;
+        return (bool) ($this->ticket && (int) $this->ticket->user_id !== (int) $this->user_id);
     }
 }

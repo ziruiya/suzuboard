@@ -37,6 +37,7 @@ class ShardMove extends Model
         'prepared_at' => 'integer',
         'committed_at' => 'integer',
         'converged_at' => 'integer',
+        'verify_first_at' => 'integer',
     ];
 
     public const STATE_PREPARED = 'prepared';

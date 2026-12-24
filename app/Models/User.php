@@ -170,6 +170,15 @@ class User extends Authenticatable
         return $this->belongsTo(Plan::class, 'plan_id', 'id');
     }
 
+    /**
+     * F-P-14-25 (clarification, behaviour unchanged): despite the name,
+     * this is the machine-plan traffic exemption - plans flagged
+     * machine_region_required are provisioned per machine region and
+     * are exempt from the transfer_enable quota checks in
+     * ServerService / UserService / TrafficTopupService. The flag is
+     * the plan-side marker those callers have always used; renaming
+     * the plan field or this method is a separate charter.
+     */
     public function hasUnlimitedTraffic(): bool
     {
         $plan = $this->relationLoaded('plan') ? $this->getRelation('plan') : $this->plan()->first();

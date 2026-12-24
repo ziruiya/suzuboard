@@ -31,7 +31,20 @@ class ServerGroup extends Model
 
     public function servers()
     {
-        return Server::whereJsonContains('group_ids', (string) $this->id)->get();
+        return $this->serverQuery()->get();
+    }
+
+    /**
+     * F-P-14-09: group_ids elements are stored as strings by the
+     * enterprise/machine write paths but as integers by others, and
+     * JSON_CONTAINS is type-sensitive - match both stored forms.
+     */
+    private function serverQuery()
+    {
+        return Server::where(function ($query) {
+            $query->whereJsonContains('group_ids', (string) $this->id)
+                ->orWhereJsonContains('group_ids', $this->id);
+        });
     }
 
     /**
@@ -40,7 +53,7 @@ class ServerGroup extends Model
     protected function serverCount(): Attribute
     {
         return Attribute::make(
-            get: fn () => Server::whereJsonContains('group_ids', (string) $this->id)->count(),
+            get: fn () => $this->serverQuery()->count(),
         );
     }
 }

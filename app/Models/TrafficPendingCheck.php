@@ -70,19 +70,38 @@ class TrafficPendingCheck extends Model
             // write. The caller contract guarantees an enclosing
             // transaction, so the lock is held to commit.
             foreach ($chunk as $userId) {
-                $existing = DB::table('suzu_traffic_pending_checks')
-                    ->where('user_id', $userId)
-                    ->lockForUpdate()
-                    ->first();
-                if ($existing) {
-                    DB::table('suzu_traffic_pending_checks')
-                        ->where('user_id', $userId)
-                        ->update(['version' => (int) $existing->version + 1]);
-                } else {
-                    DB::table('suzu_traffic_pending_checks')
-                        ->insertOrIgnore(['user_id' => $userId, 'created_at' => $now, 'version' => 1]);
-                }
+                self::upsertOneFallback($userId, $now);
             }
+        }
+    }
+
+    /**
+     * F-P-14-22: fallback-driver single-row upsert. The previous
+     * insertOrIgnore silently swallowed a booking when a concurrent
+     * producer inserted the same user_id between the locked read and
+     * the insert, losing that booking's version bump. A duplicate-key
+     * failure on insert now falls through to the version increment,
+     * so the booking is never dropped.
+     */
+    protected static function upsertOneFallback(int $userId, int $now): void
+    {
+        $existing = DB::table('suzu_traffic_pending_checks')
+            ->where('user_id', $userId)
+            ->lockForUpdate()
+            ->first();
+        if ($existing) {
+            DB::table('suzu_traffic_pending_checks')
+                ->where('user_id', $userId)
+                ->update(['version' => (int) $existing->version + 1]);
+            return;
+        }
+        try {
+            DB::table('suzu_traffic_pending_checks')
+                ->insert(['user_id' => $userId, 'created_at' => $now, 'version' => 1]);
+        } catch (\Illuminate\Database\QueryException $e) {
+            DB::table('suzu_traffic_pending_checks')
+                ->where('user_id', $userId)
+                ->update(['version' => DB::raw('version + 1')]);
         }
     }
 

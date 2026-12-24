@@ -37,7 +37,14 @@ class SubscribeTemplate extends Model
 
     public static function getAllContents(): array
     {
-        return self::pluck('content', 'name')->toArray();
+        // F-P-14-15: read through getContent() so this bulk path and
+        // the single-name path share one cache generation instead of
+        // diverging (direct pluck bypassed the redis cache entirely).
+        $contents = [];
+        foreach (self::pluck('name') as $name) {
+            $contents[$name] = self::getContent($name);
+        }
+        return $contents;
     }
 
     public static function flushCache(string $name): void

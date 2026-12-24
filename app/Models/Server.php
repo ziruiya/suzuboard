@@ -47,7 +47,7 @@ use Illuminate\Database\Eloquent\Casts\Attribute;
  * @property-read int $online_conn 在线连接数
  * @property-read array|null $metrics 节点指标指标
  * @property-read int $is_online 是否在线（1在线 0离线）
- * @property-read string $available_status 可用状态描述
+ * @property-read int $available_status 可用状态（STATUS_* 常量）
  * @property-read string $cache_key 缓存键
  * @property string|null $ports 端口范围
  * @property string|null $password 密码
@@ -57,8 +57,6 @@ use Illuminate\Database\Eloquent\Casts\Attribute;
  * @property-read array|null $load_status 负载状态（包含CPU、内存、交换区、磁盘信息）
  * 
  * @property int $transfer_enable 流量上限，0或者null表示不限制
- * @property int $u 当前上传流量
- * @property int $d 当前下载流量
  */
 class Server extends Model
 {
@@ -196,7 +194,9 @@ class Server extends Model
         'group_ids' => 'array',
         'route_ids' => 'array',
         'tags' => 'array',
-        'protocol_settings' => 'array',
+        // F-P-14-05: no 'protocol_settings' cast entry on purpose - the
+        // get/setProtocolSettingsAttribute accessor/mutator pair below
+        // governs the column; a cast entry would be shadowed by them.
         'custom_outbounds' => 'array',
         'custom_routes' => 'array',
         'cert_config' => 'array',
@@ -223,8 +223,6 @@ class Server extends Model
                 'enabled' => ['type' => 'boolean', 'default' => false],
                 'protocol' => ['type' => 'string', 'default' => 'yamux'],
                 'max_connections' => ['type' => 'integer', 'default' => null],
-                // 'min_streams' => ['type' => 'integer', 'default' => null],
-                // 'max_streams' => ['type' => 'integer', 'default' => null],
                 'padding' => ['type' => 'boolean', 'default' => false],
                 'brutal' => [
                     'type' => 'object',
@@ -500,11 +498,23 @@ class Server extends Model
 
     public static function normalizeType(?string $type): string | null
     {
-        return $type ? strtolower(self::TYPE_ALIASES[$type] ?? $type) : null;
+        if (!$type) {
+            return null;
+        }
+        // F-P-14-04: lower-case first so case variants ('Hysteria2',
+        // 'V2RAY') resolve through TYPE_ALIASES like their lower-case
+        // forms instead of falling through as unknown types.
+        $lower = strtolower($type);
+        return self::TYPE_ALIASES[$lower] ?? $lower;
     }
     
     public static function isValidType(?string $type): bool
     {
+        // Nullable contract (F-P-14-04): null/empty means "no type
+        // constraint" for the node_type request attribute (the Server
+        // middleware maps 'v2node' to null and relies on this pass), so
+        // absence is valid here; a present value must normalize into
+        // VALID_TYPES.
         return $type ? in_array(self::normalizeType($type), self::VALID_TYPES, true) : true;
     }
 
@@ -542,7 +552,7 @@ class Server extends Model
 
     public function routes()
     {
-        return ServerRoute::whereIn('id', $this->route_ids)->get();
+        return ServerRoute::whereIn('id', $this->route_ids ?? [])->get();
     }
 
     /**
@@ -594,7 +604,7 @@ class Server extends Model
     {
         return Attribute::make(
             get: function () {
-                return (time() - 300 > $this->last_check_at) ? 0 : 1;
+                return (time() - self::CHECK_INTERVAL > $this->last_check_at) ? 0 : 1;
             }
         );
     }
@@ -677,7 +687,19 @@ class Server extends Model
         $now = now()->format('H:i');
         $ranges = $this->rate_time_ranges ?? [];
         $matchedRange = collect($ranges)
-            ->first(fn($range) => $now >= $range['start'] && $now <= $range['end']);
+            ->first(function ($range) use ($now) {
+                // F-P-14-03: skip malformed ranges instead of raising
+                // undefined-key warnings / null comparisons.
+                if (!is_array($range) || !isset($range['start'], $range['end'], $range['rate'])) {
+                    return false;
+                }
+                // Overnight ranges (start > end, e.g. 22:00-06:00) wrap
+                // past midnight: they match on either side of 00:00.
+                if ($range['start'] <= $range['end']) {
+                    return $now >= $range['start'] && $now <= $range['end'];
+                }
+                return $now >= $range['start'] || $now <= $range['end'];
+            });
         
         return $matchedRange ? (float) $matchedRange['rate'] : (float) $this->rate;
     }

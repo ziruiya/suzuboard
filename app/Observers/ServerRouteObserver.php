@@ -20,9 +20,15 @@ class ServerRouteObserver
 
     private function notifyAffectedNodes(int $routeId): void
     {
-        $servers = Server::where('show', 1)->get()->filter(
-            fn ($s) => in_array($routeId, $s->route_ids ?? [])
-        );
+        // F-P-14-28: push the route_ids membership test into the query
+        // (JSON contains, both stored element forms) instead of loading
+        // every visible server and filtering in PHP memory.
+        $servers = Server::where('show', 1)
+            ->where(function ($query) use ($routeId) {
+                $query->whereJsonContains('route_ids', (string) $routeId)
+                    ->orWhereJsonContains('route_ids', $routeId);
+            })
+            ->get(['id']);
 
         foreach ($servers as $server) {
             NodeSyncService::notifyConfigUpdated($server->id);

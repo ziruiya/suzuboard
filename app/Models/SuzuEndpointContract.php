@@ -16,7 +16,11 @@ use LogicException;
  * Once written it is read-only: the only permitted mutation is the status
  * transition active -> superseded, performed by
  * SuzuEndpointContractService when the live node drifts and a new contract
- * version is issued. Any other write throws.
+ * version is issued. Any other write through Eloquent model events throws.
+ * Scope note (F-P-14-17): query-builder mass update/delete does not fire
+ * model events and is NOT covered by this guard; that bypass class is
+ * tracked with the R2-P2-053 sibling note for a separately-chartered
+ * batch and is not closed here.
  */
 class SuzuEndpointContract extends Model
 {
@@ -86,9 +90,19 @@ class SuzuEndpointContract extends Model
         return $this->hasMany(SuzuEndpointChange::class, 'contract_id');
     }
 
-    public function server(): ?Server
+    /**
+     * F-P-14-18: this is an immediate lookup, NOT an Eloquent relation
+     * (no with('server') eager loading, no relation semantics).
+     */
+    public function resolveServer(): ?Server
     {
         return Server::find($this->logical_node_id);
+    }
+
+    /** @deprecated Use resolveServer(); kept as an alias for existing callers. */
+    public function server(): ?Server
+    {
+        return $this->resolveServer();
     }
 
     /** The frozen snapshot as a plain array, in canonical field order. */

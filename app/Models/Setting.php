@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use LogicException;
 
 class Setting extends Model
 {
@@ -42,8 +43,10 @@ class Setting extends Model
             return $rawValue;
         }
 
-        // 如果是数字字符串，返回原值
-        if (is_numeric($rawValue) && !preg_match('/[^\d.]/', $rawValue)) {
+        // 如果是数字字符串，返回原值（F-P-14-13: is_numeric covers
+        // signs and exponents, so '-5' / '1e5' keep their string form
+        // instead of being type-shifted by json_decode below)
+        if (is_numeric($rawValue)) {
             return $rawValue;
         }
 
@@ -71,6 +74,15 @@ class Setting extends Model
      */
     public static function createOrUpdate(string $name, $value): self
     {
+        // F-P-14-12: the public_settings global scope hides rows in the
+        // internal_node_revision group, so updateOrCreate() would never
+        // find such a row and would collide with the unique name index
+        // on the create branch. Fail visibly instead; that group is
+        // written through the query builder by NodeStateSnapshot.
+        $existing = self::withoutGlobalScopes()->where('name', $name)->first();
+        if ($existing !== null && $existing->group === self::NODE_REVISION_GROUP) {
+            throw new LogicException("Setting '{$name}' belongs to the internal group and cannot be written via createOrUpdate().");
+        }
         $processedValue = is_array($value) ? json_encode($value) : $value;
         
         return self::updateOrCreate(

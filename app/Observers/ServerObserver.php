@@ -10,6 +10,9 @@ class ServerObserver
 {
     private const CONFIG_FIELDS = [
         'server_port', 'protocol_settings', 'type', 'route_ids', 'custom_outbounds', 'custom_routes', 'cert_config',
+        // F-P-14-27: node connection parameters - changing only the
+        // address/port/credential must also notify a config sync.
+        'host', 'port', 'password',
     ];
 
     public function __construct(private readonly CommittedModelUpdates $updates)

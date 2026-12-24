@@ -93,6 +93,8 @@ class TrafficResetLog extends Model
             self::SOURCE_API => __('traffic_reset.source.api'),
             self::SOURCE_CRON => __('traffic_reset.source.cron'),
             self::SOURCE_USER_ACCESS => __('traffic_reset.source.user_access'),
+            self::SOURCE_ORDER => __('traffic_reset.source.order'),
+            self::SOURCE_GIFT_CARD => __('traffic_reset.source.gift_card'),
         ];
     }
 
@@ -139,7 +141,10 @@ class TrafficResetLog extends Model
     {
         $units = ['B', 'KB', 'MB', 'GB', 'TB'];
         $bytes = max($bytes, 0);
-        $pow = floor(($bytes ? log($bytes) : 0) / log(1024));
+        // F-P-14-24: keep $pow an int - using the float from log()
+        // directly as an array index / shift operand is deprecated
+        // since PHP 8.1 and can round onto the wrong unit boundary.
+        $pow = (int) floor(($bytes ? log($bytes) : 0) / log(1024));
         $pow = min($pow, count($units) - 1);
 
         $bytes /= (1 << (10 * $pow));

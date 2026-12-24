@@ -28,6 +28,7 @@ class Ticket extends Model
     protected $dateFormat = 'U';
     protected $guarded = ['id'];
     protected $casts = [
+        'user_id' => 'integer',
         'created_at' => 'timestamp',
         'updated_at' => 'timestamp'
     ];
@@ -55,7 +56,11 @@ class Ticket extends Model
         return $this->hasMany(TicketMessage::class, 'ticket_id', 'id');
     }
     
-    // 即将删除
+    /**
+     * @deprecated Use messages(). This duplicate alias is still used by
+     * V1 TicketController (with('message')); it may only be removed
+     * together with that caller migration (F-P-14-19).
+     */
     public function message(): HasMany
     {
         return $this->hasMany(TicketMessage::class, 'ticket_id', 'id');
