@@ -12,6 +12,9 @@ class PlanService
 {
     public Plan $plan;
 
+    private const TAG_PROBE_TEST_ONLY = 'probe_test_only';
+    private const PROBE_USER_IDS_SETTING_KEY = 'probe_purchase_user_ids';
+
     public function __construct(Plan $plan)
     {
         $this->plan = $plan;
@@ -157,9 +160,72 @@ class PlanService
         }
     }
 
+    /**
+     * Strictly parse the probe purchaser id list from settings.
+     *
+     * All-or-nothing (fail-closed): a missing key, an unparseable value,
+     * or ANY illegal element (0, negative, float, bool, non-numeric
+     * string, nested array, null) voids the whole list.
+     *
+     * @return int[]
+     */
+    private static function probePurchaseUserIds(): array
+    {
+        $raw = admin_setting(self::PROBE_USER_IDS_SETTING_KEY);
+        if (is_int($raw)) {
+            $raw = [$raw];
+        }
+        if (is_string($raw)) {
+            $decoded = json_decode($raw, true);
+            if (is_array($decoded)) {
+                $raw = $decoded;
+            } elseif (preg_match('/^\d+$/', trim($raw))) {
+                $raw = [(int) trim($raw)];
+            } else {
+                return [];
+            }
+        }
+        if (!is_array($raw)) {
+            return [];
+        }
+        $ids = [];
+        foreach ($raw as $value) {
+            if (is_int($value) && $value > 0) {
+                $ids[] = $value;
+            } elseif (is_string($value) && preg_match('/^\d+$/', $value) && (int) $value > 0) {
+                $ids[] = (int) $value;
+            } else {
+                return [];
+            }
+        }
+        return array_values(array_unique($ids));
+    }
+
+    /**
+     * Dual-condition probe bypass: the plan must carry the reserved
+     * probe_test_only tag AND the buyer id must be on the probe list.
+     * Holders (renewal semantics) and non-renewable plans never bypass.
+     */
+    private function isProbeTestPurchase(User $user): bool
+    {
+        if ($user->plan_id === $this->plan->id) {
+            return false;
+        }
+        if (!$this->plan->renew) {
+            return false;
+        }
+        $tags = $this->plan->tags;
+        if (!is_array($tags) || !in_array(self::TAG_PROBE_TEST_ONLY, $tags, true)) {
+            return false;
+        }
+        return in_array((int) $user->id, self::probePurchaseUserIds(), true);
+    }
+
     protected function validatePlanAvailability(User $user): void
     {
-        if ((!$this->plan->show && !$this->plan->renew) || (!$this->plan->show && $user->plan_id !== $this->plan->id)) {
+        $probeBypass = $this->isProbeTestPurchase($user);
+
+        if (((!$this->plan->show && !$this->plan->renew) || (!$this->plan->show && $user->plan_id !== $this->plan->id)) && !$probeBypass) {
             throw new ApiException(__('This subscription has been sold out, please choose another subscription'));
         }
 
@@ -167,7 +233,7 @@ class PlanService
             throw new ApiException(__('This subscription cannot be renewed, please change to another subscription'));
         }
 
-        if (!$this->plan->show && $this->plan->renew && !app(UserService::class)->isAvailable($user)) {
+        if (!$this->plan->show && $this->plan->renew && !app(UserService::class)->isAvailable($user) && !$probeBypass) {
             throw new ApiException(__('This subscription has expired, please change to another subscription'));
         }
     }
