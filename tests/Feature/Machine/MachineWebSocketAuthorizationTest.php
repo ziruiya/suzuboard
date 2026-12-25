@@ -151,7 +151,8 @@ class MachineWebSocketAuthorizationTest extends MachineTestCase
         $node = $this->vipServer;
         $legacyCode = 987654;
         $node->forceFill(['code' => $legacyCode, 'show' => true])->save();
-        admin_setting(['server_token' => 'test-only-standalone-token']);
+        $standaloneToken = bin2hex(random_bytes(16));
+        admin_setting(['server_token' => $standaloneToken]);
         Cache::put("node_ws_alive:{$legacyCode}", 'untouched', 60);
 
         $devices = Mockery::mock(DeviceStateService::class);
@@ -163,7 +164,7 @@ class MachineWebSocketAuthorizationTest extends MachineTestCase
         $conn->shouldReceive('getRemoteIp')->andReturn('127.0.0.1');
         $worker->onWebSocketConnect($conn, '/?' . http_build_query([
             'node_id' => $legacyCode,
-            'token' => 'test-only-standalone-token',
+            'token' => $standaloneToken,
         ]));
 
         $this->assertSame($node->id, $conn->nodeId);
