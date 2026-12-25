@@ -154,7 +154,7 @@ class OrderServiceConcurrencyTest extends TestCase
     {
         return User::forceCreate(array_merge([
             'email' => 'race-test@example.com',
-            'password' => 'password',
+            'password' => bcrypt(bin2hex(random_bytes(16))),
             'uuid' => '00000000-0000-0000-0000-000000000001',
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0,

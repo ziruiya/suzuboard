@@ -45,7 +45,7 @@ trait PaymentFixtures
         $variant = bin2hex(random_bytes(6));
         return User::forceCreate(array_merge([
             'email' => "pay-test-{$variant}@example.com",
-            'password' => 'password',
+            'password' => bcrypt(bin2hex(random_bytes(16))),
             'uuid' => '00000000-0000-0000-0000-' . $variant,
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0,

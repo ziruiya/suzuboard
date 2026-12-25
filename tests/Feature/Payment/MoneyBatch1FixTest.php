@@ -52,7 +52,7 @@ class MoneyBatch1FixTest extends TestCase
     {
         return User::forceCreate(array_merge([
             'email' => 'money1@example.com',
-            'password' => 'password',
+            'password' => bcrypt(bin2hex(random_bytes(16))),
             'uuid' => '00000000-0000-0000-0000-000000000401',
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0,
