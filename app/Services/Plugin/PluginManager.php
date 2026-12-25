@@ -530,8 +530,12 @@ class PluginManager
     public function upload($file): bool
     {
         $extractor = app(SafeZipExtractor::class);
+        // F-P-07-25: trust anchor — the archive digest is verified
+        // against the pinned registry (config/plugin_trust.php) once
+        // the plugin code is known, before anything is published.
+        $archiveDigest = hash_file('sha256', $file->path());
 
-        return $extractor->stage($file->path(), $this->pluginPath, function (string $contents) use ($extractor) {
+        return $extractor->stage($file->path(), $this->pluginPath, function (string $contents) use ($extractor, $archiveDigest) {
             $configFiles = File::glob($contents . '/*/config.json') ?: [$contents . '/config.json'];
             $configFile = reset($configFiles);
             if (!is_file($configFile)) {
@@ -569,6 +573,13 @@ class PluginManager
                 if (version_compare($config['version'], $oldVersion, '<=')) {
                     throw new \Exception('上传插件版本不高于已安装版本，无法升级');
                 }
+            }
+
+            $pinned = config('plugin_trust.pinned_digests', []);
+            $pinnedDigest = is_array($pinned) ? ($pinned[$code] ?? null) : null;
+            if (!is_string($pinnedDigest) || !is_string($archiveDigest)
+                || !hash_equals(strtolower($pinnedDigest), $archiveDigest)) {
+                throw new \Exception('插件包未通过信任校验：摘要未登记或与登记摘要不匹配');
             }
 
             $registered = Plugin::where('code', $code)->exists();

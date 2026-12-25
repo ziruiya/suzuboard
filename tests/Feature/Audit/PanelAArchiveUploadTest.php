@@ -56,11 +56,38 @@ class PanelAArchiveUploadTest extends TestCase
     {
         $manager = app(PluginManager::class);
         $archive = $this->package('plugin');
+        config(['plugin_trust.pinned_digests' => ['panel_a_example' => hash_file('sha256', $archive->path())]]);
         $this->assertTrue($manager->upload($archive));
         $this->assertFileExists($this->sandbox . '/plugins/PanelAExample/Plugin.php');
         $this->assertTrue($manager->install('panel_a_example'));
         $this->assertSame('2.0.0', Plugin::where('code', 'panel_a_example')->firstOrFail()->version);
         $this->assertSame([], File::glob($this->sandbox . '/plugins/.upload-*'));
+    }
+
+    public function test_plugin_upload_without_pinned_digest_is_refused(): void
+    {
+        $manager = app(PluginManager::class);
+        try {
+            $manager->upload($this->package('plugin'));
+            $this->fail('Upload should have failed');
+        } catch (\Exception $exception) {
+            $this->assertSame('插件包未通过信任校验：摘要未登记或与登记摘要不匹配', $exception->getMessage());
+        }
+        $this->assertFileDoesNotExist($this->sandbox . '/plugins/PanelAExample/Plugin.php');
+    }
+
+    public function test_plugin_upload_with_wrong_pinned_digest_is_refused(): void
+    {
+        $manager = app(PluginManager::class);
+        $archive = $this->package('plugin');
+        config(['plugin_trust.pinned_digests' => ['panel_a_example' => str_repeat('0', 64)]]);
+        try {
+            $manager->upload($archive);
+            $this->fail('Upload should have failed');
+        } catch (\Exception $exception) {
+            $this->assertSame('插件包未通过信任校验：摘要未登记或与登记摘要不匹配', $exception->getMessage());
+        }
+        $this->assertFileDoesNotExist($this->sandbox . '/plugins/PanelAExample/Plugin.php');
     }
 
     public function test_normal_theme_upload_and_upgrade_preserve_settings(): void
