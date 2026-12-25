@@ -62,9 +62,24 @@ class R2P3002ConfigHardeningTest extends TestCase
         $this->assertSame('suzu_', config('sanctum.token_prefix'), 'F-C-02-02: token_prefix must default to a non-empty, secret-scanning-visible prefix');
     }
 
+    // F-C-02-07 (wave-7 track-3 adjudication): config/scribe.php is
+    // deleted outright. The knuckleswtf/scribe package is not installed
+    // (absent from composer.json/composer.lock), so the config file was
+    // a pure fingerprint surface; if the package is ever reinstalled it
+    // must be reconfigured from scratch (try_it_out off, no database
+    // example source) before use. The two scribe tests below now pin
+    // the absence contract instead of individual config values.
+    public function test_scribe_config_is_absent(): void
+    {
+        $this->assertFileDoesNotExist(config_path('scribe.php'), 'F-C-02-07: scribe config must stay deleted while the package is uninstalled');
+        $this->assertNull(config('scribe'), 'F-C-02-07: no scribe config may be registered');
+        $composer = file_get_contents(base_path('composer.json'));
+        $this->assertStringNotContainsString('knuckleswtf/scribe', $composer, 'F-C-02-07: scribe package must stay uninstalled');
+    }
+
     public function test_scribe_try_it_out_is_disabled(): void
     {
-        $this->assertFalse(config('scribe.try_it_out.enabled'), 'F-C-02-05: generated docs must not embed a live request tester');
+        $this->assertEmpty(config('scribe.try_it_out.enabled'), 'F-C-02-05: no scribe config exists, so no live request tester can be embedded');
     }
 
     public function test_scribe_examples_never_read_the_database(): void
