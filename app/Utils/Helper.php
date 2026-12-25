@@ -274,6 +274,78 @@ class Helper
         }
     }
 
+    /**
+     * F-F-03-20 semantic layer (wave7-t2a2-008, verdict 2026-12-25): decide
+     * whether the request Host may be used verbatim as the subscription
+     * DIRECT-rule domain.
+     *
+     * Trusted iff the host (port stripped, case-insensitive) is a member of
+     * the domain-pool registry (pool_labels rows in state ACTIVE - the
+     * registry is the single source of truth) OR of the administrator
+     * subscribe_url list. The registry is read at build time, deliberately
+     * uncached, so registry changes take effect on the next build.
+     *
+     * Fail-open contract: when the registry cannot be read (table missing,
+     * DB error) or contains no ACTIVE name, the pre-existing behaviour is
+     * kept (a syntactically valid Host is used) and the fallback is logged -
+     * a registry fault must never silently drop DIRECT rules.
+     *
+     * Untrusted hosts fall back to the host of the trusted subscribe URL,
+     * exactly like the existing syntax/port failures.
+     */
+    public static function trustedSubscribeDomain($hostHeader, string $subsURL): string
+    {
+        $fallback = parse_url($subsURL, PHP_URL_HOST) ?: '';
+        if (!is_string($hostHeader) || !preg_match('/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?$/D', $hostHeader)) {
+            return $fallback;
+        }
+        if (preg_match('/:(\d+)$/', $hostHeader, $portMatch) && ((int) $portMatch[1] < 1 || (int) $portMatch[1] > 65535)) {
+            return $fallback;
+        }
+        $host = strtolower((string) preg_replace('/:\d+$/', '', $hostHeader));
+
+        try {
+            if (!\Illuminate\Support\Facades\Schema::hasTable('pool_labels')) {
+                throw new \RuntimeException('pool registry table missing');
+            }
+            $poolHosts = \App\Models\PoolLabel::query()
+                ->where('state', \App\Models\PoolLabel::STATE_ACTIVE)
+                ->pluck('fqdn')
+                ->map(fn ($fqdn) => strtolower((string) $fqdn))
+                ->all();
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('subscribe domain registry unreadable, fail-open to legacy host behaviour', [
+                'exception_type' => $e::class,
+                'host' => $host,
+            ]);
+            return $hostHeader;
+        }
+
+        if ($poolHosts === []) {
+            \Illuminate\Support\Facades\Log::info('subscribe domain registry empty, fail-open to legacy host behaviour', ['host' => $host]);
+            return $hostHeader;
+        }
+
+        $adminHosts = [];
+        foreach (explode(',', (string) admin_setting('subscribe_url', '')) as $entry) {
+            $entry = trim($entry);
+            if ($entry === '') {
+                continue;
+            }
+            $adminHost = parse_url(str_contains($entry, '://') ? $entry : 'https://' . $entry, PHP_URL_HOST);
+            if ($adminHost) {
+                $adminHosts[] = strtolower($adminHost);
+            }
+        }
+
+        if (in_array($host, array_merge($poolHosts, $adminHosts), true)) {
+            return $hostHeader;
+        }
+
+        \Illuminate\Support\Facades\Log::info('subscribe domain host not in pool registry or admin list, falling back to trusted subscribe host', ['host' => $host]);
+        return $fallback;
+    }
+
     public static function randomPort($range): int {
         $portRange = explode('-', (string) $range, 2);
         $min = (int) ($portRange[0] ?? 0);

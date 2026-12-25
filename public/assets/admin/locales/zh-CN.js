@@ -2164,7 +2164,7 @@ window.XBOARD_TRANSLATIONS['zh-CN'] = {
             "label": "服务器名称指示(SNI)",
             "placeholder": "当节点地址与证书不一致时用于证书验证"
           },
-          "allow_insecure": "允许不安全连接"
+          "allow_insecure": "允许不安全连接（警告：将跳过 TLS 证书校验，仅限自签证书/内部节点）"
         },
         "padding_scheme": {
           "label": "填充方案",
@@ -2269,7 +2269,7 @@ window.XBOARD_TRANSLATIONS['zh-CN'] = {
             "label": "服务器名称指示(SNI)",
             "placeholder": "不使用请留空"
           },
-          "allow_insecure": "允许不安全?"
+          "allow_insecure": "允许不安全?（警告：将跳过 TLS 证书校验，仅限自签证书/内部节点）"
         },
         "network": {
           "label": "传输协议",
@@ -2281,7 +2281,7 @@ window.XBOARD_TRANSLATIONS['zh-CN'] = {
           "label": "服务器名称指示(SNI)",
           "placeholder": "当节点地址于证书不一致时用于证书验证"
         },
-        "allow_insecure": "允许不安全?",
+        "allow_insecure": "允许不安全?（警告：将跳过 TLS 证书校验，仅限自签证书/内部节点）",
         "reality_settings": {
           "server_name": {
             "label": "伪装站点(dest)",
@@ -2291,7 +2291,7 @@ window.XBOARD_TRANSLATIONS['zh-CN'] = {
             "label": "端口(port)",
             "placeholder": "例如：443"
           },
-          "allow_insecure": "允许不安全?",
+          "allow_insecure": "允许不安全?（警告：将跳过 TLS 证书校验，仅限自签证书/内部节点）",
           "private_key": {
             "label": "私钥(Private key)"
           },
@@ -2343,7 +2343,7 @@ window.XBOARD_TRANSLATIONS['zh-CN'] = {
             "label": "服务器名称指示(SNI)",
             "placeholder": "当节点地址于证书不一致时用于证书验证"
           },
-          "allow_insecure": "允许不安全?"
+          "allow_insecure": "允许不安全?（警告：将跳过 TLS 证书校验，仅限自签证书/内部节点）"
         },
         "bandwidth": {
           "up": {
@@ -2373,7 +2373,7 @@ window.XBOARD_TRANSLATIONS['zh-CN'] = {
             "label": "服务器名称指示(SNI)",
             "placeholder": "不使用请留空"
           },
-          "allow_insecure": "允许不安全?"
+          "allow_insecure": "允许不安全?（警告：将跳过 TLS 证书校验，仅限自签证书/内部节点）"
         },
         "reality_settings": {
           "server_name": {
@@ -2384,7 +2384,7 @@ window.XBOARD_TRANSLATIONS['zh-CN'] = {
             "label": "端口(port)",
             "placeholder": "例如：443"
           },
-          "allow_insecure": "允许不安全?",
+          "allow_insecure": "允许不安全?（警告：将跳过 TLS 证书校验，仅限自签证书/内部节点）",
           "private_key": {
             "label": "私钥(Private key)"
           },
@@ -2447,7 +2447,7 @@ window.XBOARD_TRANSLATIONS['zh-CN'] = {
             "label": "服务器名称指示(SNI)",
             "placeholder": "当节点地址与证书不一致时用于证书验证"
           },
-          "allow_insecure": "允许不安全?",
+          "allow_insecure": "允许不安全?（警告：将跳过 TLS 证书校验，仅限自签证书/内部节点）",
           "alpn": {
             "label": "ALPN",
             "placeholder": "选择ALPN协议",
@@ -2471,7 +2471,7 @@ window.XBOARD_TRANSLATIONS['zh-CN'] = {
             "label": "服务器名称指示(SNI)",
             "placeholder": "不使用请留空"
           },
-          "allow_insecure": "允许不安全?"
+          "allow_insecure": "允许不安全?（警告：将跳过 TLS 证书校验，仅限自签证书/内部节点）"
         },
         "network": {
           "label": "传输协议",
@@ -2484,7 +2484,7 @@ window.XBOARD_TRANSLATIONS['zh-CN'] = {
             "label": "服务器名称指示(SNI)",
             "placeholder": "不使用请留空"
           },
-          "allow_insecure": "允许不安全?"
+          "allow_insecure": "允许不安全?（警告：将跳过 TLS 证书校验，仅限自签证书/内部节点）"
         },
         "tls": {
           "label": "TLS",
@@ -2495,7 +2495,7 @@ window.XBOARD_TRANSLATIONS['zh-CN'] = {
             "label": "服务器名称指示(SNI)",
             "placeholder": "当节点地址与证书不一致时用于证书验证"
           },
-          "allow_insecure": "允许不安全连接"
+          "allow_insecure": "允许不安全连接（警告：将跳过 TLS 证书校验，仅限自签证书/内部节点）"
         }
       },
       "http": {
@@ -2508,14 +2508,14 @@ window.XBOARD_TRANSLATIONS['zh-CN'] = {
             "label": "服务器名称指示(SNI)",
             "placeholder": "当节点地址与证书不一致时用于证书验证"
           },
-          "allow_insecure": "允许不安全连接"
+          "allow_insecure": "允许不安全连接（警告：将跳过 TLS 证书校验，仅限自签证书/内部节点）"
         },
         "tls_settings": {
           "server_name": {
             "label": "服务器名称指示(SNI)",
             "placeholder": "当节点地址与证书不一致时用于证书验证"
           },
-          "allow_insecure": "允许不安全连接"
+          "allow_insecure": "允许不安全连接（警告：将跳过 TLS 证书校验，仅限自签证书/内部节点）"
         }
       },
       "mieru": {

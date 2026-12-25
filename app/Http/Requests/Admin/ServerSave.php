@@ -237,6 +237,19 @@ class ServerSave extends FormRequest
         return $result;
     }
 
+    /**
+     * allow_insecure (verdict A, wave7-t2a2-008): admin opt-in field, kept
+     * deliberately. RISK: when true, generated client configs skip TLS
+     * certificate verification for this node (skip-cert-verify /
+     * allowInsecure), exposing the connection to MITM. Legitimate scope is
+     * narrow: self-signed-certificate or internal nodes only. The admin UI
+     * labels carry an explicit warning, and every subscription build that
+     * ships an enabled node is audit-logged
+     * (App\Services\AllowInsecureAudit, action
+     * allow_insecure.subscription_build). End-state direction: abolish the
+     * field once the enabled-node inventory reaches zero (see
+     * docs/allow-insecure.md).
+     */
     public function rules(): array
     {
         $type = $this->input('type');

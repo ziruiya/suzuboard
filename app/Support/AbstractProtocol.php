@@ -68,6 +68,14 @@ abstract class AbstractProtocol
         $this->clientVersion = $clientVersion;
         $this->userAgent = $userAgent;
         $this->protocolRequirements = $this->normalizeProtocolRequirements($this->protocolRequirements);
+        // allow_insecure verdict A (wave7-t2a2-008): every subscription /
+        // config build shipping an allow_insecure node is audit-logged
+        // (queryable + countable). Never throws into the build path.
+        \App\Services\AllowInsecureAudit::recordBuild(
+            is_array($this->servers) ? $this->servers : iterator_to_array($this->servers),
+            $this->flags[0] ?? null,
+            is_array($this->user) ? ($this->user['id'] ?? null) : null
+        );
         $this->servers = HookManager::filter('protocol.servers.filtered', $this->filterServersByVersion());
         $this->servers = collect($this->servers)->filter(static function ($server): bool {
             if (($server['type'] ?? null) !== 'hysteria'

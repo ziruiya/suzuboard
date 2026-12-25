@@ -122,15 +122,14 @@ class Surge extends AbstractProtocol
         // for the DOMAIN direct rule; anything malformed falls back to
         // the trusted link's host.
         $subsURL = Helper::getSubscribeUrl($user['token']);
-        $subsDomain = request()->header('Host');
-        if (!is_string($subsDomain) || !preg_match('/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?$/D', $subsDomain)) {
-            $subsDomain = parse_url($subsURL, PHP_URL_HOST) ?: '';
-        } elseif (preg_match('/:(\d+)$/', $subsDomain, $portMatch) && ((int) $portMatch[1] < 1 || (int) $portMatch[1] > 65535)) {
-            // F-F-03-20: the FIX-P11 regex admits up to 5 port digits
-            // (99999); a syntactically valid but out-of-range port must
-            // also fall back to the trusted subscribe host.
-            $subsDomain = parse_url($subsURL, PHP_URL_HOST) ?: '';
-        }
+        // F-F-03-20 (syntax + port range + semantic layer): the Host is
+        // used verbatim only when it is syntactically valid, its port is
+        // in range, AND it is trusted - a member of the domain-pool
+        // registry (pool_labels ACTIVE) or of the admin subscribe_url
+        // list. Anything else falls back to the trusted subscribe host.
+        // Registry faults fail open to the legacy behaviour, logged (see
+        // Helper::trustedSubscribeDomain).
+        $subsDomain = Helper::trustedSubscribeDomain(request()->header('Host'), $subsURL);
 
         $config = str_replace('$subs_link', $subsURL, $config);
         $config = str_replace('$subs_domain', $subsDomain, $config);

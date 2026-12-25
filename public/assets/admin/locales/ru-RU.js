@@ -2094,7 +2094,7 @@ window.XBOARD_TRANSLATIONS['ru-RU'] = {
             "label": "Server Name Indication (SNI)",
             "placeholder": "Used for certificate verification when domain differs from node address"
           },
-          "allow_insecure": "Allow Insecure"
+          "allow_insecure": "Allow Insecure (Warning: skips TLS certificate verification - self-signed/internal nodes only)"
         },
         "padding_scheme": {
           "description": "Each line represents a padding rule, format: stop=8, 0=30-30",
@@ -2199,7 +2199,7 @@ window.XBOARD_TRANSLATIONS['ru-RU'] = {
             "label": "Server Name Indication (SNI)",
             "placeholder": "Leave empty if not used"
           },
-          "allow_insecure": "Allow Insecure?"
+          "allow_insecure": "Allow Insecure? (Warning: skips TLS certificate verification - self-signed/internal nodes only)"
         },
         "network": {
           "label": "Transport Protocol",
@@ -2211,7 +2211,7 @@ window.XBOARD_TRANSLATIONS['ru-RU'] = {
           "label": "Server Name Indication (SNI)",
           "placeholder": "Used for certificate verification when node address differs from certificate"
         },
-        "allow_insecure": "Allow Insecure?",
+        "allow_insecure": "Allow Insecure? (Warning: skips TLS certificate verification - self-signed/internal nodes only)",
         "reality_settings": {
           "server_name": {
             "label": "Destination Site (dest)",
@@ -2221,7 +2221,7 @@ window.XBOARD_TRANSLATIONS['ru-RU'] = {
             "label": "Port",
             "placeholder": "e.g., 443"
           },
-          "allow_insecure": "Allow Insecure?",
+          "allow_insecure": "Allow Insecure? (Warning: skips TLS certificate verification - self-signed/internal nodes only)",
           "private_key": {
             "label": "Private Key"
           },
@@ -2273,7 +2273,7 @@ window.XBOARD_TRANSLATIONS['ru-RU'] = {
             "label": "Server Name Indication (SNI)",
             "placeholder": "Used for certificate verification when node address differs from certificate"
           },
-          "allow_insecure": "Allow Insecure?"
+          "allow_insecure": "Allow Insecure? (Warning: skips TLS certificate verification - self-signed/internal nodes only)"
         },
         "bandwidth": {
           "up": {
@@ -2303,7 +2303,7 @@ window.XBOARD_TRANSLATIONS['ru-RU'] = {
             "label": "Server Name Indication (SNI)",
             "placeholder": "Leave empty if not used"
           },
-          "allow_insecure": "Allow Insecure?"
+          "allow_insecure": "Allow Insecure? (Warning: skips TLS certificate verification - self-signed/internal nodes only)"
         },
         "reality_settings": {
           "server_name": {
@@ -2314,7 +2314,7 @@ window.XBOARD_TRANSLATIONS['ru-RU'] = {
             "label": "Port",
             "placeholder": "e.g., 443"
           },
-          "allow_insecure": "Allow Insecure?",
+          "allow_insecure": "Allow Insecure? (Warning: skips TLS certificate verification - self-signed/internal nodes only)",
           "private_key": {
             "label": "Private Key"
           },
@@ -2377,7 +2377,7 @@ window.XBOARD_TRANSLATIONS['ru-RU'] = {
             "label": "Server Name Indication (SNI)",
             "placeholder": "Used for certificate verification when domain differs from node address"
           },
-          "allow_insecure": "Allow Insecure?",
+          "allow_insecure": "Allow Insecure? (Warning: skips TLS certificate verification - self-signed/internal nodes only)",
           "alpn": {
             "label": "ALPN",
             "placeholder": "Select ALPN Protocols",
@@ -2401,7 +2401,7 @@ window.XBOARD_TRANSLATIONS['ru-RU'] = {
             "label": "Server Name Indication (SNI)",
             "placeholder": "Leave empty if not used"
           },
-          "allow_insecure": "Allow Insecure?"
+          "allow_insecure": "Allow Insecure? (Warning: skips TLS certificate verification - self-signed/internal nodes only)"
         },
         "network": {
           "label": "Transport Protocol",
@@ -2414,7 +2414,7 @@ window.XBOARD_TRANSLATIONS['ru-RU'] = {
             "label": "Server Name Indication (SNI)",
             "placeholder": "Used for certificate verification when domain differs from node address"
           },
-          "allow_insecure": "Allow Insecure"
+          "allow_insecure": "Allow Insecure (Warning: skips TLS certificate verification - self-signed/internal nodes only)"
         },
         "tls": {
           "label": "TLS",
@@ -2425,7 +2425,7 @@ window.XBOARD_TRANSLATIONS['ru-RU'] = {
             "label": "Server Name Indication (SNI)",
             "placeholder": "Used for certificate verification when domain differs from node address"
           },
-          "allow_insecure": "Allow Insecure"
+          "allow_insecure": "Allow Insecure (Warning: skips TLS certificate verification - self-signed/internal nodes only)"
         }
       },
       "http": {
@@ -2434,7 +2434,7 @@ window.XBOARD_TRANSLATIONS['ru-RU'] = {
             "label": "Server Name Indication (SNI)",
             "placeholder": "Used for certificate verification when domain differs from node address"
           },
-          "allow_insecure": "Allow Insecure"
+          "allow_insecure": "Allow Insecure (Warning: skips TLS certificate verification - self-signed/internal nodes only)"
         },
         "tls": {
           "label": "TLS",
@@ -2445,7 +2445,7 @@ window.XBOARD_TRANSLATIONS['ru-RU'] = {
             "label": "Server Name Indication (SNI)",
             "placeholder": "Used for certificate verification when domain differs from node address"
           },
-          "allow_insecure": "Allow Insecure"
+          "allow_insecure": "Allow Insecure (Warning: skips TLS certificate verification - self-signed/internal nodes only)"
         }
       },
       "mieru": {
