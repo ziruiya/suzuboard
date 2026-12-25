@@ -1363,6 +1363,45 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         $this->assertSame(0, RelayRule::count());
     }
 
+    public function test_capacity_write_refused_without_an_installed_guard(): void
+    {
+        // F-P-20-03 (wave7-t2c, ex R2-P2-058 escalation): the capacity
+        // phase's setTier is a guarded external write — a guard-less
+        // instance must refuse it exactly like the rules/dns writes,
+        // and no machine limit may move.
+        $bare = app(EnterpriseRelayMigrationService::class)->useKitSet([1, 19]);
+        try {
+            $bare->phaseCapacity(self::BATCH);
+            $this->fail('phaseCapacity without an installed guard must be refused');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('external write guard is not installed', $e->getMessage());
+            $this->assertStringContainsString('capacity setTier', $e->getMessage());
+        }
+        $this->assertNotSame(33, (int) $this->primaryRelay->fresh()->relay_rules_limit);
+        $this->assertNotSame(32, (int) $this->backupRelay->fresh()->relay_rules_limit);
+    }
+
+    public function test_capacity_write_blocked_when_lock_guard_throws(): void
+    {
+        // F-P-20-03: a lock-losing executor's guard fires BEFORE the
+        // capacity setTier, so the tier limits stay untouched.
+        $m = $this->migration();
+        $seen = [];
+        $m->setExternalWriteGuard(function (string $what) use (&$seen) {
+            $seen[] = $what;
+            throw new \RuntimeException('migration lock lost (injected) before ' . $what);
+        });
+        try {
+            $m->phaseCapacity(self::BATCH);
+            $this->fail('a lost lock must block the capacity write');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('migration lock lost', $e->getMessage());
+        }
+        $this->assertNotEmpty($seen);
+        $this->assertStringContainsString('capacity setTier', $seen[0]);
+        $this->assertNotSame(33, (int) $this->primaryRelay->fresh()->relay_rules_limit);
+    }
+
     public function test_external_write_guard_cannot_be_uninstalled_with_null(): void
     {
         $m = $this->migration();
