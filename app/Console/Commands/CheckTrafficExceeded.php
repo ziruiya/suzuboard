@@ -113,9 +113,13 @@ class CheckTrafficExceeded extends Command
             $servers = Server::whereJsonContains('group_ids', (string) $groupId)->get();
 
             foreach ($servers as $server) {
-                if (NodeSyncService::push($server->id, 'sync.user.delta', [
+                // F-P-25-19 tri-state contract: null = queued on the
+                // surrounding transaction (counts as notified; a
+                // rollback discards publish and data together),
+                // false = immediate publish failure (defer).
+                if (NodeSyncService::pushQueued($server->id, 'sync.user.delta', [
                     'users' => array_map(fn ($id) => ['id' => $id], $userIdsInGroup),
-                ])) {
+                ]) !== false) {
                     $notifiedCount++;
                 } else {
                     $deferred += array_fill_keys($userIdsInGroup, true);

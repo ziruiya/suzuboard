@@ -127,14 +127,16 @@ class NodeSyncService
      * current DB state, even when callbacks run out of commit order.
      */
     /**
-     * Return semantics (F-P-25-19, conflict registered): the return value
-     * is the publish result of the afterCommit callback. Callers that run
-     * inside an uncommitted transaction therefore observe false even when
-     * the post-commit publish later succeeds — the receipt prescription
-     * (distinguish queued from failed) cannot be implemented by changing
-     * this return value, because CheckTrafficExceeded and its pinned
-     * tests consume exactly this boolean as the real publish outcome.
-     * Registered for chief-review adjudication; see build report.
+     * Return semantics (F-P-25-19, adjudicated in wave-7 track-3):
+     * push() keeps its historical boolean contract — the publish result
+     * of the afterCommit callback; a caller inside an uncommitted
+     * transaction therefore observes false even when the post-commit
+     * publish later succeeds. Callers that must distinguish "queued"
+     * from "failed" use pushQueued(): null means the publish was
+     * queued on the current transaction (it runs at commit and is
+     * discarded on rollback, consistently with the data changes),
+     * true/false are the immediate publish outcome outside a
+     * transaction.
      */
     public static function push(int $nodeId, string $event, array $data = []): bool
     {
@@ -170,6 +172,23 @@ class NodeSyncService
         });
 
         return $published;
+    }
+
+    /**
+     * Tri-state variant of push() (F-P-25-19): returns null when the
+     * publish was queued via afterCommit on an open transaction, or
+     * the immediate publish outcome (bool) when no transaction is
+     * open. push() itself is unchanged for existing boolean callers.
+     */
+    public static function pushQueued(int $nodeId, string $event, array $data = []): ?bool
+    {
+        if (DB::transactionLevel() > 0) {
+            self::push($nodeId, $event, $data);
+
+            return null;
+        }
+
+        return self::push($nodeId, $event, $data);
     }
 
     private static function userDelta(int $nodeId, array $snapshot, array $ids): ?array

@@ -288,18 +288,21 @@ class R2P3069P25Test extends TestCase
         $this->assertSame(0, $m->invoke(null, 'node:state_revision:1:config'));
     }
 
-    // F-P-25-19: CONFLICT PIN — the receipt prescription (push() should
-    // distinguish "queued in transaction" from "publish failed") conflicts
-    // with the pinned caller contract: CheckTrafficExceeded consumes this
-    // boolean as the real publish outcome and TrafficP2FixTest pins that.
-    // The return semantics are therefore unchanged in this batch; the
-    // conflict is registered for chief review in the build report. This
-    // test pins the existing contract (no node -> no publish -> false).
+    // F-P-25-19: ADJUDICATED in wave-7 track-3 — the tri-state API
+    // pushQueued() now exists alongside the unchanged boolean push():
+    // null = queued on the open transaction (this test class runs
+    // inside the RefreshDatabase transaction, so the queued branch is
+    // the one exercised here), bool = immediate publish outcome when
+    // no transaction is open. CheckTrafficExceeded consumes
+    // pushQueued() and treats null as notified, false as deferred.
     public function test_19_push_return_contract_unchanged_pending_adjudication(): void
     {
         $this->assertFalse(NodeSyncService::push(987654, 'sync.config'));
+        $this->assertNull(NodeSyncService::pushQueued(987654, 'sync.config'), 'inside a transaction pushQueued must report queued (null), not failure');
         $src = file_get_contents(app_path('Services/NodeSyncService.php'));
-        $this->assertStringContainsString('conflict registered', $src);
+        $this->assertStringContainsString('function pushQueued', $src);
+        $cmd = file_get_contents(app_path('Console/Commands/CheckTrafficExceeded.php'));
+        $this->assertStringContainsString('pushQueued', $cmd, 'CheckTrafficExceeded must consume the tri-state API');
     }
 
     // F-P-25-20: reconcile uses the same InvalidArgumentException exit as snapshot().
