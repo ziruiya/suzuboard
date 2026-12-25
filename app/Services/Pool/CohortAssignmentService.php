@@ -29,7 +29,16 @@ final class CohortAssignmentService
     /**
      * Create a cohort for the given users and assign its 3 labels.
      *
-     * @param list<int> $userIds 12-15 user ids
+     * Contract (F-P-27-40, adjudicated in wave-7 track-3): cohort
+     * member ids are pool-external identifiers, NOT foreign keys into
+     * v2_user — the schema agrees (pool_cohort_members.user_id is
+     * indexed only, no foreign() constraint, migration
+     * 2026_12_19_000001). createCohort therefore deliberately performs
+     * no User-existence validation; the receipt prescription to add
+     * one is rejected, because every pool fixture and drill legitimately
+     * enrols ids that have no v2_user row.
+     *
+     * @param list<int> $userIds 12-15 member ids (not v2_user FKs)
      */
     public function createCohort(array $userIds, ?CarbonImmutable $at = null): PoolCohort
     {
