@@ -291,26 +291,26 @@ class Plugin extends AbstractPlugin
       return;
     }
 
-    // Atomic conditional write (also covers F-G-01-173/F-G-01-83): only
-    // claim the binding while the account is still unbound, and let the
-    // unique index on telegram_id arbitrate a concurrent claim of the
-    // same chat_id instead of silently overwriting the winner.
-    try {
-      $affected = User::where('id', $user->id)
-        ->whereNull('telegram_id')
-        ->update(['telegram_id' => $msg->chat_id]);
-    } catch (\Illuminate\Database\QueryException $e) {
-      $this->sendMessage($msg, self::BIND_FAILURE_MESSAGE);
-      return;
-    }
-    if ($affected !== 1) {
-      $this->sendMessage($msg, self::BIND_FAILURE_MESSAGE);
-      return;
-    }
-    $user->telegram_id = $msg->chat_id;
+    // F-G-01-45 (wave7-t2a2-009, verdict 2026-12-25): the bot command no
+    // longer completes the binding. It only creates a PENDING
+    // confirmation record (10-minute expiry, superseding any earlier
+    // pending record for this account); the binding takes effect
+    // exclusively when the account owner approves it from an
+    // authenticated on-site session (TelegramController::bindApprove).
+    // A leaked subscribe token alone can therefore never complete a
+    // binding. Approval and rejection are both notified back through
+    // the bot by the confirmation endpoint.
+    \App\Models\TelegramBindRequest::where('user_id', $user->id)
+      ->where('status', \App\Models\TelegramBindRequest::STATUS_PENDING)
+      ->update(['status' => \App\Models\TelegramBindRequest::STATUS_SUPERSEDED]);
+    \App\Models\TelegramBindRequest::create([
+      'user_id' => $user->id,
+      'telegram_chat_id' => (string) $msg->chat_id,
+      'status' => \App\Models\TelegramBindRequest::STATUS_PENDING,
+      'expires_at' => time() + \App\Models\TelegramBindRequest::TTL_SECONDS,
+    ]);
 
-    HookManager::call('user.telegram.bind.after', [$user]);
-    $this->sendMessage($msg, '绑定成功');
+    $this->sendMessage($msg, '绑定待确认：请在10分钟内登录网站，在 Telegram 绑定确认中批准本次绑定；未批准前绑定不会生效');
   }
 
   protected function extractTokenFromUrl(string $url): ?string

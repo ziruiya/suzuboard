@@ -26,6 +26,14 @@ namespace Plugin\Btcpay {
         // F-TP-25-33: record the requested URL so tests can prove the
         // plugin fetched THIS invoice from THIS store, not just any URL.
         $GLOBALS['__btcpay_last_url'] = $filename;
+        // F-G-01-15 (wave7-t2a2-009): notify() now also fetches the
+        // invoice payment-methods endpoint; dispatch by URL. The default
+        // payment-methods body pays the 29.00 CNY fixture invoice in full
+        // (0.001 BTC at a BTCPay-reported rate of 29000 CNY/BTC).
+        if (str_contains((string) $filename, 'payment-methods')) {
+            return $GLOBALS['__btcpay_payment_methods_body']
+                ?? json_encode([['paymentMethod' => 'BTC', 'currency' => 'BTC', 'rate' => '29000', 'totalPaid' => '0.001', 'paymentMethodPaid' => '0.001']]);
+        }
         return $GLOBALS['__btcpay_invoice_body'] ?? false;
     }
 }
@@ -405,6 +413,7 @@ PHP);
             } finally {
                 $GLOBALS['__btcpay_headers'] = [];
                 $GLOBALS['__btcpay_invoice_body'] = false;
+                $GLOBALS['__btcpay_payment_methods_body'] = null;
             }
         }
 
@@ -441,6 +450,67 @@ PHP);
                 'https://btcpay.example.com/api/v1/stores/store-1/invoices/inv-1',
                 $GLOBALS['__btcpay_last_url'] ?? null
             );
+        }
+
+        // F-G-01-15 (wave7-t2a2-009): the reported amount is the RECEIVED
+        // crypto converted at the BTCPay-reported invoice rate - not the
+        // invoiced amount - and both values are reported together.
+        public function test_btcpay_reports_received_crypto_converted_at_invoice_rate(): void
+        {
+            $GLOBALS['__btcpay_payment_methods_body'] = json_encode([[
+                'paymentMethod' => 'BTC', 'currency' => 'BTC',
+                'rate' => '30000', 'totalPaid' => '0.001', 'paymentMethodPaid' => '0.001',
+            ]]);
+            $verify = $this->btcpayNotify([
+                'status' => 'Settled',
+                'amount' => '29.00',
+                'currency' => 'CNY',
+                'metadata' => ['orderId' => 'ORDER20261125004'],
+            ]);
+            // 0.001 BTC x 30000 CNY/BTC = 30.00 CNY received (overpaid
+            // versus the 29.00 invoice): the converted RECEIVED amount is
+            // reported, not the invoice amount.
+            $this->assertSame(3000, $verify['paid_amount_cents']);
+            $this->assertSame(2900, $verify['invoice_amount_cents']);
+            $this->assertSame('0.001', $verify['crypto_payments'][0]['amount']);
+            $this->assertSame('BTC', $verify['crypto_payments'][0]['currency']);
+            $this->assertSame('30000', $verify['crypto_payments'][0]['rate']);
+            $this->assertFalse($verify['payment_partial']);
+        }
+
+        public function test_btcpay_partial_payment_is_flagged_and_reports_converted_amount(): void
+        {
+            $GLOBALS['__btcpay_payment_methods_body'] = json_encode([[
+                'paymentMethod' => 'BTC', 'currency' => 'BTC',
+                'rate' => '29000', 'totalPaid' => '0.0005', 'paymentMethodPaid' => '0.0005',
+            ]]);
+            $verify = $this->btcpayNotify([
+                'status' => 'Settled',
+                'amount' => '29.00',
+                'currency' => 'CNY',
+                'metadata' => ['orderId' => 'ORDER20261125004'],
+            ]);
+            // 0.0005 BTC x 29000 = 14.50 CNY < 29.00 invoiced: partial.
+            // The reported amount cannot reconcile against the order, so
+            // OrderService will not auto-settle it (manual confirmation).
+            $this->assertSame(1450, $verify['paid_amount_cents']);
+            $this->assertTrue($verify['payment_partial']);
+        }
+
+        public function test_btcpay_missing_payment_methods_fails_closed(): void
+        {
+            $GLOBALS['__btcpay_payment_methods_body'] = json_encode([]);
+            try {
+                $this->btcpayNotify([
+                    'status' => 'Settled',
+                    'amount' => '29.00',
+                    'currency' => 'CNY',
+                    'metadata' => ['orderId' => 'ORDER20261125004'],
+                ]);
+                $this->fail('missing payment-methods evidence must not complete an order');
+            } catch (ApiException $e) {
+                $this->assertStringContainsString('payment methods', $e->getMessage());
+            }
         }
 
         // ---------- CoinPayments (AUD-002 amount when denominated in CNY) ----------

@@ -145,23 +145,111 @@ class Plugin extends AbstractPlugin implements PaymentInterface
             throw new ApiException('invoice is not settled', 400);
         }
 
-        // SB-AUD-002/030: invoices are created in CNY (see pay()); report
-        // the invoiced amount for reconciliation against the order.
-        $paidAmountCents = MoneyAmount::majorToCents($invoiceDetail['amount'] ?? null);
-        if ($paidAmountCents === null
+        // SB-AUD-002/030: invoices are created in CNY (see pay()).
+        $invoiceAmountCents = MoneyAmount::majorToCents($invoiceDetail['amount'] ?? null);
+        if ($invoiceAmountCents === null
             || strtoupper((string) ($invoiceDetail['currency'] ?? '')) !== 'CNY') {
             throw new ApiException('invoice amount is not reconcilable', 400);
         }
 
+        // F-G-01-15 (wave7-t2a2-009, verdict 2026-12-25): the invoice
+        // amount is the amount ASKED, not the amount RECEIVED. The
+        // conversion contract is fixed as follows:
+        //  - the exchange rate is the one BTCPay itself reports on the
+        //    invoice's payment-methods endpoint (settlement-time rate);
+        //    no external rate source is introduced;
+        //  - the reported paid amount is the actually received crypto
+        //    converted at that rate, reported ALONGSIDE the received
+        //    crypto amount(s) - both values are part of the evidence and
+        //    BTCPay-side data is the ground truth for reconciliation;
+        //  - a payment whose converted total is below the invoice amount
+        //    is partial: it is flagged as such and must NOT auto-settle
+        //    (the converted amount cannot reconcile against the order in
+        //    OrderService, so the order stays pending for manual
+        //    administrator confirmation - fail-closed).
+        $paymentMethodsRaw = file_get_contents($this->getConfig('btcpay_url') . 'api/v1/stores/' . rawurlencode((string) $this->getConfig('btcpay_storeId')) . '/invoices/' . rawurlencode((string) ($json_param['invoiceId'] ?? '')) . '/payment-methods', false, $context);
+        $paymentMethods = $paymentMethodsRaw === false ? null : json_decode($paymentMethodsRaw, true);
+        if (!is_array($paymentMethods) || $paymentMethods === []) {
+            throw new ApiException('payment methods query failed', 400);
+        }
+
+        $paidAmountCents = 0;
+        $cryptoPayments = [];
+        foreach ($paymentMethods as $method) {
+            $totalPaid = $method['totalPaid'] ?? null;
+            $rate = $method['rate'] ?? null;
+            $converted = $this->convertedCents($totalPaid, $rate);
+            if ($converted === null) {
+                throw new ApiException('payment method is not reconcilable', 400);
+            }
+            $paidAmountCents += $converted;
+            $cryptoPayments[] = [
+                'payment_method' => (string) ($method['paymentMethod'] ?? ''),
+                'currency' => strtoupper((string) ($method['currency'] ?? '')),
+                'amount' => (string) $totalPaid,
+                'rate' => (string) $rate,
+                'converted_cents' => $converted,
+            ];
+        }
+
         $out_trade_no = $invoiceDetail['metadata']["orderId"];
         $pay_trade_no = $json_param['invoiceId'];
+        $partial = $paidAmountCents < $invoiceAmountCents;
+        if ($partial) {
+            \Illuminate\Support\Facades\Log::warning('BTCPay partial payment: converted received amount is below the invoice amount; order must not auto-settle and requires manual confirmation', [
+                'invoice_id' => $pay_trade_no,
+                'trade_no' => $out_trade_no,
+                'invoice_amount_cents' => $invoiceAmountCents,
+                'paid_amount_cents' => $paidAmountCents,
+                'crypto_payments' => $cryptoPayments,
+            ]);
+        }
 
         return [
             'trade_no' => $out_trade_no,
             'callback_no' => $pay_trade_no,
             'paid_amount_cents' => $paidAmountCents,
-            'paid_currency' => 'CNY'
+            'paid_currency' => 'CNY',
+            // F-G-01-15 dual reporting: received crypto and converted fiat
+            // travel together so reconciliation can be audited against
+            // BTCPay-side ground truth.
+            'invoice_amount_cents' => $invoiceAmountCents,
+            'crypto_payments' => $cryptoPayments,
+            'fx_source' => 'btcpay_invoice_rate',
+            'payment_partial' => $partial,
         ];
+    }
+
+
+    /**
+     * F-G-01-15: convert a received crypto amount into fiat cents at the
+     * BTCPay-reported rate, decimal-string math first (bcmath), float
+     * fallback guarded to finite, in-range values. Returns null for
+     * malformed input so the caller can fail closed.
+     */
+    private function convertedCents($cryptoAmount, $rate): ?int
+    {
+        if (!is_numeric($cryptoAmount) || !is_numeric($rate)) {
+            return null;
+        }
+        $crypto = trim((string) $cryptoAmount);
+        $fx = trim((string) $rate);
+        if (function_exists('bcmul')) {
+            $fiat = bcmul($crypto, $fx, 8);
+            if (!is_numeric($fiat) || str_starts_with($fiat, '-')) {
+                return null;
+            }
+            $cents = bcadd(bcmul($fiat, '100', 4), '0.5', 0);
+            if (strlen(ltrim($cents, '0')) > 15) {
+                return null;
+            }
+            return (int) $cents;
+        }
+        $value = (float) $crypto * (float) $fx * 100;
+        if (!is_finite($value) || $value < 0 || $value > 9.0e15) {
+            return null;
+        }
+        return (int) round($value);
     }
 
     private function curlPost($url, $params = false)

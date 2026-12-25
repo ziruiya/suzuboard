@@ -112,14 +112,27 @@ class TelegramBindingConsistencyTest extends TestCase
 
     public function test_bind_succeeds_for_unbound_pair(): void
     {
-        $token = bin2hex(random_bytes(16));
-        $user = $this->makeUser(null, $token);
+        // F-G-01-45 (wave7-t2a2-009) RE-JUDGEMENT: this test previously
+        // asserted that /bind writes telegram_id immediately - i.e. it
+        // locked in the audited defect itself (a leaked subscribe token
+        // completing a binding with no second factor). Under the verdict
+        // flow, /bind only creates a pending confirmation record; the
+        // binding takes effect on authenticated on-site approval (covered
+        // end-to-end by TelegramBindPendingFlowTest).
+        $user = $this->makeUser(null, 'tok-free-user');
         $plugin = $this->makePlugin($captured);
 
         $plugin->handleBindCommand($this->bindMsg(self::CHAT_ID, $token));
 
-        $this->assertSame(self::CHAT_ID, (int) $user->fresh()->telegram_id);
-        $this->assertContains('绑定成功', $captured);
+        $this->assertNull($user->fresh()->telegram_id, 'token alone must not complete a binding');
+        $this->assertNotContains('绑定成功', $captured);
+        $pending = \App\Models\TelegramBindRequest::where('user_id', $user->id)
+            ->where('status', \App\Models\TelegramBindRequest::STATUS_PENDING)
+            ->first();
+        $this->assertNotNull($pending, 'a pending confirmation record must exist');
+        $this->assertSame((string) self::CHAT_ID, (string) $pending->telegram_chat_id);
+        $this->assertGreaterThan(time(), (int) $pending->expires_at);
+        $this->assertLessThanOrEqual(time() + \App\Models\TelegramBindRequest::TTL_SECONDS, (int) $pending->expires_at);
     }
 
     public function test_bind_rejected_when_telegram_already_bound_to_another_account(): void

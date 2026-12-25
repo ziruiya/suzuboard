@@ -115,6 +115,9 @@ class UserRoute
             // Telegram
             $router->get('/telegram/getBotInfo', [TelegramController::class, 'getBotInfo']);
             $router->post('/telegram/unbind', [TelegramController::class, 'unbind']);
+            $router->get('/telegram/bind/pending', [TelegramController::class, 'bindPending']);
+            $router->post('/telegram/bind/approve', [TelegramController::class, 'bindApprove']);
+            $router->post('/telegram/bind/reject', [TelegramController::class, 'bindReject']);
             // Comm
             $router->get('/comm/config', [CommController::class, 'config']);
             $router->Post('/comm/getStripePublicKey', [CommController::class, 'getStripePublicKey']);
