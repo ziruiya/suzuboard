@@ -85,8 +85,8 @@ const html = renderMarkdownLite(
 );
 assert.ok(html.includes('<h2>安装</h2>'));
 assert.ok(html.includes('<h3>打开软件</h3>'));
-assert.ok(html.includes('<p><img src="/app.png" alt="截图"></p>'));
-assert.ok(html.includes('<a href="https://example.com/?a=1&amp;b=2" target="_blank" rel="noopener">下载</a>'));
+assert.ok(html.includes('<p><img src="/app.png" alt="截图" referrerpolicy="no-referrer"></p>'));
+assert.ok(html.includes('<a href="https://example.com/?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">下载</a>'));
 assert.ok(html.includes('<p><strong>重要</strong></p>'));
 assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
 assert.ok(!/<\/?script\b/i.test(html));

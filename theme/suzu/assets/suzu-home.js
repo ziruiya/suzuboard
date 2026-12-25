@@ -128,8 +128,8 @@
         (match, image, label, url, bold) => {
           if (bold !== undefined) return '<strong>' + inline(bold) + '</strong>';
           if (!isSafeUrl(url)) return match;
-          return image ? '<img src="' + url + '" alt="' + label + '">' :
-            '<a href="' + url + '" target="_blank" rel="noopener">' + label + '</a>';
+          return image ? '<img src="' + url + '" alt="' + label + '" referrerpolicy="no-referrer">' :
+            '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + label + '</a>';
         });
     }
 
@@ -395,7 +395,7 @@
   // the element that opened the drawer.
   let drawerLastFocus = null;
 
-  //: if focus escapes the drawer (async SPA rendering, a
+  // if focus escapes the drawer (async SPA rendering, a
   // background component grabbing focus, ...), pull it back inside.
   function drawerFocusIn(event) {
     if (!drawer || drawer.contains(event.target)) return;
@@ -473,11 +473,11 @@
       if (entry.reqGen !== reqGen) return;
       entry.pending = false;
       if (!isCurrent()) return;
-      //: a failed refresh marks the entry failed; migState then
+      // a failed refresh marks the entry failed; migState then
       // reports 'unknown' instead of trusting a stale cached value.
       entry.failed = true;
       entry.retryAt = Date.now() + 5000;
-      //: reflect the failure on the page immediately — the
+      // reflect the failure on the page immediately — the
       // internal state must not diverge from what is displayed while
       // waiting for an unrelated DOM mutation. The retryAt above
       // keeps this sync from immediately re-issuing the query.
@@ -489,7 +489,7 @@
     if (platform !== 'android') return 'not_needed';
     const entry = migByToken.get(token);
     if (!entry || !('needed' in entry)) return 'unknown';
-    //: strict three-state semantics as frozen — a request in
+    // strict three-state semantics as frozen — a request in
     // flight or a failed latest attempt is 'unknown', and a cached
     // value only governs when it is the success of the current
     // dashboard lifecycle. The native step-3 behaviour is the safe
@@ -649,7 +649,7 @@
   };
 
   // Click interception is anchored to the real steps card only
-  //: a step is resolved exclusively through findSteps() — the
+  // a step is resolved exclusively through findSteps() — the
   // four rows of the actual steps container — plus a contains() check
   // on the clicked node. Text elsewhere on the page that merely
   // mentions a step title can never trigger a step action. Clicks
@@ -689,7 +689,7 @@
 
   function sync() {
     const token = sessionToken();
-    //: a token change is a lifecycle edge just like a
+    // a token change is a lifecycle edge just like a
     // dashboard entry — it must force a refresh of the new identity,
     // never reuse the target token's cache from a previous lifecycle
     // or sit behind its stale pending request.
@@ -720,7 +720,7 @@
       if (drawer) closeDrawer();
       return;
     }
-    //: re-entering the dashboard forces one refresh; the TTL
+    // re-entering the dashboard forces one refresh; the TTL
     // remains the in-stay policy. The same edge refreshes the Android
     // migration fact. Entering also opens a new lifecycle
     // generation, and a forced load supersedes any in-flight request
