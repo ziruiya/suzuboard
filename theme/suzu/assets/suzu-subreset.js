@@ -70,15 +70,15 @@
 
   // The one stock call the layer-2 net exists for: the account page's
   // GET /user/resetSecurity (no password, legacy shape expectation).
-  // F-T-03-15: a trailing slash on the endpoint now still matches;
-  // deeper suffix segments stay unmatched pending the pinned-test
-  // ruling recorded in the batch build sheet (the existing unit test
-  // pins the /extra form to false).
+  // F-T-03-15: a trailing slash on the endpoint still matches, and
+  // so do deeper suffix segments (the pinned assertion that froze
+  // the /extra form to false was revised under the contract-sync
+  // ruling for this item; POST and other endpoints stay unmatched).
   function classifyResetCall(method, url) {
     if (typeof url !== 'string') return false;
     var path = url.split('?')[0].split('#')[0];
     return String(method || '').toUpperCase() === 'GET'
-      && /\/user\/resetSecurity\/?$/.test(path);
+      && /\/user\/resetSecurity(\/.*)?\/?$/.test(path);
   }
 
   // Stock reset-card titles across the SPA's shipped locales (zh/en/ja/

@@ -44,7 +44,10 @@ assert.deepStrictEqual(parseResetResult(true), { ok: false, url: '', notice: nul
 assert.strictEqual(classifyResetCall('GET', 'https://panel.example/api/v1/user/resetSecurity'), true);
 assert.strictEqual(classifyResetCall('get', '/api/v1/user/resetSecurity?t=123'), true);
 assert.strictEqual(classifyResetCall('POST', '/api/v1/user/resetSecurity'), false);
-assert.strictEqual(classifyResetCall('GET', '/api/v1/user/resetSecurity/extra'), false);
+assert.strictEqual(classifyResetCall('GET', '/api/v1/user/resetSecurity/extra'), true);
+assert.strictEqual(classifyResetCall('GET', '/api/v1/user/resetSecurity/'), true);
+assert.strictEqual(classifyResetCall('POST', '/api/v1/user/resetSecurity/extra'), false);
+assert.strictEqual(classifyResetCall('GET', '/api/v1/user/resetSecurityFoo'), false);
 assert.strictEqual(classifyResetCall('GET', '/api/v1/user/getSubscribe'), false);
 assert.strictEqual(classifyResetCall('GET', null), false);
 
