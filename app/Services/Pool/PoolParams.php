@@ -83,16 +83,16 @@ final class PoolParams
     public const HOT_SPARE_STOCK_ALERT = 1;
 
     /**
-     * Per-domain reserve target: the verdict states ">= 18 or >= 30% of
-     * in-service names (whichever is reached first)". Implemented as the
-     * stricter of the two floors so both readings hold simultaneously;
-     * flagged for chief review in the design note.
-     *
-     * R2-P3-072 / F-P-28-09: the deviation from the literal verdict
-     * reading (first-reached = the lower floor) is registered as a
-     * pending chief ruling — the existing unit contract pins the
-     * stricter reading (reserveTarget(100) === 30), so the semantics
-     * are NOT changed by the fix batch; see the batch build note.
+     * Per-domain reserve target: ADJUDICATED CONTRACT (F-P-28-09,
+     * wave-7 track-3 verdict, option (b)). The target is the stricter
+     * of the two floors — max(18, ceil(30% of in-service)) — so both
+     * floors always hold simultaneously. The receipt wording
+     * "whichever is reached first" (the min reading) is superseded:
+     * under min, reserveTarget(0) would be 0 and reserveTarget(48)
+     * would be 15, abolishing the per-domain minimum reserve the
+     * absolute floor exists to guarantee. The pinned unit contract
+     * (reserveTarget(0)=18, (48)=18, (100)=30) states this contract
+     * and is unchanged.
      */
     public static function reserveTarget(int $inServiceCount): int
     {
