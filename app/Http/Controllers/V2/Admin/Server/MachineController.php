@@ -362,9 +362,10 @@ class MachineController extends Controller
     private function buildInstallCommand(Request $request, ServerMachine $machine): string
     {
         $panelUrl = rtrim((string) (admin_setting('app_url') ?: $request->getSchemeAndHttpHost()), '/');
-        // Reviewed xboard-node tree. Never resolve a branch or accept a remote checksum.
-        $commit = '9499a9b4ac3ff37a99dd443babba7ce8baebd47a';
-        $digest = 'bba7ad372cd3a7955e7621ee1b1d49a8f5e29117641779762b832db342b29400';
+        // Reviewed node-agent tree (config/machine_installer.php, DB-13-X).
+        // Never resolve a branch or accept a remote checksum.
+        $commit = (string) config('machine_installer.commit');
+        $digest = (string) config('machine_installer.sha256');
         if (!preg_match('/^[a-f0-9]{40}$/D', $commit) || !preg_match('/^[a-f0-9]{64}$/D', $digest)) {
             throw new \RuntimeException('Missing installer pin');
         }
@@ -383,7 +384,7 @@ BASH;
         return sprintf(
             'sudo bash -c %s -- %s %s --mode machine --panel %s --token %s --machine-id %d',
             escapeshellarg($install),
-            escapeshellarg("https://raw.githubusercontent.com/ziruiya/xboard-node/{$commit}/install.sh"),
+            escapeshellarg((string) config('machine_installer.url')),
             escapeshellarg($digest),
             escapeshellarg($panelUrl),
             escapeshellarg($machine->token),

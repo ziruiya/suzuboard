@@ -32,7 +32,25 @@ class MachineNodeProvisioner
      */
     public const INSTALLER_COMMIT = '9499a9b4ac3ff37a99dd443babba7ce8baebd47a';
     public const INSTALLER_SHA256 = 'bba7ad372cd3a7955e7621ee1b1d49a8f5e29117641779762b832db342b29400';
+    // DB-13-X: the canonical URL now comes from config/machine_installer.php
+    // (single source for the pending repository rename); INSTALLER_URL is
+    // kept only as the default-pins literal for BC.
     public const INSTALLER_URL = 'https://raw.githubusercontent.com/ziruiya/xboard-node/' . self::INSTALLER_COMMIT . '/install.sh';
+
+    public static function installerUrl(): string
+    {
+        return (string) config('machine_installer.url', self::INSTALLER_URL);
+    }
+
+    public static function installerCommit(): string
+    {
+        return (string) config('machine_installer.commit', self::INSTALLER_COMMIT);
+    }
+
+    public static function installerSha256(): string
+    {
+        return (string) config('machine_installer.sha256', self::INSTALLER_SHA256);
+    }
 
     public const PORT_REALITY = 443;
     public const PORT_SS1 = 8443;
@@ -58,7 +76,7 @@ class MachineNodeProvisioner
     public static function installCommand(ServerMachine $machine, ?string $panelUrl = null): string
     {
         $panelUrl = rtrim((string) ($panelUrl ?: admin_setting('app_url')), '/');
-        if (!preg_match('/^[a-f0-9]{40}$/D', self::INSTALLER_COMMIT) || !preg_match('/^[a-f0-9]{64}$/D', self::INSTALLER_SHA256)) {
+        if (!preg_match('/^[a-f0-9]{40}$/D', self::installerCommit()) || !preg_match('/^[a-f0-9]{64}$/D', self::installerSha256())) {
             throw new \RuntimeException('Missing installer pin');
         }
         // Download, verify and execute the same private file under one
@@ -76,8 +94,8 @@ BASH;
         return sprintf(
             'sudo bash -c %s -- %s %s --mode machine --panel %s --token %s --machine-id %d',
             escapeshellarg($install),
-            escapeshellarg(self::INSTALLER_URL),
-            escapeshellarg(self::INSTALLER_SHA256),
+            escapeshellarg(self::installerUrl()),
+            escapeshellarg(self::installerSha256()),
             escapeshellarg($panelUrl),
             escapeshellarg($machine->token),
             $machine->id
