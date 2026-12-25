@@ -70,7 +70,7 @@ class SingBoxProbeConfigTest extends TestCase
         $outbound = $probe->buildOutbound(
             $this->realityContract($pub),
             $this->realityServer($pub),
-            '11111111-2222-3333-4444-555555555555',
+            (string) \Illuminate\Support\Str::uuid(),
             '203.0.113.7'
         );
 
@@ -90,7 +90,7 @@ class SingBoxProbeConfigTest extends TestCase
         $probe->buildOutbound(
             $this->realityContract('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'),
             $this->realityServer('DUMMY-REALITY-PUBLIC-KEY-FOR-TESTS-ONLY-000'),
-            '11111111-2222-3333-4444-555555555555',
+            (string) \Illuminate\Support\Str::uuid(),
             '203.0.113.7'
         );
     }
