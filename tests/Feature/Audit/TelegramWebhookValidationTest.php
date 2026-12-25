@@ -11,7 +11,7 @@ class TelegramWebhookValidationTest extends TestCase
 {
     use RefreshDatabase;
 
-    private const WEBHOOK_SECRET = 'test-only-webhook-secret';
+    private const WEBHOOK_SECRET = 'DUMMY-WEBHOOK-SECRET-FOR-TESTS-ONLY-00000000000000000000';
     private const URI = '/api/v1/guest/telegram/webhook';
 
     public function test_accepts_the_configured_webhook_secret(): void
