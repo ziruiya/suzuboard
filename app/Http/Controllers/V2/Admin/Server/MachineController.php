@@ -211,6 +211,50 @@ class MachineController extends Controller
     }
 
     /**
+     * F-P-06-33 (wave7 T2B reveal batch): dedicated audited reveal
+     * endpoints. Machine token / install command disclosure moves from
+     * plain GET reads to POST + confirm=true reveals, each written to
+     * the audit log with the acting admin. The legacy GET endpoints
+     * remain until the compiled admin SPA switches to these routes;
+     * removing the GET pair is a deployment gate (see build doc).
+     */
+    public function revealToken(Request $request)
+    {
+        $params = $request->validate([
+            'id' => 'required|integer|exists:v2_server_machine,id',
+            'confirm' => 'required|boolean|accepted',
+        ]);
+
+        $machine = ServerMachine::find($params['id']);
+
+        \Illuminate\Support\Facades\Log::info('machine.token.revealed', [
+            'machine_id' => (int) $machine->id,
+            'admin_id' => $request->user()?->id,
+        ]);
+
+        return $this->success(['token' => $machine->token]);
+    }
+
+    public function revealInstallCommand(Request $request)
+    {
+        $params = $request->validate([
+            'id' => 'required|integer|exists:v2_server_machine,id',
+            'confirm' => 'required|boolean|accepted',
+        ]);
+
+        $machine = ServerMachine::find($params['id']);
+
+        \Illuminate\Support\Facades\Log::info('machine.install_command.revealed', [
+            'machine_id' => (int) $machine->id,
+            'admin_id' => $request->user()?->id,
+        ]);
+
+        return $this->success([
+            'command' => $this->buildInstallCommand($request, $machine),
+        ]);
+    }
+
+    /**
      * 获取机器 Token（管理员端点）
      *
      * FIX-P11 (F-P-07-7): the previous docblock claimed the token is

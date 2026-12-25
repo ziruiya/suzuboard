@@ -126,6 +126,8 @@ class AdminRoute
                 // only POST/PUT/PATCH/DELETE).
                 $router->post('/getToken', [MachineController::class, 'getToken']);
                 $router->post('/installCommand', [MachineController::class, 'installCommand']);
+                $router->post('/revealToken', [MachineController::class, 'revealToken']);
+                $router->post('/revealInstallCommand', [MachineController::class, 'revealInstallCommand']);
                 $router->get('/nodes', [MachineController::class, 'nodes']);
                 $router->get('/history', [MachineController::class, 'history']);
             });
