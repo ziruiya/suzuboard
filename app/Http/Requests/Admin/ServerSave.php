@@ -145,9 +145,9 @@ class ServerSave extends FormRequest
             'rate_time_ranges.*.rate' => 'required_with:rate_time_ranges|numeric|min:0',
             'protocol_settings' => 'array',
             'suzu_profile' => 'sometimes|array',
-            'suzu_profile.code' => 'required_with:suzu_profile|in:sw1,ss1',
-            'suzu_profile.relay_policy' => 'sometimes|in:required,optional,direct',
-            'suzu_profile.rollout_stage' => 'sometimes|in:draft,staging,canary,production,disabled',
+            'suzu_profile.code' => 'required_with:suzu_profile|in:' . implode(',', config('suzu_profile.codes')),
+            'suzu_profile.relay_policy' => 'sometimes|in:' . implode(',', config('suzu_profile.relay_policies')),
+            'suzu_profile.rollout_stage' => 'sometimes|in:' . implode(',', config('suzu_profile.rollout_stages')),
             'suzu_profile.udp_enabled' => 'sometimes|boolean',
             'transfer_enable' => 'nullable|integer|min:0',
         ];
@@ -276,25 +276,25 @@ class ServerSave extends FormRequest
             }
             $type = $this->input('type', $existing?->type);
             $settings = $this->input('protocol_settings', $existing?->protocol_settings ?? []);
-            $expected = $profile === 'sw1' ? ['vless', 'ws'] : ['trojan', 'grpc'];
+            $expected = config('suzu_profile.profiles')[$profile] ?? [null, null];
             if ($type !== $expected[0] || data_get($settings, 'network') !== $expected[1]) {
-                $validator->errors()->add('suzu_profile', 'Suzu profile requires its matching wire protocol and transport.');
+                $validator->errors()->add('suzu_profile', config('suzu_profile.messages.protocol_mismatch'));
             }
             if ((int) data_get($settings, 'tls') !== 1 ||
                 (bool) data_get($settings, 'tls_settings.allow_insecure', false) ||
                 !data_get($settings, 'tls_settings.server_name')) {
-                $validator->errors()->add('protocol_settings.tls', 'Suzu profile requires verified certificate TLS.');
+                $validator->errors()->add('protocol_settings.tls', config('suzu_profile.messages.tls_required'));
             }
             if ($profile === 'sw1' && (!str_starts_with((string) data_get($settings, 'network_settings.path', ''), '/') ||
                 !data_get($settings, 'network_settings.headers.Host'))) {
-                $validator->errors()->add('protocol_settings.network_settings', 'SW1 requires WebSocket path and Host.');
+                $validator->errors()->add('protocol_settings.network_settings', config('suzu_profile.messages.sw1_network'));
             }
             if ($profile === 'ss1' && !preg_match('/^[A-Za-z][A-Za-z0-9_.-]{0,127}$/',
                     (string) data_get($settings, 'network_settings.serviceName', ''))) {
-                $validator->errors()->add('protocol_settings.network_settings.serviceName', 'SS1 requires a valid gRPC serviceName.');
+                $validator->errors()->add('protocol_settings.network_settings.serviceName', config('suzu_profile.messages.ss1_service_name'));
             }
             if ($this->input('suzu_profile.rollout_stage') === 'production') {
-                $validator->errors()->add('suzu_profile.rollout_stage', 'Promote using a separately approved rollout operation.');
+                $validator->errors()->add('suzu_profile.rollout_stage', config('suzu_profile.messages.production_promotion'));
             }
         });
     }
