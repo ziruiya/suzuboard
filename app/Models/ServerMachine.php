@@ -31,6 +31,13 @@ class ServerMachine extends Model
     protected $guarded = ['id', 'auth_epoch'];
 
     protected $casts = [
+        // F-D-02-21 (wave7-t2a2-003): machine token is encrypted at rest.
+        // The cast is transparent to every consumer (getToken /
+        // installCommand / MachineNodeProvisioner / TokenMatcher checks all
+        // read the decrypted value through the model); the stored value is
+        // ciphertext and the column is widened to text by the companion
+        // migration 2026_12_25_000001_encrypt_server_machine_token.
+        'token' => 'encrypted',
         'is_active' => 'boolean',
         'auth_epoch' => 'integer',
         'last_seen_at' => 'integer',
