@@ -46,7 +46,7 @@ trait PaymentFixtures
         return User::forceCreate(array_merge([
             'email' => "pay-test-{$variant}@example.com",
             'password' => bcrypt(bin2hex(random_bytes(16))),
-            'uuid' => '00000000-0000-0000-0000-' . $variant,
+            'uuid' => (string) \Illuminate\Support\Str::uuid(), // DA-16 uuid face (wave7-t3): was a fixed literal shared across fixtures
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0,
             'commission_balance' => 0,

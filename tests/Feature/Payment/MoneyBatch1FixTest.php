@@ -53,7 +53,7 @@ class MoneyBatch1FixTest extends TestCase
         return User::forceCreate(array_merge([
             'email' => 'money1@example.com',
             'password' => bcrypt(bin2hex(random_bytes(16))),
-            'uuid' => '00000000-0000-0000-0000-000000000401',
+            'uuid' => (string) \Illuminate\Support\Str::uuid(), // DA-16 uuid face (wave7-t3): was a fixed literal shared across fixtures
             'token' => bin2hex(random_bytes(16)),
             'balance' => 0,
             'commission_balance' => 0,
