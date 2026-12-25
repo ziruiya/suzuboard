@@ -390,7 +390,7 @@ class EnterpriseInventoryController extends Controller
             'provider_rule_ref' => 'nullable|string|max:255',
             'node_role' => 'nullable|in:primary,backup',
         ]);
-        // Capacity guardrail (D06 §6.3): csmzzmb registrations stop at the
+        // Capacity guardrail (D06 §6.3): legacy-provider registrations stop at the
         // stop threshold; the warn threshold raises its alert via evaluate().
         if ($params['provider'] === EnterprisePurpose::PROVIDER_CSMZZMB) {
             try {

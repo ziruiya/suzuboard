@@ -1,7 +1,7 @@
 <?php
 
 /*
- * F-C-02-20: the capacity thresholds guard csmzzmb rule registration.
+ * F-C-02-20: the capacity thresholds guard legacy-provider rule registration.
  * Raw env values are normalized here, at the single point every reader
  * shares: each percent is clamped to 0-100 and warn must stay strictly
  * below stop. Any out-of-range or inverted pair falls back to the
@@ -21,15 +21,15 @@ if (
 
 return [
     /*
-     * csmzzmb entry-rule capacity guardrails (SB-ENT-INV-01 batch 2, D06 §6.3).
+     * legacy-provider entry-rule capacity guardrails (SB-ENT-INV-01 batch 2, D06 §6.3).
      *
-     * Occupancy counts every registered csmzzmb rule in
+     * Occupancy counts every registered legacy-provider rule in
      * suzu_enterprise_inventory_rules that is not DISABLED: READY/RESERVED
      * rows are the pre-built rule stock and IN_USE rows are rules already
      * consumed by kits (including kits assigned to customers). Both occupy
      * a slot on the provider side, so both count.
      *
-     * At >= warn percent an alert is raised; at >= stop percent new csmzzmb
+     * At >= warn percent an alert is raised; at >= stop percent new legacy-provider
      * rule registrations are refused until occupancy drops.
      */
     'rule_capacity_total' => (int) env('SUZU_ENT_RULE_CAPACITY_TOTAL', 100),

@@ -53,7 +53,7 @@ class EnterpriseReplenishmentService
         }
         try {
             // Capacity guardrail surfacing (D06 §6.3): replenishment runs are a
-            // natural checkpoint for the csmzzmb occupancy alerts. Read-only —
+            // natural checkpoint for the legacy-provider occupancy alerts. Read-only —
             // building consumes registered rules and never changes occupancy.
             // R2-P3-064 F-P-20-13: this evaluation (with its occupancy
             // alerts) runs INSIDE the per-purpose lock — before this

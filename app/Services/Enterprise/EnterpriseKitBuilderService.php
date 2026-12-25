@@ -20,7 +20,7 @@ use Illuminate\Support\Facades\DB;
  * Builds one stock kit for a purpose: stock group, (once entry rules are
  * available) the two landing nodes, the DNS alias and the contract
  * snapshot. Entry rules are the scarce resource: for API-less providers
- * (csmzzmb) ops pre-creates them and registers the stock; the builder
+ * (legacy provider) ops pre-creates them and registers the stock; the builder
  * consumes one primary/backup pair per kit. Without a pair the kit waits
  * in BUILDING and an alert is raised (E13).
  */

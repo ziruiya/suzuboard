@@ -25,7 +25,7 @@ use RuntimeException;
 
 /**
  * ENT-R2 executor: migrate the frozen enterprise kits 1-24 (48 nodes)
- * from the dead third-party entry (csmzzmb) to our own SB-RELAY entries.
+ * from the dead third-party entry (legacy provider) to our own SB-RELAY entries.
  *
  * GPT review ent-r2-review-20261129-r1 (NO-GO) rework M-01..M-08:
  *  - M-01 the migration set is a FIXED whitelist (kits 1-24) with a

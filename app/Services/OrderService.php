@@ -1469,7 +1469,7 @@ class OrderService
                 // refund let a cancel mint balance whenever the
                 // recorded balance_amount exceeded what the user had
                 // truly paid in (the cancel-then-recreate recycling
-                // behind order 2026122114120189210986795).
+                // behind that incident order).
                 if ($order->balance_amount && $this->balanceDeductionExists($order)) {
                     $userService = new UserService();
                     if (!$userService->addBalance($order->user_id, $order->balance_amount)) {
@@ -1665,10 +1665,9 @@ class OrderService
      * handleUserBalance()) let a pending order's recorded
      * balance_amount drift away from the user's real funds: a
      * cancel-refund of a previous order transiently inflated the
-     * balance the creation check read, so order
-     * 2026122114120189210986795 recorded balance_amount 25908 against
-     * a standing balance of 25000 with total_amount 0 — a ¥0 checkout
-     * the user's balance never covered.
+     * balance the creation check read, so an order recorded a
+     * balance_amount larger than the user's standing balance with
+     * total_amount 0 — a ¥0 checkout the user's balance never covered.
      */
     protected function applyBalanceSplit(User $user): void
     {
