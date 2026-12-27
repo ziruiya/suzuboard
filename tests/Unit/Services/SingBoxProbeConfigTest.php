@@ -56,6 +56,7 @@ class SingBoxProbeConfigTest extends TestCase
         // re-derived in the fixture with the production formula.
         $contract->reality_public_key_fingerprint = match ($publicKey) {
             'DUMMY-REALITY-PUBLIC-KEY-FOR-TESTS-ONLY-000' => '878de8556075459ca7cd4acdae8810ac0ea129ca16de2814d66608288c4d83b6',
+            'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' => '0f007385b6f9d4b7eeb2748605afe1a984a0a3bfa3f014d09e2a784ce9e5cd1a',
             default => throw new \LogicException('no golden fingerprint for this key'),
         };
         $contract->short_id = '00000000';
