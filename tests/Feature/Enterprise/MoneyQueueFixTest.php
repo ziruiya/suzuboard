@@ -66,7 +66,10 @@ class MoneyQueueFixTest extends EnterpriseTestCase
         // F-TP-05-25: the fulfillment must reference a real order row.
         $machineOrder = OrderService::createFromRequest($user, $this->enterprisePlan, Plan::PERIOD_MONTHLY, null, 'JP_TIKTOK');
         $machineOrder->forceFill(['status' => Order::STATUS_CANCELLED])->save(); // not an open order: the purchase below must not be blocked
-        $fulfillment = MachineFulfillment::create([
+        // R5: forceCreate - 'status' is not fillable on MachineFulfillment
+        // (D-P1-19 / F-P-13-17), so ::create silently stored the DB default
+        // (WAITING_PAYMENT) and the DELIVERED precondition never held.
+        $fulfillment = MachineFulfillment::forceCreate([
             'order_id' => $machineOrder->id,
             'user_id' => $user->id,
             'plan_id' => $this->enterprisePlan->id,

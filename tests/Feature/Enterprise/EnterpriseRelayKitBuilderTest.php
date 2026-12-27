@@ -285,7 +285,11 @@ class EnterpriseRelayKitBuilderTest extends EnterpriseTestCase
         $v2 = Snapshot::where('kit_id', $kit->id)->where('contract_version', 2)->get();
         $this->assertCount(2, $v2);
         foreach ($v2 as $row) {
-            $this->assertSame($user->uuid, $row->uuid);
+            // R5: F-D-02-53 (R2-P2-003) - the assignment snapshot binds the
+            // buyer credential by its SHA-256 hash, never the plaintext
+            // uuid (the pin EntR4SnapshotTest holds for the same write).
+            $this->assertSame(hash('sha256', $user->uuid), $row->uuid);
+            $this->assertNotSame($user->uuid, $row->uuid);
         }
         $this->assertSame($kit->id, (int) $user->fresh()->enterprise_kit_id);
     }

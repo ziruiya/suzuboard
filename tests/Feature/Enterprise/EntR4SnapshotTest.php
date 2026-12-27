@@ -8,6 +8,7 @@ use App\Models\Order;
 use App\Models\Plan;
 use App\Models\User;
 use App\Services\OrderService;
+use Illuminate\Support\Facades\DB;
 
 /**
  * ENT-R4-01 regression: assignment-time contract snapshots.
@@ -70,8 +71,8 @@ class EntR4SnapshotTest extends EnterpriseTestCase
     {
         $kit = $this->buildReadyKit();
         // Post-R2 fixture shape: v2 rows carry the own-relay entry
-        // (synthetic port 23401), uuid still unbound; v1 keeps the stale entry.
-        $this->carryForward($kit, 23401, '');
+        // (synthetic port 21101), uuid still unbound; v1 keeps the stale entry.
+        $this->carryForward($kit, 21101, '');
         $this->assertSame(2, (int) $kit->fresh()->current_contract_version);
         // DB-06 golden: the carried-forward v2 rows are pinned field by
         // field against literals (version/revision 2, entry port 21101,
@@ -113,7 +114,7 @@ class EntR4SnapshotTest extends EnterpriseTestCase
         // migration then wrote v3 carrying that uuid forward with the
         // live entry facts. Ports are synthetic fixture values.
         $this->carryForward($kit, 34009, 'old-customer-uuid');
-        $this->carryForward($kit, 23401, 'old-customer-uuid');
+        $this->carryForward($kit, 21101, 'old-customer-uuid');
         $this->assertSame(3, (int) $kit->fresh()->current_contract_version);
 
         $buyer = $this->makeUser();
@@ -149,7 +150,7 @@ class EntR4SnapshotTest extends EnterpriseTestCase
     public function test_assignment_with_incomplete_current_version_fails_closed(): void
     {
         $kit = $this->buildReadyKit();
-        $this->carryForward($kit, 23401, '');
+        $this->carryForward($kit, 21101, '');
         // R4-M03: the current version must carry BOTH node snapshots.
         // Losing one (backup) makes the set incomplete — fail closed.
         EnterpriseKitContractSnapshot::where('kit_id', $kit->id)
@@ -171,14 +172,18 @@ class EntR4SnapshotTest extends EnterpriseTestCase
     public function test_assignment_with_foreign_server_in_current_version_fails_closed(): void
     {
         $kit = $this->buildReadyKit();
-        $this->carryForward($kit, 23401, '');
+        $this->carryForward($kit, 21101, '');
         // R4-M03: a current-version row pointing at a server that is
         // not one of the kit's two nodes is an identity inconsistency.
         $row = EnterpriseKitContractSnapshot::where('kit_id', $kit->id)
             ->where('contract_version', 2)
             ->firstOrFail();
-        $row->server_id = (int) $row->server_id + 100000;
-        $row->save();
+        // R5 (056 combination): snapshot rows are immutable through the
+        // model, so the drift this case needs is written below the model
+        // layer, the operator-tooling channel the 056 guard leaves open.
+        DB::table('suzu_enterprise_kit_contract_snapshots')
+            ->where('id', $row->id)
+            ->update(['server_id' => (int) $row->server_id + 100000]);
 
         $buyer = $this->makeUser();
         $versionBefore = (int) $kit->fresh()->current_contract_version;
@@ -231,13 +236,15 @@ class EntR4SnapshotTest extends EnterpriseTestCase
     public function test_assignment_with_snapshot_entry_port_drift_fails_closed(): void
     {
         $kit = $this->buildReadyKit();
-        $this->carryForward($kit, 23401, '');
+        $this->carryForward($kit, 21101, '');
         // R4-M03-R1: current snapshot entry facts must match the node.
         $row = EnterpriseKitContractSnapshot::where('kit_id', $kit->id)
             ->where('contract_version', 2)
             ->firstOrFail();
-        $row->entry_port = (int) $row->entry_port + 1;
-        $row->save();
+        // R5: DB-native drift write, see the foreign-server case above.
+        DB::table('suzu_enterprise_kit_contract_snapshots')
+            ->where('id', $row->id)
+            ->update(['entry_port' => (int) $row->entry_port + 1]);
 
         $buyer = $this->makeUser();
         $versionBefore = (int) $kit->fresh()->current_contract_version;
@@ -253,7 +260,7 @@ class EntR4SnapshotTest extends EnterpriseTestCase
     public function test_assignment_with_snapshot_protocol_field_missing_fails_closed(): void
     {
         $kit = $this->buildReadyKit();
-        $this->carryForward($kit, 23401, '');
+        $this->carryForward($kit, 21101, '');
         // R4-M03-R1: delivery-necessary protocol fields must be
         // present (Reality kits cannot be delivered without the
         // public key material).
@@ -275,7 +282,7 @@ class EntR4SnapshotTest extends EnterpriseTestCase
     public function test_assignment_with_binding_drift_fails_closed(): void
     {
         $kit = $this->buildReadyKit();
-        $this->carryForward($kit, 23401, '');
+        $this->carryForward($kit, 21101, '');
         // R4-M03-R1: where a COMPLETE frozen entry binding exists,
         // the current snapshot must agree with it.
         $node = $kit->nodes()->where('node_role', \App\Models\EnterpriseInventoryNode::ROLE_PRIMARY)->firstOrFail();
@@ -346,7 +353,7 @@ class EntR4SnapshotTest extends EnterpriseTestCase
     public function test_assignment_with_complete_consistent_bindings_succeeds(): void
     {
         $kit = $this->buildReadyKit();
-        $this->carryForward($kit, 23401, '');
+        $this->carryForward($kit, 21101, '');
         $this->freezeEntryAddresses($kit, 2);
         $this->createBinding($kit, 'primary');
         $this->createBinding($kit, 'backup');
@@ -364,7 +371,7 @@ class EntR4SnapshotTest extends EnterpriseTestCase
     public function test_assignment_with_incomplete_binding_fails_closed(): void
     {
         $kit = $this->buildReadyKit();
-        $this->carryForward($kit, 23401, '');
+        $this->carryForward($kit, 21101, '');
         $this->freezeEntryAddresses($kit, 2);
         $this->createBinding($kit, 'primary');
         $this->createBinding($kit, 'backup', ['status' => \App\Models\EnterpriseEntryBinding::STATUS_APPLIED]);
@@ -383,7 +390,7 @@ class EntR4SnapshotTest extends EnterpriseTestCase
     public function test_assignment_with_missing_binding_fails_closed(): void
     {
         $kit = $this->buildReadyKit();
-        $this->carryForward($kit, 23401, '');
+        $this->carryForward($kit, 21101, '');
         $this->freezeEntryAddresses($kit, 2);
         $this->createBinding($kit, 'primary');
 
@@ -401,7 +408,7 @@ class EntR4SnapshotTest extends EnterpriseTestCase
     public function test_assignment_with_entry_address_drift_fails_closed(): void
     {
         $kit = $this->buildReadyKit();
-        $this->carryForward($kit, 23401, '');
+        $this->carryForward($kit, 21101, '');
         $this->freezeEntryAddresses($kit, 2);
         $this->createBinding($kit, 'primary');
         $this->createBinding($kit, 'backup');
@@ -410,8 +417,10 @@ class EntR4SnapshotTest extends EnterpriseTestCase
         $row = EnterpriseKitContractSnapshot::where('kit_id', $kit->id)
             ->where('contract_version', 2)
             ->firstOrFail();
-        $row->entry_address = 'stale-entry.invalid';
-        $row->save();
+        // R5: DB-native drift write, see the foreign-server case above.
+        DB::table('suzu_enterprise_kit_contract_snapshots')
+            ->where('id', $row->id)
+            ->update(['entry_address' => 'stale-entry.invalid']);
 
         $buyer = $this->makeUser();
         $versionBefore = (int) $kit->fresh()->current_contract_version;

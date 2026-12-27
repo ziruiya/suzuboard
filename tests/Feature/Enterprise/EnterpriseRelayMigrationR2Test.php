@@ -22,6 +22,7 @@ use App\Services\Relay\RelayRuleService;
 use App\Services\Relay\RelayValidationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Tests\TestCase;
@@ -1028,7 +1029,13 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         // Corrupt one current snapshot row: the DNS phase must refuse
         // even though every historical phase marker looks complete.
         $snap = EnterpriseKitContractSnapshot::where('kit_id', 1)->where('contract_version', 2)->first();
-        $snap->forceFill(['dns_alias' => 'tampered.example.com'])->save();
+        // R5 (056 combination): the corruption is written below the model
+        // layer - snapshot rows are immutable through the model, and a
+        // tampered row is precisely a write the model never legitimately
+        // makes (the 056 guard leaves query-builder writes to tooling).
+        DB::table('suzu_enterprise_kit_contract_snapshots')
+            ->where('id', $snap->id)
+            ->update(['dns_alias' => 'tampered.example.com']);
         try {
             $m->phaseDns(self::BATCH);
             $this->fail('dns gate must recheck snapshot facts');
@@ -1225,7 +1232,10 @@ class EnterpriseRelayMigrationR2Test extends TestCase
         $m->phaseSnapshots(self::BATCH);
         $m->phaseDns(self::BATCH);
         $snap = EnterpriseKitContractSnapshot::where('kit_id', 1)->where('contract_version', 2)->first();
-        $snap->forceFill(['entry_address' => 'drifted.example.com'])->save();
+        // R5: DB-native drift write, see test_dns_gate_rechecks_snapshot_facts.
+        DB::table('suzu_enterprise_kit_contract_snapshots')
+            ->where('id', $snap->id)
+            ->update(['entry_address' => 'drifted.example.com']);
         $verify = $m->phaseVerify($this->testBaseline());
         $this->assertFalse($verify['ok']);
         $this->assertStringContainsString('entry facts', implode(' ', $verify['problems']));

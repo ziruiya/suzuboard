@@ -299,8 +299,14 @@ class MachineErFixesTest extends MachineTestCase
             $this->assertIsArray($cert);
             $this->assertSame('cloudflare', $cert['dns_provider']);
             $token = $cert['dns_env']['CLOUDFLARE_DNS_API_TOKEN'] ?? null;
-            $this->assertIsString($token, 'D-P1-03: a minted per-node credential must be present');
-            $this->assertStringStartsWith('minted-for-', $token);
+            $this->assertIsString($token, 'D-P1-03: a per-node credential must be present');
+            // R5 semantic re-pin (R2-P2-055 fixture contract): a delivered
+            // IP-placeholder node is issued WITHOUT minting (F-P-17-25) and
+            // carries the per-node credential ops seeded for it alone -
+            // 'seeded-for-<id>', the same pin CentralCertProvisioningTest
+            // holds for this shape. 'minted-for-' belongs only to the
+            // issuance-endpoint path exercised further below.
+            $this->assertSame('seeded-for-' . $serverId, $token);
             $this->assertNotSame($this->referenceDnsToken, $token, 'the fleet credential must not be cloned');
             $tokens[] = $token;
             $this->assertSame('ops@example.com', $cert['email']);
@@ -387,6 +393,13 @@ class MachineErFixesTest extends MachineTestCase
             'resource_expires_at' => now()->addMonth()->toDateTimeString(),
         ]);
         $f = $f->fresh();
+
+        // R5: mirror the single-case sibling's R-1 contract sync - an
+        // IP-placeholder node is issued without dns_env (F-P-17-25), so
+        // ops seeds both nodes first; only then does damaging one field
+        // below isolate the single incomplete source per data set (the
+        // intact node's cert_source must be able to read true).
+        $this->seedOpsCredentialsFor($f);
 
         $node = Server::findOrFail($f->{$serverKey});
         $cert = $node->cert_config;
