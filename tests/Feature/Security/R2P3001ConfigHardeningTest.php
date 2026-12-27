@@ -116,7 +116,14 @@ class R2P3001ConfigHardeningTest extends TestCase
         $this->assertStringNotContainsString('merchant key lives', $src);
         $this->assertStringNotContainsString('user-authorized', $src);
         // Compatibility: stored payment configuration resolves this reference
-        // name, so the mapping itself is preserved value-for-value.
-        $this->assertSame('cilipay/pid1002.json', config('payment-secrets.cilipay_pid1002'));
+        // name, so the mapping itself is preserved value-for-value. The
+        // reference was renamed by the F-C-01-14 coordinated data + host-file
+        // migration (deployment window step 8): the mapping now resolves
+        // value-for-value under the new name, and the merchant-identifying
+        // former name and path no longer appear in this file.
+        $this->assertSame('payments/ref_01.json', config('payment-secrets.ext_pay_ref_01'));
+        $this->assertNull(config('payment-secrets.cilipay_pid1002'));
+        $this->assertStringNotContainsString('cilipay_pid1002', $src);
+        $this->assertStringNotContainsString('pid1002.json', $src);
     }
 }
