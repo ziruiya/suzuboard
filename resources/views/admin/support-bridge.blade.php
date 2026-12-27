@@ -55,10 +55,10 @@
       var chat = cfg.support_bridge_chat_id || "";
       var tokenInput = document.getElementById("sb-token");
       tokenInput.value = "";
-      tokenInput.placeholder = tokenSet ? "已配置（留空＝不修改，输入新 Token 才替换）" : "未配置（沿用桥本机 .env）";
+      tokenInput.placeholder = tokenSet ? "已配置（留空＝不修改，输入新 Token 才替换）" : "未配置（沿用桥本机配置）";
       document.getElementById("sb-chat").value = chat === "" ? "" : String(chat);
       document.getElementById("sb-state").textContent =
-        "当前状态：Token " + (tokenSet ? "已在本页配置（指纹 " + tokenFp + "，明文不回读）" : "未配置，桥沿用本机 .env") +
+        "当前状态：Token " + (tokenSet ? "已在本页配置（指纹 " + tokenFp + "，明文不回读）" : "未配置，桥沿用本机配置") +
         "；Chat ID " + (chat !== "" && chat != null ? "已在本页配置" : "未配置，桥沿用绑定结果") + "。";
     }).catch(function (e) {
       document.getElementById('sb-state').textContent = '读取失败：' + e.message;
