@@ -78,7 +78,6 @@ final class ShardEnterpriseGuard
     public function enterpriseGroupIds(): array
     {
         $this->requireEnterpriseSourceTables(['suzu_enterprise_inventory_kits', 'suzu_machine_fulfillments']);
-        $fromPlans = DB::table('v2_plan')->whereIn('id', [6, 7])->whereNotNull('group_id')
         $fromPlans = DB::table('v2_plan')->whereIn('id', self::ENTERPRISE_PLAN_IDS)->whereNotNull('group_id')
             ->pluck('group_id')->map(fn ($v) => (int) $v)->all();
         $fromKits = DB::table('suzu_enterprise_inventory_kits')->whereNotNull('stock_group_id')
