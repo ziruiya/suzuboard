@@ -41,8 +41,14 @@ class AuthTransportTest extends TestCase
         $this->postJson('/api/v2/server/handshake?' . http_build_query(['token' => 'shadowed']),
             $legacy, $headers)->assertUnauthorized();
 
+        // NODE-AUTH-TRANSPORT-01 (fix A): ServerV2 is a node-facing call
+        // site and now uses partial transport like the Log1/Log3 ingest
+        // middleware, so a lone X-Machine-Id header no longer rejects
+        // complete, agreeing legacy credentials. The token is still
+        // verified downstream (TokenMatcher + is_active); only the
+        // strict full-coverage transport shape changed. (Was 401.)
         $this->getJson('/api/v2/server/handshake?' . http_build_query($legacy),
-            ['X-Machine-Id' => (string) $machine->id])->assertUnauthorized();
+            ['X-Machine-Id' => (string) $machine->id])->assertOk();
 
         $machine->update(['is_active' => false]);
         $this->getJson('/api/v2/diagnostics/destlog/commands', $headers)->assertForbidden();
