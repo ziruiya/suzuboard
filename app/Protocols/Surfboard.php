@@ -99,10 +99,15 @@ class Surfboard extends AbstractProtocol
         // would inject extra config lines) falls back to the trusted
         // subscribe link's host. Same validation as Surge (FIX-P11).
         $subsURL = Helper::getSubscribeUrl($user['token']);
-        $subsDomain = request()->header('Host');
-        if (!is_string($subsDomain) || !preg_match('/^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?$/D', $subsDomain)) {
-            $subsDomain = parse_url($subsURL, PHP_URL_HOST) ?: '';
-        }
+        // F-F-03-20 (syntax + port range + semantic layer): the Host is
+        // used verbatim only when it is syntactically valid, its port is
+        // in range, AND it is trusted - a member of the domain-pool
+        // registry (pool_labels ACTIVE) or of the admin subscribe_url
+        // list. Anything else falls back to the trusted subscribe host.
+        // Registry faults fail open to the legacy behaviour, logged (see
+        // Helper::trustedSubscribeDomain). G-24 wiring: this call replaces
+        // the FIX-P11 inline syntax-only check above's original form.
+        $subsDomain = Helper::trustedSubscribeDomain(request()->header('Host'), $subsURL);
 
         $config = str_replace('$subs_link', $subsURL, $config);
         $config = str_replace('$subs_domain', $subsDomain, $config);
