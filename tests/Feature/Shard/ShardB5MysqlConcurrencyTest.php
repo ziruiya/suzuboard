@@ -46,14 +46,11 @@ class ShardB5MysqlConcurrencyTest extends TestCase
     }
 
     // ---------------------------------------------------------------
-    // C02: batch move racing a new purchase for the same capacity
+    // C02: only the move enforces target capacity.
     // ---------------------------------------------------------------
 
-    public function test_move_commit_races_new_purchase_for_the_last_slot(): void
+    public function test_move_commit_races_purchase_ignoring_capacity(): void
     {
-        // Shard 2 has exactly one slot; the prepared move's
-        // pre-occupation reserves it (design 3.1). Shard 1 is frozen
-        // at capacity 0 so the new buyer has no other candidate.
         $this->calibratedShard(1, 0);
         $this->calibratedShard(2, 1);
         $mover = $this->formalUser(1);
@@ -68,17 +65,23 @@ class ShardB5MysqlConcurrencyTest extends TestCase
         ]);
 
         $this->assertSame('success', $commit['outcome'], json_encode($commit));
-        $this->assertSame('committed', $commit['state'] ?? null);
-        $this->assertSame('shard_exception', $open['outcome'], json_encode($open));
-        $this->assertSame('no_candidate', $open['reason'] ?? null);
-
-        $this->assertSame(2, (int) DB::table('v2_user')->find($mover->id)->shard_id);
+        $this->assertSame('success', $open['outcome'], json_encode($open));
         $buyerRow = DB::table('v2_user')->find($buyer->id);
-        $this->assertSame(2, (int) $buyerRow->shard_kind, 'the buyer keeps the trial attribution');
-        $this->assertSame(1, DB::table('v2_user_shard_log')
+        $this->assertSame(1, (int) $buyerRow->shard_kind);
+
+        // Move first: the buyer picks empty shard 1 despite capacity zero.
+        // Purchase first: the buyer picks shard 2 and the move must fail.
+        $moved = (int) $buyerRow->shard_id === 1;
+        $this->assertSame($moved ? 1 : 2, (int) $buyerRow->shard_id);
+        $this->assertSame($moved ? ShardMove::STATE_COMMITTED : ShardMove::STATE_FAILED, $commit['state']);
+        if (!$moved) {
+            $this->assertStringContainsString('no_candidate', (string) $move->fresh()->failure_reason);
+        }
+        $this->assertSame($moved ? 2 : 1, (int) DB::table('v2_user')->find($mover->id)->shard_id);
+        $this->assertSame($moved ? 1 : 0, DB::table('v2_user_shard_log')
             ->where('user_id', $mover->id)->where('reason', 'admin_move')->count());
         $metrics = app(\App\Services\Shard\ShardAttributionService::class)->shardMetrics(2, time());
-        $this->assertSame(1, $metrics['occupancy'], 'occupancy never exceeds the calibrated capacity');
+        $this->assertSame(1, $metrics['occupancy']);
     }
 
     public function test_commit_races_withdraw_exactly_one_wins(): void

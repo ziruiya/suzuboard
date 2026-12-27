@@ -52,7 +52,7 @@ class ShardB2MysqlConcurrencyTest extends TestCase
     // C15 cases
     // ---------------------------------------------------------------
 
-    public function test_two_buyers_race_for_the_last_capacity_slot(): void
+    public function test_two_buyers_both_succeed_despite_capacity_one(): void
     {
         $this->calibratedShard(2, 1);
         $a = $this->trialUser();
@@ -66,15 +66,13 @@ class ShardB2MysqlConcurrencyTest extends TestCase
             ['open', ['user_id' => $b->id, 'plan_id' => 3, 'order_id' => $orderB->id]],
         ]);
 
-        $outcomes = collect([$resA, $resB]);
-        $this->assertSame(1, $outcomes->where('outcome', 'success')->count(),
-            'exactly one buyer wins the last slot: ' . json_encode([$resA, $resB]));
-        $this->assertSame(1, $outcomes->where('outcome', 'shard_exception')
-            ->where('reason', 'no_candidate')->count(), 'the loser gets no_candidate');
-        $this->assertSame(1, DB::table('v2_user')->where('shard_id', 2)->where('shard_kind', 1)->count());
-        $this->assertSame(1, DB::table('v2_user_shard_log')->where('reason', 'auto_assign')->count());
-        $this->assertSame(1, DB::table('v2_user')->whereIn('id', [$a->id, $b->id])
-            ->where('shard_kind', 2)->count(), 'the loser keeps the trial attribution');
+        foreach ([$resA, $resB] as $result) {
+            $this->assertSame('success', $result['outcome'], json_encode($result));
+        }
+        $this->assertSame(2, DB::table('v2_user')->whereIn('id', [$a->id, $b->id])
+            ->where('shard_id', 2)->where('shard_kind', 1)->count());
+        $this->assertSame(2, DB::table('v2_user_shard_log')->where('reason', 'auto_assign')
+            ->whereIn('user_id', [$a->id, $b->id])->distinct()->count('user_id'));
     }
 
     public function test_same_user_two_orders_converge_to_a_single_attribution(): void

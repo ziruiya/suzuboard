@@ -108,12 +108,33 @@ class ShardB2AttributionTest extends TestCase
         $this->assertSame(2, $mk()); // tie 2 = 2 -> lowest id
     }
 
-    public function test_allocation_excludes_uncalibrated_full_nonserving_and_incapable(): void
+    public function test_allocation_accepts_null_capacity(): void
     {
         $this->activate();
-        $this->shard(2, 1, null, [1, 2]);          // uncalibrated -> fail-closed
-        $full = $this->shard(3, 1, 1, [1, 2]);     // capacity 1, already full
+        $this->shard(3, 1, null, [1, 2]);
+        $result = $this->service()->ensureAttributionForAdminAssignment($this->userModel(null), Plan::find(3), 'system');
+        $this->assertSame(3, $result['shard_id']);
+    }
+
+    public function test_precheck_and_allocation_accept_full_and_over_capacity_shard(): void
+    {
+        $this->activate();
+        $this->shard(3, 1, 1, [1, 2]);
         $this->user(3, ['shard_id' => 3, 'shard_kind' => 1]);
+        $plan = Plan::find(3);
+        foreach ([1, 2] as $occupancy) {
+            $this->assertSame($occupancy, $this->service()->shardMetrics(3, time())['occupancy']);
+            $buyer = $this->userModel(3);
+            $this->assertTrue($this->service()->precheckPurchasable($buyer, $plan, time()));
+            $result = $this->service()->ensureAttributionForAdminAssignment($buyer, $plan, 'system');
+            $this->assertSame(3, $result['shard_id']);
+        }
+    }
+
+    public function test_allocation_excludes_nonserving_and_incapable(): void
+    {
+        $this->activate();
+        $this->shard(3, 0, 10, [1, 2]);
         $this->shard(4, 2, 10, [1, 2]);            // exit-only: not a candidate
         $this->shard(5, 1, 10, []);                // serving but no lines at all
 
@@ -126,7 +147,7 @@ class ShardB2AttributionTest extends TestCase
         }
     }
 
-    public function test_allocation_capacity_counts_prepared_move_preoccupancy(): void
+    public function test_allocation_ignores_prepared_move_preoccupancy(): void
     {
         $this->activate();
         $this->shard(2, 1, 1, [1, 2]);
@@ -136,12 +157,8 @@ class ShardB2AttributionTest extends TestCase
             'state' => 'prepared', 'prepared_at' => time(), 'actor' => 'system',
         ]);
         $u = $this->userModel(null);
-        try {
-            $this->service()->ensureAttributionForAdminAssignment($u, Plan::find(3), 'system');
-            $this->fail('expected no_candidate');
-        } catch (ShardException $e) {
-            $this->assertSame('no_candidate', $e->reason);
-        }
+        $result = $this->service()->ensureAttributionForAdminAssignment($u, Plan::find(3), 'system');
+        $this->assertSame(2, $result['shard_id']);
     }
 
     public function test_plan5_requires_vip_exclusive_line_plan3_does_not(): void
@@ -443,12 +460,7 @@ class ShardB2AttributionTest extends TestCase
     public function test_change_shard_status_transitions_and_guards(): void
     {
         $id = $this->shard(2, 0, null, [1, 2]);
-        try {
-            $this->service()->changeShardStatus($id, 1, 'admin:1');
-            $this->fail('uncalibrated shard must not enter service');
-        } catch (\DomainException) {
-        }
-        $this->service()->setShardCapacity($id, 10, 'admin:1');
+        $this->assertNull(ServerShard::find($id)->capacity);
         $this->service()->changeShardStatus($id, 1, 'admin:1');
         $this->assertSame(1, (int) ServerShard::find($id)->status);
 

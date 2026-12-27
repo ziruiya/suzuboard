@@ -258,12 +258,7 @@ class ShardB4AdminTest extends TestCase
     {
         $this->shardRow(1, 0, null);
         $lifecycle = app(ShardLifecycleService::class);
-        try {
-            $lifecycle->changeStatus(1, ServerShard::STATUS_SERVING, 'admin:1');
-            $this->fail('expected DomainException for uncalibrated capacity');
-        } catch (\DomainException) {
-        }
-        app(ShardAttributionService::class)->setShardCapacity(1, 5, 'admin:1');
+        $this->assertNull(ServerShard::find(1)->capacity);
         $lifecycle->changeStatus(1, ServerShard::STATUS_SERVING, 'admin:1');
         $this->assertSame(1, (int) ServerShard::find(1)->status);
         $lifecycle->changeStatus(1, ServerShard::STATUS_EXIT_ONLY, 'admin:1');
@@ -602,11 +597,9 @@ class ShardB4AdminTest extends TestCase
         $newId = $resp->json('data.shard.id');
 
         $resp = $this->postJson($base . '/' . $newId . '/status', ['status' => 1]);
-        $resp->assertStatus(422); // uncalibrated capacity: coordination service refuses
+        $resp->assertOk()->assertJsonPath('data.shard.status', 1);
         $resp = $this->postJson($base . '/' . $newId . '/capacity', ['capacity' => 7]);
         $resp->assertOk()->assertJsonPath('data.shard.capacity', 7);
-        $resp = $this->postJson($base . '/' . $newId . '/status', ['status' => 1]);
-        $resp->assertOk()->assertJsonPath('data.shard.status', 1);
 
         $user = $this->userRow(['plan_id' => 3, 'expired_at' => $this->now + 1000, 'shard_id' => 1, 'shard_kind' => 1]);
         $resp = $this->postJson($base . '/users/' . $user->id . '/move', ['to_shard_id' => (int) $newId]);
@@ -640,7 +633,7 @@ class ShardB4AdminTest extends TestCase
     {
         $this->adminActing();
         // Paid order created pre-activation; activation strands it
-        // (no calibrated shard), open() records the exception.
+        // (no qualifying shard), open() records the exception.
         $user = $this->userRow([
             'plan_id' => 4, 'group_id' => 1, 'transfer_enable' => 1,
             'expired_at' => $this->now + 7200, 'shard_id' => null, 'shard_kind' => 2,
