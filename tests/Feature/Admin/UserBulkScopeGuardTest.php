@@ -181,10 +181,13 @@ class UserBulkScopeGuardTest extends TestCase
             ->assertOk()->assertJsonPath('data', true);
         $this->assertTrue((bool) $first->refresh()->banned);
         $this->assertTrue((bool) $second->refresh()->banned);
-        // F-TP-01-09: scope 'all' has no operator exemption — the acting
-        // admin is inside the affected set and is banned as well. Pinning
-        // the self-lock behaviour so a regression either way is visible.
-        $this->assertTrue((bool) $this->admin->refresh()->banned);
+        // F-TP-01-09 re-pinned per rereview verdict B (R2-P2-048,
+        // F-P-09-16): the bulk-ban builder always excludes admins and
+        // the operator, so scope 'all' bans every ordinary user but
+        // can never lock the acting admin (or any admin) out. The
+        // operator-state assertion F-TP-01-09 asked for is exactly
+        // this assertFalse on the acting admin.
+        $this->assertFalse((bool) $this->admin->refresh()->banned);
     }
 
     public function test_bulk_endpoints_reject_non_admin_and_guest_callers(): void

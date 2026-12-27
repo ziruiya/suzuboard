@@ -124,9 +124,14 @@ class UserFilteredScopeAndSortingTest extends TestCase
             ->assertOk()->assertJsonPath('data', true);
         $this->assertTrue((bool) $first->refresh()->banned);
         $this->assertTrue((bool) $second->refresh()->banned);
-        // F-TP-01-10: same self-ban blind spot as F-TP-01-09 — scope 'all'
-        // includes the acting admin; pin the complete affected set.
-        $this->assertTrue((bool) $this->admin->refresh()->banned);
+        // F-TP-01-10 re-pinned per rereview verdict B (R2-P2-048,
+        // F-P-09-16): same adjudicated semantics as F-TP-01-09 — the
+        // bulk ban excludes admins and the operator, so the complete
+        // affected set here is first + second and the acting admin
+        // stays unbanned. (The sendMail scope 'all' count above,
+        // which does include the admin, is outside verdict B and is
+        // deliberately untouched.)
+        $this->assertFalse((bool) $this->admin->refresh()->banned);
     }
 
     public static function credentialSortPayloads(): array

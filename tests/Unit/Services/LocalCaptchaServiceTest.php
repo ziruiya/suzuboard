@@ -59,12 +59,14 @@ class LocalCaptchaServiceTest extends TestCase
         // the challenge id over a 6-char code, so it is deliberately
         // not reversible from a cache snapshot; the rendered image is
         // the only place the code exists outside the service.
-        $challenge = $this->service->issue();
+        // C1: the recovery runs through
+        // issueChallengeWithProvenImageCode() - same recovery, but
+        // the decoded code is HMAC-proven before use, so this round
+        // trip no longer rides on the template decoder winning its
+        // per-code bet against the hardened renderer.
+        [$challenge, $code] = $this->issueChallengeWithProvenImageCode();
         $stored = Cache::get(CacheKey::get('LOCAL_CAPTCHA_CHALLENGE', $challenge['id']));
         $this->assertIsString($stored);
-        $png = base64_decode(substr($challenge['image'], strlen('data:image/png;base64,')), true);
-        $this->assertNotFalse($png);
-        $code = $this->decodeRenderedCode($png);
         $this->assertSame(LocalCaptchaService::CODE_LENGTH, strlen($code), 'issued challenge code must be recoverable from its rendered image');
         $this->assertSame(LocalCaptchaService::RESULT_OK, $this->service->verify($challenge['id'], strtolower($code)));
         // Consumed by the successful attempt.
@@ -145,11 +147,14 @@ class LocalCaptchaServiceTest extends TestCase
         // against the service's embedded font), so the stored hash is
         // proven to belong to the code the image actually shows - a
         // hash of anything else fails verify() here.
-        $challenge = $this->service->issue();
-        $png = base64_decode(substr($challenge['image'], strlen('data:image/png;base64,')), true);
-        $this->assertNotFalse($png);
-
-        $code = $this->decodeRenderedCode($png);
+        // C1 (rereview verdict): the template decoder is probabilistic
+        // against the F-P-21-13 hardened renderer - the rereview probe
+        // measured 21 of 60 known codes misread - so a bare decode
+        // made this test a coin flip. The challenge below comes from
+        // issueChallengeWithProvenImageCode(): the decode is accepted
+        // only when it reproduces the stored HMAC, so the round trip
+        // asserted here is deterministic at full proposition strength.
+        [$challenge, $code] = $this->issueChallengeWithProvenImageCode();
         $this->assertSame(LocalCaptchaService::CODE_LENGTH, strlen($code));
 
         $stored = Cache::get(CacheKey::get('LOCAL_CAPTCHA_CHALLENGE', $challenge['id']));
@@ -162,6 +167,47 @@ class LocalCaptchaServiceTest extends TestCase
             $stored
         );
         $this->assertSame(LocalCaptchaService::RESULT_OK, $this->service->verify($challenge['id'], strtolower($code)));
+    }
+
+    /**
+     * Issue a challenge and recover the code rendered in its image,
+     * with the recovery proven correct before it is used.
+     * decodeRenderedCode() is a template matcher running against a
+     * renderer that was deliberately hardened against template
+     * decoding (F-P-21-13); the rereview probe measured it misreading
+     * at least one glyph on 21 of 60 known codes. A misread code can
+     * never reproduce the stored HMAC, so the stored value serves as
+     * a ground-truth oracle: re-issue a fresh challenge until the
+     * decoded code reproduces it. The bound is 10 attempts - a fully
+     * correct decode is the ~65% case, so ten consecutive misses have
+     * probability on the order of 0.35^10. The returned code is
+     * therefore known with certainty, and callers assert the full
+     * issue() -> verify() round trip on it unchanged.
+     */
+    private function issueChallengeWithProvenImageCode(): array
+    {
+        for ($attempt = 0; $attempt < 10; $attempt++) {
+            $challenge = $this->service->issue();
+            $png = base64_decode(substr($challenge['image'], strlen('data:image/png;base64,')), true);
+            if ($png === false) {
+                continue;
+            }
+            try {
+                $code = $this->decodeRenderedCode($png);
+            } catch (\Throwable $ignored) {
+                // A glyph fell below the decoder's own ambiguity
+                // floor: this challenge yields no proven code.
+                continue;
+            }
+            if (strlen($code) !== LocalCaptchaService::CODE_LENGTH) {
+                continue;
+            }
+            $stored = Cache::get(CacheKey::get('LOCAL_CAPTCHA_CHALLENGE', $challenge['id']));
+            if ($stored === hash_hmac('sha256', $challenge['id'] . ':' . strtoupper($code), (string) config('app.key'))) {
+                return [$challenge, $code];
+            }
+        }
+        $this->fail('no provable image code within 10 issued challenges');
     }
 
     /**

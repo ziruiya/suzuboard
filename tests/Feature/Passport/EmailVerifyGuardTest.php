@@ -144,10 +144,16 @@ class EmailVerifyGuardTest extends TestCase
         // F-TP-13-09: after the 90s window lapses the anomaly counter
         // restarts — one more rejected challenge counts as 1 (not 3),
         // does not flip a second time and writes no second audit row.
+        // C1 re-pin per rereview verdict A (R2-P2-056 ruling 2): that
+        // next attempt is itself what lazily restores the pre-flip
+        // mode once the window has expired (F-P-18-06), so after the
+        // send the mode is 'local' again — not 'turnstile' — and the
+        // restore leaves its own AUTO_RECOVER audit row.
         $this->send('a@one.example')->assertStatus(400);
         $this->assertSame(1, Cache::get(CacheKey::get('APP_EMAIL_VERIFY_ANOMALY_RATE_LIMIT', 'ALL')));
-        $this->assertSame('turnstile', CaptchaService::appCaptchaMode());
+        $this->assertSame('local', CaptchaService::appCaptchaMode());
         $this->assertCount(1, AdminAuditLog::where('action', EmailVerifyGuardService::AUDIT_ACTION_AUTO_FLIP)->get());
+        $this->assertCount(1, AdminAuditLog::where('action', EmailVerifyGuardService::AUDIT_ACTION_AUTO_RECOVER)->get());
     }
 
     public function test_anomaly_tripwire_does_not_flip_when_already_turnstile(): void
