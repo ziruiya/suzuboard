@@ -172,8 +172,28 @@ namespace Tests\Feature\Payment {
         // ---------------- D-P1-15: controller requires the evidence ----------------
 
 
+        // R3 (F3): callHandle bootstraps the plugin row itself; a
+        // Payment-only gateway row is the correct fixture here (the
+        // trait's makeEpayGateway also creates the plugin row, which
+        // collides with callHandle's own plugin forceCreate).
+        private function makeGatewayRow(): \App\Models\Payment
+        {
+            return \App\Models\Payment::forceCreate([
+                'uuid' => 'p1rowuuid00000000000000000001',
+                'payment' => 'EPay',
+                'name' => 'receipt gateway',
+                'enable' => 1,
+                'config' => json_encode([
+                    'url' => 'https://pay.example.com', 'pid' => '1001',
+                    'key' => 'epay-secret', 'type' => 'alipay',
+                ]),
+                'created_at' => time(), 'updated_at' => time(),
+            ]);
+        }
+
         public function test_handle_fails_closed_when_amount_evidence_missing(): void
         {
+            $this->makeGatewayRow();
             $order = $this->makeOrder($this->makeUser(), $this->makePlan());
 
             $result = $this->callHandle($order, 'CB-NO-AMOUNT', ['paid_currency' => 'CNY']);
@@ -184,6 +204,7 @@ namespace Tests\Feature\Payment {
 
         public function test_query_uses_contract_when_callback_currency_missing(): void
         {
+            $this->makeGatewayRow();
             $order = $this->makeOrder($this->makeUser(), $this->makePlan());
 
             $result = $this->callHandle($order, 'CB-NO-CURRENCY', ['paid_amount_cents' => 2900]);

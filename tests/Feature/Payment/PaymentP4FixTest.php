@@ -359,7 +359,7 @@ namespace Tests\Feature\Payment {
                 'password' => 'fake-gateway-password-' . bin2hex(random_bytes(6)),
             ];
             $nestedSecret = 'fake-nested-secret-' . bin2hex(random_bytes(6));
-            Payment::create([
+            Payment::forceCreate([
                 'uuid' => 'p4fetchuuid0000000000000000001',
                 'payment' => 'EPay',
                 'name' => 'P4 fetch redaction',

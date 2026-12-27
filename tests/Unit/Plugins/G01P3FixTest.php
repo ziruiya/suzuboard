@@ -207,10 +207,15 @@ class G01P3FixTest extends TestCase
 
     private function coinpaymentsSigned(array $params, array $omitFromSign = []): array
     {
-        $signParams = $params;
-        ksort($signParams);
-        $request = stripslashes(http_build_query($signParams));
+        // DA-14 combination form (009 raw-body HMAC + request
+        // rebinding), same construction PaymentClosureTest pins:
+        // CoinPayments signs the RAW POST body byte for byte in the
+        // sender's original field order — no ksort, no re-serialize —
+        // and production verifies against request()->getContent(),
+        // so the signed body is bound as the current request content.
+        $request = http_build_query($params);
         $GLOBALS['__coinpayments_headers'] = ['Hmac' => hash_hmac('sha512', $request, 'ipn-secret')];
+        $this->app->instance('request', Request::create('/notify', 'POST', [], [], [], [], $request));
         return $params;
     }
 

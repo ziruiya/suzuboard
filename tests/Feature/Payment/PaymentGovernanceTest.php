@@ -163,7 +163,16 @@ class PaymentGovernanceTest extends VerificationCase
         $this->notifyGateway()->assertOk();
         $this->order = $this->newOrder();
         OrderPaymentAttempt::create(['order_id' => $this->order->id, 'payment_id' => $this->payment->id, 'payable_cents' => 3000]);
+        // R3 adjudication (test-side pin): the fallback scenario is
+        // "the paid amount matches an EARLIER attempt, not the latest
+        // one". The DB-06 fake derives its amount from the latest
+        // attempt, which would silently re-aim this scenario at the
+        // 3000 attempt and classify VERIFIED; pin the upstream amount
+        // to the original attempt's 29.00 (the baseline fake's frozen
+        // amount) via the reply override the fake honours first.
+        $this->reply = ['money' => '29.00'];
         $this->notifyGateway()->assertOk();
+        $this->reply = [];
         $balance = $this->newOrder();
         $balance->forceFill(['status' => Order::STATUS_COMPLETED, 'paid_at' => time(), 'callback_no' => $balance->trade_no])->save();
         Artisan::call('payment:monthly-report ' . date('Y-m'));

@@ -109,6 +109,28 @@ class MoneyBatch1FixTest extends TestCase
         ], $overrides));
     }
 
+    // R3 (F3): callHandle bootstraps the EPay plugin row itself, so
+    // receipt tests must build ONLY the gateway row — makeEpayGateway()
+    // also creates the plugin row and callHandle's own forceCreate
+    // then dies on the v2_plugins.code unique index.
+    private function makeGatewayRow(): Payment
+    {
+        return Payment::forceCreate([
+            'uuid' => 'money1rowuuid0000000000000001',
+            'payment' => 'EPay',
+            'name' => 'receipt gateway',
+            'enable' => 1,
+            'config' => json_encode([
+                'url' => 'https://pay.example.com',
+                'pid' => '1001',
+                'key' => 'epay-secret',
+                'type' => 'alipay',
+            ]),
+            'created_at' => time(),
+            'updated_at' => time(),
+        ]);
+    }
+
     private function makeEpayGateway(): Payment
     {
         Plugin::forceCreate([
@@ -325,6 +347,7 @@ class MoneyBatch1FixTest extends TestCase
 
     public function test_receipt_without_verifiable_amount_is_not_recorded_and_fails(): void
     {
+        $this->makeGatewayRow();
         $user = $this->makeUser();
         $plan = $this->makePlan();
         $order = $this->makeOrder($user, $plan);
@@ -375,6 +398,7 @@ class MoneyBatch1FixTest extends TestCase
 
     public function test_cancelled_receipt_uses_contract_currency(): void
     {
+        $this->makeGatewayRow();
         $order = $this->makeOrder($this->makeUser(), $this->makePlan());
         $this->assertTrue((new OrderService($order))->cancel());
         $this->assertTrue($this->callHandle($order, 'CB-NO-CURRENCY', ['paid_amount_cents' => 2900]));
@@ -438,6 +462,7 @@ class MoneyBatch1FixTest extends TestCase
 
     public function test_receipt_save_returning_false_fails_the_callback_acknowledgement(): void
     {
+        $this->makeGatewayRow();
         $user = $this->makeUser();
         $plan = $this->makePlan();
         $order = $this->makeOrder($user, $plan);
@@ -469,6 +494,7 @@ class MoneyBatch1FixTest extends TestCase
 
     public function test_concurrent_second_receipt_decides_from_locked_reread_not_caller_snapshot(): void
     {
+        $this->makeGatewayRow();
         $user = $this->makeUser();
         $plan = $this->makePlan();
         $order = $this->makeOrder($user, $plan);

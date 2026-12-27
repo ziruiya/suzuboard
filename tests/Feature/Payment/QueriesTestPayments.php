@@ -131,7 +131,6 @@ trait QueriesTestPayments
     private function callHandle(Order $order, string $callbackNo, array $verify, ?int $paymentId = null): bool
     {
         $payment = $this->resolveGateway($paymentId, $order);
-        $this->expectQueryFor($payment, $order->trade_no);
         // F-TP-14-29: only substitute the fixture config when the stored
         // config lacks the keys the query path needs; a complete stored
         // config must be exercised as stored, otherwise config parsing
@@ -141,6 +140,13 @@ trait QueriesTestPayments
             $payment->config = ['pid' => '1001', 'type' => 'alipay', 'url' => 'https://example.test', 'key' => 'fiction'];
             $payment->save();
         }
+        // R3 (F3/F5 adjudication): the expected query must be derived
+        // from the EFFECTIVE config the query path will use. Snapshotting
+        // it before the substitution above read the pre-substitution
+        // (possibly empty) stored config, so every callHandle case whose
+        // gateway row carried an incomplete config failed validation
+        // with pid/key/url mismatches against a correctly built request.
+        $this->expectQueryFor($payment, $order->trade_no);
         OrderPaymentAttempt::firstOrCreate(['order_id' => $order->id, 'payment_id' => $payment->id],
             ['payable_cents' => $order->total_amount + $order->handling_amount]);
         if (!$this->queryFaked) {

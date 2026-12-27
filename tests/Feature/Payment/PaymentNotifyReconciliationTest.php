@@ -172,6 +172,15 @@ class PaymentNotifyReconciliationTest extends TestCase
 
     public function test_callback_currency_cannot_override_query_contract(): void
     {
+        // R3 (F3): Payment-only gateway row — callHandle bootstraps
+        // the plugin row itself (see MoneyBatch1FixTest::makeGatewayRow).
+        Payment::forceCreate([
+            'uuid' => 'notifyrowuuid0000000000000001', 'payment' => 'EPay', 'name' => 'receipt gateway',
+            'enable' => 1,
+            'config' => json_encode(['url' => 'https://pay.example.com', 'pid' => '1001',
+                'key' => 'epay-secret', 'type' => 'alipay']),
+            'created_at' => time(), 'updated_at' => time(),
+        ]);
         $order = $this->makeOrder($this->makeUser(), $this->makePlan());
         $this->assertTrue($this->callHandle($order, 'CB-X', ['paid_amount_cents' => 2900, 'paid_currency' => 'USD']));
         $this->assertDatabaseHas('suzu_payment_verification_events', ['currency_contract' => 'CNY']);
@@ -196,7 +205,7 @@ class PaymentNotifyReconciliationTest extends TestCase
         // the keys the query path needs.
         // Created directly (no Plugin row): callHandle bootstraps the
         // plugin itself, as in its other call sites.
-        $gateway = Payment::create([
+        $gateway = Payment::forceCreate([
             'uuid' => 'paytestuuid0000000000000000099',
             'payment' => 'EPay',
             'name' => 'stored config gateway',
@@ -217,7 +226,7 @@ class PaymentNotifyReconciliationTest extends TestCase
         // no explicit selection, the trait must fail loudly instead of
         // silently testing whichever row happens to be first.
         $this->makeEpayGateway();
-        Payment::create([
+        Payment::forceCreate([
             'uuid' => 'paytestuuid00000000000000000002',
             'payment' => 'EPay',
             'name' => 'second gateway',

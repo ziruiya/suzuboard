@@ -192,7 +192,7 @@ class R2P3050P07FixTest extends TestCase
 
     private function makePayment(array $over = []): Payment
     {
-        return Payment::create(array_merge([
+        return Payment::forceCreate(array_merge([
             'uuid' => Str::random(8), 'payment' => 'EPay', 'name' => '测试支付',
             'enable' => 1, 'config' => ['url' => 'https://pay.example.test'],
         ], $over));

@@ -165,7 +165,7 @@ class DuplicateUpstreamOrderTest extends TestCase
 
     public function test_checkout_reuses_attempt_until_the_quote_changes(): void
     {
-        $payment = Payment::create([
+        $payment = Payment::forceCreate([
             'uuid' => 'dupcheckout0000000000000000001', 'payment' => 'EPay', 'name' => '易支付测试',
             'enable' => 1, 'handling_fee_fixed' => 100,
             'config' => json_encode(['url' => 'https://pay.example.com', 'pid' => '1001',

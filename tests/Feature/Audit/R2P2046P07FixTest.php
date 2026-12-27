@@ -212,7 +212,7 @@ class R2P2046P07FixTest extends TestCase
             'totally_unknown_field' => 'fake-unknown-hh88',
             'nested_blob' => ['inner_note' => 'fake-nested-ii99', 'api_secret' => 'fake-nested-jj00'],
         ];
-        Payment::create([
+        Payment::forceCreate([
             'uuid' => 'r2046uuid00000000000000000001',
             'payment' => 'EPay',
             'name' => 'R2046 redaction',

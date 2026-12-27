@@ -383,7 +383,7 @@ class R2P3070P26Test extends TestCase
 
     private function makeEpayGateway2(): \App\Models\Payment
     {
-        return \App\Models\Payment::create([
+        return \App\Models\Payment::forceCreate([
             'uuid' => 'paytestuuid00000000000000000002',
             'payment' => 'EPay',
             'name' => 'second gateway',
@@ -411,7 +411,7 @@ class R2P3070P26Test extends TestCase
 
     public function test_f19_mgate_form_does_not_echo_app_secret(): void
     {
-        \App\Models\Plugin::create([
+        \App\Models\Plugin::forceCreate([
             'name' => 'Mgate', 'code' => 'mgate', 'version' => '1.0.0',
             'is_enabled' => true, 'type' => \App\Models\Plugin::TYPE_PAYMENT,
         ]);
@@ -420,7 +420,7 @@ class R2P3070P26Test extends TestCase
         $prop->setAccessible(true);
         $prop->setValue($manager, false);
         $manager->initializeEnabledPlugins();
-        $payment = \App\Models\Payment::create([
+        $payment = \App\Models\Payment::forceCreate([
             'uuid' => 'paytestuuid00000000000000000003',
             'payment' => 'MGate', 'name' => 'mgate test', 'enable' => 1,
             'config' => json_encode([

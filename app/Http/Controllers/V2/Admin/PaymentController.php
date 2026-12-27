@@ -138,7 +138,7 @@ class PaymentController extends Controller
                     unset($config[$field]);
                     continue;
                 }
-                if ($visibleFields !== null && !in_array($name, $visibleFields, true)) {
+                if ($visibleFields !== null && !in_array($field, $visibleFields, true)) {
                     unset($config[$field]);
                     continue;
                 }

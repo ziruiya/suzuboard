@@ -645,8 +645,23 @@ class MoneyP2FixTest extends TestCase
         $this->assertSame('TXN-ATTEMPT-A', $attemptA->callback_no);
     }
 
+    // R3 (F3): receipt tests exercise callHandle, whose gateway
+    // resolution (F-TP-14-28) requires an explicit or single gateway;
+    // these tests used to rely on an ambient row that was never built.
+    private function makeReceiptGateway(): Payment
+    {
+        return Payment::forceCreate([
+            'uuid' => 'p2receiptgateway00000000000001', 'payment' => 'EPay', 'name' => 'receipt gateway',
+            'enable' => 1,
+            'config' => json_encode(['url' => 'https://pay.example.com', 'pid' => '1001',
+                'key' => 'epay-secret', 'type' => 'alipay']),
+            'created_at' => time(), 'updated_at' => time(),
+        ]);
+    }
+
     public function test_second_receipt_on_paid_order_is_recorded(): void
     {
+        $this->makeReceiptGateway();
         $user = $this->makeUser();
         $plan = $this->makePlan();
         $order = $this->makeOrder($user, $plan, [
@@ -684,6 +699,7 @@ class MoneyP2FixTest extends TestCase
 
     public function test_receipt_callback_no_reused_on_another_order_is_refused(): void
     {
+        $this->makeReceiptGateway();
         $user = $this->makeUser();
         $plan = $this->makePlan();
         $orderA = $this->makeOrder($user, $plan, [
@@ -718,6 +734,7 @@ class MoneyP2FixTest extends TestCase
 
     public function test_receipt_replay_with_different_amount_is_refused(): void
     {
+        $this->makeReceiptGateway();
         $user = $this->makeUser();
         $plan = $this->makePlan();
         $order = $this->makeOrder($user, $plan, [
@@ -752,6 +769,7 @@ class MoneyP2FixTest extends TestCase
 
     public function test_receipt_replay_checks_stored_currency_against_query_contract(): void
     {
+        $this->makeReceiptGateway();
         $order = $this->makeOrder($this->makeUser(), $this->makePlan(), [
             'status' => Order::STATUS_COMPLETED, 'callback_no' => 'TXN-FIRST', 'paid_at' => time(),
         ]);
