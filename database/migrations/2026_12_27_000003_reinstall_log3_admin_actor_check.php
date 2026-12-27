@@ -31,6 +31,18 @@ use Illuminate\Support\Facades\Schema;
  * BEFORE any DDL, with the offending count. Any other driver aborts
  * loudly instead of silently skipping.
  *
+ * MySQL 5.7 correction (fix-round2 deployment-blocker fix,
+ * 2026-12-28): a CHECK constraint is parsed and silently DISCARDED
+ * by MySQL < 8.0.16 - on the production engine (5.7.44) the MySQL
+ * arm as originally written installed nothing at all (behavioral
+ * probe: an 'admin' row with a NULL actor_id was accepted and
+ * information_schema showed no constraint). The MySQL arm therefore
+ * ALSO installs BEFORE INSERT / BEFORE UPDATE triggers that SIGNAL
+ * SQLSTATE '45000' on violation, so the guard is real on 5.7 and
+ * 8.0 alike; on 8.0 the CHECK and the triggers coexist and reject
+ * identically. down() removes both, and only drops the CHECK when
+ * it actually exists (5.7 has no DROP CHECK syntax to offer).
+ *
  * Header answers (database/migrations/README.md checklist):
  * 1. Copy field reconciliation: no copy, no transform, no writes
  *    to existing rows - a constraint install only.
@@ -73,6 +85,21 @@ return new class extends Migration
             if ((int) ($exists->c ?? 0) === 0) {
                 DB::statement("ALTER TABLE `log3_access_audit` ADD CONSTRAINT `" . self::NAME . "` CHECK (actor_type <> 'admin' OR (actor_id IS NOT NULL AND actor_id <> ''))");
             }
+            // MySQL < 8.0.16 discards the CHECK above at parse time, so
+            // the guard is ALSO installed as SIGNAL triggers - the
+            // enforcement form the SQLite arm below uses. Idempotent
+            // by trigger name; on 8.0 both layers coexist.
+            $triggers = collect(DB::select(
+                'SELECT TRIGGER_NAME AS name FROM information_schema.TRIGGERS '
+                . 'WHERE TRIGGER_SCHEMA = DATABASE() AND EVENT_OBJECT_TABLE = ? AND TRIGGER_NAME IN (?, ?)',
+                [self::TABLE, self::NAME . '_ins', self::NAME . '_upd']
+            ))->pluck('name')->all();
+            if (!in_array(self::NAME . '_ins', $triggers, true)) {
+                DB::statement("CREATE TRIGGER `" . self::NAME . "_ins` BEFORE INSERT ON `" . self::TABLE . "` FOR EACH ROW BEGIN IF NEW.actor_type = 'admin' AND (NEW.actor_id IS NULL OR NEW.actor_id = '') THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'log3_access_audit_admin_actor_ck violated'; END IF; END");
+            }
+            if (!in_array(self::NAME . '_upd', $triggers, true)) {
+                DB::statement("CREATE TRIGGER `" . self::NAME . "_upd` BEFORE UPDATE ON `" . self::TABLE . "` FOR EACH ROW BEGIN IF NEW.actor_type = 'admin' AND (NEW.actor_id IS NULL OR NEW.actor_id = '') THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'log3_access_audit_admin_actor_ck violated'; END IF; END");
+            }
         } elseif ($driver === 'sqlite') {
             $installed = collect(DB::select(
                 "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? AND name IN (?, ?)",
@@ -99,8 +126,18 @@ return new class extends Migration
 
         $driver = Schema::getConnection()->getDriverName();
         if ($driver === 'mysql') {
-            // migration-guard: exempt - down() drops only the CHECK constraint this same migration's up() installed; it destroys no rows or columns | approval: fix-round2 rework R6 chief-review disposition 2026-12-28
-            DB::statement('ALTER TABLE `log3_access_audit` DROP CHECK `' . self::NAME . '`');
+            // migration-guard: exempt - down() drops only the triggers this same migration's up() installed; they destroy no rows or columns | approval: fix-round2 deployment-blocker fix (2026-12-28)
+            DB::statement('DROP TRIGGER IF EXISTS `' . self::NAME . '_ins`');
+            // migration-guard: exempt - down() drops only the triggers this same migration's up() installed; they destroy no rows or columns | approval: fix-round2 deployment-blocker fix (2026-12-28)
+            DB::statement('DROP TRIGGER IF EXISTS `' . self::NAME . '_upd`');
+            $exists = DB::selectOne(
+                'SELECT COUNT(*) AS c FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = ? AND CONSTRAINT_NAME = ? AND CONSTRAINT_TYPE = \'CHECK\'',
+                [self::TABLE, self::NAME]
+            );
+            if ((int) ($exists->c ?? 0) > 0) {
+                // migration-guard: exempt - down() drops only the CHECK constraint this same migration's up() installed; it destroys no rows or columns | approval: fix-round2 rework R6 chief-review disposition 2026-12-28
+                DB::statement('ALTER TABLE `log3_access_audit` DROP CHECK `' . self::NAME . '`');
+            }
         } elseif ($driver === 'sqlite') {
             // migration-guard: exempt - down() drops only the triggers this same migration's up() installed; they destroy no rows or columns | approval: fix-round2 rework R6 chief-review disposition 2026-12-28
             DB::statement('DROP TRIGGER IF EXISTS `' . self::NAME . '_ins`');
