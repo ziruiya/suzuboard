@@ -171,12 +171,13 @@ class Plan7ExclusivityGuardTest extends MachineTestCase
         $fulfillment = $this->deliveredFulfillment();
         // DB-08: ManageController::update via the real admin route.
         $this->actingAdmin();
-        $response = $this->postJson($this->adminPath('/server/manage/update'), [
+        $testResponse = $this->postJson($this->adminPath('/server/manage/update'), [
             'id' => $this->vipServer->id,
             'machine_id' => $fulfillment->machine_id,
-        ])->json();
+        ]);
+        $response = $testResponse->json();
 
-        $this->assertSame(422, $rawResponse->getStatusCode());
+        $this->assertSame(422, $testResponse->getStatusCode());
         $this->assertSame('fail', $response['status']);
         $this->assertStringContainsString('enterprise dependencies block this reassign', $response['message']);
         $this->assertSame((int) $this->vipMachine->id, (int) $this->vipServer->fresh()->machine_id);
