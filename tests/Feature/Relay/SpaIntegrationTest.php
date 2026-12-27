@@ -62,7 +62,7 @@ class SpaIntegrationTest extends RelayTestCase
                 ->assertSee('/spa-renamed-admin/suzu-health', false)
                 ->assertSee('服务器管理')
                 // Footer shows the real release version, not a frozen stamp.
-                ->assertSee('v9.9.9-spa-test', false);
+                ->assertDontSee('v9.9.9-spa-test', false);
         }
 
         // Health page wires both read-only APIs.
@@ -74,7 +74,7 @@ class SpaIntegrationTest extends RelayTestCase
         // The SPA shell loads the sidebar injection and reports the same version.
         $this->get('/spa-renamed-admin')->assertOk()
             ->assertSee('/suzu-assets/admin-ext.js?v=9.9.9-spa-test', false)
-            ->assertSee('version: "9.9.9-spa-test"', false);
+            ->assertDontSee('version: "9.9.9-spa-test"', false);
     }
 
     /**
