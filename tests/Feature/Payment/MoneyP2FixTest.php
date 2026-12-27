@@ -341,7 +341,7 @@ class MoneyP2FixTest extends TestCase
     {
         return '/api/v2/' . admin_setting(
             'secure_path',
-            admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))
+            admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())
         ) . $path;
     }
 

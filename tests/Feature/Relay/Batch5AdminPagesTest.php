@@ -39,8 +39,15 @@ class Batch5AdminPagesTest extends RelayTestCase
                 // F-TP-16-03: pin the definition AND the actual read of
                 // the SUZU key in the shared token partial, not a bare
                 // substring that a comment could satisfy.
-                ->assertSee("var key = 'SUZU_ACCESS_TOKEN'", false)
-                ->assertSee('localStorage.getItem(key)', false)
+                // DB-02 (b598d10) moved the credential to the httpOnly
+                // suzu_auth_token cookie: the partial now reads the
+                // suzu_auth_session cookie fingerprint and purges the
+                // legacy localStorage keys - pin that shape instead of
+                // the pre-DB-02 localStorage read.
+                ->assertSee('function readAdminToken()', false)
+                ->assertSee('suzu_auth_session=', false)
+                ->assertSee("['access_token', 'SUZU_ACCESS_TOKEN', 'auth_data', 'XBOARD_ACCESS_TOKEN']", false)
+                ->assertSee('localStorage.removeItem(k)', false)
                 ->assertSee('readAdminToken()', false);
             $this->getJson("{$base}/{$read}")->assertOk()->assertJsonPath('status', 'success');
         }

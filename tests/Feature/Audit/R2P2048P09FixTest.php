@@ -46,8 +46,8 @@ class R2P2048P09FixTest extends TotpTestCase
 
     public function test_reset_without_or_with_wrong_actor_code_keeps_target_credential(): void
     {
-        $actor = $this->makeUser();
-        $target = $this->makeUser();
+        $actor = $this->makeUser(['is_admin' => 1]);
+        $target = $this->makeUser(['is_admin' => 1]);
         $this->enroll($actor);
         $this->enroll($target);
         (new TotpService())->generateSet($target);
@@ -65,9 +65,9 @@ class R2P2048P09FixTest extends TotpTestCase
     public function test_reset_with_actor_totp_code_and_with_actor_recovery_code_succeeds_and_logs(): void
     {
         Log::spy();
-        $actor = $this->makeUser();
-        $target = $this->makeUser();
-        $second = $this->makeUser();
+        $actor = $this->makeUser(['is_admin' => 1]);
+        $target = $this->makeUser(['is_admin' => 1]);
+        $second = $this->makeUser(['is_admin' => 1]);
         $this->enroll($actor);
         $this->enroll($target);
         $this->enroll($second);
@@ -90,8 +90,8 @@ class R2P2048P09FixTest extends TotpTestCase
 
     public function test_reset_actor_without_enabled_totp_cannot_reset_and_attempts_are_rate_limited(): void
     {
-        $actor = $this->makeUser(); // never enrolled: no second factor exists
-        $target = $this->makeUser();
+        $actor = $this->makeUser(['is_admin' => 1]); // never enrolled: no second factor exists
+        $target = $this->makeUser(['is_admin' => 1]);
         $this->enroll($target);
         $base = $this->totpBase($actor);
 

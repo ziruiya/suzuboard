@@ -22,7 +22,7 @@ class R2P2045P06FixTest extends TestCase
         parent::setUp();
         $this->admin = '/api/v2/' . admin_setting(
             'secure_path',
-            admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))
+            admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())
         );
         $this->adminUser = User::forceCreate([
             'email' => 'r2p2045-admin@example.test', 'password' => 'fixture',

@@ -126,7 +126,7 @@ class A018UserDestroyFundGateTest extends TestCase
     {
         return '/api/v2/' . admin_setting(
             'secure_path',
-            admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))
+            admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())
         ) . $path;
     }
 
@@ -220,7 +220,7 @@ class A018UserDestroyFundGateTest extends TestCase
         // 5a. v2_commission_log row as buyer (user_id) and as inviter (invite_user_id)
         $uBuyerLog = $this->makeUser();
         $uInviterLog = $this->makeUser();
-        CommissionLog::create([
+        CommissionLog::forceCreate([
             'invite_user_id' => $uInviterLog->id,
             'user_id' => $uBuyerLog->id,
             'trade_no' => 'CL-TRADE-' . Str::random(8),
@@ -324,7 +324,7 @@ class A018UserDestroyFundGateTest extends TestCase
         $this->seedAuxiliaryRows($user);
 
         $order = $this->makeOrder($user, $plan, Order::STATUS_COMPLETED);
-        $commLog = CommissionLog::create([
+        $commLog = CommissionLog::forceCreate([
             'invite_user_id' => $inviter->id,
             'user_id' => $user->id,
             'trade_no' => $order->trade_no,

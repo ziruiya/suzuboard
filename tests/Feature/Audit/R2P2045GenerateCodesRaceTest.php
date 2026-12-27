@@ -46,7 +46,7 @@ class R2P2045GenerateCodesRaceTest extends TestCase
 
         $base = '/api/v2/' . admin_setting(
             'secure_path',
-            admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))
+            admin_setting('frontend_admin_path', \App\Support\AdminSecurePath::fallback())
         );
         $this->postJson($base . '/gift-card/generate-codes', [
             'template_id' => $templateId, 'count' => 1,
