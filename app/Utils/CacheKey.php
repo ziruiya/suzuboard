@@ -30,6 +30,7 @@ class CacheKey
         'PASSWORD_ERROR_LIMIT_IP' => '密码错误次数限制(按IP)',
         'USER_SESSIONS' => '用户session',
         'FORGET_REQUEST_LIMIT' => '找回密码次数限制',
+        'FORGET_REQUEST_LIMIT_IP' => '找回密码次数限制(按IP)',
         'GUEST_SUPPORT_CODE_ATTEMPTS' => '游客客服验证码尝试次数',
         'GUEST_SUPPORT_DOORBELL' => '游客客服回复提醒节流',
         'GUEST_SUPPORT_IP_RATE_LIMIT' => '游客客服来源频率限制'
