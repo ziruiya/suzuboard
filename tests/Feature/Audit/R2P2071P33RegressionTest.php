@@ -38,6 +38,11 @@ class R2P2071P33RegressionTest extends TestCase
     {
         parent::setUp();
         config(['app.key' => 'base64:' . base64_encode(random_bytes(32))]);
+        // R6/F4: reset the scoped Setting instance - it can latch a
+        // failed load attempted while RefreshDatabase was still
+        // migrating (settings table not yet present), after which the
+        // fail-closed traffic-reset policy gate reports unavailable.
+        $this->app->forgetScopedInstances();
     }
 
     private int $seq = 0;

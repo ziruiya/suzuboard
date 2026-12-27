@@ -87,7 +87,15 @@ class AccountPolicyTest extends TestCase
             $this->postJson('/' . $route->uri(), [
                 'name' => $name, 'payment' => 'EPay', 'config' => $payload,
             ])->assertOk();
-            $this->assertSame($payload, Payment::where('name', $name)->firstOrFail()->config);
+            // The merged Payment model casts config to array
+            // (R2-P2-052), so a JSON-string payload round-trips to its
+            // decoded array; the stored config must equal the payload
+            // in decoded form. The redaction assertions below are the
+            // finding's substance and are unchanged.
+            $this->assertSame(
+                is_string($payload) ? json_decode($payload, true, flags: JSON_THROW_ON_ERROR) : $payload,
+                Payment::where('name', $name)->firstOrFail()->config
+            );
             $log = AdminAuditLog::latest('id')->firstOrFail();
             $this->assertStringNotContainsString('batch3-test-secret', $log->request_data);
             $data = json_decode($log->request_data, true, flags: JSON_THROW_ON_ERROR);

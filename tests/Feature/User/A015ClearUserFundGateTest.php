@@ -11,6 +11,20 @@ class A015ClearUserFundGateTest extends TestCase
 {
     use RefreshDatabase;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // F4 preparation (same disposition as PlanCapacity /
+        // R2P2071 / R2P3058): SettingServiceProvider registers a
+        // scoped Setting instance; if it is first resolved while the
+        // settings table does not exist yet (migration window), its
+        // load() failure latches and TrafficResetService's fail-closed
+        // gate ("Traffic reset policy unavailable") fires for every
+        // UserObserver touch in the test. Drop scoped instances once
+        // migrations have completed so the next resolution re-reads.
+        $this->app->forgetScopedInstances();
+    }
+
     private function makeUnsubscribedUser(array $overrides = []): User
     {
         return User::forceCreate(array_merge([

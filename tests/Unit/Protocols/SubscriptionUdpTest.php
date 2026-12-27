@@ -10,10 +10,43 @@ use App\Protocols\QuantumultX;
 use App\Protocols\Stash;
 use App\Protocols\Surfboard;
 use App\Protocols\Surge;
+use Illuminate\Container\Container;
+use Illuminate\Support\Facades\Facade;
 use PHPUnit\Framework\TestCase;
 
 class SubscriptionUdpTest extends TestCase
 {
+    /**
+     * Order-dependence disposition (fix-round2 rework R6): this class
+     * extends the plain PHPUnit TestCase, but the YAML builders it drives
+     * construct protocol objects whose AbstractProtocol constructor runs
+     * HookManager::filter(), which resolves through the App facade --
+     * with no facade root the class errors standalone ("A facade root
+     * has not been set") and only passed in mixed runs because an
+     * earlier Feature test had left a booted application's facade root
+     * behind. HookManager only needs a container (an empty one yields
+     * no registered filters, so filter() returns its input unchanged),
+     * so give the facade a bare container for this class and clear it
+     * afterwards; the class is then green in any execution order.
+     */
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $container = new Container;
+        // The App facade's accessor is the 'app' binding itself; a bare
+        // container does not self-bind the way Application does.
+        $container->instance('app', $container);
+        $container->instance(Container::class, $container);
+        Facade::setFacadeApplication($container);
+    }
+
+    protected function tearDown(): void
+    {
+        Facade::clearResolvedInstances();
+        Facade::setFacadeApplication(null);
+        parent::tearDown();
+    }
+
     /** F-TP-25-45: array_merge (not union) so an override always wins,
      *  even if server() later grows a suzu_udp_enabled default. */
     private function withUdp(array $server, bool $enabled): array

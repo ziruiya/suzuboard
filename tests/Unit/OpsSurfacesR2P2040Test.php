@@ -131,8 +131,15 @@ class OpsSurfacesR2P2040Test extends TestCase
     public function test_workflow_uses_production_php_and_hardens_release_gate(): void
     {
         $contents = file_get_contents(base_path('.github/workflows/docker-publish.yml'));
-        $this->assertStringContainsString("php-version: '8.2'", $contents);
-        $this->assertStringNotContainsString("php-version: '8.4'", $contents);
+        // F-O-01-05 contract: the release-gating `test` job must prove the
+        // version that ships (8.2). The merged workflow also carries the
+        // DB-09 dedicated-concurrency job on 8.4; publish does not need
+        // that job, so it sits outside this finding's scope -- scope the
+        // version assertions to the test job's own segment.
+        $testJob = substr($contents, strpos($contents, "\n  test:"));
+        $testJob = substr($testJob, 0, strpos($testJob, "\n  concurrency:"));
+        $this->assertStringContainsString("php-version: '8.2'", $testJob);
+        $this->assertStringNotContainsString("php-version: '8.4'", $testJob);
         $this->assertStringContainsString('environment: release', $contents);
         $this->assertStringContainsString('Release receipt was edited after posting', $contents);
     }
@@ -184,7 +191,9 @@ class OpsSurfacesR2P2040Test extends TestCase
     public function test_jump_layer_test_scripts_guards_and_tmp_hygiene(): void
     {
         $run = file_get_contents(base_path('bf-integration/jump-layer/run-tests.sh'));
-        $this->assertStringContainsString('JUMP_LAYER_STAGING', $run);
+        // The shipped staging guard is R2-P1-08's STAGING_OK (both
+        // jump-layer scripts refuse without it; documented in-script).
+        $this->assertStringContainsString('STAGING_OK', $run);
         $this->assertStringContainsString('FLEET_IPS_FILE', $run);
         $this->assertStringContainsString('did NOT run', $run);
         // the self-referential scan is gone
@@ -192,17 +201,23 @@ class OpsSurfacesR2P2040Test extends TestCase
 
         $run2 = file_get_contents(base_path('bf-integration/jump-layer/run-tests2.sh'));
         $this->assertStringContainsString('mktemp -d', $run2);
-        $this->assertStringContainsString('trap \'rm -rf "$WORK"\' EXIT', $run2);
-        $this->assertStringNotContainsString('/tmp/j.yaml', $run2);
-        $this->assertStringNotContainsString('/tmp/d.yaml', $run2);
+        // Shipped variant (R2-P1-08): the trap runs a cleanup function
+        // over $TMPD instead of an inline rm over $WORK; the fixed /tmp
+        // body paths appear only as a stale-file sweep inside that
+        // cleanup, never as write targets.
+        $this->assertStringContainsString('trap cleanup EXIT', $run2);
+        $this->assertStringContainsString('rm -rf "$TMPD"', $run2);
+        $this->assertStringContainsString('rm -f /tmp/j.yaml /tmp/d.yaml', $run2);
+        $this->assertStringNotContainsString('> /tmp/j.yaml', $run2);
+        $this->assertStringNotContainsString('> /tmp/d.yaml', $run2);
         $this->assertStringNotContainsString('-o /tmp/', $run2);
     }
 
     public function test_run_tests_refuses_without_staging_opt_in(): void
     {
-        [$code, $out] = $this->runShell('env -u JUMP_LAYER_STAGING bash ' . escapeshellarg(base_path('bf-integration/jump-layer/run-tests.sh')));
+        [$code, $out] = $this->runShell('env -u STAGING_OK bash ' . escapeshellarg(base_path('bf-integration/jump-layer/run-tests.sh')));
         $this->assertSame(1, $code);
-        $this->assertStringContainsString('JUMP_LAYER_STAGING=1', $out);
+        $this->assertStringContainsString('STAGING_OK=1', $out);
     }
 
     // ---------- F-O-01-29 / 32 / 33 / 34 / 35 ----------

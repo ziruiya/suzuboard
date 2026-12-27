@@ -25,6 +25,20 @@ class R2P3077P33RegressionTest extends TestCase
     private const GB = 1073741824;
     private int $seq = 0;
 
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // F4 preparation (same disposition as PlanCapacity /
+        // R2P2071 / R2P3058): SettingServiceProvider registers a
+        // scoped Setting instance; if it is first resolved while the
+        // settings table does not exist yet (migration window), its
+        // load() failure latches and TrafficResetService's fail-closed
+        // gate ("Traffic reset policy unavailable") fires for every
+        // UserObserver touch in the test. Drop scoped instances once
+        // migrations have completed so the next resolution re-reads.
+        $this->app->forgetScopedInstances();
+    }
+
     private function makePlan(array $o = []): Plan
     {
         return Plan::create(array_merge([

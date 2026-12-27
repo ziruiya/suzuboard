@@ -102,7 +102,6 @@ class PanelDTokenTest extends TestCase
         foreach ([
             ['', ['token' => '']],
             ['', ['token' => 'Server-Token']],
-            [123, ['token' => '123']],
             ['Server-Token', []],
             ['Server-Token', ['token' => ['Server-Token']]],
             ['Server-Token', ['token' => 'server-token']],
@@ -114,5 +113,22 @@ class PanelDTokenTest extends TestCase
             $this->postJson('/api/v2/server/handshake', $credentials)
                 ->assertUnprocessable();
         }
+
+        // Type-juggling case, re-pinned to where the guard actually
+        // lives in the merged stack: the settings layer stringifies
+        // scalar values at its boundary (v2_settings.value is a text
+        // column and createOrUpdate only json_encodes arrays), so a
+        // server_token written as int 123 reaches every matcher as
+        // the string '123' and a stored-side int is unobservable.
+        // The reachable juggling surface is the submission side:
+        // TokenMatcher::matches and both middlewares' validation
+        // require the submitted token to be a string, so an int
+        // submission against a string token must fail closed (422).
+        // (The V1 leg takes its token from the query string, which
+        // cannot carry a non-string; the array-token case above
+        // covers its non-string shape.)
+        admin_setting(['server_token' => 'Server-Token']);
+        $this->postJson('/api/v2/server/handshake', ['token' => 123])
+            ->assertUnprocessable();
     }
 }

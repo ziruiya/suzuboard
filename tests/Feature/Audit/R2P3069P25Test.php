@@ -283,6 +283,11 @@ class R2P3069P25Test extends TestCase
     // and nothing is swapped into the shared facade registry.)
     public function test_18_legacy_revision_degrades_on_redis_failure(): void
     {
+        // Simulate the outage explicitly: this machine runs a real
+        // Redis with stale keys, so the degrade path (F-P-25-18) is
+        // only exercised deterministically with the facade throwing.
+        \Illuminate\Support\Facades\Redis::shouldReceive('get')
+            ->andThrow(new \RuntimeException('redis down (simulated)'));
         $m = new \ReflectionMethod(NodeStateSnapshot::class, 'legacyRevision');
         $m->setAccessible(true);
         $this->assertSame(0, $m->invoke(null, 'node:state_revision:1:config'));
@@ -316,6 +321,9 @@ class R2P3069P25Test extends TestCase
     // (Real facade, no mock — see test_18 note.)
     public function test_21_needs_sync_degrades_on_redis_failure(): void
     {
+        // Same simulated outage as test_18 (F-P-25-21 degrade path).
+        \Illuminate\Support\Facades\Redis::shouldReceive('hget')
+            ->andThrow(new \RuntimeException('redis down (simulated)'));
         $m = new \ReflectionMethod(NodeSyncService::class, 'needsSync');
         $m->setAccessible(true);
         $this->assertFalse($m->invoke(null, 1, 'users', 5));

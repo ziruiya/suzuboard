@@ -93,6 +93,11 @@ class Ss2022LegacySwitchTest extends TestCase
 
     public function test_rollback_key_requires_confirm_flag(): void
     {
+        // R6/F7: the rollback tool lives inside the transition window -
+        // with the switch at its new default (off) it refuses before the
+        // confirm-flag gate is ever reached. This test's subject is the
+        // flag, so the window is opened explicitly.
+        config(['ss2022.accept_legacy_key' => true]);
         $node = $this->makeSsNode();
         $key = $node->ss2022_key;
         $stage = ServerKeyResolver::stage($node);
@@ -121,6 +126,11 @@ class Ss2022LegacySwitchTest extends TestCase
 
     public function test_stored_key_is_preferred_over_legacy(): void
     {
+        // R6/F7: the legacy reference value below comes from
+        // Helper::getServerKey, whose derivation is gated behind the
+        // switch (merged contract); open it for the reference only.
+        // The node is born-closed, so acceptance stays stored-only.
+        config(['ss2022.accept_legacy_key' => true]);
         $node = $this->makeSsNode();
         $this->assertNotEmpty($node->ss2022_key);
         $this->assertSame($this->storedKey($node), ServerKeyResolver::effectiveKey($node));
@@ -180,6 +190,9 @@ class Ss2022LegacySwitchTest extends TestCase
 
     public function test_new_key_generation_never_produces_timestamp_derivation(): void
     {
+        // R6/F7: reference derivation is switch-gated; open the window
+        // to compute the legacy values this test compares against.
+        config(['ss2022.accept_legacy_key' => true]);
         $legacy = Helper::getServerKey(self::TS, 32);
         $seen = [];
         for ($i = 0; $i < 8; $i++) {
@@ -238,6 +251,10 @@ class Ss2022LegacySwitchTest extends TestCase
 
     public function test_key_derivation_known_answer_vectors(): void
     {
+        // R6/F7: the legacy KAT below derives through the switch-gated
+        // helper; open the window explicitly (the vectors are frozen
+        // literals and do not change).
+        config(['ss2022.accept_legacy_key' => true]);
         // DB-06 golden vectors (computed independently of Helper and of
         // the resolver's normalization code, frozen as literals):
         // DB-06 rework: production legacyKey feeds Helper::getServerKey

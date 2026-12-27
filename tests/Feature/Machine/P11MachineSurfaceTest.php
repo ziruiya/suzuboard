@@ -66,7 +66,10 @@ class P11MachineSurfaceTest extends TestCase
 
         \Illuminate\Support\Facades\Log::spy();
         \Laravel\Sanctum\Sanctum::actingAs($admin);
-        $this->getJson("/api/v2/p11-admin/server/machine/getToken?id={$machine->id}")
+        // F-P-11-46 (merged contract): getToken is POST-only -- it
+        // returns a credential, so it must not be fetchable via GET.
+        // The audit assertion below is unchanged.
+        $this->postJson('/api/v2/p11-admin/server/machine/getToken', ['id' => $machine->id])
             ->assertOk()
             ->assertJsonPath('data.token', 'machine-token-xyz');
         \Illuminate\Support\Facades\Log::shouldHaveReceived('info')
@@ -78,7 +81,7 @@ class P11MachineSurfaceTest extends TestCase
             ->once();
 
         \Laravel\Sanctum\Sanctum::actingAs($plain);
-        $this->getJson("/api/v2/p11-admin/server/machine/getToken?id={$machine->id}")
+        $this->postJson('/api/v2/p11-admin/server/machine/getToken', ['id' => $machine->id])
             ->assertForbidden();
     }
 }

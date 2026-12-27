@@ -1661,18 +1661,15 @@ class MachineFulfillmentService
 
     private function adminAlert(string $type, string $message): void
     {
-        $exists = EnterpriseInventoryAlert::where('alert_type', $type)
-            ->where('status', EnterpriseInventoryAlert::STATUS_OPEN)
-            ->where('message', $message)
-            ->exists();
-        if (!$exists) {
-            EnterpriseInventoryAlert::create([
-                'purpose_id' => null,
-                'kit_id' => null,
-                'alert_type' => $type,
-                'message' => $message,
-                'status' => EnterpriseInventoryAlert::STATUS_OPEN,
-            ]);
-        }
+        // Merge composition: the hand-rolled message-keyed dedupe that
+        // used to live here predates the alerts table's invariant --
+        // one OPEN alert per (kit_id, purpose_id, alert_type), enforced
+        // by the generated open_unique_key unique index. Machine alerts
+        // carry null kit/purpose, so a second fulfilment's alert of the
+        // same type collided with the first one's key and the insert
+        // threw. EnterpriseInventoryAlert::raise() (F-P-12-29) is the
+        // adjudicated API for exactly this invariant, race handling
+        // included; delegate to it.
+        EnterpriseInventoryAlert::raise(null, null, $type, $message);
     }
 }

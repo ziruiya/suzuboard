@@ -715,6 +715,30 @@ class TrafficP2FixTest extends TestCase
         $this->assertSame(12345, (int) $user->fresh()->u, 'rejected reset must not clear traffic');
     }
 
+    /**
+     * The merged suite wraps every test in a transaction (RefreshDatabase
+     * over the file-backed test database). Inside that wrap,
+     * NodeSyncService::pushQueued() observes DB::transactionLevel() > 0
+     * and queues the publish on the surrounding transaction (F-P-25-19
+     * tri-state), so the over-quota defer/consume contract under test
+     * never executes: the command reports the node as notified, consumes
+     * the pending row, and the mocked Redis publish expectations are
+     * never met (the unmet Mockery expectations then break tearDown and
+     * leak the open transaction into every later test in the process).
+     * These tests were written against the production state the command
+     * actually runs in -- no ambient transaction -- so commit the
+     * fixture wrap before invoking the command. Product code is
+     * untouched; the wrap is re-created by RefreshDatabase next test.
+     */
+    private function runExceededCheckWithoutAmbientTransaction(): \Illuminate\Testing\PendingCommand
+    {
+        while (DB::transactionLevel() > 0) {
+            DB::commit();
+        }
+
+        return $this->artisan('check:traffic-exceeded');
+    }
+
     private function adminPath(string $path): string
     {
         return '/api/v2/' . admin_setting(
@@ -751,7 +775,7 @@ class TrafficP2FixTest extends TestCase
             $publish->once()->andReturn($published);
         }
 
-        $this->artisan('check:traffic-exceeded')
+        $this->runExceededCheckWithoutAmbientTransaction()
             ->expectsOutput('Checked 1 users, notified 0 nodes for 1 exceeded users. Deferred 1 checks.')
             ->assertExitCode(0);
         $this->assertDatabaseHas('suzu_traffic_pending_checks', ['user_id' => $user->id, 'version' => 1]);
@@ -768,7 +792,7 @@ class TrafficP2FixTest extends TestCase
         Redis::shouldReceive('setex')->once();
         Redis::shouldReceive('eval')->once()->andReturn(1);
 
-        $this->artisan('check:traffic-exceeded')
+        $this->runExceededCheckWithoutAmbientTransaction()
             ->expectsOutput('Checked 1 users, notified 1 nodes for 1 exceeded users. Deferred 0 checks.')
             ->assertExitCode(0);
         $this->assertDatabaseMissing('suzu_traffic_pending_checks', ['user_id' => $user->id]);

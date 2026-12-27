@@ -26,6 +26,9 @@ namespace Plugin\Btcpay {
         // F-TP-25-33: record the requested URL so tests can prove the
         // plugin fetched THIS invoice from THIS store, not just any URL.
         $GLOBALS['__btcpay_last_url'] = $filename;
+        if (!str_contains((string) $filename, 'payment-methods')) {
+            $GLOBALS['__btcpay_invoice_url'] = $filename;
+        }
         // F-G-01-15 (wave7-t2a2-009): notify() now also fetches the
         // invoice payment-methods endpoint; dispatch by URL. The default
         // payment-methods body pays the 29.00 CNY fixture invoice in full
@@ -445,10 +448,12 @@ PHP);
             $this->assertSame('ORDER20261125004', $verify['trade_no']);
             $this->assertSame(2900, $verify['paid_amount_cents']);
             // F-TP-25-33: the outbound fetch must target the notified
-            // invoice id under the configured store.
+            // invoice id under the configured store. (F-G-01-15 added a
+            // second fetch to the payment-methods endpoint, so the pin
+            // reads the recorded INVOICE fetch URL, not the last one.)
             $this->assertSame(
                 'https://btcpay.example.com/api/v1/stores/store-1/invoices/inv-1',
-                $GLOBALS['__btcpay_last_url'] ?? null
+                $GLOBALS['__btcpay_invoice_url'] ?? null
             );
         }
 

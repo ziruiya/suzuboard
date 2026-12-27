@@ -119,6 +119,10 @@ class R2P3048PanelP05Test extends TestCase
     {
         $user = $this->makeUser();
         Sanctum::actingAs($user);
+        // F-P-32-11: TelegramService fails fast when no bot token is
+        // configured, before any HTTP call; configure one so the fake
+        // below is what answers.
+        admin_setting(['telegram_bot_token' => 'test-bot-token']);
         Http::fake(['api.telegram.org/*' => Http::response(['ok' => true, 'result' => ['username' => 'suzu_bot']], 200)]);
         $this->getJson('/api/v1/user/telegram/getBotInfo')->assertOk()->assertJsonPath('data.username', 'suzu_bot');
     }

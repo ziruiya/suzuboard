@@ -257,8 +257,12 @@ class PanelAAdminSettingsTest extends TestCase
     {
         $this->fakeTelegram(self::NEW_TOKEN, false);
 
+        // F-P-05-19 (merged form): a Telegram-side failure surfaces
+        // as a 502 business error (upstream failure), not the old
+        // tree's 400; the stored token must remain untouched either
+        // way - that is the contract this test protects.
         $this->postJson($this->adminPath('/config/setTelegramWebhook'), ['telegram_bot_token' => self::NEW_TOKEN])
-            ->assertStatus(400);
+            ->assertStatus(502);
         $this->assertSame(self::OLD_TOKEN, Setting::where('name', 'telegram_bot_token')->value('value'));
     }
 
@@ -274,10 +278,12 @@ class PanelAAdminSettingsTest extends TestCase
 
     private function assertWebhookSent(string $token, string $url): void
     {
+        // F-P-32-08 (merged form): TelegramService POSTs a JSON body -
+        // parameters (including the webhook URL) must not travel in
+        // the URL query string. The pin therefore reads the body.
         Http::assertSent(function (Request $request) use ($token, $url) {
-            parse_str(parse_url($request->url(), PHP_URL_QUERY) ?? '', $query);
-            return str_starts_with($request->url(), "https://api.telegram.org/bot{$token}/setWebhook?")
-                && ($query['url'] ?? null) === $url;
+            return $request->url() === "https://api.telegram.org/bot{$token}/setWebhook"
+                && ($request->data()['url'] ?? null) === $url;
         });
     }
 }

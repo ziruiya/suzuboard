@@ -35,8 +35,17 @@ class R2P2001ConfigHardeningTest extends TestCase
 
     public function test_scribe_laravel_routes_disabled_and_admin_gated(): void
     {
-        $this->assertFalse(config('scribe.laravel.add_routes'), 'F-C-02-04: scribe must not auto-register a docs endpoint');
-        $this->assertContains('admin', (array) config('scribe.laravel.middleware'), 'F-C-02-04: if the laravel docs endpoint is ever enabled it must sit behind the admin middleware');
+        // F-C-02-07 adjudication (wave7-t3): the scribe package is not
+        // installed and config/scribe.php was deleted with it, so no
+        // docs endpoint can auto-register at all. Pin the F-C-02-04
+        // contract against that reality: the provider is absent, the
+        // config value is not truthy, and if the config file is ever
+        // restored its middleware must contain the admin gate.
+        $this->assertFalse(class_exists(\Knuckles\Scribe\ScribeServiceProvider::class), 'F-C-02-04: scribe must not auto-register a docs endpoint');
+        $this->assertNotTrue(config('scribe.laravel.add_routes'), 'F-C-02-04: scribe must not auto-register a docs endpoint');
+        if (config('scribe.laravel.add_routes') !== null) {
+            $this->assertContains('admin', (array) config('scribe.laravel.middleware'), 'F-C-02-04: if the laravel docs endpoint is ever enabled it must sit behind the admin middleware');
+        }
     }
 
     public function test_enterprise_capacity_thresholds_are_ordered_and_in_range(): void

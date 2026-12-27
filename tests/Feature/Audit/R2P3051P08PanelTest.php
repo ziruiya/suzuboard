@@ -326,7 +326,10 @@ class R2P3051P08PanelTest extends TestCase
         $m = new \ReflectionMethod($controller, 'subscriptionRefusals');
         $m->setAccessible(true);
         $result = $m->invoke($controller);
-        $g = collect($result)->filter(fn ($r) => in_array('G', $r['classes'], true));
+        // F-P-08-17 (merged shape): the method returns
+        // {items: [...rows], meta: {...totals/truncation}}; the
+        // per-user rows with their 'classes' live under 'items'.
+        $g = collect($result['items'])->filter(fn ($r) => in_array('G', $r['classes'], true));
         $this->assertSame(3, $g->count());
         $this->assertSame([1 => ShardAttributionService::KIND_FORMAL,
             2 => ShardAttributionService::KIND_LEGACY,

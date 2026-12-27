@@ -89,7 +89,10 @@ class R2P2041PanelCommandsTest extends TestCase
             $fired[] = $u->id;
         });
 
-        $this->artisan('clear:user')->assertSuccessful();
+        // The merged command keeps the TP-24 safety gate (preview
+        // unless --force); F-P-01-23's per-model deletion + events
+        // contract is exercised through the forced run.
+        $this->artisan('clear:user', ['--force' => true])->assertSuccessful();
 
         $this->assertNull(User::find($user->id));
         $this->assertSame([$user->id], $fired);

@@ -52,7 +52,10 @@ class R2P3057P13ModelTest extends TestCase
     // exactly one configured tier.
     public function test_mystery_draw_uses_csprng_and_picks_a_tier(): void
     {
-        $src = file_get_contents(app_path('Models/GiftCardTemplate.php'));
+        // php_strip_whitespace drops comments: the merged model
+        // legitimately mentions mt_rand( in an explanatory comment
+        // (the PHP 8 ValueError note); the ban is on CALLING it.
+        $src = php_strip_whitespace(app_path('Models/GiftCardTemplate.php'));
         $this->assertStringNotContainsString('mt_rand(', $src);
         $this->assertStringContainsString('random_int', $src);
 

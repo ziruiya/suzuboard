@@ -297,7 +297,11 @@ class R2P2005MigrationGuardsTest extends TestCase
     {
         // F-D-04-51/52: running the seeder twice must not fail on
         // hard-coded ids and must leave exactly one row per name.
-        $seeder = new \Database\Seeders\OriginV2bMigrationsTableSeeder();
+        // R2-P2-C-DB-12 renamed the seeder class/file to
+        // LegacyMigrationsTableSeeder (upstream-fingerprint cleanup);
+        // the production caller (MigrateFromV2b) uses the new name and
+        // the seeder body is the F-D-04-51/52 one this test targets.
+        $seeder = new \Database\Seeders\LegacyMigrationsTableSeeder();
         $seeder->run();
         $seeder->run();
         $names = [

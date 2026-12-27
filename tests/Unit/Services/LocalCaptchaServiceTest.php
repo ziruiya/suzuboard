@@ -52,28 +52,20 @@ class LocalCaptchaServiceTest extends TestCase
     {
         // DB-06: full issuance path. Previously every verify case ran on
         // hand-seeded cache entries that replicated the service's storage
-        // format; here the challenge comes from issue() itself and the
-        // code is recovered from the issued PNG challenge's stored hash
-        // by exhaustive match over the public charset/length spec.
+        // format; here the challenge comes from issue() itself.
+        // R6 (098 x 065 combination): the code is recovered from the
+        // issued PNG, not from the stored hash - since F-P-21-14 the
+        // stored value is an HMAC keyed with the app key and bound to
+        // the challenge id over a 6-char code, so it is deliberately
+        // not reversible from a cache snapshot; the rendered image is
+        // the only place the code exists outside the service.
         $challenge = $this->service->issue();
         $stored = Cache::get(CacheKey::get('LOCAL_CAPTCHA_CHALLENGE', $challenge['id']));
         $this->assertIsString($stored);
-        $charset = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
-        $code = null;
-        foreach (str_split($charset) as $a) {
-            foreach (str_split($charset) as $b) {
-                foreach (str_split($charset) as $c) {
-                    foreach (str_split($charset) as $d) {
-                        $candidate = $a . $b . $c . $d;
-                        if (hash_equals($stored, hash('sha256', $candidate))) {
-                            $code = $candidate;
-                            break 4;
-                        }
-                    }
-                }
-            }
-        }
-        $this->assertNotNull($code, 'issued challenge code must be recoverable from its stored hash');
+        $png = base64_decode(substr($challenge['image'], strlen('data:image/png;base64,')), true);
+        $this->assertNotFalse($png);
+        $code = $this->decodeRenderedCode($png);
+        $this->assertSame(LocalCaptchaService::CODE_LENGTH, strlen($code), 'issued challenge code must be recoverable from its rendered image');
         $this->assertSame(LocalCaptchaService::RESULT_OK, $this->service->verify($challenge['id'], strtolower($code)));
         // Consumed by the successful attempt.
         $this->assertSame(LocalCaptchaService::RESULT_EXPIRED, $this->service->verify($challenge['id'], $code));
@@ -161,16 +153,28 @@ class LocalCaptchaServiceTest extends TestCase
         $this->assertSame(LocalCaptchaService::CODE_LENGTH, strlen($code));
 
         $stored = Cache::get(CacheKey::get('LOCAL_CAPTCHA_CHALLENGE', $challenge['id']));
-        $this->assertSame(hash('sha256', strtoupper($code)), $stored);
+        // R6: F-P-21-14 storage form - HMAC keyed with the app key and
+        // bound to the challenge id (the formula seedChallenge() above
+        // already uses); a bare sha256 of the code is offline-reversible
+        // and is exactly what the merged service refuses to store.
+        $this->assertSame(
+            hash_hmac('sha256', $challenge['id'] . ':' . strtoupper($code), (string) config('app.key')),
+            $stored
+        );
         $this->assertSame(LocalCaptchaService::RESULT_OK, $this->service->verify($challenge['id'], strtolower($code)));
     }
 
     /**
      * Decode the captcha text from PNG bytes produced by
-     * LocalCaptchaService::renderPng(): rows are filter-0 RGB, glyphs
-     * are the embedded 5x7 font at 4x scale with +/-3px vertical
-     * jitter. Ink pixels are the saturated/dark pen colours; noise and
-     * background are light greys (r=g=b, >= 140) and never count.
+     * LocalCaptchaService::renderPng(). R6 rewrite for the merged
+     * renderer (F-P-21-13): glyphs no longer share one fixed geometry -
+     * each character carries its own horizontal scale (3-4), vertical
+     * scale (3-5) and shear (-1..1 px per row step from the middle
+     * row), with +/-2px horizontal and +/-3px vertical jitter, so the
+     * decoder searches the renderer's own parameter space per glyph
+     * and keeps the best template match. Ink pixels are the
+     * saturated/dark pen colours; noise and background are light greys
+     * (r=g=b, >= 140) and never count.
      */
     private function decodeRenderedCode(string $png): string
     {
@@ -188,43 +192,72 @@ class LocalCaptchaServiceTest extends TestCase
         }
         $raw = gzuncompress($idat);
         $stride = $width * 3 + 1;
-        $ink = function (int $x, int $y) use ($raw, $stride): bool {
+        $ink = function (int $x, int $y) use ($raw, $stride, $width, $height): bool {
+            if ($x < 0 || $y < 0 || $x >= $width || $y >= $height) {
+                return false;
+            }
             $o = $y * $stride + 1 + $x * 3;
             $r = ord($raw[$o]); $g = ord($raw[$o + 1]); $b = ord($raw[$o + 2]);
             return !($r === $g && $g === $b && $r >= 140);
         };
 
         $font = (new \ReflectionClass(LocalCaptchaService::class))->getConstant('FONT');
-        $scale = 4;
-        $glyphWidth = 5 * $scale;
-        $glyphHeight = 7 * $scale;
-        $spacing = 7;
         $count = LocalCaptchaService::CODE_LENGTH;
-        $originX = intdiv($width - ($count * $glyphWidth + ($count - 1) * $spacing), 2);
-        $originY = intdiv($height - $glyphHeight, 2);
+        $spacing = 5;
 
         $code = '';
+        $prevBaseX = null;
+        $prevScaleX = 4;
         for ($i = 0; $i < $count; $i++) {
-            $baseX = $originX + $i * ($glyphWidth + $spacing);
-            $best = ''; $bestScore = -1;
+            // The renderer advances its cursor by 5*scaleX + spacing per
+            // glyph and jitters each glyph's base by +/-2px; the first
+            // glyph starts at the centred-text origin (unknown until the
+            // per-glyph scales are chosen), so it gets a wide window.
+            $baseXCandidates = [];
+            if ($prevBaseX === null) {
+                for ($x = 10; $x <= 36; $x++) {
+                    $baseXCandidates[] = $x;
+                }
+            } else {
+                $expected = $prevBaseX + 5 * $prevScaleX + $spacing;
+                for ($x = $expected - 4; $x <= $expected + 4; $x++) {
+                    $baseXCandidates[] = $x;
+                }
+            }
+            $best = ''; $bestScore = -1; $bestBaseX = 0; $bestScaleX = 4;
             foreach ($font as $char => $rows) {
-                for ($dy = -3; $dy <= 3; $dy++) {
-                    $score = 0;
-                    foreach ($rows as $row => $line) {
-                        foreach (str_split($line) as $col => $bit) {
-                            $sample = $ink($baseX + $col * $scale + 2, $originY + $dy + $row * $scale + 2);
-                            if ($sample === ($bit === '#')) {
-                                $score++;
+                foreach ([3, 4] as $scaleX) {
+                    foreach ([3, 4, 5] as $scaleY) {
+                        foreach ([-1, 0, 1] as $shear) {
+                            foreach ($baseXCandidates as $baseX) {
+                                for ($baseY = 5; $baseY <= 18; $baseY++) {
+                                    $score = 0;
+                                    foreach ($rows as $row => $line) {
+                                        $shift = $shear * (3 - $row);
+                                        foreach (str_split($line) as $col => $bit) {
+                                            $sample = $ink(
+                                                $baseX + $shift + $col * $scaleX + intdiv($scaleX, 2),
+                                                $baseY + $row * $scaleY + intdiv($scaleY, 2)
+                                            );
+                                            if ($sample === ($bit === '#')) {
+                                                $score++;
+                                            }
+                                        }
+                                    }
+                                    if ($score > $bestScore) {
+                                        $bestScore = $score; $best = $char;
+                                        $bestBaseX = $baseX; $bestScaleX = $scaleX;
+                                    }
+                                }
                             }
                         }
                     }
-                    if ($score > $bestScore) {
-                        $bestScore = $score; $best = $char;
-                    }
                 }
             }
-            $this->assertGreaterThanOrEqual(28, $bestScore, "glyph {$i} must decode unambiguously");
+            $this->assertGreaterThanOrEqual(30, $bestScore, "glyph {$i} must decode unambiguously");
             $code .= $best;
+            $prevBaseX = $bestBaseX;
+            $prevScaleX = $bestScaleX;
         }
         return $code;
     }

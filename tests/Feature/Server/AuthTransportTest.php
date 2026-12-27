@@ -105,6 +105,14 @@ class AuthTransportTest extends TestCase
     public function test_workerman_delivers_header_credentials_to_node_worker(): void
     {
         $machine = $this->machine();
+        // Environment preparation: MachineAuthEpoch::allows() reads
+        // machine:auth_epoch:{id} from the real Redis, and this
+        // machine's shared Redis can hold a bumped epoch for the
+        // recycled test id from an earlier run (the fixture machine
+        // is created directly in the DB, bypassing the rotation path
+        // that keeps DB and Redis epochs in step). Clear the key so
+        // the gate consults the DB epoch, as it does on a cold cache.
+        \Illuminate\Support\Facades\Redis::del('machine:auth_epoch:' . $machine->id);
         $worker = new NodeWorker('127.0.0.1', 0);
         $wireHeaders = "x-mAcHiNe-Id: {$machine->id}\r\nX-Machine-Token: {$machine->token}\r\n";
 

@@ -35,6 +35,17 @@ class OrderResource extends JsonResource
                 'enterprise_purpose_code', 'machine_region',
                 'created_at', 'updated_at',
             ]),
+            // F-P-04-41: OrderController::detail attaches the owner's
+            // surplus orders as a model attribute; the F-P-11-38
+            // whitelist above would strip it. Surface it rendered
+            // through this same whitelist. The attribute is only set
+            // by detail(), so the key appears only there.
+            'surplus_orders' => $this->when(
+                $this->resource->getAttribute('surplus_orders') !== null,
+                fn () => $this->resource->getAttribute('surplus_orders')
+                    ->map(fn (Order $o) => (new self($o))->toArray($request))
+                    ->all()
+            ),
             'period' => PlanService::getLegacyPeriod((string)$this->period),
             'plan' => $this->whenLoaded('plan', fn() => PlanResource::make($this->plan)),
             'payment' => $this->whenLoaded('payment', fn() => $this->payment ? [

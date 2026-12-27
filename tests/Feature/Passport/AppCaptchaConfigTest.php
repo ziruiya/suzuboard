@@ -184,7 +184,16 @@ class AppCaptchaConfigTest extends TestCase
         // consumed and the 31st attempt is refused with 429. The
         // success-path budget is covered by EmailVerifyGuardTest
         // with the captcha legitimately disabled (captcha_enable=0).
+        // Merge composition: R2-P3-056 also put a throttle:10,1 route
+        // middleware on this endpoint, so a fast burst is refused by
+        // the route layer at #11 before the hourly limiter can be
+        // observed. Pace the attempts across minute windows (time
+        // travel) so all 30 counted attempts reach the controller;
+        // the hourly budget and every assertion are unchanged.
         for ($i = 1; $i <= 30; $i++) {
+            if ($i > 1 && ($i - 1) % 10 === 0) {
+                $this->travel(61)->seconds();
+            }
             $response = $this->withHeaders(['X-Suzu-App' => '1'])
                 ->postJson('/api/v1/passport/comm/sendEmailVerify', [
                     'email' => "bulk{$i}@example.com",

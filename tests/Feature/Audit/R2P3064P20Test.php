@@ -213,6 +213,11 @@ class R2P3064P20Test extends TestCase
         $this->setUpMigrationFixtures();
         $this->makeKit1();
         $m = app(EnterpriseRelayMigrationService::class)->useKitSet([1]);
+        // F-P-20-02: external writes refuse to run without an
+        // installed guard; install the permissive test guard (the
+        // sibling capacity test installs a throwing one on purpose).
+        $m->setExternalWriteGuard(function (string $what): void {
+        });
         $m->phaseCapacity(self::BATCH);
         $m->phaseBindings(self::BATCH);
         $binding = EnterpriseEntryBinding::where('kit_id', 1)->where('node_role', EnterpriseInventoryNode::ROLE_PRIMARY)->firstOrFail();

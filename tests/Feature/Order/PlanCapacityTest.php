@@ -34,6 +34,13 @@ class PlanCapacityTest extends TestCase
         DB::purge('sqlite');
         DatabaseIsolation::verify(DB::connection());
         $this->artisan('migrate')->assertSuccessful();
+        // R6/F4: the scoped Setting instance can be resolved during the
+        // migrate run and latch a failed load attempted before the
+        // settings table existed; the traffic-reset policy gate
+        // (fail-closed) then reports unavailable for the whole test.
+        // Reset scoped instances so the first real read loads against
+        // the migrated store - the product fail-closed form is untouched.
+        $this->app->forgetScopedInstances();
         $this->plan = Plan::create([
             'name' => 'Capacity', 'transfer_enable' => 200, 'show' => 1,
             'sell' => 1, 'renew' => 1, 'capacity_limit' => 1,

@@ -61,7 +61,9 @@ class TokenSemanticsTest extends TestCase
         $old = $this->user->token;
         $this->rotate('grace');
         $before = $this->user->fresh();
-        $this->assertSame($old, $before->prev_token);
+        // Merged storage form (R-19): the prev token is kept only as
+        // its sha256 hash (prev_token_hash), never in plaintext.
+        $this->assertSame(hash('sha256', $old), $before->prev_token_hash);
         $this->assertNotNull($before->prev_token_expires_at);
 
         foreach ([[], ['password' => 'wrong']] as $input) {
@@ -69,7 +71,7 @@ class TokenSemanticsTest extends TestCase
             $after = $this->user->fresh();
             $this->assertSame($before->token, $after->token);
             $this->assertSame($before->uuid, $after->uuid);
-            $this->assertSame($before->prev_token, $after->prev_token);
+            $this->assertSame($before->prev_token_hash, $after->prev_token_hash);
             $this->assertSame(
                 $before->prev_token_expires_at,
                 $after->prev_token_expires_at

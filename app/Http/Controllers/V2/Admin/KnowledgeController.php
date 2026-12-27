@@ -45,11 +45,11 @@ class KnowledgeController extends Controller
                 return $this->fail([500, '创建失败']);
             }
         } else {
-            $knowledge = Knowledge::find($request->input('id'));
-            if (!$knowledge) {
-                return $this->fail([400202, '知识不存在']);
-            }
             try {
+                $knowledge = Knowledge::find($request->input('id'));
+                if (!$knowledge) {
+                    return $this->fail([400202, '知识不存在']);
+                }
                 $knowledge->update($params);
             } catch (\Exception $e) {
                 \Log::error($e);

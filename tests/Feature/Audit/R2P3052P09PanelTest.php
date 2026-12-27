@@ -71,7 +71,9 @@ class R2P3052P09PanelTest extends TotpTestCase
     // ---------- Totp 05 ----------
     public function test_totp_setup_is_rate_limited(): void
     {
-        $user = $this->makeUser();
+        // F-TP-25-20: admin endpoints need an explicit admin opt-in;
+        // the F-P-09-05 setup rate limit guards the ADMIN totp setup.
+        $user = $this->makeUser(['is_admin' => 1]);
         Sanctum::actingAs($user);
         $base = dirname(route('totp.setup', [], false));
         for ($i = 0; $i < 5; $i++) {

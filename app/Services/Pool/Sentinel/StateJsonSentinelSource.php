@@ -131,7 +131,21 @@ final class StateJsonSentinelSource implements SentinelSignalSource
             // F-P-28-22: a single name's bad timestamp must not lose
             // the whole round — skip that name (counted, like other
             // unusable entries) and keep the rest of the file's
-            // signals.
+            // signals. The F-P-28-21 round precedence below means a
+            // bad last_change is otherwise never parsed when an
+            // evidence stamp or the file's updated_at exists, so the
+            // name's own timestamp is validated eagerly here: an
+            // unparseable last_change makes the entry unusable data,
+            // exactly like a malformed entry or an unmapped state.
+            $lastChange = $entry['last_change'] ?? null;
+            if (is_string($lastChange) && $lastChange !== '') {
+                try {
+                    CarbonImmutable::parse($lastChange);
+                } catch (\Throwable) {
+                    $this->countSkip('(bad-timestamp)');
+                    continue;
+                }
+            }
             try {
                 [$roundKey, $observedAt] = $this->roundIdentity($entry, $updatedAt, (string) $fqdn);
             } catch (\Throwable) {

@@ -274,9 +274,21 @@ class SubtokenGraceTest extends TestCase
         $plugin->handleBindCommand($bindMsg($this->tokenA)); // prev token
         $this->assertNull($this->user->fresh()->telegram_id, 'prev token must not bind via the real plugin entry');
         $this->assertNotContains('绑定成功', $captured);
+        // F-G-01-45 (merged flow): the prev token must not even create
+        // a pending bind request - the lookup itself must not match.
+        $this->assertSame(0, \App\Models\TelegramBindRequest::where('user_id', $this->user->id)->count(),
+            'prev token must not create a pending bind request');
         $plugin->handleBindCommand($bindMsg($this->user->fresh()->token)); // current token (control)
+        // F-G-01-45: /bind now only creates a PENDING confirmation;
+        // the binding takes effect when the owner approves on-site.
+        $this->assertNull($this->user->fresh()->telegram_id, 'bind must not take effect before on-site approval');
+        $pending = \App\Models\TelegramBindRequest::where('user_id', $this->user->id)
+            ->where('status', \App\Models\TelegramBindRequest::STATUS_PENDING)->first();
+        $this->assertNotNull($pending, 'current token must create a pending bind request');
+        $this->assertSame('424242001', (string) $pending->telegram_chat_id);
+        Sanctum::actingAs($this->user->fresh());
+        $this->postJson('/api/v1/user/telegram/bind/approve', ['id' => $pending->id])->assertOk();
         $this->assertSame(424242001, (int) $this->user->fresh()->telegram_id);
-        $this->assertContains('绑定成功', $captured);
     }
 
     public function test_prev_pulls_have_no_private_rate_bucket_and_anomaly_is_observation_only(): void

@@ -60,11 +60,15 @@ class Log3BrowseTablesRollbackTest extends TestCase
      *
      * @return array<string, list<array{name: string, columns: list<string>, unique: bool, primary: bool}>>
      */
-    private function expectedIndexes(string $suffix = ''): array
+    private function expectedIndexes(string $suffix = '', bool $widened = true): array
     {
         return [
             'browse_dests' => [
-                ['name' => 'browse_dests_dest_unique' . $suffix, 'columns' => ['dest'], 'unique' => true, 'primary' => false],
+                // F-P-22-22 (R2-P2-060) widened the dictionary key to
+                // (dest, kind) under the same index name. That widening
+                // is owned by the 2026_12_23 migration; this migration's
+                // own up() recreates the (dest) form ($widened = false).
+                ['name' => 'browse_dests_dest_unique' . $suffix, 'columns' => $widened ? ['dest', 'kind'] : ['dest'], 'unique' => true, 'primary' => false],
             ],
             'browse_facts' => [
                 ['name' => 'browse_facts_dest_hour_idx' . $suffix, 'columns' => ['dest_id', 'hour_ts'], 'unique' => false, 'primary' => false],
@@ -89,7 +93,7 @@ class Log3BrowseTablesRollbackTest extends TestCase
         ];
     }
 
-    private function assertIndexInventory(string $table, string $base, string $suffix = ''): void
+    private function assertIndexInventory(string $table, string $base, string $suffix = '', bool $widened = true): void
     {
         $indexes = collect(Schema::getIndexes($table));
         $nonPrimary = $indexes->where('primary', false)
@@ -99,7 +103,7 @@ class Log3BrowseTablesRollbackTest extends TestCase
                 'unique' => (bool) $index['unique'],
                 'primary' => false,
             ])->sortBy('name')->values()->all();
-        $expected = collect($this->expectedIndexes($suffix)[$base] ?? [])
+        $expected = collect($this->expectedIndexes($suffix, $widened)[$base] ?? [])
             ->sortBy('name')->values()->all();
         $this->assertSame($expected, $nonPrimary, $table . ' non-primary index inventory');
 
@@ -260,9 +264,12 @@ class Log3BrowseTablesRollbackTest extends TestCase
         $this->assertNotNull($idx);
 
         // F-TP-08-05: after up() the full index inventory of all six
-        // live tables matches the migration definition again.
+        // live tables matches the migration definition again -- this
+        // migration's own definition, so browse_dests is back to the
+        // (dest) key; the (dest, kind) widening is re-applied by the
+        // later 2026_12_23 migration, not by this up().
         foreach (self::TABLES as $table) {
-            $this->assertIndexInventory($table, $table);
+            $this->assertIndexInventory($table, $table, '', false);
         }
     }
 

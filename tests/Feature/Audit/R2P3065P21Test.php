@@ -349,7 +349,10 @@ class R2P3065P21Test extends TestCase
         $this->assertSame(32 ** 6, 1073741824);
         $png = app(LocalCaptchaService::class)->renderPng('AB3KZ9');
         $this->assertStringStartsWith("\x89PNG\r\n\x1a\n", $png);
-        $this->assertSame(140, unpack('N', substr($png, 16, 4))[1]);
+        // The composed (098x065) renderer is 176 wide; read the
+        // service's own constant instead of pinning one tree's width.
+        $width = (new \ReflectionClass(LocalCaptchaService::class))->getConstant('IMAGE_WIDTH');
+        $this->assertSame($width, unpack('N', substr($png, 16, 4))[1]);
     }
 
     public function test_14_stored_answer_is_keyed_hmac_not_bare_sha256(): void

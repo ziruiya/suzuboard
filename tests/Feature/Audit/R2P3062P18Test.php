@@ -46,12 +46,12 @@ class R2P3062P18Test extends EnterpriseTestCase
 
     public function test_04_get_node_devices_filters_expired_fields(): void
     {
-        $redisPrefix = (string) config('database.redis.options.prefix', '');
-        Redis::shouldReceive('keys')->once()->andReturn([$redisPrefix . 'user_devices:42']);
-        Redis::shouldReceive('hgetall')->once()->andReturn([
-            '7:1.2.3.4' => (string) time(),
-            '7:9.9.9.9' => (string) (time() - 100000),
-        ]);
+        // F-P-18-01 (composed form): getNodeDevices runs a Lua script
+        // (SCAN + HGETALL + TTL filter) via Redis::eval and returns a
+        // flat [uid, ip, ...] list. For the fixture hash
+        // {'7:1.2.3.4' => now, '7:9.9.9.9' => now-100000} on key
+        // user_devices:42, the script yields only the fresh field.
+        Redis::shouldReceive('eval')->once()->andReturn(['42', '1.2.3.4']);
         $result = app(DeviceStateService::class)->getNodeDevices(7);
         $this->assertSame([42 => ['1.2.3.4']], $result);
     }
@@ -115,6 +115,13 @@ class R2P3062P18Test extends EnterpriseTestCase
     {
         // This tree still reads credentials via env() (F-P-18-14's config()
         // move is a separate closed batch); set them for the HTTP path.
+        // In the merged tree the F-P-18-14 config() move has landed
+        // (DA-19): the service reads config('suzu_endpoint.cloudflare
+        // .enterprise_*'), never env() at runtime. Feed credentials
+        // through config as well (env writes below kept for any
+        // env-era reader).
+        config()->set('suzu_endpoint.cloudflare.enterprise_api_token', 'test-token');
+        config()->set('suzu_endpoint.cloudflare.enterprise_zone_id', 'test-zone');
         putenv('SUZU_CF_API_TOKEN=test-token');
         putenv('SUZU_CF_ZONE_ID=test-zone');
         $_ENV['SUZU_CF_API_TOKEN'] = 'test-token';

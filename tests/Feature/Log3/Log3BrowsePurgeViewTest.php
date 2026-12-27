@@ -301,19 +301,26 @@ class Log3BrowsePurgeViewTest extends TestCase
     {
         $this->makeAdmin();
         // DB-06 rework: the layout stamps the uifix stylesheet with
-        // UpdateService::getCurrentVersion(). That service prefers the
-        // git stamp of the checkout it runs in -- date('Ymd') plus the
-        // 7-char HEAD hash -- and only falls back to
-        // config('app.version') when no git stamp resolves (production
-        // images ship without .git). This worktree HAS .git, so the
-        // rendered stamp is the git form (measured: ?v=20261222-85141ba
-        // at candidate 85141ba, not ?v=1.5.26). Pin the page against the
-        // checkout's own ground truth read straight from git -- not via
-        // UpdateService (the very service the page uses, F-TP-08-03) and
-        // not via the config fallback that does not apply here.
+        // UpdateService::getCurrentVersion(). Pin the page against the
+        // checkout's own ground truth -- not via UpdateService (the
+        // very service the page uses, F-TP-08-03).
         $head = trim((string) Process::path(base_path())->run('git rev-parse HEAD')->output());
         $this->assertNotSame('', $head);
-        $expectedVersion = date('Ymd') . '-' . substr($head, 0, 7);
+        // Merge composition (F-P-33-12): UpdateService no longer derives
+        // the stamp from today's date. It reports the externally stamped
+        // commit date + HEAD hash when a CURRENT_VERSION_DATE stamp
+        // exists, and otherwise falls back to the release version in
+        // config/app.php. Derive the expectation from those same ground
+        // truths read directly (git + the config file), never via the
+        // service under test.
+        $stampedDate = \Illuminate\Support\Facades\Cache::get(\App\Services\UpdateService::CACHE_VERSION_DATE);
+        if (is_string($stampedDate) && $stampedDate !== '') {
+            $expectedVersion = $stampedDate . '-' . substr($head, 0, 7);
+        } else {
+            $configSource = (string) file_get_contents(config_path('app.php'));
+            $this->assertSame(1, preg_match("/'version'\\s*=>\\s*'([^']+)'/", $configSource, $m));
+            $expectedVersion = $m[1];
+        }
         $this->get($this->pageUrl())
             ->assertOk()
             ->assertSee('浏览记录')

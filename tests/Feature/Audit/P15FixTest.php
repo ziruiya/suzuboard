@@ -103,8 +103,13 @@ class P15FixTest extends TestCase
     // F-P-15-12: a failed reserve rolls back earlier increments.
     public function test_reserve_rolls_back_on_partial_increment_failure(): void
     {
-        $good = CacheKey::get('P15_ROLLBACK_GOOD', 'x');
-        $bad = CacheKey::get('P15_ROLLBACK_BAD', 'x');
+        // R6/F11: bucket names are registry vocabulary, not test-local
+        // inventions - the merged CacheKey registry (078) throws on
+        // unregistered keys, so this case borrows two registered
+        // rate-limit buckets as its good/bad pair (the Cache facade is
+        // fully mocked; the buckets are opaque identities here).
+        $good = CacheKey::get('COUPON_CHECK_USER_RATE_LIMIT', 'x');
+        $bad = CacheKey::get('INVITE_PV_IP_RATE_LIMIT', 'x');
         $store = [];
         $lock = \Mockery::mock(\Illuminate\Contracts\Cache\Lock::class);
         $lock->shouldReceive('block')->andReturnUsing(fn ($secs, $cb) => $cb());
@@ -129,7 +134,8 @@ class P15FixTest extends TestCase
         Cache::shouldReceive('lock')->andReturn($lock);
         Cache::shouldReceive('get')->andReturnNull();
         $service = app(AppRateLimitService::class);
-        $this->assertSame(-1, $service->hit('P15_HIT', 'k', 60));
+        // R6/F11: registered bucket name, see the rollback case above.
+        $this->assertSame(-1, $service->hit('COUPON_CHECK_USER_RATE_LIMIT', 'k', 60));
     }
 
     // F-P-15-14: stale retained stages are swept, fresh ones kept.

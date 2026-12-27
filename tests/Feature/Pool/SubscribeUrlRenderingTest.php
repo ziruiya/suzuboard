@@ -43,6 +43,16 @@ class SubscribeUrlRenderingTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // Environment isolation: Setting::load() caches through the
+        // 'redis' cache store (rememberForever), and this machine runs
+        // a real Redis, so one test's admin_setting() writes (e.g. the
+        // legacy subscribe_url) would bleed into the next test whose
+        // database was reset. Point the redis store at the array
+        // driver and drop the latched Setting instance.
+        config()->set('cache.stores.redis', ['driver' => 'array']);
+        \Illuminate\Support\Facades\Cache::forgetDriver('redis');
+        $this->app->forgetInstance(\App\Support\Setting::class);
+        $this->app->forgetScopedInstances();
         $this->sm = new LabelStateMachine();
         $this->cohorts = new CohortAssignmentService($this->sm);
         $this->replenish = new ReplenishmentService(new LabelGenerator(), new NullDnsProvisioner());

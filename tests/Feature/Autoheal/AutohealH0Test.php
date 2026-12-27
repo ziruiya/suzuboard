@@ -113,11 +113,13 @@ class AutohealH0Test extends TestCase
         $this->registry->seedRetired();
         $keys = DB::table('autoheal_objects')->where('lifecycle_state', 'RETIRED')
             ->pluck('object_key')->sort()->values()->all();
+        // The identity set is the pin (DB-06); the array order is the
+        // ascending order the ->sort() above produces.
         $this->assertSame([
-            'machine:ip:198.51.100.215',
-            'machine:ip:203.0.113.61',
-            'machine:ip:198.51.100.70',
             'machine:ip:192.0.2.170',
+            'machine:ip:198.51.100.215',
+            'machine:ip:198.51.100.70',
+            'machine:ip:203.0.113.61',
         ], $keys);
         $this->assertSame(4, count($keys));
         // A machine outside the retired list must not be swept in.

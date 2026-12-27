@@ -100,7 +100,9 @@ class OpsSurfacesR2P3042Test extends TestCase
         $copy = $dir . '/run-tests2.sh';
         file_put_contents($copy, str_replace('/root/jump-layer-staging', $dir, $content));
         try {
-            [$code, $out] = $this->sh('bash ' . escapeshellarg($copy));
+            // Pass the shipped R2-P1-08 staging guard (STAGING_OK) so the
+            // run reaches the preflight this test actually exercises.
+            [$code, $out] = $this->sh('STAGING_OK=1 bash ' . escapeshellarg($copy));
             $this->assertSame(1, $code);
             $this->assertStringContainsString('secret.txt', $out);
             $this->assertSame(0600, fileperms($dir . '/neutral/secret.txt') & 0777, 'preflight must not widen perms');

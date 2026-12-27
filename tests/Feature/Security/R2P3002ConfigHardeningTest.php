@@ -246,6 +246,12 @@ class R2P3002ConfigHardeningTest extends TestCase
 
     public function test_homepage_safe_mode_with_unparseable_app_url_is_not_locked(): void
     {
+        // Same real-Redis isolation as the mismatch test below: the
+        // shared 'admin_settings' snapshot must not shadow this
+        // test's rows (in a full-suite run it can hold another
+        // test's app_url, or none, and the check would never run).
+        config()->set('cache.stores.redis', ['driver' => 'array']);
+        \Illuminate\Support\Facades\Cache::forgetDriver('redis');
         // Written through the model on purpose: the Setting support
         // class flushes a redis-backed cache on save, and this test
         // environment has no ext-redis (baseline environment gap).
@@ -266,6 +272,15 @@ class R2P3002ConfigHardeningTest extends TestCase
 
     public function test_homepage_safe_mode_still_rejects_a_real_host_mismatch(): void
     {
+        // Environment preparation (same swap the sibling Passport
+        // classes use): Setting::load() caches through the 'redis'
+        // cache store via rememberForever, and this machine runs a
+        // real Redis, so a stale 'admin_settings' snapshot from an
+        // earlier test would shadow the rows written below. Point the
+        // redis store at the array driver so the load reads this
+        // test's database.
+        config()->set('cache.stores.redis', ['driver' => 'array']);
+        \Illuminate\Support\Facades\Cache::forgetDriver('redis');
         SettingModel::createOrUpdate('app_url', 'https://panel.example.test');
         SettingModel::createOrUpdate('safe_mode_enable', 1);
         $this->app->forgetInstance(\App\Support\Setting::class);

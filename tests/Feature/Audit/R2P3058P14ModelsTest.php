@@ -260,6 +260,11 @@ class R2P3058P14ModelsTest extends TestCase
 
     public function test_25_has_unlimited_traffic_follows_machine_region_flag(): void
     {
+        // R6/F4: creating the user below walks the traffic-reset policy
+        // gate via the user observer; reset the scoped Setting instance
+        // first (it can latch a failed load from migration time, after
+        // which the fail-closed gate reports the policy unavailable).
+        $this->app->forgetScopedInstances();
         $plan = new Plan();
         $plan->forceFill(['name' => 'p', 'machine_region_required' => 1]);
         $plan->save();

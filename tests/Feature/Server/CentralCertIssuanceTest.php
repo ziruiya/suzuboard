@@ -335,7 +335,10 @@ class CentralCertIssuanceTest extends TestCase
         // is exact — dns_env joins the shape only when a per-domain
         // token could be minted, which the fakes cannot do, so a
         // regression dropping email or dns_env fails here.
-        $this->assertSame('node1.suzu.club', $legacy['domain']);
+        // R2-P3-C-DA-03 replaced the production root domain in these
+        // fixtures with example.test; dnsCertConfig echoes the domain
+        // it is given, so the F-TP-17-29 pin follows the fixture input.
+        $this->assertSame('node1.example.test', $legacy['domain']);
         $this->assertSame('ops@suzu.example', $legacy['email']);
         $this->assertSame(['cert_mode', 'domain', 'dns_provider', 'email'], array_keys($legacy));
     }

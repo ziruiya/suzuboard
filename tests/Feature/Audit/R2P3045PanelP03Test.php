@@ -128,6 +128,12 @@ class R2P3045PanelP03Test extends TestCase
     {
         Log::spy();
         $node = $this->makeSsServer(['ss2022_key' => base64_encode(random_bytes(32)), 'ss2022_key_stage' => 1]);
+        // ss2022_key / ss2022_key_stage are not mass-assignable
+        // (D-P1-19 allow-list), so create() dropped them and the
+        // born-keyed hook closed the node at stage 3; restore the
+        // stage-1 state this command exists for, the same way the
+        // backfill test below prepares its nodes.
+        $node->forceFill(['ss2022_key' => base64_encode(random_bytes(32)), 'ss2022_key_stage' => 1])->saveQuietly();
 
         $code = Artisan::call('ss2022:advance-key', [
             'server' => $node->id, '--confirm-dual-verified' => true,
@@ -161,6 +167,9 @@ class R2P3045PanelP03Test extends TestCase
     public function test_rollback_key_refuses_after_transition_closeout(): void
     {
         $node = $this->makeSsServer(['ss2022_key' => base64_encode(random_bytes(32)), 'ss2022_key_stage' => 2]);
+        // Same fixture preparation as the advance test: without it
+        // the node sits at the born-closed stage 3, not stage 2.
+        $node->forceFill(['ss2022_key' => base64_encode(random_bytes(32)), 'ss2022_key_stage' => 2])->saveQuietly();
         config()->set('ss2022.accept_legacy_key', false);
 
         $code = Artisan::call('ss2022:rollback-key', ['server' => $node->id]);
