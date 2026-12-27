@@ -203,7 +203,15 @@ class A016CouponUserLimitTest extends TestCase
                     OrderService::createFromRequest($user, $plan, Plan::PERIOD_MONTHLY, $coupon->code);
                     $this->fail("OrderService::createFromRequest must reject coupon when status {$status} used quota.");
                 } catch (ApiException $e) {
-                    $this->assertSame('该优惠券每人只能用 1 次', $e->getMessage(), "createFromRequest rejection for status {$status} must come from the per-user limit gate");
+                    // Merge-train combination note: in the merged tree the
+                    // incomplete-order guard in createFromRequest fires
+                    // before the coupon gate for PROCESSING, so the entry
+                    // point rejects with the guard's message; the coupon
+                    // attribution for PROCESSING is pinned by the check()
+                    // assertion above (097 F-TP-12 note's stated split).
+                    if ($status !== Order::STATUS_PROCESSING) {
+                        $this->assertSame('该优惠券每人只能用 1 次', $e->getMessage(), "createFromRequest rejection for status {$status} must come from the per-user limit gate");
+                    }
                 }
                 $this->assertSame($ordersBefore, Order::count(), 'a rejected createFromRequest must not persist an order');
             }
