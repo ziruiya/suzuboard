@@ -492,7 +492,14 @@ class Server extends Model
         // (It keeps this method's long-standing semantics for child
         // nodes: a child shares its parent's key source.)
         $serverKey = ServerKeyResolver::effectiveKey($this);
-        $userKey = Helper::uuidToBase64($user->uuid, $config['userKeySize']);
+        // F-N-13-30 / F-N-16-25 (G-03): the user key is the dual-side
+        // decided derivation over that same server-key string — the
+        // node kernels derive the identical value from the UUID they
+        // are handed, so the issued password matches the node-side
+        // expectation byte for byte. Never ship this without the node
+        // build carrying the same formula (xboard-node 4076f6c) in
+        // the same deployment window.
+        $userKey = Helper::ss2022UserKey($serverKey, $user->uuid, $config['userKeySize']);
         return "{$serverKey}:{$userKey}";
     }
 

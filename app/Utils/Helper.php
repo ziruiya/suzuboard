@@ -25,6 +25,31 @@ class Helper
     }
 
     /**
+     * SS2022 per-user key derivation — the dual-side decided formula
+     * (F-N-13-30 / F-N-16-25, wave7-t2c; R2-P2-022 review §54 path (a)):
+     *
+     *   userKey = base64(SHA-256(ServerKey . ":" . UUID)[:userKeySize])
+     *
+     * ServerKey is the server-key string exactly as NodeConfigProjection
+     * hands it to the node (ServerKeyResolver::effectiveKey). The node
+     * kernels (xboard-node 4076f6c, sing-box + xray buildShadowsocks)
+     * derive the per-user password with the identical formula, so the
+     * password the panel issues is the password the node expects.
+     * DEPLOY GATE (G-03): this derivation may only go live in the same
+     * deployment window as the node build carrying 4076f6c — either
+     * side alone breaks every SS2022 user on the flipped nodes.
+     *
+     * The previous form (base64 of the raw UUID prefix, uuidToBase64)
+     * let anyone who knows a user UUID — it doubles as the password of
+     * other protocols — derive the SS2022 password, and UUIDs that
+     * differed only past the key size collided.
+     */
+    public static function ss2022UserKey($serverKey, $uuid, $length)
+    {
+        return base64_encode(substr(hash('sha256', ($serverKey ?? '') . ':' . $uuid, true), 0, $length));
+    }
+
+    /**
      * @deprecated FIX-P1 / D-P1-02: the legacy SS2022 server-key
      * derivation (base64 of an MD5-of-timestamp prefix — enumerable
      * by anyone who roughly knows a node's creation time).
