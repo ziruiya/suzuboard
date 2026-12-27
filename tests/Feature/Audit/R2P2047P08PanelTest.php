@@ -115,7 +115,11 @@ class R2P2047P08PanelTest extends TestCase
             'token' => Str::random(32),
         ]);
         $controller = app(ShardController::class);
-        $r = $controller->assignMachine(Request::create('/', 'POST', ['shard_id' => null]), 5);
+        // R4: direct calls must name their actor explicitly (fail-closed
+        // actor()); an in-memory admin identity is the explicit supply.
+        $request = Request::create('/', 'POST', ['shard_id' => null]);
+        $request->setUserResolver(fn () => (new User)->forceFill(['id' => 1]));
+        $r = $controller->assignMachine($request, 5);
         $this->assertSame(200, $r->getStatusCode());
     }
 

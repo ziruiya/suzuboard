@@ -288,15 +288,23 @@ class R2P3051P08PanelTest extends TestCase
     {
         $this->shardRow(1);
         $controller = app(ShardController::class);
+        // R4: direct calls supply their actor explicitly (fail-closed
+        // actor()); same setUserResolver form as exceptionRepair below.
+        $admin = $this->userRow(['is_admin' => 1]);
+        $asAdmin = function (array $params) use ($admin) {
+            $request = Request::create('/', 'POST', $params);
+            $request->setUserResolver(fn () => $admin);
+            return $request;
+        };
         foreach ([[['nested']], [123], 42] as $bad) {
             try {
-                $controller->update(Request::create('/', 'POST', ['subscribe_hosts' => $bad]), 1);
+                $controller->update($asAdmin(['subscribe_hosts' => $bad]), 1);
                 $this->fail('subscribe_hosts must be rejected: ' . json_encode($bad));
             } catch (ValidationException $e) {
                 $this->assertArrayHasKey('subscribe_hosts', $e->errors());
             }
         }
-        $r = $controller->update(Request::create('/', 'POST', [
+        $r = $controller->update($asAdmin([
             'subscribe_hosts' => ['a.example.org', 'b.example.org'],
         ]), 1);
         $this->assertSame(200, $r->getStatusCode());

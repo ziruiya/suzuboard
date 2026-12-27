@@ -290,6 +290,23 @@ class ShardP30FixTest extends TestCase
         return $request;
     }
 
+    // R4 (adbf234 disposition): the fail-closed counterpart — a
+    // controller write whose request carries NO user must be refused
+    // with ShardException actor_required, never silently signed
+    // 'admin:0' as the merge-train fixup allowed.
+    public function test_controller_write_without_actor_is_refused(): void
+    {
+        $this->shardRow(1, ServerShard::STATUS_SERVING, 10);
+        $ctl = app(ShardController::class);
+        try {
+            $ctl->update(Request::create('/', 'POST', ['name' => '无主改名']), 1);
+            $this->fail('a user-less shard write must be refused, not signed admin:0');
+        } catch (\App\Services\Shard\ShardException $e) {
+            $this->assertSame('actor_required', $e->reason);
+        }
+        $this->assertSame(0, \App\Models\AdminAuditLog::count(), 'a refused write leaves no audit row');
+    }
+
     public function test_controller_writes_record_real_admin_actor_in_audit_log(): void
     {
         $admin = $this->userRow(['id' => 4242]);

@@ -135,7 +135,11 @@ class P11ConsoleCommandsTest extends TestCase
         // DDL failure surfaces FAILURE plus the no-rollback warning
         // instead of being swallowed.
         \Illuminate\Support\Facades\Schema::drop('v2_order');
-        $exit = \Illuminate\Support\Facades\Artisan::call('migrateFromV2b', ['version' => 'dev231027']);
+        // R4: the command now gates destructive DDL behind an
+        // interactive confirmation (or --force for scripted runs, as
+        // its own abort message instructs); a scripted test that
+        // wants to reach the DDL must opt in explicitly.
+        $exit = \Illuminate\Support\Facades\Artisan::call('migrateFromV2b', ['version' => 'dev231027', '--force' => true]);
         $this->assertSame(1, $exit);
         $output = \Illuminate\Support\Facades\Artisan::output();
         $this->assertStringContainsString('无法自动回滚', $output);

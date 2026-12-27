@@ -53,7 +53,19 @@ class ShardController extends Controller
 
     private function actor(Request $request): string
     {
-        return 'admin:' . (int) ($request->user()?->id ?? 0);
+        // R4 (adbf234 disposition): fail closed. The merge-train
+        // fixup silently signed user-less direct calls as 'admin:0';
+        // a write that cannot name its actor must refuse instead of
+        // minting a fake identity for the audit log. HTTP callers sit
+        // behind admin auth and always carry a user; internal/direct
+        // callers must supply their actor explicitly by resolving a
+        // user on the request (the ShardP30FixTest adminRequest form).
+        $id = $request->user()?->id;
+        if ($id === null) {
+            throw new ShardException('actor_required',
+                'shard write requires an authenticated admin actor; user-less calls must supply an explicit actor identity');
+        }
+        return 'admin:' . (int) $id;
     }
 
     private function shardPayload(ServerShard $shard, int $now, ?array $precomputed = null): array

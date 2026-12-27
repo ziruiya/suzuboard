@@ -30,6 +30,7 @@ final class ShardException extends RuntimeException
      * of silently minting a new queue category.
      */
     public const REASONS = [
+        'actor_required',
         'already_activated',
         'attribution_missing',
         'autosign_suspended',

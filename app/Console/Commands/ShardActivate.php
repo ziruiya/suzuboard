@@ -104,21 +104,22 @@ class ShardActivate extends Command
         // past the gate into the activated state. (The step-1 catch-up
         // stays outside: it is a separate idempotent command whose own
         // writes are never-overwrite by design.)
-        try {
-            \Illuminate\Support\Facades\DB::transaction(function () use ($activation, $phase, $actor) {
-                $recount = $activation->illegalAttributionCounts();
-                if (array_sum($recount) !== 0) {
-                    throw new \RuntimeException('gate re-check found illegal attributions: ' . json_encode($recount));
-                }
-                $activation->markActivated($actor);
-                $phase->setAutosignEnabled(true, $actor);
-                $phase->setBoundaryEnabled(true, $actor);
-                $phase->setMoveEnabled(true, $actor);
-            });
-        } catch (\Throwable $e) {
-            $this->error('ABORT: activation write rolled back: ' . $e->getMessage());
-            return self::FAILURE;
-        }
+        // R4 (P11, DB-05/088 verdict): a step-3 crash must surface AS
+        // a crash — the transaction still rolls every write back, but
+        // the exception propagates instead of being folded into a
+        // graceful FAILURE return that a caller could mistake for a
+        // clean, retryable refusal. (Steps 1-2 keep their graceful
+        // ABORT returns: those are refusals, not crashes.)
+        \Illuminate\Support\Facades\DB::transaction(function () use ($activation, $phase, $actor) {
+            $recount = $activation->illegalAttributionCounts();
+            if (array_sum($recount) !== 0) {
+                throw new \RuntimeException('gate re-check found illegal attributions: ' . json_encode($recount));
+            }
+            $activation->markActivated($actor);
+            $phase->setAutosignEnabled(true, $actor);
+            $phase->setBoundaryEnabled(true, $actor);
+            $phase->setMoveEnabled(true, $actor);
+        });
 
         $this->info('== step 4: live read-back');
         $this->info('  shard_activation_state = ' . $phase->activationState());
