@@ -14,7 +14,7 @@ class ClashMeta extends AbstractProtocol
 
     protected const HYSTERIA2_OBFUSCATION = ['salamander'];
 
-    public $flags = ['meta', 'verge', 'flclash', 'nekobox', 'clashmetaforandroid'];
+    public $flags = ['clashmeta', 'meta', 'verge', 'flclash', 'nekobox', 'clashmetaforandroid', 'clashmi'];
     const DEFAULT_TEMPLATE_FILE = 'resources/rules/default.clash.yaml';
     public $allowedProtocols = [
         Server::TYPE_SHADOWSOCKS,
