@@ -63,10 +63,10 @@ final class DatabaseIsolation
                 return;
             }
         }
-        self::verifyPdo();
+        self::verifyPdo($pdo);
     }
 
-    public static function verifyPdo(PDO ): void
+    public static function verifyPdo(PDO $pdo): void
     {
         $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
         if ($driver === 'sqlite') {
