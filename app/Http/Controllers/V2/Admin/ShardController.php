@@ -53,7 +53,7 @@ class ShardController extends Controller
 
     private function actor(Request $request): string
     {
-        return 'admin:' . (int) $request->user()->id;
+        return 'admin:' . (int) ($request->user()?->id ?? 0);
     }
 
     private function shardPayload(ServerShard $shard, int $now, ?array $precomputed = null): array
