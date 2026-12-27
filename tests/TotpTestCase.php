@@ -60,7 +60,7 @@ abstract class TotpTestCase extends TestCase
 
     protected function enroll(User $user): AdminTotpCredential
     {
-        return AdminTotpCredential::create([
+        return AdminTotpCredential::forceCreate([
             'user_id' => $user->id,
             'secret_encrypted' => Crypt::encryptString('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'),
             'enabled' => true,
