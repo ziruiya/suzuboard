@@ -92,6 +92,7 @@ class TelegramBindPendingFlowTest extends TestCase
         // the controller constructs its own instance, so bind a mock
         // into the container is not possible - instead assert on state
         // and on the record, and stub the HTTP layer the service uses.
+        admin_setting(['telegram_bot_token' => 'TEST-BOT-TOKEN-PLACEHOLDER']);
         \Illuminate\Support\Facades\Http::fake();
 
         $controller = new TelegramController();
@@ -112,6 +113,7 @@ class TelegramBindPendingFlowTest extends TestCase
         $plugin->handleBindCommand($this->bindMsg(self::CHAT_ID, 'tok-reject'));
         $record = TelegramBindRequest::where('user_id', $user->id)->first();
 
+        admin_setting(['telegram_bot_token' => 'TEST-BOT-TOKEN-PLACEHOLDER']);
         \Illuminate\Support\Facades\Http::fake();
         $controller = new TelegramController();
         $response = $controller->bindReject($this->controllerRequest($user, ['id' => $record->id]));
