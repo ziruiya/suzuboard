@@ -19,6 +19,17 @@ class SsoFingerprintGuardTest extends TestCase
         $this->assertSame('https://global.example.com', config('sso.global_origin'));
     }
 
+    public function test_env_example_uses_the_reserved_example_origin(): void
+    {
+        // Folded in from EnvExampleFingerprintGuardTest (wave7-t2b
+        // filing F-4): .env.example must not record the production
+        // global-site origin either.
+        $contents = file_get_contents(base_path('.env.example'));
+
+        $this->assertStringNotContainsString('global.suzu.party', $contents);
+        $this->assertStringContainsString('SSO_GLOBAL_ORIGIN=https://global.example.com', $contents);
+    }
+
     public function test_fixtures_do_not_record_the_production_origin_or_port(): void
     {
         $php = file_get_contents(base_path('tests/Feature/Sso/GlobalTicketTest.php'));
