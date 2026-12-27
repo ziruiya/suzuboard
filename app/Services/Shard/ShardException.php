@@ -34,6 +34,7 @@ final class ShardException extends RuntimeException
         'attribution_missing',
         'autosign_suspended',
         'boundary_disable_barred',
+        'enterprise_source_missing',
         'exception_not_open',
         'group_unavailable',
         'move_already_in_flight',

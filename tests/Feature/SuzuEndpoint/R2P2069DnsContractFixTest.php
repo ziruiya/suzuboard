@@ -111,14 +111,14 @@ class R2P2069DnsContractFixTest extends TestCase
         $this->assertSame(self::OLD_IP, $this->binding->fresh()->current_entry_ip);
         $this->assertSame(SuzuEndpointChange::ROLLBACK_DONE, $cut['change']->fresh()->rollback_status);
 
-        Http::assertSentCount(5);
+        Http::assertSentCount(6);
         try {
             $this->dns->rollback($staleCopy, 5, 1);
             $this->fail('second rollback via a stale copy must be refused');
         } catch (SuzuEndpointException $e) {
             $this->assertStringContainsString('already been rolled back', $e->getMessage());
         }
-        Http::assertSentCount(5);
+        Http::assertSentCount(6);
     }
 
     // F-P-31-36: latest read is inside the locked transaction; sequential
