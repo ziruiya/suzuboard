@@ -216,6 +216,22 @@ class R2P2047P08PanelTest extends TestCase
         return [$contract, $binding];
     }
 
+    private function cutoverRequest(int $contractId): \Illuminate\Http\Request
+    {
+        // R2-P3-051 gate: write operations require an authenticated
+        // admin (actorId); direct controller calls must present one.
+        $admin = User::forceCreate([
+            'email' => 'r2p47-cutover-admin@example.test', 'password' => 'x', 'is_admin' => 1,
+            'uuid' => (string) Str::uuid(), 'token' => Str::random(32),
+        ]);
+        $request = Request::create('/', 'POST', [
+            'contract_id' => $contractId, 'new_ip' => '198.51.100.20',
+            'expected_revision' => 3, 'confirm' => true,
+        ]);
+        $request->setUserResolver(fn () => $admin);
+        return $request;
+    }
+
     // F-P-08-28: a stale passed preflight must not authorise cutover.
     public function test_cutover_rejects_stale_preflight(): void
     {
@@ -227,10 +243,7 @@ class R2P2047P08PanelTest extends TestCase
             Mockery::mock(SuzuOriginPreflightService::class),
             $dns,
         );
-        $response = $controller->cutover(Request::create('/', 'POST', [
-            'contract_id' => $contract->id, 'new_ip' => '198.51.100.20',
-            'expected_revision' => 3, 'confirm' => true,
-        ]));
+        $response = $controller->cutover($this->cutoverRequest($contract->id));
         $this->assertSame(422, $response->getStatusCode());
     }
 
@@ -246,10 +259,7 @@ class R2P2047P08PanelTest extends TestCase
             Mockery::mock(SuzuOriginPreflightService::class),
             $dns,
         );
-        $response = $controller->cutover(Request::create('/', 'POST', [
-            'contract_id' => $contract->id, 'new_ip' => '198.51.100.20',
-            'expected_revision' => 3, 'confirm' => true,
-        ]));
+        $response = $controller->cutover($this->cutoverRequest($contract->id));
         $this->assertSame(200, $response->getStatusCode());
     }
 
