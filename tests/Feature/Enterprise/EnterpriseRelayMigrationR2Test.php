@@ -1375,7 +1375,7 @@ class EnterpriseRelayMigrationR2Test extends TestCase
             $this->fail('phaseCapacity without an installed guard must be refused');
         } catch (\RuntimeException $e) {
             $this->assertStringContainsString('external write guard is not installed', $e->getMessage());
-            $this->assertStringContainsString('capacity setTier', $e->getMessage());
+            $this->assertStringContainsString('tier/capacity write', $e->getMessage());
         }
         $this->assertNotSame(33, (int) $this->primaryRelay->fresh()->relay_rules_limit);
         $this->assertNotSame(32, (int) $this->backupRelay->fresh()->relay_rules_limit);
@@ -1398,7 +1398,7 @@ class EnterpriseRelayMigrationR2Test extends TestCase
             $this->assertStringContainsString('migration lock lost', $e->getMessage());
         }
         $this->assertNotEmpty($seen);
-        $this->assertStringContainsString('capacity setTier', $seen[0]);
+        $this->assertStringContainsString('tier/capacity write', $seen[0]);
         $this->assertNotSame(33, (int) $this->primaryRelay->fresh()->relay_rules_limit);
     }
 
