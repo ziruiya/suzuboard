@@ -244,7 +244,7 @@ PHP);
                 $plugin->setConfig([
                     'mgate_url' => 'https://127.0.0.1:' . $port,
                     'mgate_app_id' => 'app-1',
-                    'mgate_app_secret' => 'mgate-secret',
+                    'mgate_app_secret' => $this->fixtureSecret('mgate'),
                 ]);
                 try {
                     $result = $plugin->pay(['trade_no' => 'ORDER-TLS-1', 'total_amount' => 2900, 'notify_url' => 'https://example.test/notify', 'return_url' => 'https://example.test/return']);
