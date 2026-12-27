@@ -122,7 +122,7 @@ class Surge extends AbstractProtocol
         // for the DOMAIN direct rule; anything malformed falls back to
         // the trusted link's host.
         $subsURL = Helper::getSubscribeUrl($user['token']);
-        // F-F-03-20 (syntax + port range + semantic layer): the Host is
+        // Host trust check (syntax + port range + semantic layer): the Host is
         // used verbatim only when it is syntactically valid, its port is
         // in range, AND it is trusted - a member of the domain-pool
         // registry (pool_labels ACTIVE) or of the admin subscribe_url
@@ -360,7 +360,7 @@ class Surge extends AbstractProtocol
         }
         $config[] = 'udp-relay=' . (data_get($server, 'suzu_udp_enabled', true) ? 'true' : 'false');
 
-        // F-F-03-37: socks5 fields are positional - a bare array_filter()
+        // Socks5 fields are positional - a bare array_filter()
         // would drop a '0'/empty credential or host and shift every
         // following field. Only the empty-string placeholder may go.
         $config = array_filter(self::sanitizeFields($config), fn($field) => $field !== '' && $field !== null);
@@ -391,7 +391,7 @@ class Surge extends AbstractProtocol
             }
         }
 
-        // F-F-03-40: same positional-field hazard as buildSocks.
+        // Same positional-field hazard as buildSocks.
         $config = array_filter(self::sanitizeFields($config), fn($field) => $field !== '' && $field !== null);
         $uri = implode(',', $config);
         $uri .= "\r\n";
