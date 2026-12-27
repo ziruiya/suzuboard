@@ -42,10 +42,8 @@ use RuntimeException;
  * would use the transaction snapshot taken before the locks and
  * could miss a just-committed allocation.)
  *
- * Capacity semantics for capacity=NULL (B1 chief ruling §二-2①,
- * pinned here as required): NULL means "not calibrated" and is
- * FAIL-CLOSED — the shard never enters the allocation candidate
- * set. It is never treated as unlimited.
+ * Allocation ignores capacity. NULL capacity still fails closed for
+ * explicit repairToTarget and capacity-checked move targets.
  */
 final class ShardAttributionService
 {
@@ -427,8 +425,7 @@ final class ShardAttributionService
 
     /**
      * Change a shard's status through the coordination lock — never a
-     * bare field write (S14). Enforces the §10.3 transition map, the
-     * §2.1 rule that an uncalibrated shard may not enter service, and
+     * bare field write (S14). Enforces the §10.3 transition map and
      * the disable preconditions (no attributed users, no in-flight
      * moves). The attributed-user count is a committed-state read
      * taken while holding the shard row lock: any open that has
@@ -445,10 +442,6 @@ final class ShardAttributionService
             $from = (int) $shard->status;
             if (!in_array($newStatus, self::STATUS_TRANSITIONS[$from] ?? [], true)) {
                 throw new \DomainException("illegal shard status transition {$from} -> {$newStatus}");
-            }
-            if ($newStatus === ServerShard::STATUS_SERVING && $shard->capacity === null) {
-                throw new \DomainException(
-                    "shard {$shardId} has no calibrated capacity; it may not enter service (design §2.1)");
             }
             if ($newStatus === ServerShard::STATUS_DISABLED) {
                 $conn = $this->countConnection();
@@ -732,7 +725,7 @@ final class ShardAttributionService
     /**
      * Pick the shard for a first paid purchase. Locks every shard row
      * FOR UPDATE in id order (the coordination point of §3.4), then
-     * applies qualification -> capacity -> fewest-effective-paid.
+     * applies qualification -> fewest-effective-paid.
      *
      * @throws ShardException no_candidate
      */
@@ -748,9 +741,8 @@ final class ShardAttributionService
     }
 
     /**
-     * Layer 1 (status=serving + can fulfil the plan) and layer 2
-     * (occupancy < capacity, capacity NULL fail-closed) filtering
-     * plus layer 3 scoring (effective paid count, then shard id).
+     * Filter by qualification (serving and able to fulfil the plan),
+     * then score by effective paid count and shard id.
      *
      * @param iterable<ServerShard> $shards
      * @return list<array{shard: ServerShard, effective_paid: int, occupancy: int}>
@@ -765,13 +757,7 @@ final class ShardAttributionService
             if (!$this->shardCanFulfil((int) $shard->id, $plan, $conn)) {
                 continue;
             }
-            if ($shard->capacity === null) {
-                continue; // uncalibrated: fail-closed, never "unlimited"
-            }
             $occupancy = $this->occupancyCount((int) $shard->id, $now, $conn);
-            if ($occupancy >= (int) $shard->capacity) {
-                continue;
-            }
             $scored[] = [
                 'shard' => $shard,
                 'effective_paid' => $this->effectivePaidCount((int) $shard->id, $now, $conn),
