@@ -122,7 +122,7 @@ class TelegramBindingConsistencyTest extends TestCase
         $user = $this->makeUser(null, 'tok-free-user');
         $plugin = $this->makePlugin($captured);
 
-        $plugin->handleBindCommand($this->bindMsg(self::CHAT_ID, $token));
+        $plugin->handleBindCommand($this->bindMsg(self::CHAT_ID, 'tok-free-user'));
 
         $this->assertNull($user->fresh()->telegram_id, 'token alone must not complete a binding');
         $this->assertNotContains('绑定成功', $captured);
