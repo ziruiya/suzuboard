@@ -33,7 +33,11 @@ class CacheKey
         'FORGET_REQUEST_LIMIT_IP' => '找回密码次数限制(按IP)',
         'GUEST_SUPPORT_CODE_ATTEMPTS' => '游客客服验证码尝试次数',
         'GUEST_SUPPORT_DOORBELL' => '游客客服回复提醒节流',
-        'GUEST_SUPPORT_IP_RATE_LIMIT' => '游客客服来源频率限制'
+        'GUEST_SUPPORT_IP_RATE_LIMIT' => '游客客服来源频率限制',
+        'GUEST_SUPPORT_EMAIL_RATE_LIMIT' => '游客客服邮箱频率限制',
+        'PAYMENT_RETURN_RATE_LIMIT' => '付款回跳落地页频率限制',
+        'COUPON_CHECK_USER_RATE_LIMIT' => '优惠券校验用户频率限制',
+        'INVITE_PV_IP_RATE_LIMIT' => '邀请落地页访问来源频率限制'
     ];
 
     // 允许的缓存键模式（支持通配符）
