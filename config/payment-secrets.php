@@ -5,5 +5,5 @@
 // stored payment configuration resolves against; renaming one is a
 // coordinated data + host-file migration, not a code-only change.
 return [
-    'cilipay_pid1002' => 'cilipay/pid1002.json',
+    'ext_pay_ref_01' => 'payments/ref_01.json',
 ];
