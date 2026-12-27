@@ -109,6 +109,8 @@ final class DatabaseIsolation
             throw new RuntimeException("Refusing MySQL database '$database': expected panel_test_<id>.");
         }
         throw new RuntimeException("Refusing unverified test database driver: $driver");
+    }
+
     private static function guardPdo(Connection $connection): void
     {
         // Laravel resolves PDOs lazily: the connection may still hold the
