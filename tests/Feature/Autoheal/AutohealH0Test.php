@@ -38,7 +38,6 @@ class AutohealH0Test extends TestCase
         // (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24) - never real
         // fleet addresses, so no production history leaks via the repo.
         config(['autoheal.retired_ips' => ['192.0.2.170', '198.51.100.215', '203.0.113.61', '198.51.100.70']]);
-        config(['autoheal.retired_ips' => ['81.31.232.170', '154.36.148.215', '185.151.146.61', '38.47.120.70']]);
         // F-C-01-04: patrol id is deployment-injected in production; fixture here.
         config(['autoheal.patrol_user_id' => 429]);
         $this->now = CarbonImmutable::parse('2026-11-29T12:00:00Z');
@@ -115,10 +114,10 @@ class AutohealH0Test extends TestCase
         $keys = DB::table('autoheal_objects')->where('lifecycle_state', 'RETIRED')
             ->pluck('object_key')->sort()->values()->all();
         $this->assertSame([
-            'machine:ip:154.36.148.215',
-            'machine:ip:185.151.146.61',
-            'machine:ip:38.47.120.70',
-            'machine:ip:81.31.232.170',
+            'machine:ip:198.51.100.215',
+            'machine:ip:203.0.113.61',
+            'machine:ip:198.51.100.70',
+            'machine:ip:192.0.2.170',
         ], $keys);
         $this->assertSame(4, count($keys));
         // A machine outside the retired list must not be swept in.
