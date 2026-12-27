@@ -162,7 +162,12 @@ class NodeWorker
             Timer::del($conn->authTimer);
         }
 
-        $params = AuthTransport::resolve($headers, array_intersect_key($params, AuthTransport::HEADERS));
+        // NODE-AUTH-TRANSPORT-01 (fix A): partial transport, same as
+        // the HTTP node-facing call sites - the node may send the token
+        // as a header while machine_id/node_id stay in the query string.
+        // Presented headers are still cross-checked; verification stays
+        // downstream (TokenMatcher / NodeCredentialService).
+        $params = AuthTransport::resolve($headers, array_intersect_key($params, AuthTransport::HEADERS), true);
         if ($params === null || (isset($headers['machine_id']) && !ctype_digit($headers['machine_id']))) {
             $conn->close(json_encode([
                 'event' => 'error',

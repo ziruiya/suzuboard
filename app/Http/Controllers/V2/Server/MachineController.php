@@ -125,7 +125,12 @@ class MachineController extends Controller
 
     private function authenticateMachine(Request $request): ServerMachine
     {
-        if (!AuthTransport::apply($request)) {
+        // NODE-AUTH-TRANSPORT-01 (fix A): the node sends the machine
+        // token in the X-Machine-Token header while machine_id stays in
+        // the body (F-N-24-01). Partial transport carries body fields
+        // without a header counterpart through, still cross-checked;
+        // verification stays downstream (TokenMatcher + is_active).
+        if (!AuthTransport::apply($request, allowPartial: true)) {
             abort(403, 'Machine not found or disabled');
         }
 
