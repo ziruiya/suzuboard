@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\User;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Redis;
 
 class DeviceStateService
@@ -57,14 +58,23 @@ class DeviceStateService
             if ARGV[4] == '1' then
                 -- F-P-18-01: SCAN (cursor, batched) instead of the blocking
                 -- KEYS over the whole keyspace. HDEL is idempotent, so a key
-                -- revisited by SCAN is harmless.
+                -- revisited by SCAN is harmless. The deletion predicate is
+                -- the field name's node prefix only: a complete report
+                -- replaces this node's whole snapshot, so every field of
+                -- this node is deleted and the write loop below re-adds
+                -- the reported ones. Field values (timestamps) play no
+                -- part here -- the freshness predicate used with HGETALL
+                -- pairs in getNodeDevices must not be copied into this
+                -- HKEYS loop (its fields/i/now/ttl do not exist in this
+                -- script; R2-P3-062 did exactly that and every
+                -- alive_complete report failed in Lua).
                 local cursor = '0'
                 repeat
                     local scan = redis.call('SCAN', cursor, 'MATCH', prefix .. '*', 'COUNT', 100)
                     cursor = scan[1]
                     for _, key in ipairs(scan[2]) do
                         for _, field in ipairs(redis.call('HKEYS', key)) do
-                            if string.sub(field, 1, #node) == node and tonumber(fields[i + 1]) ~= nil and now - tonumber(fields[i + 1]) <= ttl then
+                            if string.sub(field, 1, #node) == node then
                                 redis.call('HDEL', key, field)
                                 affected[string.sub(key, #prefix + 1)] = true
                             end
@@ -89,6 +99,20 @@ class DeviceStateService
             return result
             LUA, 0, $prefix, (string) $nodeId, json_encode((object) $devices, JSON_THROW_ON_ERROR),
             $complete ? '1' : '0', (string) time(), (string) self::TTL);
+
+        if ($affected === false) {
+            // A failed script must surface as itself: before this guard the
+            // foreach below turned it into a secondary "foreach() argument
+            // must be of type array|object, bool given" error that hid the
+            // Lua failure (and its node) from the logs entirely.
+            Log::error('device state report: redis script failed', [
+                'node_id' => $nodeId,
+                'complete' => $complete,
+                'reported_users' => count($devices),
+                'script' => 'reportDevices complete-cleanup+write',
+            ]);
+            throw new \RuntimeException("DeviceStateService reportDevices: redis script failed for node {$nodeId}");
+        }
 
         foreach ($affected as $userId) {
             $this->notifyUpdate((int) $userId);
