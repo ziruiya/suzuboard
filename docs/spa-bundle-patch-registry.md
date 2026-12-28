@@ -44,3 +44,29 @@
 - 每点先以锚点字符串在新 bundle 中定位（必须恰好命中 1 处），命中数不符
   即停手人工核对组件结构，不得猜测改写。
 - 重施后逐点读回补丁区文本，并跑该批对应的后端/流程测试。
+
+### D. 验证码访客白名单修复批 fix/captcha-guest-whitelist（2026-12-28，基于 98e9b15）
+
+事故：98e9b15 上线后真实浏览器里本地验证码弹层图片空白（API 级冒烟全过、
+浏览器面未过）。根因：LC() 用站内 axios 实例 EN 拉图，而 EN 的请求拦截器
+TN 对未登录请求只放行访客白名单 od（8 条），`GET /guest/comm/captcha`
+不在名单内 → 请求在拦截器层被拒（网络层零请求）；错误拦截器 RN 又把拒绝
+包装成已解决的 `{code:-1,message:"未知错误"}` 并弹同名 toast，LC 读
+`r.data=undefined` → `img.src=""` 静默空白。
+
+1. **od 白名单补条**：文件 `theme/suzu/assets/umi.js`，锚点
+   `{url:"/guest/comm/config",method:"GET"}` → 其后追加
+   `,{url:"/guest/comm/captcha",method:"GET"}`，使 LC 的 EN.get 与其他
+   访客端点同路放行（zN 解包 body 后 LC 读 r.data 即 payload）。
+2. **壳版本指纹**：文件 `theme/suzu/dashboard.blade.php`（public/theme 为
+   ops:publish 生成物、不入仓），umi.js 引用 `?v=20261221e` →
+   `?v=20261228cap1`。动因：该 URL 自 2026-12-21 未变而 bundle 内容已多次
+   变更，`Cache-Control: max-age=86400` 使 CF 边缘与浏览器最长 24 小时续供
+   旧 bundle（2026-12-28 实证：新版部署后部分边缘节点仍以 HIT 供
+   Turnstile 时代旧 bundle，旧 bundle 不识 captcha_type=local、发码请求
+   无验证码字段被后端以 "Please complete the captcha verification"
+   拒绝）。**今后凡改 umi.js 内容，必须同步递增此版本号。**
+
+复验：`node --check theme/suzu/assets/umi.js`；真实浏览器（headless Chrome）
+注册页/登录页点发送 → 弹层出图（img naturalWidth>0）、错码拒、对码
+（HMAC 预言机）放行发码。仅 API 级验证不算数（本事故即因此漏检）。
