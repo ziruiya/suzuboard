@@ -62,13 +62,13 @@ class Batch5AdminPagesTest extends RelayTestCase
         $url = dirname(route('admin.machine.set-role', absolute: false)) . '/save';
 
         $relayId = $this->postJson($url, ['name' => 'New relay', 'role' => 'relay'])
-            ->assertOk()->assertJsonStructure(['data' => ['id', 'token', 'install_command']])->json('data.id');
+            ->assertOk()->assertJsonStructure(['data' => ['id', 'reveal_ticket', 'reveal_expires_in']])->json('data.id');
         $relay = ServerMachine::findOrFail($relayId);
         $this->assertSame('relay', $relay->role);
         $this->assertTrue(RelayAuditLog::query()->where('machine_id', $relayId)->where('action', 'machine.role')->exists());
 
         $landingId = $this->postJson($url, ['name' => 'New landing'])
-            ->assertOk()->assertJsonStructure(['data' => ['id', 'token', 'install_command']])->json('data.id');
+            ->assertOk()->assertJsonStructure(['data' => ['id', 'reveal_ticket', 'reveal_expires_in']])->json('data.id');
         $landing = ServerMachine::findOrFail($landingId);
         $this->assertSame('landing', $landing->role);
         $this->makeNode($landing);

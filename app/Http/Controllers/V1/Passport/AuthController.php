@@ -196,6 +196,17 @@ class AuthController extends Controller
 
         // 处理通过验证码登录
         if ($verify = $request->input('verify')) {
+            // F-P-11-41: redemption is POST-only. Over GET the single-use
+            // code would sit in URLs, access logs and browser history;
+            // the refusal happens BEFORE redemption, so a stray GET
+            // never consumes the ticket. The token= hand-off above stays
+            // GET: it redeems nothing and issues no credential.
+            if ($request->isMethod('GET')) {
+                return response()->json([
+                    'message' => __('Invalid request')
+                ], 400);
+            }
+
             $ticket = $this->mailLinkService->redeemLoginTicket($verify);
 
             if (!$ticket) {

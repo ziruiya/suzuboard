@@ -452,9 +452,14 @@ class R2P3050P07FixTest extends TestCase
         $resp = $c->resetToken($this->req(['id' => $machine->id]));
         $this->assertSame(200, $resp->getStatusCode());
         Log::shouldHaveReceived('info')->with('machine.token.reset', \Mockery::type('array'))->atLeast()->once();
-        $resp2 = $c->installCommand($this->req(['id' => $machine->id]));
+        // F-P-06-33: installCommand() no longer exists as a standing
+        // read; the command is disclosed by redeeming a reveal ticket.
+        $admin = $this->makeUser();
+        $ticket = app(\App\Services\Machine\MachineRevealService::class)
+            ->issue((int) $admin->id, $machine, \App\Services\Machine\MachineRevealService::PURPOSE_INSTALL_COMMAND);
+        $resp2 = $c->redeemReveal($this->req(['ticket' => $ticket], $admin));
         $this->assertSame(200, $resp2->getStatusCode());
-        Log::shouldHaveReceived('info')->with('machine.token.install_command', \Mockery::type('array'))->atLeast()->once();
+        Log::shouldHaveReceived('info')->with('machine.install_command.revealed', \Mockery::type('array'))->atLeast()->once();
     }
 
     public function test_machine_save_address_failure_rolls_back_name_change(): void

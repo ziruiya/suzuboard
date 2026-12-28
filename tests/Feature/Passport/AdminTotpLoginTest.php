@@ -129,7 +129,7 @@ class AdminTotpLoginTest extends TotpTestCase
         $user = $this->makeUser(['is_admin' => 1]);
         $this->enroll($user);
         Cache::put(CacheKey::get('TEMP_TOKEN', 'mailtest'), MailLinkService::ticketPayload($user, null), 300);
-        $token = $this->getJson('/api/v2/passport/auth/token2Login?verify=mailtest')->assertOk()
+        $token = $this->postJson('/api/v2/passport/auth/token2Login', ['verify' => 'mailtest'])->assertOk()
             ->assertJsonMissingPath('data.auth_data')->assertJsonPath('data.totp_required', true)
             ->json('data.totp_challenge');
         $this->submit($token, (new TotpService())->generateSet($user)[0])->assertOk();

@@ -23,8 +23,10 @@ class PassportRoute
             $router->post('/auth/logout', [AuthController::class, 'logout']);
             // R2-P3-056 (F-P-12-04): token2Login also accepts POST so
             // callers that hold the token in a body never have to place it
-            // in a URL. GET stays for the mail-link flow: the emailed link
-            // is inherently a GET and its verify ticket is single-use
+            // in a URL. F-P-11-41: the controller now REFUSES redemption
+            // over GET (a code in a URL lands in logs/history); GET stays
+            // registered only for the token= 302 hand-off leg, and the
+            // SPA redeems via POST. The verify ticket remains single-use
             // (MailLinkService::redeemLoginTicket consumes it under lock).
             $router->get ('/auth/token2Login', [AuthController::class, 'token2Login'])->middleware('throttle:30,1');
             $router->post('/auth/token2Login', [AuthController::class, 'token2Login'])->middleware('throttle:30,1');

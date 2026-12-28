@@ -25,7 +25,8 @@
     <div id="detail-summary" style="margin-bottom:10px"></div>
     <div id="install-wrap" class="hidden">
       <div class="muted">节点安装命令（粘贴到 VPS 执行）：</div>
-      <code class="cmd" id="install-command"></code>
+      <button id="btn-reveal-install" type="button">显示安装命令</button>
+      <code class="cmd hidden" id="install-command"></code>
     </div>
     <fieldset style="border:1px solid #e5e7eb;border-radius:8px;margin:10px 0">
       <legend>采购回填</legend>
@@ -63,6 +64,8 @@
 <script>
 (function () {
   var base = @json($apiBase, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES);
+  var revealInstallUrl = @json($revealInstallUrl, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES);
+  var redeemRevealUrl = @json($redeemRevealUrl, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_AMP | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES);
   @include('admin.partials.api-token')
   var current = null;
   var selection = 0;
@@ -127,6 +130,36 @@
     }).catch(function (e) { if (request === queueRequest) msg(e.message, true); });
   }
 
+  // F-P-06-33 convergence batch: the install command is fetched on
+  // demand through the gated reveal channel (grant a single-use
+  // 60-second ticket, redeem it exactly once), never embedded in the
+  // fulfilment payload.
+  function rawPost(url, body) {
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {})
+    }).then(function (r) { return r.json(); }).then(function (j) {
+      if (j && j.status === 'success') return j.data;
+      throw new Error((j && j.message) || 'request failed');
+    });
+  }
+  function wireRevealInstall(machineId) {
+    var btn = document.getElementById('btn-reveal-install');
+    if (!btn) return;
+    btn.onclick = function () {
+      btn.disabled = true;
+      rawPost(revealInstallUrl, { id: machineId, confirm: true }).then(function (g) {
+        return rawPost(redeemRevealUrl, { ticket: g.reveal_ticket });
+      }).then(function (d) {
+        var cmdEl = document.getElementById('install-command');
+        cmdEl.textContent = d.command || '';
+        cmdEl.classList.remove('hidden');
+        btn.disabled = false;
+      }).catch(function (e) { btn.disabled = false; msg(e.message, true); });
+    };
+  }
+
   function openDetail(id) {
     ++selection;
     return loadDetail(id);
@@ -145,9 +178,12 @@
         '状态 ' + badge(d.status) + ' · 付款 ' + esc(d.paid_at || '—') + ' · 3h 内部目标 ' + esc(d.delivery_deadline_at || '—') + ' · 72h 合同期限 ' + esc(d.contract_deadline_at || '—') +
         (d.verify_report ? '<br>验收报告：' + esc(JSON.stringify(d.verify_report)) : '');
       var wrap = document.getElementById('install-wrap');
-      if (d.install_command) {
+      var cmdEl = document.getElementById('install-command');
+      cmdEl.textContent = '';
+      cmdEl.classList.add('hidden');
+      if (d.machine && d.machine.id) {
         wrap.classList.remove('hidden');
-        document.getElementById('install-command').textContent = d.install_command;
+        wireRevealInstall(Number(d.machine.id));
       } else { wrap.classList.add('hidden'); }
       document.getElementById('f-ip').value = d.public_ip || '';
       document.getElementById('f-vendor').value = d.vendor_name || '';

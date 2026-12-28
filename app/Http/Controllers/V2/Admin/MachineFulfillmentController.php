@@ -6,7 +6,6 @@ use App\Http\Controllers\Controller;
 use App\Models\MachineFulfillment;
 use App\Models\MachineFulfillmentLog;
 use App\Services\Machine\MachineFulfillmentService;
-use App\Services\Machine\MachineNodeProvisioner;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
 use Illuminate\Support\Facades\Log;
@@ -72,18 +71,13 @@ class MachineFulfillmentController extends Controller
             'is_active' => (bool) $f->machine->is_active,
             'last_seen_at' => $f->machine->last_seen_at,
         ] : null;
-        // FROZEN (R2-P3-049 / F-P-06-33): installCommand() embeds the
-        // machine token (verified in MachineNodeProvisioner: the command
-        // carries --token <machine token>). The fulfilment flow pinned by
-        // PURCHASE_HINTS and the admin page requires the admin to copy
-        // this exact command onto the VPS, and the sibling Machine
-        // surface returns the machine token in plaintext by design, so
-        // redacting here would break delivery without closing the
-        // exposure class. Left for chief-review adjudication (options:
-        // keep, or move the command behind a dedicated audited reveal).
-        $data['install_command'] = $f->machine
-            ? MachineNodeProvisioner::installCommand($f->machine)
-            : null;
+        // F-P-06-33 convergence batch: the install command embeds the
+        // machine token, so it is no longer part of this read payload
+        // (the R2-P3-049 FROZEN note that used to sit here is lifted).
+        // The fulfilment page fetches the command on demand through
+        // the gated reveal channel (revealInstallCommand grant +
+        // redeemReveal, machine id in data.machine above), which is
+        // allowlist-gated and audit-logged.
         $data['logs'] = MachineFulfillmentLog::where('fulfillment_id', $f->id)
             ->orderBy('id')->get(['id', 'actor_type', 'actor_id', 'event', 'detail', 'created_at']);
         $data['purchase_hints'] = self::PURCHASE_HINTS;
