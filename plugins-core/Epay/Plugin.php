@@ -43,13 +43,23 @@ class Plugin extends AbstractPlugin implements PaymentInterface
         }
         try {
             // Never follow a redirect carrying merchant credentials or log request URLs.
-            // FIX-R2-P2-009 (F-G-01-32): the merchant key used to ride in
-            // the GET query string, where it lands in the gateway's and
-            // every intermediary's URL access logs. Send the query as a
-            // form POST instead: parameters (key included) travel in the
-            // request body, never in a logged URL.
+            // QUERY-TRANSPORT-20261228 (reverts the transport half of
+            // FIX-R2-P2-009 / F-G-01-32): the deployed epay build reads
+            // act/pid/key from the query string ONLY -- POST-body
+            // parameters are invisible to it. Production proof
+            // (2026-12-28, cilipay gateway): the form-POST form is
+            // answered {"code":-5,"No Act!"} for every query; moving
+            // only act into the query string yields -3 merchant-not-
+            // found (pid unseen), adding pid but not key yields -3
+            // key-error, and the full GET form answers normally. The
+            // F-G-01-32 concern (merchant key appearing in gateway /
+            // intermediary URL logs) is recorded and accepted for this
+            // one call: the gateway protocol offers no other channel
+            // -- without the key in the query string it cannot
+            // authenticate the query at all, and independent
+            // verification failing on every order is the worse failure.
             $response = \Illuminate\Support\Facades\Http::connectTimeout(2)->timeout(5)
-                ->withoutRedirecting()->asForm()->post(rtrim($this->getConfig('url'), '/') . '/api.php', [
+                ->withoutRedirecting()->get(rtrim($this->getConfig('url'), '/') . '/api.php', [
                     'act' => 'order',
                     'pid' => $this->getConfig('pid'),
                     'key' => $this->getConfig('key'),

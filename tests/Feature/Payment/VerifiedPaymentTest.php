@@ -62,11 +62,13 @@ class VerifiedPaymentTest extends VerificationCase
         // sent (the exact count is a polling implementation detail);
         // the request's shape is pinned by the assertSent below.
         $this->assertGreaterThan(0, count(Http::recorded()));
-        // FIX-R2-P2-009 (F-G-01-32): the verification query is now a
-        // form POST -- the merchant key travels in the request body,
-        // never in a (logged) URL query string.
-        Http::assertSent(fn ($r) => $r->method() === 'POST'
-            && $r->url() === 'https://pay.example.com/api.php'
+        // QUERY-TRANSPORT-20261228: the verification query is a GET
+        // with every parameter in the query string -- the deployed
+        // epay build reads act/pid/key from the query string only and
+        // answers a form POST with {"code":-5,"No Act!"} (production-
+        // proven; see the Epay plugin's queryUpstream note).
+        Http::assertSent(fn ($r) => $r->method() === 'GET'
+            && str_starts_with($r->url(), 'https://pay.example.com/api.php?')
             && $r['act'] === 'order' && $r['pid'] === '1001' && $r['key'] === $this->epayGatewayKey());
         $this->assertSame('TX-' . $this->order->trade_no, $this->order->fresh()->callback_no);
         $this->assertFalse(json_decode(DB::table(PaymentEvents::TABLE)->latest('id')->value('detail'), true)['legacy_would']);
