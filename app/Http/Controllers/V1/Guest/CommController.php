@@ -92,7 +92,10 @@ class CommController extends Controller
      */
     public function captcha(Request $request, AppRateLimitService $rateLimit)
     {
-        if (CaptchaService::appCaptchaMode() !== 'local') {
+        // Issuable in the App local mode and, since the 2026-12-28
+        // site-wide switch, whenever the web flow runs captcha_type
+        // local (see CaptchaService::localCaptchaAvailable()).
+        if (!CaptchaService::localCaptchaAvailable()) {
             return $this->fail([404, __('Local captcha is unavailable')]);
         }
 

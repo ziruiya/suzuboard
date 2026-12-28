@@ -26,6 +26,12 @@ class CaptchaService
      *               requests without the header keep the standard web
      *               flow. The header therefore only ever ADDS a
      *               challenge, never removes one.
+     *
+     * Independently of the App mode above, the web flow honours
+     * captcha_type local (2026-12-28 site-wide switch away from
+     * Cloudflare Turnstile): with captcha_enable=1 every web request
+     * must solve the same self-hosted image captcha, and no Turnstile
+     * siteverify call is made in that configuration.
      */
     public const APP_CAPTCHA_MODES = ['turnstile', 'exempt', 'local'];
 
@@ -57,6 +63,24 @@ class CaptchaService
         return is_string($code) && $code !== ''
             ? ['captcha_error_code' => $code]
             : null;
+    }
+
+    /**
+     * Whether a self-hosted image captcha challenge may be issued at
+     * all: true in the App local mode, and - since the 2026-12-28
+     * site-wide switch - whenever the web flow is enabled with
+     * captcha_type local. The guest challenge endpoint gates on
+     * this so the web client can fetch challenges while the App
+     * channel keeps its existing behaviour.
+     */
+    public static function localCaptchaAvailable(): bool
+    {
+        if (self::appCaptchaMode() === 'local') {
+            return true;
+        }
+
+        return (int) admin_setting('captcha_enable', 0) === 1
+            && admin_setting('captcha_type', 'recaptcha') === 'local';
     }
 
     /**
@@ -114,6 +138,12 @@ class CaptchaService
         $captchaType = admin_setting('captcha_type', 'recaptcha');
 
         return match ($captchaType) {
+            // Site-wide local switch (2026-12-28): captcha_type local
+            // routes EVERY client (web included, no app header needed)
+            // through the self-hosted image captcha, so no request in
+            // this configuration ever reaches the Turnstile siteverify
+            // call below.
+            'local' => $this->verifyLocal($request, false),
             'turnstile' => $this->verifyTurnstile($request),
             'recaptcha-v3' => $this->verifyRecaptchaV3($request),
             'recaptcha' => $this->verifyRecaptcha($request),
@@ -127,7 +157,7 @@ class CaptchaService
      * @param Request $request 请求对象
      * @return array [是否通过, 错误消息]
      */
-    private function verifyLocal(Request $request): array
+    private function verifyLocal(Request $request, bool $appChannel = true): array
     {
         $captchaId = $request->input('captcha_id');
         $captchaAnswer = $request->input('captcha_answer');
@@ -136,6 +166,14 @@ class CaptchaService
         // Give it a distinct machine code so the client can prompt for
         // an update instead of failing silently.
         if (!is_string($captchaId) || $captchaId === '' || !is_string($captchaAnswer) || $captchaAnswer === '') {
+            if (!$appChannel) {
+                // Web channel (captcha_type local): a request without
+                // captcha fields simply has not solved the challenge.
+                return $this->localFailure($request, self::ERR_CAPTCHA_INVALID, __('Please complete the captcha verification'));
+            }
+            // No fields at all = an App version that predates local mode.
+            // Give it a distinct machine code so the client can prompt for
+            // an update instead of failing silently.
             return $this->localFailure($request, self::ERR_APP_CAPTCHA_REQUIRED, __('Captcha required, please update the app to the latest version'));
         }
 

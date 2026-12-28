@@ -345,8 +345,10 @@ class R2P3065P21Test extends TestCase
 
     public function test_13_captcha_code_length_and_canvas_grew(): void
     {
-        $this->assertSame(6, LocalCaptchaService::CODE_LENGTH);
-        $this->assertSame(32 ** 6, 1073741824);
+        // 2026-12-28: the user-mandated site-wide local spec is 5
+        // numeric digits (supersedes the F-P-21-13 6x32 hardening).
+        $this->assertSame(5, LocalCaptchaService::CODE_LENGTH);
+        $this->assertSame(10 ** 5, 100000);
         $png = app(LocalCaptchaService::class)->renderPng('AB3KZ9');
         $this->assertStringStartsWith("\x89PNG\r\n\x1a\n", $png);
         // The composed (098x065) renderer is 176 wide; read the

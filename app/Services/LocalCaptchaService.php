@@ -7,7 +7,9 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 
 /**
- * Self-hosted image captcha for the App "local" captcha mode (AUD-001).
+ * Self-hosted image captcha (AUD-001). Serves the App local
+ * app_captcha_mode and, since the 2026-12-28 site-wide switch, the
+ * web channel selected by captcha_type local as well.
  *
  * The challenge answer is only ever stored server-side as an
  * HMAC-SHA-256 (keyed with the app key and bound to the challenge
@@ -29,13 +31,20 @@ class LocalCaptchaService
     public const CHALLENGE_GLOBAL_LIMIT = 300;
     public const CHALLENGE_IP_LIMIT = 15;
 
-    // F-P-21-13: 6 characters from the 32-symbol charset (~1.07e9
-    // combinations, up from ~1.05e6 at length 4), rendered with
-    // per-character scale/shear distortion - see renderPng().
-    public const CODE_LENGTH = 6;
+    // Site-wide local captcha spec (user directive, 2026-12-28): a
+    // five-digit numeric code. This deliberately supersedes the
+    // F-P-21-13 hardening (6 chars from a 32-symbol charset, ~1.07e9
+    // combinations): the answer space is now 1e5, and the compensating
+    // controls are the one-guess-per-challenge consumption in
+    // verify(), the issuance caps enforced by the guest endpoint
+    // (CHALLENGE_IP_LIMIT / CHALLENGE_GLOBAL_LIMIT per minute) and
+    // the 300s TTL below, with the answer stored only as a keyed HMAC
+    // (F-P-21-14). Rendered with per-character scale/shear distortion
+    // - see renderPng().
+    public const CODE_LENGTH = 5;
 
-    /** Ambiguous glyphs (0/O, 1/I) are excluded on purpose. */
-    public const CHARSET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+    /** Digits only, per the 2026-12-28 site-wide local captcha spec. */
+    public const CHARSET = '0123456789';
 
     public const RESULT_OK = 'ok';
     public const RESULT_INVALID = 'invalid';
@@ -47,6 +56,8 @@ class LocalCaptchaService
 
     /** 5x7 bitmap font, one string of 5 pixels per row, '#' = ink. */
     private const FONT = [
+        '0' => ['.###.', '#...#', '#..##', '#.#.#', '##..#', '#...#', '.###.'],
+        '1' => ['..#..', '.##..', '..#..', '..#..', '..#..', '..#..', '.###.'],
         '2' => ['.###.', '#...#', '....#', '...#.', '..#..', '.#...', '#####'],
         '3' => ['.###.', '#...#', '....#', '..##.', '....#', '#...#', '.###.'],
         '4' => ['...#.', '..##.', '.#.#.', '#..#.', '######', '....#', '....#'],

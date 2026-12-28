@@ -293,4 +293,97 @@ class LocalCaptchaFlowTest extends TestCase
         $response->assertStatus(400);
         $this->assertEmpty($response->json('data.captcha_error_code'));
     }
+    // ---------- web channel: captcha_type local (2026-12-28) ----------
+
+    private function useWebLocalType(): void
+    {
+        admin_setting(['app_captcha_mode' => 'turnstile', 'captcha_type' => 'local']);
+    }
+
+    public function test_web_local_type_issues_challenges(): void
+    {
+        $this->useWebLocalType();
+
+        $response = $this->getJson('/api/v1/guest/comm/captcha');
+
+        $response->assertOk();
+        $response->assertJsonPath('status', 'success');
+        $this->assertNotEmpty($response->json('data.captcha_id'));
+        $this->assertStringStartsWith('data:image/png;base64,', (string) $response->json('data.captcha_image'));
+    }
+
+    public function test_web_local_type_send_email_verify_with_correct_answer_succeeds(): void
+    {
+        $this->useWebLocalType();
+        $this->seedChallenge('web-flow-ok', '12345');
+
+        $response = $this->postJson('/api/v1/passport/comm/sendEmailVerify', [
+            'email' => 'webnew@example.com',
+            'captcha_id' => 'web-flow-ok',
+            'captcha_answer' => '12345',
+        ]);
+
+        $response->assertOk();
+        Queue::assertPushed(SendEmailJob::class, 1);
+    }
+
+    public function test_web_local_type_send_email_verify_with_wrong_answer_is_invalid(): void
+    {
+        $this->useWebLocalType();
+        $this->seedChallenge('web-flow-wrong', '12345');
+
+        $response = $this->postJson('/api/v1/passport/comm/sendEmailVerify', [
+            'email' => 'webnew@example.com',
+            'captcha_id' => 'web-flow-wrong',
+            'captcha_answer' => '99999',
+        ]);
+
+        $response->assertStatus(400);
+        $response->assertJsonPath('data.captcha_error_code', CaptchaService::ERR_CAPTCHA_INVALID);
+        Queue::assertNotPushed(SendEmailJob::class);
+    }
+
+    public function test_web_local_type_send_email_verify_without_fields_is_invalid(): void
+    {
+        $this->useWebLocalType();
+
+        $response = $this->postJson('/api/v1/passport/comm/sendEmailVerify', [
+            'email' => 'webnew@example.com',
+        ]);
+
+        $response->assertStatus(400);
+        // Web channel: NOT the App update-prompt code.
+        $response->assertJsonPath('data.captcha_error_code', CaptchaService::ERR_CAPTCHA_INVALID);
+    }
+
+    public function test_web_local_type_register_with_correct_answer_succeeds(): void
+    {
+        $this->useWebLocalType();
+        $this->seedChallenge('web-reg-ok', '12345');
+
+        $response = $this->postJson('/api/v1/passport/auth/register', [
+            'email' => 'webreg@example.com',
+            'password' => 'password123',
+            'captcha_id' => 'web-reg-ok',
+            'captcha_answer' => '12345',
+        ]);
+
+        $response->assertOk();
+        $this->assertDatabaseHas('v2_user', ['email' => 'webreg@example.com']);
+    }
+
+    public function test_web_local_type_ignores_a_turnstile_token(): void
+    {
+        // The whole point of the switch: in the local configuration a
+        // Turnstile token buys nothing - no siteverify call, no pass.
+        $this->useWebLocalType();
+
+        $response = $this->postJson('/api/v1/passport/comm/sendEmailVerify', [
+            'email' => 'webnew@example.com',
+            'turnstile_token' => 'some-token',
+        ]);
+
+        $response->assertStatus(400);
+        $response->assertJsonPath('data.captcha_error_code', CaptchaService::ERR_CAPTCHA_INVALID);
+    }
 }

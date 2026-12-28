@@ -308,12 +308,40 @@ class LocalCaptchaServiceTest extends TestCase
         return $code;
     }
 
-    public function test_code_length_gives_at_least_a_billion_combinations(): void
+    public function test_code_spec_is_five_numeric_digits_per_user_directive(): void
     {
-        // F-P-21-13: 4 chars x 32 symbols (~1.05e6) was template/OCR
-        // grade; the hardened length must push the space past 1e9.
-        $this->assertSame(6, LocalCaptchaService::CODE_LENGTH);
-        $this->assertGreaterThan(1_000_000_000, strlen(LocalCaptchaService::CHARSET) ** LocalCaptchaService::CODE_LENGTH);
+        // 2026-12-28 user directive (site-wide local captcha switch):
+        // the code is a five-digit number. This supersedes the
+        // F-P-21-13 space requirement (>1e9): the space is 1e5 by
+        // design now, and the compensating controls are pinned by the
+        // neighbouring tests - one guess per challenge (any attempt
+        // consumes it), keyed-HMAC storage, 300s TTL - plus the guest
+        // endpoint issuance caps (IP 15/min, global 300/min) pinned
+        // in LocalCaptchaFlowTest.
+        $this->assertSame(5, LocalCaptchaService::CODE_LENGTH);
+        $this->assertSame("0123456789", LocalCaptchaService::CHARSET);
+        $this->assertSame(100_000, strlen(LocalCaptchaService::CHARSET) ** LocalCaptchaService::CODE_LENGTH);
+    }
+
+    public function test_issued_codes_are_always_five_digits(): void
+    {
+        // Recover issued codes through the keyed-hash oracle (the
+        // stored HMAC proves the code; the image is never decoded
+        // here) and pin their shape.
+        for ($i = 0; $i < 3; $i++) {
+            $challenge = $this->service->issue();
+            $stored = Cache::get(CacheKey::get("LOCAL_CAPTCHA_CHALLENGE", $challenge["id"]));
+            $found = null;
+            for ($n = 0; $n < 100000; $n++) {
+                $candidate = str_pad((string) $n, 5, "0", STR_PAD_LEFT);
+                if (hash_equals((string) $stored, hash_hmac("sha256", $challenge["id"] . ":" . $candidate, (string) config("app.key")))) {
+                    $found = $candidate;
+                    break;
+                }
+            }
+            $this->assertNotNull($found, "issued code must be recoverable from the keyed hash by enumeration");
+            $this->assertMatchesRegularExpression("/\A\d{5}\z/", $found);
+        }
     }
 
     public function test_render_distorts_glyph_geometry_between_renders(): void
