@@ -47,7 +47,7 @@ class AccountPolicyTest extends TestCase
     {
         $user = $this->user();
         $session = $user->createToken('issuing session');
-        $redeem = '/api/v1/passport/auth/token2Login?verify=';
+        $redeem = '/api/v1/passport/auth/token2Login';
 
         $issue = function () use ($endpoint, $session): string {
             Auth::forgetGuards();
@@ -59,11 +59,32 @@ class AccountPolicyTest extends TestCase
             return $query['verify'];
         };
 
-        $this->getJson($redeem . $issue())->assertOk()->assertJsonStructure(['data' => ['auth_data']]);
+        $this->postJson($redeem, ['verify' => $issue()])->assertOk()->assertJsonStructure(['data' => ['auth_data']]);
         $code = $issue();
         $session->accessToken->delete();
-        $this->getJson($redeem . $code)->assertStatus(400);
+        $this->postJson($redeem, ['verify' => $code])->assertStatus(400);
         $this->assertSame(1, $user->tokens()->count());
+    }
+
+    public function test_token2login_refuses_get_redemption_without_consuming_the_code(): void
+    {
+        $user = $this->user();
+        $session = $user->createToken('issuing session');
+        Auth::forgetGuards();
+        $url = $this->postJson('/api/v1/passport/auth/getQuickLoginUrl', [], [
+            'Authorization' => 'Bearer ' . $session->plainTextToken,
+        ])->assertOk()->json('data');
+        parse_str(substr(parse_url($url, PHP_URL_FRAGMENT), strlen('/login?')), $query);
+        $this->assertNotEmpty($query['verify']);
+        $code = $query['verify'];
+
+        // F-P-11-41: a GET carrying the code is refused and the
+        // single-use code is NOT consumed by the refusal.
+        $this->getJson('/api/v1/passport/auth/token2Login?verify=' . $code)->assertStatus(400);
+        $this->postJson('/api/v1/passport/auth/token2Login', ['verify' => $code])
+            ->assertOk()->assertJsonStructure(['data' => ['auth_data']]);
+        // The token= hand-off leg stays a plain GET redirect.
+        $this->get('/api/v1/passport/auth/token2Login?token=abc&redirect=dashboard')->assertRedirect();
     }
 
     public function test_member_without_a_persisted_session_cannot_issue_quick_login(): void

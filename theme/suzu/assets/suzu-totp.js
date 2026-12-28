@@ -1,8 +1,8 @@
 /* Admin two-factor (TOTP) login challenge — theme overlay.
  *
  * Backend contract:
- *   - POST /api/v1/passport/auth/login and GET
- *     /api/v1/passport/auth/token2Login?verify=... answer a TOTP-enabled
+ *   - POST /api/v1/passport/auth/login and POST
+ *     /api/v1/passport/auth/token2Login {verify} answer a TOTP-enabled
  *     admin NOT with auth data but with a challenge marker in the
  *     response data ({ totp_required: true, totp_challenge: ... }).
  *   - POST /api/v1/passport/auth/loginTotp { totp_challenge, code }
@@ -49,23 +49,64 @@
     return null;
   }
 
+  // Normalize an XHR/fetch request body into a flat params object:
+  // JSON string, form-encoded string, URLSearchParams, FormData or a
+  // plain object. Returns null when nothing readable is present.
+  function bodyParams(body) {
+    if (!body) return null;
+    if (typeof body === 'string') {
+      try {
+        var j = JSON.parse(body);
+        if (j && typeof j === 'object') return j;
+      } catch (e) { /* not JSON: fall through to form-encoded */ }
+      var out = {};
+      body.split('&').forEach(function (pair) {
+        var kv = pair.split('=');
+        if (kv.length >= 2) {
+          try { out[decodeURIComponent(kv[0])] = decodeURIComponent(kv.slice(1).join('=')); }
+          catch (e) { /* keep the raw pair out */ }
+        }
+      });
+      return out;
+    }
+    if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
+      var u = {};
+      body.forEach(function (v, k) { u[k] = v; });
+      return u;
+    }
+    if (typeof FormData !== 'undefined' && body instanceof FormData) {
+      var f = {};
+      body.forEach(function (v, k) { f[k] = v; });
+      return f;
+    }
+    if (typeof body === 'object') return body;
+    return null;
+  }
+
   // Classify an outgoing request. Only the two challenge-issuing calls
   // qualify; loginTotp itself must NOT match (its name merely starts
   // with the login path), and neither may telegramLogin or register.
-  function classifyAuthCall(method, url) {
+  // F-P-11-41: the mail-link redemption is POST-only and its single-use
+  // code rides the request BODY, so classification needs the body —
+  // the XHR hook below therefore classifies at send() time, not open().
+  function classifyAuthCall(method, url, body) {
     if (typeof url !== 'string') return null;
     var path = url.split('?')[0];
     var m = String(method || '').toUpperCase();
     if (m === 'POST' && /\/passport\/auth\/login$/.test(path)) return 'login';
-    if (m === 'GET' && /\/passport\/auth\/token2Login$/.test(path)
-      && /[?&]verify=/.test(url)) return 'ticket';
+    if (m === 'POST' && /\/passport\/auth\/token2Login$/.test(path)) {
+      var p = bodyParams(body);
+      if (p && typeof p.verify === 'string' && p.verify) return 'ticket';
+    }
     return null;
   }
 
-  // The redirect target a ticket-login request URL carries (the SPA
-  // passes the post-login route as &redirect=). Default 'dashboard',
-  // which is also the backend's own default for mail links.
-  function ticketRedirect(url) {
+  // The redirect target a ticket-login request carries (F-P-11-41: in
+  // the POST body; the URL query is still read for robustness). Default
+  // 'dashboard', which is also the backend's own default for mail links.
+  function ticketRedirect(url, body) {
+    var p = bodyParams(body);
+    if (p && p.redirect) return String(p.redirect);
     var m = /[?&]redirect=([^&]*)/.exec(url || '');
     if (!m) return 'dashboard';
     try { return decodeURIComponent(m[1]) || 'dashboard'; }
@@ -136,13 +177,22 @@
   var origSend = window.XMLHttpRequest.prototype.send;
 
   window.XMLHttpRequest.prototype.open = function (method, url) {
-    try { var kind = classifyAuthCall(method, url); this.__suzuTotpCall = kind ? { kind: kind, url: String(url) } : null; }
-    catch (e) { this.__suzuTotpCall = null; }
+    // F-P-11-41: classification is deferred to send(), when the body
+    // (and with it the ticket's verify code) is known.
+    try { this.__suzuTotpPending = { method: String(method || ''), url: String(url) }; }
+    catch (e) { this.__suzuTotpPending = null; }
     return origOpen.apply(this, arguments);
   };
 
-  window.XMLHttpRequest.prototype.send = function () {
-    var info = this.__suzuTotpCall;
+  window.XMLHttpRequest.prototype.send = function (body) {
+    var info = null;
+    try {
+      var pending = this.__suzuTotpPending;
+      if (pending) {
+        var kind = classifyAuthCall(pending.method, pending.url, body);
+        info = kind ? { kind: kind, url: pending.url, body: body } : null;
+      }
+    } catch (e) { info = null; }
     if (info) {
       var xhr = this;
       this.addEventListener('load', function () {
@@ -168,7 +218,7 @@
     openDialog({
       challenge: hit.challenge,
       mode: info.kind,
-      redirect: info.kind === 'ticket' ? ticketRedirect(info.url) : pageRedirect(location.hash)
+      redirect: info.kind === 'ticket' ? ticketRedirect(info.url, info.body) : pageRedirect(location.hash)
     });
   }
 
