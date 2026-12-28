@@ -10,7 +10,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://challenges.cloudflare.com https://www.recaptcha.net https://www.google.com; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https://api.iconify.design https://api.simplesvg.com https://api.unisvg.com wss:; frame-src 'self' https://challenges.cloudflare.com https://www.recaptcha.net https://www.google.com; worker-src 'self' blob:; media-src 'self' data: blob: https:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'">
   <title>{{$title}}</title>
   <script src="/theme/{{$theme}}/assets/suzu-enterprise.js?v=20261221hs1" defer></script>
-  <script type="module" crossorigin src="/theme/{{$theme}}/assets/umi.js?v=20261228cap1"></script>
+  <script type="module" crossorigin src="/theme/{{$theme}}/assets/umi.js?v=20261228fin1"></script>
   <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-login.css?v=20261221c" />
   <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-enterprise.css?v=20261221hs1" />
   <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-home.css?v=20261221b" />

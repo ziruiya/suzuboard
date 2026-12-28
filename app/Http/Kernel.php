@@ -69,6 +69,7 @@ class Kernel extends HttpKernel
         'user' => \App\Http\Middleware\User::class,
         'admin' => \App\Http\Middleware\Admin::class,
         'log3.investigation' => \App\Http\Middleware\Log3InvestigationGate::class,
+        'machine.reveal' => \App\Http\Middleware\MachineRevealGate::class,
         'log0.probe' => \App\Http\Middleware\Log0ProbeAuth::class,
         'client' => \App\Http\Middleware\Client::class,
         'staff' => \App\Http\Middleware\Staff::class,

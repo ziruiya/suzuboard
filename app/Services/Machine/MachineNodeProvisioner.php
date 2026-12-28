@@ -23,19 +23,19 @@ use Illuminate\Support\Facades\DB;
 class MachineNodeProvisioner
 {
     /**
-     * Pinned agent installer (ziruiya/xboard-node).
+     * Pinned agent installer (ziruiya/snode).
      * FIX-P11 (F-P-24-6): the install command previously piped a mutable
      * release-tag script straight into bash with no integrity check.
      * It now pins an immutable commit and verifies the downloaded
      * script's SHA-256 before execution — the same pin the admin
      * MachineController install command uses.
      */
-    public const INSTALLER_COMMIT = '9499a9b4ac3ff37a99dd443babba7ce8baebd47a';
-    public const INSTALLER_SHA256 = 'bba7ad372cd3a7955e7621ee1b1d49a8f5e29117641779762b832db342b29400';
+    public const INSTALLER_COMMIT = '8de543c3a8c6cfa99306f832f28725bdaaea6498';
+    public const INSTALLER_SHA256 = 'b84a89f703d17d76cd7a8d0c397af77ad82f2a1acabf3b90fd10695e2da63a82';
     // DB-13-X: the canonical URL now comes from config/machine_installer.php
-    // (single source for the pending repository rename); INSTALLER_URL is
-    // kept only as the default-pins literal for BC.
-    public const INSTALLER_URL = 'https://raw.githubusercontent.com/ziruiya/xboard-node/' . self::INSTALLER_COMMIT . '/install.sh';
+    // (single source; repository renamed to ziruiya/snode on 2026-12-28);
+    // INSTALLER_URL is kept only as the default-pins literal for BC.
+    public const INSTALLER_URL = 'https://raw.githubusercontent.com/ziruiya/snode/' . self::INSTALLER_COMMIT . '/install.sh';
 
     public static function installerUrl(): string
     {
@@ -81,6 +81,19 @@ class MachineNodeProvisioner
         }
         // Download, verify and execute the same private file under one
         // privilege boundary (mirrors MachineController::buildInstallCommand).
+        // F-P-24-11: the machine token travels in the XBOARD_NODE_TOKEN
+        // environment variable, never as a --token argv element of the
+        // installer: the installer's process tree (bash ./install.sh
+        // and its children, visible in the VPS process list for the
+        // whole install) no longer carries the credential in argv.
+        // Residual: the one-liner the admin pastes still contains the
+        // token as the env assignment, so the admin's own shell history
+        // on that box still sees it — removing that too would require
+        // an out-of-band token channel, which a paste-to-install flow
+        // does not have. The pinned installer reads XBOARD_NODE_TOKEN
+        // (pin 8de543c, config/machine_installer.php);
+        // MachineController's duplicate builder carries the same env
+        // channel.
         $install = <<<'BASH'
 set -eu
 dir=$(mktemp -d)
@@ -92,12 +105,12 @@ shift 2
 bash ./install.sh "$@"
 BASH;
         return sprintf(
-            'sudo bash -c %s -- %s %s --mode machine --panel %s --token %s --machine-id %d',
+            'sudo env XBOARD_NODE_TOKEN=%s bash -c %s -- %s %s --mode machine --panel %s --machine-id %d',
+            escapeshellarg((string) $machine->token),
             escapeshellarg($install),
             escapeshellarg(self::installerUrl()),
             escapeshellarg(self::installerSha256()),
             escapeshellarg($panelUrl),
-            escapeshellarg($machine->token),
             $machine->id
         );
     }

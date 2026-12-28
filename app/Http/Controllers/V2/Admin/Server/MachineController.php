@@ -8,6 +8,7 @@ use App\Models\Server;
 use App\Models\ServerMachine;
 use App\Models\ServerMachineLoadHistory;
 use App\Services\MachineAuthEpoch;
+use App\Services\Machine\MachineRevealService;
 use App\Services\NodeSyncService;
 use App\Services\Relay\MachineRoleService;
 use App\Services\Relay\RelayValidationException;
@@ -137,10 +138,18 @@ class MachineController extends Controller
             return $this->fail([422, $e->getMessage()], ['dependencies' => $e->dependencies]);
         }
 
+        // F-P-06-33 convergence batch (condition 5): the creation
+        // response no longer carries the credential in plaintext. The
+        // one-time display at creation time goes through the reveal
+        // channel: a single-use 60-second ticket (purpose "created")
+        // that only the issuing admin can redeem, behind the
+        // machine.reveal permission gate, audit-logged at redemption.
         return $this->success([
             'id' => $machine->id,
-            'token' => $machine->token,
-            'install_command' => $this->buildInstallCommand($request, $machine),
+            'reveal_ticket' => app(MachineRevealService::class)->issue(
+                (int) $request->user()?->id, $machine, MachineRevealService::PURPOSE_CREATED
+            ),
+            'reveal_expires_in' => MachineRevealService::TICKET_TTL_SECONDS,
         ]);
     }
 
@@ -207,16 +216,32 @@ class MachineController extends Controller
             'admin_id' => $request->user()?->id,
         ]);
 
-        return $this->success(['token' => $token]);
+        // F-P-06-33 convergence batch (condition 5): the rotated
+        // token is not returned in plaintext either. The admin
+        // displays it once by redeeming this single-use ticket
+        // (purpose "rotated") through the reveal channel.
+        $machine = ServerMachine::find((int) $params['id']);
+        return $this->success([
+            'reveal_ticket' => app(MachineRevealService::class)->issue(
+                (int) $request->user()?->id, $machine, MachineRevealService::PURPOSE_ROTATED
+            ),
+            'reveal_expires_in' => MachineRevealService::TICKET_TTL_SECONDS,
+        ]);
     }
 
     /**
-     * F-P-06-33 (wave7 T2B reveal batch): dedicated audited reveal
-     * endpoints. Machine token / install command disclosure moves from
-     * plain GET reads to POST + confirm=true reveals, each written to
-     * the audit log with the acting admin. The legacy GET endpoints
-     * remain until the compiled admin SPA switches to these routes;
-     * removing the GET pair is a deployment gate (see build doc).
+     * F-P-06-33 (wave7 T2B reveal batch, convergence batch): the
+     * dedicated reveal channel is now the ONLY disclosure path for
+     * machine credentials. These endpoints sit behind the independent
+     * machine.reveal permission gate (MachineRevealGate allowlist,
+     * condition 4) and never return plaintext themselves: with
+     * confirm=true they grant a single-use, 60-second reveal ticket
+     * (MachineRevealService — the strictest short-TTL in the codebase,
+     * condition 4), and redeemReveal produces the plaintext exactly
+     * once. Grants and redemptions are audit-logged with the acting
+     * admin. The legacy getToken / installCommand reads are deleted
+     * in this batch; the admin SPA and the blade fulfilment page
+     * consume this channel.
      */
     public function revealToken(Request $request)
     {
@@ -227,12 +252,12 @@ class MachineController extends Controller
 
         $machine = ServerMachine::find($params['id']);
 
-        \Illuminate\Support\Facades\Log::info('machine.token.revealed', [
-            'machine_id' => (int) $machine->id,
-            'admin_id' => $request->user()?->id,
+        return $this->success([
+            'reveal_ticket' => app(MachineRevealService::class)->issue(
+                (int) $request->user()?->id, $machine, MachineRevealService::PURPOSE_TOKEN
+            ),
+            'expires_in' => MachineRevealService::TICKET_TTL_SECONDS,
         ]);
-
-        return $this->success(['token' => $machine->token]);
     }
 
     public function revealInstallCommand(Request $request)
@@ -244,71 +269,57 @@ class MachineController extends Controller
 
         $machine = ServerMachine::find($params['id']);
 
-        \Illuminate\Support\Facades\Log::info('machine.install_command.revealed', [
-            'machine_id' => (int) $machine->id,
-            'admin_id' => $request->user()?->id,
-        ]);
-
         return $this->success([
-            'command' => $this->buildInstallCommand($request, $machine),
+            'reveal_ticket' => app(MachineRevealService::class)->issue(
+                (int) $request->user()?->id, $machine, MachineRevealService::PURPOSE_INSTALL_COMMAND
+            ),
+            'expires_in' => MachineRevealService::TICKET_TTL_SECONDS,
         ]);
     }
 
     /**
-     * 获取机器 Token（管理员端点）
-     *
-     * FIX-P11 (F-P-07-7): the previous docblock claimed the token is
-     * shown only once, but nothing enforced that — and the install
-     * command endpoint necessarily embeds the same token, so one-time
-     * display is not an enforceable property of this surface. The
-     * contract is now stated honestly (admin-only retrieval) and every
-     * retrieval is written to the audit log so token reads are visible.
+     * Redeem a reveal ticket exactly once and produce the credential
+     * payload for its purpose. Behind the machine.reveal gate like the
+     * grant endpoints; the redemption is audit-logged (ids + purpose
+     * only, never the credential itself).
      */
-    public function getToken(Request $request)
+    public function redeemReveal(Request $request)
     {
         $params = $request->validate([
-            'id' => 'required|integer|exists:v2_server_machine,id',
+            'ticket' => 'required|string',
         ]);
 
-        $machine = ServerMachine::find($params['id']);
+        $redeemed = app(MachineRevealService::class)->redeem(
+            (int) $request->user()?->id, (string) $params['ticket']
+        );
+        if (!$redeemed) {
+            return $this->fail([410, 'Reveal ticket expired or already used']);
+        }
 
-        \Illuminate\Support\Facades\Log::info('machine.token.retrieved', [
-            'machine_id' => (int) $machine->id,
-            'admin_id' => $request->user()?->id,
-        ]);
+        $machine = $redeemed['machine'];
+        $purpose = $redeemed['purpose'];
 
-        return $this->success(['token' => $machine->token]);
-    }
+        \Illuminate\Support\Facades\Log::info(
+            $purpose === MachineRevealService::PURPOSE_INSTALL_COMMAND
+                ? 'machine.install_command.revealed'
+                : 'machine.token.revealed',
+            [
+                'machine_id' => (int) $machine->id,
+                'admin_id' => $request->user()?->id,
+                'purpose' => $purpose,
+            ]
+        );
 
-    /**
-     * 获取机器模式一键安装命令
-     */
-    public function installCommand(Request $request)
-    {
-        $params = $request->validate([
-            'id' => 'required|integer|exists:v2_server_machine,id',
-        ]);
-
-        $machine = ServerMachine::find($params['id']);
-
-        // F-P-07-35: the install command embeds a live machine token —
-        // it is the main token-delivery channel, so it gets the same
-        // audit line getToken() writes (never the token itself).
-        \Illuminate\Support\Facades\Log::info('machine.token.install_command', [
-            'machine_id' => (int) $machine->id,
-            'admin_id' => $request->user()?->id,
-        ]);
-        // F-P-11-46: the install command embeds the machine token, so
-        // its retrieval is audit-logged exactly like getToken above
-        // (ids only, never the token/command itself).
-        \Illuminate\Support\Facades\Log::info('machine.install_command.retrieved', [
-            'machine_id' => (int) $machine->id,
-            'admin_id' => $request->user()?->id,
-        ]);
-
-        return $this->success([
-            'command' => $this->buildInstallCommand($request, $machine),
-        ]);
+        return $this->success(match ($purpose) {
+            MachineRevealService::PURPOSE_INSTALL_COMMAND => [
+                'command' => $this->buildInstallCommand($request, $machine),
+            ],
+            MachineRevealService::PURPOSE_CREATED => [
+                'token' => $machine->token,
+                'install_command' => $this->buildInstallCommand($request, $machine),
+            ],
+            default => ['token' => $machine->token],
+        });
     }
 
     /**
@@ -415,6 +426,14 @@ class MachineController extends Controller
         }
 
         // Download, verify and execute the same private file under one privilege boundary.
+        // F-P-24-11: the machine token travels in the XBOARD_NODE_TOKEN
+        // environment variable, never as a --token argv element (same
+        // channel as MachineNodeProvisioner::installCommand). Residual:
+        // the pasted one-liner still contains the token as the env
+        // assignment, so the admin's own shell history sees it. The
+        // pinned installer reads XBOARD_NODE_TOKEN (pin 8de543c,
+        // config/machine_installer.php); installers older than that pin
+        // must not be combined with this command form.
         $install = <<<'BASH'
 set -eu
 dir=$(mktemp -d)
@@ -426,12 +445,12 @@ shift 2
 bash ./install.sh "$@"
 BASH;
         return sprintf(
-            'sudo bash -c %s -- %s %s --mode machine --panel %s --token %s --machine-id %d',
+            'sudo env XBOARD_NODE_TOKEN=%s bash -c %s -- %s %s --mode machine --panel %s --machine-id %d',
+            escapeshellarg($machine->token),
             escapeshellarg($install),
             escapeshellarg((string) config('machine_installer.url')),
             escapeshellarg($digest),
             escapeshellarg($panelUrl),
-            escapeshellarg($machine->token),
             $machine->id
         );
     }

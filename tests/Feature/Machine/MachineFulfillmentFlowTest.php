@@ -114,7 +114,7 @@ class MachineFulfillmentFlowTest extends MachineTestCase
         $this->assertNotEmpty($machine->token);
         // DB-06 golden: pinned installer commit as a literal (was built
         // from the provisioner's own INSTALLER_COMMIT constant).
-        $this->assertStringContainsString('ziruiya/xboard-node/9499a9b4ac3ff37a99dd443babba7ce8baebd47a/install.sh', MachineNodeProvisioner::installCommand($machine));
+        $this->assertStringContainsString('ziruiya/snode/8de543c3a8c6cfa99306f832f28725bdaaea6498/install.sh', MachineNodeProvisioner::installCommand($machine));
 
         $nodes = Server::whereIn('id', $f->nodeIds())->get();
         $this->assertCount(3, $nodes);

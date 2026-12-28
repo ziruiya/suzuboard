@@ -172,8 +172,8 @@ test('ticket login challenge completes toward the ticket redirect', async (t) =>
     status: 200,
     body: { status: 'success', data: { totp_required: true, totp_challenge: CH } },
   });
-  xhr.open('GET', 'https://panel.example/api/v1/passport/auth/token2Login?verify=abc&redirect=dashboard');
-  xhr.send();
+  xhr.open('POST', 'https://panel.example/api/v1/passport/auth/token2Login');
+  xhr.send(JSON.stringify({ verify: 'abc', redirect: 'dashboard' }));
   await until(() => doc.getElementById('suzu-totp-code') !== null, 'ticket challenge dialog');
   assert.ok(doc.getElementById('suzu-totp-code'), 'ticket challenge opens the dialog');
 

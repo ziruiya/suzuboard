@@ -47,13 +47,22 @@ assert.strictEqual(H.classifyAuthCall('post', '/api/v2/passport/auth/login'), 'l
 assert.strictEqual(H.classifyAuthCall('POST', ORIGIN + '/api/v1/passport/auth/loginTotp'), null);
 assert.strictEqual(H.classifyAuthCall('POST', ORIGIN + '/api/v1/passport/auth/telegramLogin'), null);
 assert.strictEqual(H.classifyAuthCall('POST', ORIGIN + '/api/v1/passport/auth/register'), null);
-assert.strictEqual(H.classifyAuthCall('GET', ORIGIN + '/api/v1/passport/auth/token2Login?verify=abc&redirect=dashboard'), 'ticket');
-// token2Login without verify is the redirect leg, not the redeem leg.
-assert.strictEqual(H.classifyAuthCall('GET', ORIGIN + '/api/v1/passport/auth/token2Login?token=abc'), null);
+// F-P-11-41: redemption is POST-only and the code rides the body.
+assert.strictEqual(H.classifyAuthCall('POST', ORIGIN + '/api/v1/passport/auth/token2Login', JSON.stringify({ verify: 'abc', redirect: 'dashboard' })), 'ticket');
+assert.strictEqual(H.classifyAuthCall('POST', ORIGIN + '/api/v1/passport/auth/token2Login', { verify: 'abc' }), 'ticket');
+assert.strictEqual(H.classifyAuthCall('POST', ORIGIN + '/api/v1/passport/auth/token2Login', 'verify=abc&redirect=dashboard'), 'ticket');
+// A code in the URL query alone no longer classifies (GET or POST):
+// the backend refuses GET redemption outright.
+assert.strictEqual(H.classifyAuthCall('GET', ORIGIN + '/api/v1/passport/auth/token2Login?verify=abc&redirect=dashboard'), null);
+assert.strictEqual(H.classifyAuthCall('POST', ORIGIN + '/api/v1/passport/auth/token2Login?verify=abc'), null);
+// token2Login without verify in the body is the hand-off leg, not redeem.
+assert.strictEqual(H.classifyAuthCall('POST', ORIGIN + '/api/v1/passport/auth/token2Login', { token: 'xyz' }), null);
+assert.strictEqual(H.classifyAuthCall('GET', ORIGIN + '/api/v1/passport/auth/token2Login?token=xyz'), null);
 assert.strictEqual(H.classifyAuthCall('GET', ORIGIN + '/api/v1/user/info'), null);
 assert.strictEqual(H.classifyAuthCall('POST', null), null);
 
 /* ---- ticketRedirect / pageRedirect / hashFor ---- */
+assert.strictEqual(H.ticketRedirect('/api/v1/passport/auth/token2Login', JSON.stringify({ verify: 'a', redirect: '/ticket/3' })), '/ticket/3');
 assert.strictEqual(H.ticketRedirect('/api/v1/passport/auth/token2Login?verify=a&redirect=dashboard'), 'dashboard');
 assert.strictEqual(H.ticketRedirect('/api/v1/passport/auth/token2Login?verify=a&redirect=%2Fticket%2F3'), '/ticket/3');
 assert.strictEqual(H.ticketRedirect('/api/v1/passport/auth/token2Login?verify=a'), 'dashboard');

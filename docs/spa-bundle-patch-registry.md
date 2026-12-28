@@ -1,24 +1,109 @@
-# SPA bundle 外科补丁点登记（F-1）
+# SPA bundle 外科补丁点登记（F-1，正本）
 
-上游 SPA 是编译产物（`theme/suzu/assets/umi.js`、管理端 bundle）。仓内多批
-以「外科补丁」方式直接改编译 bundle；**上游换版重编时以下补丁会整体丢失**，
-换版后必须按本登记逐点重施并复验，再允许上线。
+上游 SPA 是编译产物（用户端 `theme/suzu/assets/umi.js`、管理端
+`public/assets/admin/assets/index-CEIYH7i8.js`）。仓内多批以「外科补丁」
+方式直接改编译 bundle；**上游换版重编时以下补丁会整体丢失**，换版后
+必须按本登记逐点重施并复验，再允许上线。
 
-## 补丁点清单
+本文件为全仓唯一正本：2026-12-28 最终窗合并预备将原
+`docs/bundle-patch-points.md`（BP-1…BP-10 逐点登记）内容并入本文件后
+删除副本。登记口径为**叠合后全量**：A/B 段补丁点在合并树
+`merge/final-20261228` 内（基点 e801f9d＋改名/fp24/SPA 三批）；C/D 段
+随 main 侧 `98e9b15`（验证码批）与 `0479b66`（急修批）已在 main，
+最终窗叠合时入同一棵树；E 段为合并树内的核验记录。叠合后逐点以本
+登记复验，缺一不可上线。
 
-### A. DB-02 批（管理端 bundle）
-- 文件：管理端编译 bundle（`index-*.js`，DB-02 当时版本）。
-- 内容与锚点以 DB-02 批日志为准（fix-round2 审卷 DB-02）。
+## 重施通则
 
-### B. SPA 契约收敛批 fix/spa-contract-closeout（F-P-06-33 / F-P-11-41，提交 0a6e1ea / 7824983）
-- 管理端 bundle `index-CEIYH7i8.js`：机器页改走 reveal grant→redeem、
-  删除对 getToken/installCommand 的调用。
-- `theme/suzu/assets/umi.js`：邮件链接票据兑换改 POST（`EN.post` 带
-  `{verify, redirect}`），端点清单 method GET→POST；`theme/suzu/assets/suzu-totp.js`
-  同批切换。
-- 细节以该批日志为准：Mac `~/merge-train-20261227/spa-contract-log.md`。
+- 每点先以锚点字符串在新 bundle 中定位（必须恰好命中 1 处），命中数
+  不符即停手人工核对组件结构，不得猜测改写。
+- 重施后逐点读回补丁区文本，并跑该批对应的后端/流程测试。
+- `node --check` 两个 bundle 文件均须通过。
+- **凡改 umi.js 内容，必须同步递增壳版本指纹**（见 D 段第 2 点）。
 
-### C. 本地验证码切换批 feat/local-captcha-switch（2026-12-28）
+## A. DB-02 批（b598d10＋028cc1f）
+
+### BP-1（b598d10）— 管理端会话读取走 httpOnly cookie
+- 文件：`public/assets/admin/assets/index-CEIYH7i8.js`。
+- 锚点：`function Pf(){`，旁 `const Af="access_token"`。
+- 补丁：`Pf()` 不再返回 web-storage token；清除 storage 中的
+  `access_token`，`suzu_auth_session` cookie 存在时返回
+  `{value:"cookie-session"}`，否则 `{value:null}`。
+- 复验：grep `suzu_auth_session` 命中于 `Pf` 内；管理端刷新后登录态
+  保持且 web storage 无 token。
+
+### BP-2（b598d10）— 管理端登出调服务端登出端点
+- 文件：同上。锚点：`function jf(){`。
+- 补丁：清 storage 后 fire-and-forget `POST /api/v2/passport/auth/logout`
+  （带 `X-Requested-With: XMLHttpRequest`），由服务端清 httpOnly cookie。
+- 复验：grep `passport/auth/logout` 命中于 `jf` 内；登出后服务端会话
+  确实失效。
+
+### BP-3（b598d10）— cookie 会话不带 Bearer
+- 文件：同上。锚点：请求拦截器内 `"cookie-session"!==`。
+- 补丁：仅当会话值不是 `"cookie-session"` 时才附加 `Authorization` 头。
+- 复验：grep 锚点；cookie 会话下 API 请求无 `Authorization` 头且仍
+  通过鉴权。
+
+### BP-4（b598d10）— 管理端登录不再落盘 token
+- 文件：同上。锚点：`(e=>RL("/passport/auth/login",e))` 的成功回调。
+- 补丁：删除返回 token 的 storage 写入（`Mf.set(Af, <token>, 259200)`）。
+- 复验：登录后 web storage 无 `access_token` 键。
+
+### BP-5（028cc1f，DB-02 rework1）— 管理端 EN 客户端带 X-Requested-With
+- 文件：同上。锚点：`api/v2` axios 客户端创建处（`timeout:3e4,headers:{...}`）。
+- 补丁：默认头加 `"X-Requested-With":"XMLHttpRequest"`。
+- 复验：grep `X-Requested-With` 与该客户端创建相邻；cookie 桥接端点
+  （访客支持）不再拒请求。
+
+### BP-8（028cc1f，DB-02 rework1）— 用户端 TL 客户端带 X-Requested-With
+- 文件：`theme/suzu/assets/umi.js`。锚点：含 `"Content-Language"` 的
+  默认头块。
+- 补丁：默认头加 `"X-Requested-With":"XMLHttpRequest"`。
+- 复验：grep `X-Requested-With` 与该头块相邻。
+
+## B. SPA 契约收敛批 fix/spa-contract-closeout（F-P-06-33／F-P-11-41，提交 0a6e1ea／7824983）
+
+### BP-6（0a6e1ea，F-P-06-33）— 机器凭据走 grant→redeem 一次性揭示
+- 文件：`public/assets/admin/assets/index-CEIYH7i8.js`。
+- 锚点：`/server/machine/` 端点块内 `IT=async e=>`、`RT=async e=>`、
+  `OT=async e=>`。
+- 补丁：`IT`＝POST `revealToken {id, confirm:true}`，返回 `reveal_ticket`
+  时再 POST `redeemReveal {ticket}`；`RT`＝同路走 `revealInstallCommand`；
+  `OT`＝POST `resetToken` 后自动 redeem 返回票据。旧的直连 GET
+  `getToken`／`installCommand` 形态不得存在（后端路由已删）。
+- 复验：grep `server/machine/getToken` 与 `server/machine/installCommand`
+  ＝0 命中；`redeemReveal` 在三函数中均出现；管理端机器揭示端到端可用
+  （前置：`machine_reveal_admin_ids` 设置已播种）。
+
+### BP-7（0a6e1ea，F-P-06-33）— 新建机器弹窗 redeem 票据
+- 文件：同上。锚点：机器 save 成功回调的 `"add"===` 分支（旁
+  `"messages.createSuccess"`）。
+- 补丁：save 响应带 `reveal_ticket` 时先 redeem，再用 redeem 响应填
+  弹窗的 token／install_command（原直接读 `data.token`／
+  `data.install_command`）。
+- 复验：grep 处理函数内 `data.reveal_ticket`；新建机器后弹窗显示
+  token＋安装命令。
+
+### BP-9（7824983，F-P-11-41）— token2Login 端点清单 method 改 POST
+- 文件：`theme/suzu/assets/umi.js`。
+- 锚点：`{url:"/passport/auth/token2Login",method:"POST"}`。
+- 补丁：端点清单中 `token2Login` 的 method 由 `GET` 改 `POST`
+  （后端对 GET 兑换在消费票据前回 400）。
+- 复验：grep 锚点恰好 1 处；`token2Login",method:"GET"`＝0。
+
+### BP-10（7824983，F-P-11-41）— 邮件链接兑换走 POST body
+- 文件：`theme/suzu/assets/umi.js`。
+- 锚点：`EN.post("/passport/auth/token2Login",{verify:`。
+- 补丁：`?verify=…&redirect=…` 邮件链接兑换改为 POST body
+  `{verify, redirect}`（GET 会在 400 时白白烧掉一次性票据）。
+- 复验：grep 锚点；`token2Login?verify=`＝0 命中；邮件登录链接可
+  完成登录。
+- 附：`theme/suzu/assets/suzu-totp.js`（受维护源码，非补丁点）同批
+  切换：分类移到 send() 时、仅 POST＋body 含 verify 才算票据兑换。
+
+## C. 本地验证码切换批 feat/local-captcha-switch（98e9b15，2026-12-28）
+
 文件：`theme/suzu/assets/umi.js`，唯一消费 captcha 的 auth 组件，共 4 点：
 
 1. **w 计算属性**：锚点 `void 0:o.turnstile_site_key))}));function k(e){`
@@ -40,12 +125,7 @@
 发码→输码全流程（后端 E2E 见
 `tests/Feature/Passport/WebLocalCaptchaSwitchE2ETest.php`）。
 
-## 重施通则
-- 每点先以锚点字符串在新 bundle 中定位（必须恰好命中 1 处），命中数不符
-  即停手人工核对组件结构，不得猜测改写。
-- 重施后逐点读回补丁区文本，并跑该批对应的后端/流程测试。
-
-### D. 验证码访客白名单修复批 fix/captcha-guest-whitelist（2026-12-28，基于 98e9b15）
+## D. 验证码访客白名单修复批 fix/captcha-guest-whitelist（0479b66，2026-12-28，基于 98e9b15）
 
 事故：98e9b15 上线后真实浏览器里本地验证码弹层图片空白（API 级冒烟全过、
 浏览器面未过）。根因：LC() 用站内 axios 实例 EN 拉图，而 EN 的请求拦截器
@@ -70,3 +150,49 @@ TN 对未登录请求只放行访客白名单 od（8 条），`GET /guest/comm/c
 复验：`node --check theme/suzu/assets/umi.js`；真实浏览器（headless Chrome）
 注册页/登录页点发送 → 弹层出图（img naturalWidth>0）、错码拒、对码
 （HMAC 预言机）放行发码。仅 API 级验证不算数（本事故即因此漏检）。
+
+## E. token2Login POST 白名单核验（2026-12-28 最终窗合并预备新增记录）
+
+背景（与 D 段同型缺陷）：EN 拦截器 TN 只放行 od 白名单内的未登录请求；
+SPA 契约批（7824983）把 token2Login 兑换改为只走 POST 后，若 od 内该
+条目仍登记 GET，邮件链接登录的 POST 兑换会被拦截器在发出前吞掉（与
+D 段事故同型：网络层零请求、错误被包装成「未知错误」）。
+
+核验结论：**合并树内该条目已由 7824983 本批自带修正，无需另补。**
+git 史实证——基点 e801f9d 与 0a6e1ea 的 od 数组均为
+`{url:"/passport/auth/token2Login",method:"GET"}`；7824983 提交内同步
+改为 `method:"POST"`（与 BP-9 清单改 POST、BP-10 兑换改 EN.post 同
+一提交）。合并树亲验：该 POST 条目在 umi.js 全文恰好 1 处、
+`token2Login",method:"GET"` 在两 bundle 全文 0 命中、
+`node --check` 通过。
+
+- 锚点：od 数组内 `{url:"/passport/auth/token2Login",method:"POST"}`。
+- 复验：grep 该锚点＝1；grep GET 形态＝0；叠合后（与 D 段白名单补条
+  同数组）须同时成立——最终 od 应为 9 条：login POST、token2Login
+  POST、register POST×2、config GET、**captcha GET**、sendEmailVerify
+  POST、forget POST、telegramLogin POST。
+- 注意：token2Login 的真实路径是 `/passport/auth/token2Login`（不在
+  `/guest/comm/` 下）；登记与 grep 均以此为准。
+
+## 叠合后专项复验（最终窗叠合 C/D 段入树后、出上线前）
+
+1. `node --check` 两 bundle。
+2. od 数组逐条读回：9 条齐全（见 E 段），token2Login＝POST、
+   captcha＝GET 各恰好 1 处。
+3. LC() 存在且 A() 分支、C 段 4 点逐点 grep 命中。
+4. BP-9/BP-10 锚点命中；`token2Login?verify=`＝0。
+5. 壳版本指纹已随叠合后的 umi.js 内容再次递增（D 段第 2 点通则）。
+6. 跑 `MachineRevealTest`、`AccountPolicyTest`、`AdminTotpLoginTest`、
+   `WebLocalCaptchaSwitchE2ETest` 与 suzu-totp JS 测试。
+7. 人工冒烟：管理端登录/登出、机器 token＋安装命令揭示、新建机器
+   弹窗、邮件登录链接、注册/登录本地验证码全流程（真实浏览器，
+   不许只用 API 级验证）。
+
+## F. 最终窗叠合指纹递增（2026-12-28，正式搬家关账窗）
+
+叠合（87aa370 入 main@0479b66）后 umi.js 内容再变（B 段 BP-9/BP-10
+入树），按 D 段第 2 点通则同步递增壳版本指纹：
+`theme/suzu/dashboard.blade.php` 中 umi.js 引用
+`?v=20261228cap1` → `?v=20261228fin1`。叠合后 od 白名单 9 条
+（E 段口径）、C 段 4 点、BP-9/BP-10 锚点已逐点复验在位，
+两 bundle `node --check` 通过。

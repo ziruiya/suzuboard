@@ -5,6 +5,7 @@ namespace Tests\Feature\Audit;
 use App\Models\ServerMachine;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
@@ -70,13 +71,18 @@ class R2P3055P11RoutesTest extends TestCase
 
     public function test_machine_credential_routes_are_post_only(): void
     {
-        foreach (['server/machine/getToken', 'server/machine/installCommand'] as $suffix) {
+        // F-P-06-33 convergence: the standing credential reads this batch
+        // made POST-only are now DELETED; disclosure goes through the
+        // reveal channel (grant + single-use redeem), POST-only as well.
+        $this->assertNull($this->routeBySuffix('server/machine/getToken'), 'getToken must be deleted');
+        $this->assertNull($this->routeBySuffix('server/machine/installCommand'), 'installCommand must be deleted');
+        foreach (['server/machine/revealToken', 'server/machine/revealInstallCommand', 'server/machine/redeemReveal'] as $suffix) {
             $route = $this->routeBySuffix($suffix);
             $this->assertNotNull($route, "route *{$suffix} missing");
             $this->assertContains('POST', $route->methods(), "{$suffix} must accept POST");
             $this->assertNotContains('GET', $route->methods(), "{$suffix} must not accept GET");
         }
-        // resetToken was already POST in the baseline; pin the trio together.
+        // resetToken was already POST in the baseline; pin it with the set.
         $reset = $this->routeBySuffix('server/machine/resetToken');
         $this->assertNotNull($reset);
         $this->assertContains('POST', $reset->methods());
@@ -84,30 +90,42 @@ class R2P3055P11RoutesTest extends TestCase
 
     public function test_get_on_machine_credential_routes_is_405_and_post_works(): void
     {
-        $this->adminActing();
+        $admin = $this->adminActing();
         $machine = $this->machineRow(55);
+        DB::table('v2_settings')->updateOrInsert(
+            ['name' => 'machine_reveal_admin_ids'], ['value' => (string) $admin->id]);
 
-        $this->call('GET', $this->adminUriBySuffix('server/machine/getToken'), ['id' => $machine->id])
+        $this->call('GET', $this->adminUriBySuffix('server/machine/revealToken'), ['id' => $machine->id])
             ->assertStatus(405);
-        $this->call('GET', $this->adminUriBySuffix('server/machine/installCommand'), ['id' => $machine->id])
+        $this->call('GET', $this->adminUriBySuffix('server/machine/revealInstallCommand'), ['id' => $machine->id])
             ->assertStatus(405);
 
-        $this->postJson($this->adminUriBySuffix('server/machine/getToken'), ['id' => $machine->id])
+        // The grant returns a single-use ticket, never the token itself.
+        $grant = $this->postJson($this->adminUriBySuffix('server/machine/revealToken'), ['id' => $machine->id, 'confirm' => true])
+            ->assertOk();
+        $this->assertNull($grant->json('data.token'));
+        $ticket = $grant->json('data.reveal_ticket');
+        $this->assertIsString($ticket);
+        $this->postJson($this->adminUriBySuffix('server/machine/redeemReveal'), ['ticket' => $ticket])
             ->assertOk()
             ->assertJsonPath('data.token', 'machine-token-55-secret');
     }
 
     public function test_install_command_post_works_and_is_audit_logged(): void
     {
-        $this->adminActing();
+        $admin = $this->adminActing();
         $machine = $this->machineRow(56);
+        DB::table('v2_settings')->updateOrInsert(
+            ['name' => 'machine_reveal_admin_ids'], ['value' => (string) $admin->id]);
 
+        $grant = $this->postJson($this->adminUriBySuffix('server/machine/revealInstallCommand'), ['id' => $machine->id, 'confirm' => true])
+            ->assertOk();
         Log::spy();
-        $this->postJson($this->adminUriBySuffix('server/machine/installCommand'), ['id' => $machine->id])
+        $this->postJson($this->adminUriBySuffix('server/machine/redeemReveal'), ['ticket' => $grant->json('data.reveal_ticket')])
             ->assertOk()
             ->assertJsonStructure(['data' => ['command']]);
         Log::shouldHaveReceived('info')
-            ->with('machine.install_command.retrieved', \Mockery::on(
+            ->with('machine.install_command.revealed', \Mockery::on(
                 fn ($ctx) => ($ctx['machine_id'] ?? null) === 56 && array_key_exists('admin_id', $ctx)
             ))
             ->once();
@@ -116,8 +134,10 @@ class R2P3055P11RoutesTest extends TestCase
     public function test_install_command_retrieval_audit_is_in_source(): void
     {
         $source = file_get_contents(app_path('Http/Controllers/V2/Admin/Server/MachineController.php'));
-        $this->assertStringContainsString("Log::info('machine.install_command.retrieved'", $source);
-        $this->assertStringContainsString("Log::info('machine.token.retrieved'", $source);
+        $this->assertStringContainsString("'machine.install_command.revealed'", $source);
+        $this->assertStringContainsString("'machine.token.revealed'", $source);
+        $this->assertStringNotContainsString('function getToken', $source);
+        $this->assertStringNotContainsString('function installCommand', $source);
     }
 
     // F-P-11-47 ------------------------------------------------------
