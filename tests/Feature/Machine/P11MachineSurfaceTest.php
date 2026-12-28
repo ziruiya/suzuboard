@@ -64,16 +64,24 @@ class P11MachineSurfaceTest extends TestCase
             'is_admin' => 0,
         ]);
 
+        // F-P-06-33 convergence: the standing getToken read is deleted;
+        // the token is disclosed only by redeeming a single-use reveal
+        // ticket, and the redemption is what is audit-logged now.
+        $this->postJson('/api/v2/p11-admin/server/machine/getToken', ['id' => $machine->id])
+            ->assertNotFound();
+
+        \Illuminate\Support\Facades\DB::table('v2_settings')->updateOrInsert(
+            ['name' => 'machine_reveal_admin_ids'], ['value' => (string) $admin->id]);
         \Illuminate\Support\Facades\Log::spy();
         \Laravel\Sanctum\Sanctum::actingAs($admin);
-        // F-P-11-46 (merged contract): getToken is POST-only -- it
-        // returns a credential, so it must not be fetchable via GET.
-        // The audit assertion below is unchanged.
-        $this->postJson('/api/v2/p11-admin/server/machine/getToken', ['id' => $machine->id])
+        $grant = $this->postJson('/api/v2/p11-admin/server/machine/revealToken', ['id' => $machine->id, 'confirm' => true])
+            ->assertOk();
+        $this->assertNull($grant->json('data.token'));
+        $this->postJson('/api/v2/p11-admin/server/machine/redeemReveal', ['ticket' => $grant->json('data.reveal_ticket')])
             ->assertOk()
             ->assertJsonPath('data.token', 'machine-token-xyz');
         \Illuminate\Support\Facades\Log::shouldHaveReceived('info')
-            ->with('machine.token.retrieved', \Mockery::on(
+            ->with('machine.token.revealed', \Mockery::on(
                 fn ($ctx) => ($ctx['machine_id'] ?? null) === (int) $machine->id
                     && ($ctx['admin_id'] ?? null) === (int) $admin->id
                     && !str_contains(json_encode($ctx), 'machine-token-xyz')
@@ -81,7 +89,7 @@ class P11MachineSurfaceTest extends TestCase
             ->once();
 
         \Laravel\Sanctum\Sanctum::actingAs($plain);
-        $this->postJson('/api/v2/p11-admin/server/machine/getToken', ['id' => $machine->id])
+        $this->postJson('/api/v2/p11-admin/server/machine/revealToken', ['id' => $machine->id, 'confirm' => true])
             ->assertForbidden();
     }
 }

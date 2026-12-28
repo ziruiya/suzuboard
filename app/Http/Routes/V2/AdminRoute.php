@@ -118,16 +118,18 @@ class AdminRoute
                 $router->post('/setRole', [MachineController::class, 'setRole'])->name('admin.machine.set-role');
                 $router->post('/drop', [MachineController::class, 'drop']);
                 $router->post('/resetToken', [MachineController::class, 'resetToken']);
-                // F-P-11-46: getToken/installCommand return the machine
-                // credential (or a command embedding it), so they are
-                // POST-only like resetToken: credential-bearing responses
-                // must not be fetchable via GET, and POST brings them
-                // under the 'log' audit middleware (RequestLog records
-                // only POST/PUT/PATCH/DELETE).
-                $router->post('/getToken', [MachineController::class, 'getToken']);
-                $router->post('/installCommand', [MachineController::class, 'installCommand']);
-                $router->post('/revealToken', [MachineController::class, 'revealToken']);
-                $router->post('/revealInstallCommand', [MachineController::class, 'revealInstallCommand']);
+                // F-P-06-33 convergence batch: the standing credential
+                // reads (getToken / installCommand, POST-only since
+                // F-P-11-46) are deleted. Disclosure goes through the
+                // reveal channel only: revealToken /
+                // revealInstallCommand grant a single-use 60-second
+                // ticket (confirm=true, grant audit-logged) and
+                // redeemReveal produces the plaintext exactly once —
+                // all three behind the independent machine.reveal
+                // permission gate (MachineRevealGate allowlist).
+                $router->post('/revealToken', [MachineController::class, 'revealToken'])->middleware('machine.reveal');
+                $router->post('/revealInstallCommand', [MachineController::class, 'revealInstallCommand'])->middleware('machine.reveal')->name('admin.machine.reveal-install-command');
+                $router->post('/redeemReveal', [MachineController::class, 'redeemReveal'])->middleware('machine.reveal')->name('admin.machine.redeem-reveal');
                 $router->get('/nodes', [MachineController::class, 'nodes']);
                 $router->get('/history', [MachineController::class, 'history']);
             });

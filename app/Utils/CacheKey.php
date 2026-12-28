@@ -9,6 +9,7 @@ class CacheKey
         'EMAIL_VERIFY_CODE' => '邮箱验证码',
         'LAST_SEND_EMAIL_VERIFY_TIMESTAMP' => '最后一次发送邮箱验证码时间',
         'TEMP_TOKEN' => '临时令牌',
+        'MACHINE_REVEAL_TICKET' => '机器凭据揭示一次性票据',
         'LAST_SEND_EMAIL_REMIND_TRAFFIC' => '最后发送流量邮件提醒',
         'LAST_SEND_EMAIL_REMIND_EXPIRE' => '最后发送到期邮件提醒',
         'SCHEDULE_LAST_CHECK_AT' => '计划任务最后检查时间',

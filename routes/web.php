@@ -146,6 +146,10 @@ Route::get('/' . admin_setting('secure_path', admin_setting('frontend_admin_path
     return view('admin.machine-fulfillment', [
         'title' => admin_setting('app_name', 'Suzu'),
         'apiBase' => dirname(route('suzu.machine-fulfillment.queue', absolute: false)),
+        // F-P-06-33 convergence batch: the page fetches the install
+        // command through the gated reveal channel, not the show payload.
+        'revealInstallUrl' => route('admin.machine.reveal-install-command', absolute: false),
+        'redeemRevealUrl' => route('admin.machine.redeem-reveal', absolute: false),
     ]);
 });
 
