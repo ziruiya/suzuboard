@@ -6,6 +6,7 @@ use App\Models\Order;
 use App\Models\OrderPaymentAttempt;
 use App\Models\OrderReceipt;
 use App\Services\OrderService;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use App\Services\Payment\PaymentVerdict as V;
 use App\Services\Payment\PaymentReleaseState as State;
@@ -95,6 +96,18 @@ final class PaymentSettlement
             if ((clone $events)->where('order_id', $order->id)->count() >= 3
                 || $events->where('verified_at', '>=', time() - 600)->count() >= 10) {
                 $level = 'high';
+            }
+        }
+        if ($level && $verdict === V::UNVERIFIED_PENDING) {
+            // UNVERIFIED_PENDING is a standing condition, not an event:
+            // once the threshold above is met it stays met on every
+            // 5-minute poll, so without a cap the identical alert would
+            // be re-sent indefinitely (2026-12-28 alert-spam incident,
+            // orders 744/745). Cap it at one alert per order per 6
+            // hours. The claim is atomic (Cache::add), so concurrent
+            // settlers cannot both pass; other verdicts are not capped.
+            if (!Cache::add('payalert:up:' . $order->id, 1, now()->addHours(6))) {
+                return;
             }
         }
         if ($level) {

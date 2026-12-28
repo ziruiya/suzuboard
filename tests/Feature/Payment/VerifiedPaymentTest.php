@@ -204,6 +204,61 @@ class VerifiedPaymentTest extends VerificationCase
         $this->assertStringContainsString('[high]', $this->alerts[0]);
     }
 
+    public function test_unverified_pending_alert_cooldown_suppresses_repeats_per_order(): void
+    {
+        $this->reply = ['code' => -3];
+        // Three events trip the per-order >=3 threshold; the first
+        // alert goes out.
+        for ($i = 0; $i < 3; $i++) {
+            $this->notifyGateway()->assertStatus(400);
+        }
+        $this->assertCount(1, $this->alerts);
+        // The threshold stays true on every later poll, but the
+        // per-order 6-hour cooldown caps the alert at one.
+        for ($i = 0; $i < 3; $i++) {
+            $this->notifyGateway()->assertStatus(400);
+        }
+        $this->assertCount(1, $this->alerts);
+        // The cap is per-order: a second order reaching the same
+        // threshold still alerts.
+        $this->order = $this->newOrder();
+        for ($i = 0; $i < 3; $i++) {
+            $this->notifyGateway()->assertStatus(400);
+        }
+        $this->assertCount(2, $this->alerts);
+        $this->expectAlertCount(2);
+    }
+
+    public function test_unverified_pending_alert_cooldown_expires_after_six_hours(): void
+    {
+        $this->reply = ['code' => -3];
+        for ($i = 0; $i < 3; $i++) {
+            $this->notifyGateway()->assertStatus(400);
+        }
+        $this->assertCount(1, $this->alerts);
+        $this->travelTo(now()->addHours(6)->addMinute());
+        $this->notifyGateway()->assertStatus(400);
+        $this->assertCount(2, $this->alerts);
+        $this->expectAlertCount(2);
+    }
+
+    public function test_cooldown_does_not_suppress_other_verdict_alerts(): void
+    {
+        $this->reply = ['code' => -3];
+        for ($i = 0; $i < 3; $i++) {
+            $this->notifyGateway()->assertStatus(400);
+        }
+        $this->assertCount(1, $this->alerts);
+        // A different verdict on the same order is not capped:
+        // REJECTED_NOT_FOUND via callback-query stays critical and
+        // must still go out immediately.
+        $this->reply = ['code' => -1];
+        $this->notifyGateway()->assertStatus(400);
+        $this->assertCount(2, $this->alerts);
+        $this->assertStringContainsString('[critical]', $this->alerts[1]);
+        $this->expectAlertCount(2);
+    }
+
     public function test_query_errors_are_pending_and_recoverable(): void
     {
         foreach ([0, 503, 200] as $status) {
