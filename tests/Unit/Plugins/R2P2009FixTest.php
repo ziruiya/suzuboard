@@ -337,17 +337,27 @@ namespace Tests\Unit\Plugins {
             $this->assertSame(md5(implode('&', $pairs) . 'epay-secret'), $sign);
         }
 
-        public function test_epay_query_order_posts_key_in_body_not_url(): void
+        public function test_epay_query_order_sends_all_parameters_in_query_string(): void
         {
+            // QUERY-TRANSPORT-20261228: the deployed epay build reads
+            // act/pid/key from the query string only; a form POST is
+            // answered {"code":-5,"No Act!"} (production-proven against
+            // the live cilipay gateway). Pin the GET form so the query
+            // transport cannot silently regress to a body-carried
+            // query again.
             Http::fake([
                 'pay.example.com/*' => Http::response(['code' => 1, 'status' => '1'], 200),
             ]);
             $body = $this->epayPlugin()->queryOrder('ORDER-EP-1');
             $this->assertSame(1, $body['code']);
             Http::assertSent(function ($request) {
-                return $request->method() === 'POST'
-                    && !str_contains($request->url(), 'key=')
-                    && str_contains($request->body(), 'key=epay-secret');
+                $url = $request->url();
+                return $request->method() === 'GET'
+                    && str_starts_with($url, 'https://pay.example.com/api.php?')
+                    && str_contains($url, 'act=order')
+                    && str_contains($url, 'pid=1001')
+                    && str_contains($url, 'key=epay-secret')
+                    && str_contains($url, 'out_trade_no=ORDER-EP-1');
             });
         }
 

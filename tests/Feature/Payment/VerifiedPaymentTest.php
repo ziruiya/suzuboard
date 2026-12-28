@@ -62,11 +62,13 @@ class VerifiedPaymentTest extends VerificationCase
         // sent (the exact count is a polling implementation detail);
         // the request's shape is pinned by the assertSent below.
         $this->assertGreaterThan(0, count(Http::recorded()));
-        // FIX-R2-P2-009 (F-G-01-32): the verification query is now a
-        // form POST -- the merchant key travels in the request body,
-        // never in a (logged) URL query string.
-        Http::assertSent(fn ($r) => $r->method() === 'POST'
-            && $r->url() === 'https://pay.example.com/api.php'
+        // QUERY-TRANSPORT-20261228: the verification query is a GET
+        // with every parameter in the query string -- the deployed
+        // epay build reads act/pid/key from the query string only and
+        // answers a form POST with {"code":-5,"No Act!"} (production-
+        // proven; see the Epay plugin's queryUpstream note).
+        Http::assertSent(fn ($r) => $r->method() === 'GET'
+            && str_starts_with($r->url(), 'https://pay.example.com/api.php?')
             && $r['act'] === 'order' && $r['pid'] === '1001' && $r['key'] === $this->epayGatewayKey());
         $this->assertSame('TX-' . $this->order->trade_no, $this->order->fresh()->callback_no);
         $this->assertFalse(json_decode(DB::table(PaymentEvents::TABLE)->latest('id')->value('detail'), true)['legacy_would']);
@@ -202,6 +204,61 @@ class VerifiedPaymentTest extends VerificationCase
         $this->assertCount(1, $this->alerts);
         $this->expectAlertCount(1);
         $this->assertStringContainsString('[high]', $this->alerts[0]);
+    }
+
+    public function test_unverified_pending_alert_cooldown_suppresses_repeats_per_order(): void
+    {
+        $this->reply = ['code' => -3];
+        // Three events trip the per-order >=3 threshold; the first
+        // alert goes out.
+        for ($i = 0; $i < 3; $i++) {
+            $this->notifyGateway()->assertStatus(400);
+        }
+        $this->assertCount(1, $this->alerts);
+        // The threshold stays true on every later poll, but the
+        // per-order 6-hour cooldown caps the alert at one.
+        for ($i = 0; $i < 3; $i++) {
+            $this->notifyGateway()->assertStatus(400);
+        }
+        $this->assertCount(1, $this->alerts);
+        // The cap is per-order: a second order reaching the same
+        // threshold still alerts.
+        $this->order = $this->newOrder();
+        for ($i = 0; $i < 3; $i++) {
+            $this->notifyGateway()->assertStatus(400);
+        }
+        $this->assertCount(2, $this->alerts);
+        $this->expectAlertCount(2);
+    }
+
+    public function test_unverified_pending_alert_cooldown_expires_after_six_hours(): void
+    {
+        $this->reply = ['code' => -3];
+        for ($i = 0; $i < 3; $i++) {
+            $this->notifyGateway()->assertStatus(400);
+        }
+        $this->assertCount(1, $this->alerts);
+        $this->travelTo(now()->addHours(6)->addMinute());
+        $this->notifyGateway()->assertStatus(400);
+        $this->assertCount(2, $this->alerts);
+        $this->expectAlertCount(2);
+    }
+
+    public function test_cooldown_does_not_suppress_other_verdict_alerts(): void
+    {
+        $this->reply = ['code' => -3];
+        for ($i = 0; $i < 3; $i++) {
+            $this->notifyGateway()->assertStatus(400);
+        }
+        $this->assertCount(1, $this->alerts);
+        // A different verdict on the same order is not capped:
+        // REJECTED_NOT_FOUND via callback-query stays critical and
+        // must still go out immediately.
+        $this->reply = ['code' => -1];
+        $this->notifyGateway()->assertStatus(400);
+        $this->assertCount(2, $this->alerts);
+        $this->assertStringContainsString('[critical]', $this->alerts[1]);
+        $this->expectAlertCount(2);
     }
 
     public function test_query_errors_are_pending_and_recoverable(): void
