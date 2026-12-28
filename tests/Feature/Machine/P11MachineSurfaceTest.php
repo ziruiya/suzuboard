@@ -26,8 +26,8 @@ class P11MachineSurfaceTest extends TestCase
 
         // DB-06 golden: the pinned commit + SHA-256 are asserted as
         // literals, not read back from the provisioner's own constants.
-        $this->assertStringContainsString('ziruiya/xboard-node/9499a9b4ac3ff37a99dd443babba7ce8baebd47a/install.sh', $command);
-        $this->assertStringContainsString('bba7ad372cd3a7955e7621ee1b1d49a8f5e29117641779762b832db342b29400', $command);
+        $this->assertStringContainsString('ziruiya/snode/8de543c3a8c6cfa99306f832f28725bdaaea6498/install.sh', $command);
+        $this->assertStringContainsString('b84a89f703d17d76cd7a8d0c397af77ad82f2a1acabf3b90fd10695e2da63a82', $command);
         $this->assertStringContainsString('sha256sum --check', $command);
         $this->assertStringNotContainsString('v1.13/install.sh', $command);
         // F-TP-09-26: EVERY install.sh reference in the command must

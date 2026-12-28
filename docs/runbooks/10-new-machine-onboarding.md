@@ -13,7 +13,7 @@
 3. 查 IP 历史声誉只能作参考，最终以双视角实测为准。
 
 ## 修复动作（接入流程）
-1. 装 Tailscale（tag:infra）+ xboard-node agent（用自家仓库 ziruiya/xboard-node 的 install.sh），机器在面板建档或复用被替换机的 machine 记录（按当班口径，换机桥接期复用旧 machine id 的做法已有先例，须留记录）。
+1. 装 Tailscale（tag:infra）+ snode agent（用自家仓库 ziruiya/snode 的 install.sh），机器在面板建档或复用被替换机的 machine 记录（按当班口径，换机桥接期复用旧 machine id 的做法已有先例，须留记录）。
 2. 在新机按契约把服务配齐：同 server_port、同协议与 transport、同 SNI 证书（DNS-01 先行）、Reality 密钥对与原机一致（密钥对是契约的一部分，换机不换钥）、gRPC 服务名/WS 路径逐字一致。**BF-B 注意（待本批上线后）**：经面板专属机开通流程新建的节点在 `SUZU_CF_CENTRAL_CERT` 开启后是中枢托管形状——新机上**不应出现任何 DNS-01 凭据**（cert_config 无 dns_env）；绑定域名后由面板 `certs:central-maintain` 签发并下发证书，交付校验以证书就位为准。若在新机上发现 dns_env，说明开通走了旧流程或配置被手工改过，按异常上报，不要自行往节点上补凭据。
 
    **IP 占位节点绑名时的模式转换（F-BFB-1，强制）**：以 IP 占位开通的中枢托管节点（`cert_config` 为 `cert_mode=http`＋`managed_by=central`，证书由 agent 以 HTTP-01 自签）后续**绑定域名时，必须同步把 `cert_config` 的 `cert_mode` 由 `http` 改为 `content`**（`managed_by` 保持 `central`，`domain` 写新绑定的域名）。维护命令 `certs:central-maintain` 跳过 http 模式——不改模式，该节点会永远停在 HTTP-01 自签、进不了中枢托管，且表面上看起来正常。改后立即跑 `php artisan certs:central-maintain --server=<id>` 验证：退出码 0、`cert_config` 带中枢签发的 `cert_content`（签发者为 Let’s Encrypt），才算转换完成。
