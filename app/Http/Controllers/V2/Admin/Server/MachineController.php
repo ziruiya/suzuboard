@@ -415,6 +415,14 @@ class MachineController extends Controller
         }
 
         // Download, verify and execute the same private file under one privilege boundary.
+        // F-P-24-11: the machine token travels in the XBOARD_NODE_TOKEN
+        // environment variable, never as a --token argv element (same
+        // channel as MachineNodeProvisioner::installCommand). Residual:
+        // the pasted one-liner still contains the token as the env
+        // assignment, so the admin's own shell history sees it. The
+        // pinned installer reads XBOARD_NODE_TOKEN (pin 8de543c,
+        // config/machine_installer.php); installers older than that pin
+        // must not be combined with this command form.
         $install = <<<'BASH'
 set -eu
 dir=$(mktemp -d)
@@ -426,12 +434,12 @@ shift 2
 bash ./install.sh "$@"
 BASH;
         return sprintf(
-            'sudo bash -c %s -- %s %s --mode machine --panel %s --token %s --machine-id %d',
+            'sudo env XBOARD_NODE_TOKEN=%s bash -c %s -- %s %s --mode machine --panel %s --machine-id %d',
+            escapeshellarg($machine->token),
             escapeshellarg($install),
             escapeshellarg((string) config('machine_installer.url')),
             escapeshellarg($digest),
             escapeshellarg($panelUrl),
-            escapeshellarg($machine->token),
             $machine->id
         );
     }
