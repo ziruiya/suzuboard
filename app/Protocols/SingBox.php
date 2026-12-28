@@ -13,7 +13,7 @@ class SingBox extends AbstractProtocol
 {
     protected const HYSTERIA2_OBFUSCATION = ['salamander'];
 
-    public $flags = ['sing-box', 'hiddify', 'sfm'];
+    public $flags = ['sing-box', 'singbox', 'hiddify', 'sfm'];
     public $allowedProtocols = [
         Server::TYPE_SHADOWSOCKS,
         Server::TYPE_TROJAN,
