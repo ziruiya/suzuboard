@@ -58,7 +58,12 @@ class SendEmailJob implements ShouldQueue
         // result instead of dying on an undefined key (which bypassed the
         // release-with-backoff below entirely). Anything that is not an
         // explicit success record is treated as a send failure.
-        if (!is_array($mailLog) || ($mailLog['error'] ?? true)) {
+        // 2026-12-29 mailfix: a success record carries error === null;
+        // the previous ($mailLog['error'] ?? true) read null as true and
+        // released every successful send back onto the queue until it
+        // exhausted its attempts into failed_jobs. Only a non-empty
+        // error string (or a non-array result) counts as a failure.
+        if (!is_array($mailLog) || !empty($mailLog['error'])) {
             $this->release(30 * max(1, $this->attempts())); //发送失败将触发重试（带退避延迟，避免瞬间耗尽重试次数）
         }
     }
