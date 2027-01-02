@@ -3,8 +3,11 @@
 /* R2-P2-075 (audit T-02) regression tests for suzu-home.js:
  *   F-T-02-25 download URLs from window.__SUZU_OPS__ must pass the
  *     same isSafeUrl gate as markdown URLs before becoming hrefs;
- *   F-T-02-26 on Android the step-4 row must be hidden again when
- *     the SPA re-renders the step card with fresh row nodes.
+ *   F-T-02-26 SUPERSEDED by R1-A1 (guide revamp PLAN 4.1 P0): the
+ *     Android step-4 row is no longer hidden — it is the Android
+ *     tutorial entry. The re-render half of the original test is
+ *     kept: after the SPA replaces the step nodes, the row must
+ *     still be visible with the unified tutorial label.
  */
 
 const assert = require('node:assert/strict');
@@ -41,7 +44,7 @@ const STEPS = '<div id="steps">'
   + '<div class="row"><span>第四步：查看教程</span><span>学习如何使用 用户中心</span></div>'
   + '</div>';
 
-test('F-T-02-26: step-4 row is hidden again after the SPA replaces the step nodes', async (t) => {
+test('F-T-02-26 (as superseded by R1-A1): Android step-4 row stays visible after the SPA replaces the step nodes', async (t) => {
   const dom = new JSDOM('<!doctype html><html><body>' + STEPS + '</body></html>', {
     url: 'https://panel.example/#/dashboard',
     runScripts: 'outside-only',
@@ -67,11 +70,15 @@ test('F-T-02-26: step-4 row is hidden again after the SPA replaces the step node
   window.eval(script);
   await flush(); await flush();
   let rows = window.document.querySelectorAll('#steps .row');
-  assert.equal(rows[3].style.display, 'none', 'step-4 row hidden initially on Android');
+  assert.notEqual(rows[3].style.display, 'none', 'step-4 row visible on Android (R1-A1)');
+  assert.equal(rows[3].querySelector('span').textContent, '查看本设备安装教程',
+    'step-4 row carries the unified tutorial label');
   // SPA re-renders the step card: brand-new row nodes, same markup.
   window.document.querySelector('#steps').outerHTML = STEPS;
   await flush(); await flush();
   rows = window.document.querySelectorAll('#steps .row');
   assert.equal(rows.length, 4);
-  assert.equal(rows[3].style.display, 'none', 're-rendered step-4 row must be hidden again');
+  assert.notEqual(rows[3].style.display, 'none', 're-rendered step-4 row must stay visible (R1-A1)');
+  assert.equal(rows[3].querySelector('span').textContent, '查看本设备安装教程',
+    're-rendered step-4 row keeps the unified tutorial label');
 });

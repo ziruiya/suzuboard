@@ -4,10 +4,16 @@
  *   - clicking step 2 (第二步：下载软件) opens the unified right-side
  *     download drawer for every platform (no direct download, no
  *     cross-platform manual selection row anywhere);
- *   - the drawer contains only the visitor's own platform:
+ *   - the drawer OPENS on the visitor's own platform:
  *     Android -> exactly one APK link, Windows -> exactly one exe
  *     link, macOS -> exactly two dmg links (Apple silicon + Intel),
  *     iOS -> tutorial guidance only, zero download items;
+ *   - R1-A1 (guide revamp PLAN 4.1) supersedes the own-platform-only
+ *     point of the step-12 ruling: a switcher at the top of the
+ *     drawer lets the visitor view the other platforms' downloads
+ *     and tutorials, every platform (Android included) has the
+ *     tutorial button, and a QR code opens the knowledge page on a
+ *     phone;
  *   - the old 手动选择下载 row (#suzu-dl-manual) is never rendered;
  *   - on Android (migration not needed) step 3 reads exactly
  *     在软件中登录本站账号即可使用.
@@ -87,6 +93,11 @@ test('Android UA: drawer has exactly the APK link and nothing else downloadable'
   const drawer = await openDrawer(t, window);
   assert.deepStrictEqual(downloadHrefs(drawer), ['/app/SuzuProxy.apk']);
   assert.ok(!drawer.textContent.includes('.exe') && !drawer.textContent.includes('.dmg'));
+  // R1-A1 P0: Android finally gets the tutorial button too.
+  assert.ok(Array.from(drawer.querySelectorAll('button')).some(b => b.textContent === '查看图文教程'),
+    'Android drawer must offer the tutorial button (article id=7)');
+  // R1-A1: the phone QR block is present and encodes no subscription data.
+  assert.ok(drawer.querySelector('.suzu-qr-svg'), 'drawer must render the knowledge-page QR code');
   // Step-3 wording (Android, migration not needed): exact new text.
   assert.strictEqual(window.document.querySelector('#step3 span').textContent,
     '在软件中登录本站账号即可使用');
@@ -110,6 +121,27 @@ test('macOS UA: drawer has exactly the two dmg links (aarch64 + Intel x64)', asy
     '/app/Clash.Verge_2.5.10_x64.dmg'
   ]);
   assert.ok(!drawer.textContent.includes('.apk') && !drawer.textContent.includes('.exe'));
+});
+
+test('Drawer platform switcher: Windows visitor can view Android and iOS in place', async (t) => {
+  const window = setup(t, 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36');
+  const drawer = await openDrawer(t, window);
+  const switchTo = async label => {
+    const btn = Array.from(drawer.querySelectorAll('.suzu-platform-btn')).find(b => b.textContent === label);
+    assert.ok(btn, 'switcher must offer ' + label);
+    btn.click();
+    await flush();
+  };
+  await switchTo('安卓');
+  assert.deepStrictEqual(downloadHrefs(drawer), ['/app/SuzuProxy.apk'],
+    'switching to Android must show the APK download');
+  await switchTo('iPhone');
+  assert.deepStrictEqual(downloadHrefs(drawer), [], 'switching to iOS must show no downloads');
+  assert.ok(drawer.textContent.includes('未上架中国大陆区 App Store'),
+    'iOS view must state the mainland App Store fact plainly');
+  await switchTo('Windows');
+  assert.deepStrictEqual(downloadHrefs(drawer), ['/app/Clash.Verge_2.5.10_x64-setup.exe'],
+    'switching back to Windows must restore the exe download');
 });
 
 test('iOS UA: drawer is tutorial guidance only, zero download items, zero links', async (t) => {

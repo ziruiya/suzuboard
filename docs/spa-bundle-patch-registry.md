@@ -196,3 +196,22 @@ git 史实证——基点 e801f9d 与 0a6e1ea 的 od 数组均为
 `?v=20261228cap1` → `?v=20261228fin1`。叠合后 od 白名单 9 条
 （E 段口径）、C 段 4 点、BP-9/BP-10 锚点已逐点复验在位，
 两 bundle `node --check` 通过。
+
+## F. R1-A1 教程入口批（2027-01-02，指南改版 R1 线）
+
+`suzu-home.js` / `suzu-home.css` 为受维护源码（非 bundle 补丁点），
+本节只登记其壳指纹递增与改动面备查：
+
+- 指纹：`theme/suzu/dashboard.blade.php` 中 `suzu-home.js?v=20261210b`
+  → `?v=20270102r1a1`；`suzu-home.css?v=20261221b` → `?v=20270102r1a1`。
+- 改动面：教程入口全面改为稳定 `platform → article_id` 映射
+  （windows 3／macos 6／android 7／ios 8，删除原 tutorialTitles
+  标题映射）；安卓仪表盘第四行由隐藏改为直达 id=7、第四行文案
+  四平台统一「查看本设备安装教程」；下载抽屉内可切换平台并带
+  安卓教程按钮、iOS 商店口径文案与知识库页二维码（自带 QR
+  编码、无订阅信息）；知识库列表页顶部设备选择＋「第一次使用」
+  入口、id=5 条款徽标（按 ID 取现行标题定位）。
+- 复验：`node --check theme/suzu/assets/suzu-home.js`；
+  `tests/js/suzu-home-*.test.js` 与 `tests/js/suzu-r2p2075-home.test.js`
+  （含 R1-A1 新增 `suzu-home-guide-r1a1.test.js`：映射断言＋QR
+  矩阵与独立实现交叉对账）。

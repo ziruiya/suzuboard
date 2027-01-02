@@ -45,6 +45,346 @@
   // macOS keeps both builds (default build listed first is the
   // Apple-silicon/aarch64 one), and iOS has no install package
   // (download_urls.ios is null), so it gets a tutorial-only drawer.
+  // R1-A1 (guide revamp, PLAN 1.1 / Dot M8): the ONLY way drawer,
+  // step-4 and knowledge-page entries find a tutorial is this
+  // stable platform -> article_id map. Titles and categories are
+  // display data owned by the content batch (R1-B) and may change
+  // at any time; entries must never look articles up by title.
+  const PLATFORM_ARTICLES = { windows: 3, macos: 6, android: 7, ios: 8 };
+  const ARTICLE_FIRST_USE = 2;
+  const ARTICLE_TERMS = 5;
+  const PLATFORM_ORDER = ['windows', 'macos', 'android', 'ios'];
+  const PLATFORM_LABELS = { windows: 'Windows', macos: 'Mac', android: '安卓', ios: 'iPhone' };
+
+  function articleIdForPlatform(target) {
+    return Object.prototype.hasOwnProperty.call(PLATFORM_ARTICLES, target)
+      ? PLATFORM_ARTICLES[target] : null;
+  }
+
+  // ---- QR encoder (byte mode, EC level M, versions 1-10) ----
+  // Used only for the drawer's "read this tutorial on your phone"
+  // code; the encoded URL is the knowledge page address and never
+  // carries subscription or account data. Self-contained: no
+  // third-party QR service is contacted.
+  const QR_EC_M = [
+    null,
+    { ec: 10, groups: [[1, 16]], align: [], rem: 0 },
+    { ec: 16, groups: [[1, 28]], align: [6, 18], rem: 7 },
+    { ec: 26, groups: [[1, 44]], align: [6, 22], rem: 7 },
+    { ec: 18, groups: [[2, 32]], align: [6, 26], rem: 7 },
+    { ec: 24, groups: [[2, 43]], align: [6, 30], rem: 7 },
+    { ec: 16, groups: [[4, 27]], align: [6, 34], rem: 7 },
+    { ec: 18, groups: [[4, 31]], align: [6, 22, 38], rem: 0 },
+    { ec: 22, groups: [[2, 38], [2, 39]], align: [6, 24, 42], rem: 0 },
+    { ec: 22, groups: [[3, 36], [2, 37]], align: [6, 26, 46], rem: 0 },
+    { ec: 26, groups: [[4, 43], [1, 44]], align: [6, 28, 50], rem: 0 }
+  ];
+  const QR_GF_EXP = new Array(512);
+  const QR_GF_LOG = new Array(256);
+  (function () {
+    let x = 1;
+    for (let i = 0; i < 255; i++) {
+      QR_GF_EXP[i] = x;
+      QR_GF_LOG[x] = i;
+      x <<= 1;
+      if (x & 0x100) x ^= 0x11d;
+    }
+    for (let i = 255; i < 512; i++) QR_GF_EXP[i] = QR_GF_EXP[i - 255];
+  })();
+
+  function qrGfMul(a, b) {
+    return a && b ? QR_GF_EXP[QR_GF_LOG[a] + QR_GF_LOG[b]] : 0;
+  }
+
+  function qrRsDivisor(degree) {
+    const result = new Array(degree).fill(0);
+    result[degree - 1] = 1;
+    let root = 1;
+    for (let i = 0; i < degree; i++) {
+      for (let j = 0; j < result.length; j++) {
+        result[j] = qrGfMul(result[j], root);
+        if (j + 1 < result.length) result[j] ^= result[j + 1];
+      }
+      root = qrGfMul(root, 0x02);
+    }
+    return result;
+  }
+
+  function qrRsRemainder(data, degree) {
+    const divisor = qrRsDivisor(degree);
+    const result = new Array(degree).fill(0);
+    for (const byte of data) {
+      const factor = byte ^ result.shift();
+      result.push(0);
+      for (let i = 0; i < degree; i++) {
+        result[i] ^= qrGfMul(divisor[i], factor);
+      }
+    }
+    return result;
+  }
+
+  function qrUtf8Bytes(text) {
+    const bytes = [];
+    for (let i = 0; i < text.length; i++) {
+      let code = text.charCodeAt(i);
+      if (code < 0x80) {
+        bytes.push(code);
+      } else if (code < 0x800) {
+        bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+      } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length &&
+                 text.charCodeAt(i + 1) >= 0xdc00 && text.charCodeAt(i + 1) <= 0xdfff) {
+        code = 0x10000 + ((code - 0xd800) << 10) + (text.charCodeAt(++i) - 0xdc00);
+        bytes.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 0x3f),
+          0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+      } else {
+        bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+      }
+    }
+    return bytes;
+  }
+
+  // Returns { size, modules } (modules[row][col] booleans, no quiet
+  // zone) or null when the text fits no supported version.
+  function qrMatrix(text) {
+    const data = qrUtf8Bytes(String(text == null ? '' : text));
+    let version = 0;
+    let spec = null;
+    let dataCwTotal = 0;
+    for (let v = 1; v <= 10; v++) {
+      const candidate = QR_EC_M[v];
+      const total = candidate.groups.reduce((sum, g) => sum + g[0] * g[1], 0);
+      const countBits = v <= 9 ? 8 : 16;
+      if (4 + countBits + data.length * 8 <= total * 8) {
+        version = v;
+        spec = candidate;
+        dataCwTotal = total;
+        break;
+      }
+    }
+    if (!spec) return null;
+
+    const bits = [];
+    const pushBits = (value, length) => {
+      for (let i = length - 1; i >= 0; i--) bits.push((value >>> i) & 1);
+    };
+    pushBits(0x4, 4);
+    pushBits(data.length, version <= 9 ? 8 : 16);
+    for (const byte of data) pushBits(byte, 8);
+    const capacity = dataCwTotal * 8;
+    pushBits(0, Math.min(4, capacity - bits.length));
+    while (bits.length % 8) bits.push(0);
+    const dataCw = [];
+    for (let i = 0; i < bits.length; i += 8) {
+      let byte = 0;
+      for (let j = 0; j < 8; j++) byte = (byte << 1) | bits[i + j];
+      dataCw.push(byte);
+    }
+    for (let pad = 0xec; dataCw.length < dataCwTotal; pad = pad === 0xec ? 0x11 : 0xec) {
+      dataCw.push(pad);
+    }
+
+    const blocks = [];
+    let offset = 0;
+    for (const [count, dcw] of spec.groups) {
+      for (let i = 0; i < count; i++) {
+        const blockData = dataCw.slice(offset, offset + dcw);
+        offset += dcw;
+        blocks.push({ data: blockData, ec: qrRsRemainder(blockData, spec.ec) });
+      }
+    }
+    const codewords = [];
+    const maxData = Math.max(...blocks.map(b => b.data.length));
+    for (let i = 0; i < maxData; i++) {
+      for (const block of blocks) if (i < block.data.length) codewords.push(block.data[i]);
+    }
+    for (let i = 0; i < spec.ec; i++) {
+      for (const block of blocks) codewords.push(block.ec[i]);
+    }
+    const allBits = [];
+    for (const byte of codewords) pushBitsInto(allBits, byte, 8);
+    function pushBitsInto(arr, value, length) {
+      for (let i = length - 1; i >= 0; i--) arr.push((value >>> i) & 1);
+    }
+    for (let i = 0; i < spec.rem; i++) allBits.push(0);
+
+    const size = version * 4 + 17;
+    const modules = Array.from({ length: size }, () => new Array(size).fill(false));
+    const reserved = Array.from({ length: size }, () => new Array(size).fill(false));
+    const setFunction = (row, col, dark) => {
+      if (row >= 0 && row < size && col >= 0 && col < size) {
+        modules[row][col] = Boolean(dark);
+        reserved[row][col] = true;
+      }
+    };
+
+    const finder = (top, left) => {
+      for (let r = -1; r <= 7; r++) {
+        for (let c = -1; c <= 7; c++) {
+          const dark = (c >= 0 && c <= 6 && (r === 0 || r === 6)) ||
+            (r >= 0 && r <= 6 && (c === 0 || c === 6)) ||
+            (r >= 2 && r <= 4 && c >= 2 && c <= 4);
+          setFunction(top + r, left + c, dark);
+        }
+      }
+    };
+    finder(0, 0);
+    finder(0, size - 7);
+    finder(size - 7, 0);
+    for (let i = 8; i < size - 8; i++) {
+      setFunction(6, i, i % 2 === 0);
+      setFunction(i, 6, i % 2 === 0);
+    }
+    for (const row of spec.align) {
+      for (const col of spec.align) {
+        const overlapsFinder = (row <= 8 && col <= 8) || (row <= 8 && col >= size - 9) ||
+          (row >= size - 9 && col <= 8);
+        if (overlapsFinder) continue;
+        for (let r = -2; r <= 2; r++) {
+          for (let c = -2; c <= 2; c++) {
+            setFunction(row + r, col + c, Math.max(Math.abs(r), Math.abs(c)) !== 1);
+          }
+        }
+      }
+    }
+    setFunction(size - 8, 8, true);
+    const reserveFormat = (row, col) => { reserved[row][col] = true; };
+    for (let i = 0; i <= 5; i++) reserveFormat(i, 8);
+    reserveFormat(7, 8);
+    reserveFormat(8, 8);
+    reserveFormat(8, 7);
+    for (let i = 9; i < 15; i++) reserveFormat(8, 14 - i);
+    for (let i = 0; i < 8; i++) reserveFormat(8, size - 1 - i);
+    for (let i = 8; i < 15; i++) reserveFormat(size - 15 + i, 8);
+    if (version >= 7) {
+      let rem = version;
+      for (let i = 0; i < 6; i++) rem = (rem << 1) ^ ((rem >>> 11) & 1 ? 0x1f25 : 0);
+      const bitsVersion = (version << 12) | (rem & 0xfff);
+      for (let i = 0; i < 18; i++) {
+        const dark = (bitsVersion >>> i) & 1;
+        setFunction(Math.floor(i / 3), size - 11 + (i % 3), dark);
+        setFunction(size - 11 + (i % 3), Math.floor(i / 3), dark);
+      }
+    }
+
+    const drawFormat = (mask) => {
+      const dataBits = mask;
+      let rem = dataBits;
+      for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) & 1 ? 0x537 : 0);
+      const format = ((dataBits << 10) | (rem & 0x3ff)) ^ 0x5412;
+      const bit = i => ((format >>> i) & 1) === 1;
+      for (let i = 0; i <= 5; i++) modules[i][8] = bit(i);
+      modules[7][8] = bit(6);
+      modules[8][8] = bit(7);
+      modules[8][7] = bit(8);
+      for (let i = 9; i < 15; i++) modules[8][14 - i] = bit(i);
+      for (let i = 0; i < 8; i++) modules[8][size - 1 - i] = bit(i);
+      for (let i = 8; i < 15; i++) modules[size - 15 + i][8] = bit(i);
+      modules[size - 8][8] = true;
+    };
+
+    const maskApplies = (mask, row, col) => {
+      switch (mask) {
+        case 0: return (row + col) % 2 === 0;
+        case 1: return row % 2 === 0;
+        case 2: return col % 3 === 0;
+        case 3: return (row + col) % 3 === 0;
+        case 4: return (Math.floor(row / 2) + Math.floor(col / 3)) % 2 === 0;
+        case 5: return ((row * col) % 2) + ((row * col) % 3) === 0;
+        case 6: return (((row * col) % 2) + ((row * col) % 3)) % 2 === 0;
+        default: return (((row + col) % 2) + ((row * col) % 3)) % 2 === 0;
+      }
+    };
+
+    const placeData = (mask) => {
+      let bitIndex = 0;
+      for (let right = size - 1; right >= 1; right -= 2) {
+        if (right === 6) right = 5;
+        for (let vert = 0; vert < size; vert++) {
+          for (let j = 0; j < 2; j++) {
+            const col = right - j;
+            const upward = ((right + 1) & 2) === 0;
+            const row = upward ? size - 1 - vert : vert;
+            if (reserved[row][col]) continue;
+            let dark = bitIndex < allBits.length ? allBits[bitIndex] === 1 : false;
+            if (maskApplies(mask, row, col)) dark = !dark;
+            modules[row][col] = dark;
+            bitIndex++;
+          }
+        }
+      }
+    };
+
+    const penalty = (grid) => {
+      let score = 0;
+      const runPenalty = (line) => {
+        let total = 0;
+        let runColor = line[0];
+        let runLength = 1;
+        for (let i = 1; i < line.length; i++) {
+          if (line[i] === runColor) {
+            runLength++;
+          } else {
+            if (runLength >= 5) total += 3 + runLength - 5;
+            runColor = line[i];
+            runLength = 1;
+          }
+        }
+        if (runLength >= 5) total += 3 + runLength - 5;
+        return total;
+      };
+      for (let i = 0; i < size; i++) {
+        score += runPenalty(grid[i]);
+        score += runPenalty(grid.map(row => row[i]));
+      }
+      for (let r = 0; r < size - 1; r++) {
+        for (let c = 0; c < size - 1; c++) {
+          const color = grid[r][c];
+          if (grid[r][c + 1] === color && grid[r + 1][c] === color && grid[r + 1][c + 1] === color) {
+            score += 3;
+          }
+        }
+      }
+      const patternPenalty = (line) => {
+        const bitsLine = line.map(v => (v ? 1 : 0)).join('');
+        let total = 0;
+        for (let i = 0; i + 11 <= bitsLine.length; i++) {
+          const window = bitsLine.slice(i, i + 11);
+          if (window === '10111010000' || window === '00001011101') total += 40;
+        }
+        return total;
+      };
+      for (let i = 0; i < size; i++) {
+        score += patternPenalty(grid[i]);
+        score += patternPenalty(grid.map(row => row[i]));
+      }
+      let darkCount = 0;
+      for (const row of grid) for (const cell of row) if (cell) darkCount++;
+      const percent = (darkCount * 100) / (size * size);
+      const lower = Math.floor(Math.abs(percent - 50) / 5);
+      const upper = Math.ceil(Math.abs(percent - 50) / 5);
+      score += Math.min(lower, upper) * 10;
+      return score;
+    };
+
+    let best = null;
+    for (let mask = 0; mask < 8; mask++) {
+      placeData(mask);
+      drawFormat(mask);
+      const score = penalty(modules);
+      if (!best || score < best.score) {
+        best = { score, grid: modules.map(row => row.slice()) };
+      }
+    }
+    return { size, modules: best.grid };
+  }
+
+  // The knowledge page address a phone should open to read the
+  // tutorials: same origin and path as the panel, hash route only.
+  // It carries no subscription link, token or account data.
+  function knowledgeUrl(origin, pathname) {
+    return String(origin || '') + String(pathname || '/') + '#/knowledge';
+  }
+
   function manualMacChoices() {
     return [
       { key: 'macos', label: 'Mac（苹果芯片）', url: DOWNLOADS.macos },
@@ -144,7 +484,7 @@
   }
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { detectPlatform, trialState, fmtRemain, DOWNLOADS, platformChoices, manualMacChoices, renderMarkdownLite, isSafeUrl };
+    module.exports = { detectPlatform, trialState, fmtRemain, DOWNLOADS, platformChoices, manualMacChoices, renderMarkdownLite, isSafeUrl, PLATFORM_ARTICLES, ARTICLE_FIRST_USE, ARTICLE_TERMS, articleIdForPlatform, qrMatrix, knowledgeUrl };
   }
   if (typeof window === 'undefined' || !window.fetch || window.__suzuHome) return;
   window.__suzuHome = true;
@@ -154,11 +494,8 @@
   const platform = detectPlatform(navigator.userAgent, navigator.maxTouchPoints);
   const infoByToken = new Map();
   const migByToken = new Map();
-  const tutorialTitles = {
-    windows: 'clash verge具体使用方法',
-    macos: 'Clash Verge 具体使用方法（Mac）',
-    ios: 'iPhone 使用方法'
-  };
+  // R1-A1: tutorial lookup is by PLATFORM_ARTICLES (stable IDs);
+  // the former title-based tutorial map is gone on purpose.
   // The dashboard step rows are plain flex divs rendered by the SPA (not
   // n-list items): locate them by their exact title text, climb to the
   // first common container, and take each label's direct child of that
@@ -176,7 +513,7 @@
     ['学习如何使用 用户中心', '學習如何使用 用戶中心']
   ];
   const androidTitle = '在软件中登录本站账号即可使用';
-  const tutorialLabel = '查看软件具体使用方法';
+  const tutorialLabel = '查看本设备安装教程';
   const cardTitleText = '捷径';
   const cardTitleReplacement = '请按下列步骤完成安装';
   const hiddenSubtitle = 'suzu-home-hidden-subtitle';
@@ -187,8 +524,6 @@
   let timer;
   let drawer;
   let requestId = 0;
-  let hiddenRow;
-  let hiddenDisplay;
   const changedText = new Map();
 
   function sessionToken() {
@@ -273,10 +608,6 @@
       if (element.textContent === change.replacement) element.textContent = change.original;
       element.classList.remove(hiddenSubtitle);
       changedText.delete(element);
-    }
-    if (hiddenRow && !keep.includes(hiddenRow)) {
-      hiddenRow.style.display = hiddenDisplay;
-      hiddenRow = null;
     }
   }
 
@@ -530,27 +861,79 @@
     return drawer.querySelector('.suzu-home-content');
   }
 
-  // Step 2 download drawer (deploy-window step 12, 2026-12-17 ruling):
-  // one unified right-side drawer for every platform, reusing the
-  // desktop drawer's form — explanatory note, the platform's own
-  // download button(s), the post-install guide and the tutorial
-  // button where a tutorial exists. The drawer only ever contains
-  // the visitor's own platform: Android gets only the APK button,
-  // Windows only the exe button, macOS both dmg builds (same system,
-  // two architectures), and iOS — which has no install package —
-  // gets only the tutorial guidance and no download item at all.
-  // (The pre-step-12 iOS drawer listed third-party apps and an
-  // external purchase site; that cross-app choice is removed, the
-  // in-site iOS tutorial 'iPhone 使用方法' is the guidance kept.)
-  function showDownloadDrawer(target) {
-    const content = openDrawer('下载软件');
+  // Step 2 download drawer. The 2026-12-17 step-12 ruling made the
+  // drawer show only the visitor's own platform; the guide revamp
+  // (PLAN 4.1, Duet M18) supersedes that single point: the drawer
+  // still OPENS on the visitor's own platform, but a switcher at
+  // the top lets them view every other platform's downloads and
+  // tutorial without leaving the drawer. Every platform now gets
+  // the tutorial button (Android included, R1-A1 P0), always by
+  // stable article ID. iOS has no install package hosted here: the
+  // drawer states that plainly, names the official App Store route
+  // (the recommended clients are NOT listed in the mainland-China
+  // App Store, so a mainland account cannot download them directly;
+  // they are sold in e.g. the US and JP stores), and still offers
+  // the tutorial. A QR code at the bottom opens the knowledge page
+  // on a phone; it encodes only that page address.
+  let drawerPlatform = null;
+
+  function qrSvg(matrix) {
+    const svgNs = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNs, 'svg');
+    const extent = matrix.size + 8;
+    svg.setAttribute('viewBox', '0 0 ' + extent + ' ' + extent);
+    svg.setAttribute('class', 'suzu-qr-svg');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', '教程页二维码');
+    const bg = document.createElementNS(svgNs, 'rect');
+    bg.setAttribute('width', String(extent));
+    bg.setAttribute('height', String(extent));
+    bg.setAttribute('fill', '#ffffff');
+    svg.append(bg);
+    let d = '';
+    for (let row = 0; row < matrix.size; row++) {
+      for (let col = 0; col < matrix.size; col++) {
+        if (matrix.modules[row][col]) {
+          d += 'M' + (col + 4) + ' ' + (row + 4) + 'h1v1h-1z';
+        }
+      }
+    }
+    const path = document.createElementNS(svgNs, 'path');
+    path.setAttribute('d', d);
+    path.setAttribute('fill', '#000000');
+    svg.append(path);
+    return svg;
+  }
+
+  function renderDownloadDrawer(content) {
+    const target = drawerPlatform;
+    content.innerHTML = '';
+    const switcher = document.createElement('div');
+    switcher.className = 'suzu-platform-switch';
+    switcher.setAttribute('role', 'group');
+    switcher.setAttribute('aria-label', '切换平台');
+    for (const candidate of PLATFORM_ORDER) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'suzu-platform-btn' + (candidate === target ? ' suzu-platform-btn-active' : '');
+      btn.textContent = PLATFORM_LABELS[candidate];
+      btn.setAttribute('aria-pressed', candidate === target ? 'true' : 'false');
+      btn.addEventListener('click', () => {
+        if (drawerPlatform === candidate) return;
+        drawerPlatform = candidate;
+        renderDownloadDrawer(content);
+      });
+      switcher.append(btn);
+    }
+    content.append(switcher);
+
     const note = document.createElement('p');
     if (target === 'windows' || target === 'macos') {
       note.textContent = '桌面客户端采用开源软件 Clash Verge Rev 官方版（第三方软件，非本站开发），本站提供官方安装包镜像。';
     } else if (target === 'android') {
       note.textContent = '安卓客户端为本站 SuzuProxy 应用。';
     } else {
-      note.textContent = 'iOS 暂无本站安装包，请按教程使用。';
+      note.textContent = 'iOS 暂无本站安装包，请按教程使用。教程推荐的客户端请从 App Store 正式获取：Clash Mi 与 Shadowrocket 均未上架中国大陆区 App Store，使用中国大陆 Apple 账户无法直接下载；美国区、日本区等 App Store 有售。请使用能下载该 App 的 Apple 账户获取，不要用别人的账号登录 iCloud。';
     }
     content.append(note);
     for (const choice of platformChoices(target)) {
@@ -570,38 +953,59 @@
       guide.textContent = '安装完成后：打开 SuzuProxy 登录即可使用。';
       content.append(guide);
     }
-    if (tutorialTitles[target]) {
+    const articleId = articleIdForPlatform(target);
+    if (articleId != null) {
       const tutorialBtn = document.createElement('button');
       tutorialBtn.type = 'button';
       tutorialBtn.className = 'suzu-dl-btn';
       tutorialBtn.textContent = '查看图文教程';
-      tutorialBtn.addEventListener('click', () => showTutorial(tutorialTitles[target]));
+      tutorialBtn.addEventListener('click', () => showTutorial(articleId));
       content.append(tutorialBtn);
+    }
+    const matrix = qrMatrix(knowledgeUrl(location.origin, location.pathname));
+    if (matrix) {
+      const qrBlock = document.createElement('div');
+      qrBlock.className = 'suzu-qr-block';
+      const qrText = document.createElement('p');
+      qrText.textContent = '用手机看本教程：扫码在手机上打开教程页';
+      qrBlock.append(qrText);
+      qrBlock.append(qrSvg(matrix));
+      content.append(qrBlock);
     }
   }
 
-  async function showTutorial(title) {
-    const content = openDrawer(title);
+  function showDownloadDrawer(target) {
+    drawerPlatform = target;
+    const content = openDrawer('下载软件');
+    renderDownloadDrawer(content);
+  }
+
+  // Tutorial rendering by stable article ID (R1-A1): the detail
+  // endpoint is addressed with the ID from PLATFORM_ARTICLES (or
+  // the fixed first-use / terms IDs), never with a title lookup,
+  // so R1-B title/category changes cannot break any entry. The
+  // article body itself is zh-CN-only today; the fetch keeps the
+  // existing zh-CN behaviour, and because the ID is language
+  // independent the entry survives zh-CN/zh-TW/en-US UI switches.
+  // Failure keeps the historical fallback: land on the knowledge
+  // page (a no-op when already there).
+  async function showTutorial(articleId) {
+    const content = openDrawer('教程');
     const request = requestId;
     const token = authHeader;
     const isCurrent = () =>
-      request === requestId && token === sessionToken() && currentRoute() === '/dashboard';
+      request === requestId && token === sessionToken() &&
+      (currentRoute() === '/dashboard' || currentRoute() === '/knowledge');
     try {
-      const list = await api('/user/knowledge/fetch?language=zh-CN');
-      if (!isCurrent()) return;
-      const groups = list.data && typeof list.data === 'object' ? Object.values(list.data) : [];
-      const article = groups.flat().find(item => item && item.title === title) ||
-        (Array.isArray(list.data) ? list.data.find(item => item && item.title === title) : null);
-      if (!article || !article.id) throw new Error('Missing article');
-      const result = await api('/user/knowledge/fetch?id=' + encodeURIComponent(article.id) + '&language=zh-CN');
+      const result = await api('/user/knowledge/fetch?id=' + encodeURIComponent(articleId) + '&language=zh-CN');
       if (!isCurrent()) return;
       if (!result.data || typeof result.data.body !== 'string') throw new Error('Missing article body');
-      drawer.querySelector('#suzu-home-title').textContent = result.data.title || title;
+      drawer.querySelector('#suzu-home-title').textContent = result.data.title || '教程';
       content.innerHTML = renderMarkdownLite(result.data.body);
     } catch (e) {
       if (!isCurrent()) return;
       closeDrawer();
-      location.hash = '#/knowledge';
+      if (currentRoute() !== '/knowledge') location.hash = '#/knowledge';
     }
   }
 
@@ -668,14 +1072,14 @@
     const download = inRow(1) && platform !== 'ios' && platformChoices(platform).length > 0;
     const iosDownload = inRow(1) && platform === 'ios';
     const androidImport = inRow(2) && platform === 'android' && migState(authHeader) === 'not_needed';
-    const tutorial = inRow(3) && Boolean(tutorialTitles[platform]);
+    const tutorial = inRow(3) && articleIdForPlatform(platform) != null;
     if (!download && !iosDownload && !androidImport && !tutorial) return;
 
     event.preventDefault();
     event.stopPropagation();
     if (download || iosDownload) doStep2();
     else if (androidImport) showAndroidImportHint();
-    else if (tutorial) showTutorial(tutorialTitles[platform]);
+    else if (tutorial) showTutorial(articleIdForPlatform(platform));
   }
 
   function showAndroidImportHint() {
@@ -683,6 +1087,90 @@
     const note = document.createElement('p');
     note.textContent = '在软件中登录本站账号即可使用：打开安卓客户端，使用本站账号登录后订阅会自动导入。';
     content.append(note);
+  }
+
+  // Knowledge page (route /knowledge) enhancements (R1-A1, PLAN
+  // 4.1): a device picker plus a first-use entry pinned above the
+  // article list, and a terms badge on the terms article (id=5).
+  // Everything is keyed by stable article ID: the picker buttons
+  // open articles by ID, and the terms row is found by taking the
+  // CURRENT title of article id=5 from the list API (so an R1-B
+  // retitle keeps the badge working) — never by a baked-in title.
+  // The sidebar entry itself already reads 「教程」 with the book
+  // icon at position 2 (fieldwork-verified), so it is not touched.
+  let kbListPromise = null;
+  let kbListToken = null;
+
+  function loadKnowledgeList(token) {
+    if (kbListToken !== token) {
+      kbListToken = token;
+      kbListPromise = null;
+    }
+    if (!kbListPromise) {
+      kbListPromise = api('/user/knowledge/fetch?language=zh-CN').then(result => {
+        const groups = result.data && typeof result.data === 'object' ? Object.values(result.data) : [];
+        return groups.flat().filter(item => item && typeof item === 'object');
+      }).catch(() => null);
+    }
+    return kbListPromise;
+  }
+
+  function ensureKbToolbar() {
+    if (document.getElementById('suzu-kb-toolbar')) return;
+    const inputs = Array.from(document.querySelectorAll('input'));
+    const searchInput = inputs.find(el => /文档|文件|document/i.test(el.placeholder || '')) || inputs[0];
+    if (!searchInput) return;
+    let anchor = searchInput;
+    for (let depth = 0; depth < 4 && anchor.parentElement && anchor.parentElement !== document.body; depth++) {
+      anchor = anchor.parentElement;
+    }
+    if (!anchor.parentElement) return;
+    const bar = document.createElement('div');
+    bar.id = 'suzu-kb-toolbar';
+    bar.className = 'suzu-kb-toolbar';
+    const label = document.createElement('span');
+    label.className = 'suzu-kb-label';
+    label.textContent = '选择你的设备：';
+    bar.append(label);
+    for (const candidate of PLATFORM_ORDER) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'suzu-kb-btn';
+      btn.textContent = PLATFORM_LABELS[candidate];
+      btn.addEventListener('click', () => showTutorial(articleIdForPlatform(candidate)));
+      bar.append(btn);
+    }
+    const firstUse = document.createElement('button');
+    firstUse.type = 'button';
+    firstUse.className = 'suzu-kb-btn suzu-kb-first';
+    firstUse.textContent = '第一次使用';
+    firstUse.addEventListener('click', () => showTutorial(ARTICLE_FIRST_USE));
+    bar.append(firstUse);
+    anchor.parentElement.insertBefore(bar, anchor);
+  }
+
+  function markTermsItem(items) {
+    if (document.querySelector('.suzu-terms-badge')) return;
+    const terms = items.find(item => Number(item.id) === ARTICLE_TERMS);
+    if (!terms || typeof terms.title !== 'string' || !terms.title.trim()) return;
+    const titleText = terms.title.trim();
+    const element = smallestText(document, text => text === titleText);
+    if (!element) return;
+    const badge = document.createElement('span');
+    badge.className = 'suzu-terms-badge';
+    badge.textContent = '条款';
+    element.append(badge);
+  }
+
+  function syncKnowledge() {
+    const token = sessionToken();
+    if (!token) return;
+    ensureKbToolbar();
+    loadKnowledgeList(token).then(items => {
+      if (!items) return;
+      if (currentRoute() !== '/knowledge' || sessionToken() !== token) return;
+      markTermsItem(items);
+    });
   }
 
   let onDashboard = false;
@@ -705,6 +1193,8 @@
       // lifetime and stay readable to any same-page script.
       infoByToken.clear();
       migByToken.clear();
+      kbListPromise = null;
+      kbListToken = null;
       removeTrial();
       closeDrawer();
     }
@@ -717,7 +1207,15 @@
       clearRetry();
       clearStep2Poll();
       removeTrial();
-      if (drawer) closeDrawer();
+      // The tutorial drawer is a knowledge-page feature too
+      // (R1-A1): only close it when leaving for a route that
+      // does not use it, or this cleanup would kill the drawer
+      // the knowledge picker just opened (the mutation observer
+      // fires on the drawer's own insertion).
+      if (drawer && currentRoute() !== '/knowledge') closeDrawer();
+      if (currentRoute() === '/knowledge') {
+        try { syncKnowledge(); } catch (e) { /* knowledge extras never break the page */ }
+      }
       return;
     }
     // re-entering the dashboard forces one refresh; the TTL
@@ -742,35 +1240,25 @@
     const mig = migState(token) !== 'not_needed';
     const keep = [steps[3].label];
     if (cardTitle) keep.push(cardTitle);
-    if (platform === 'android') {
-      keep.push(steps[3].row);
-      if (!mig) {
-        keep.push(steps[2].label);
-        if (steps[2].subtitle) keep.push(steps[2].subtitle);
-      }
+    if (platform === 'android' && !mig) {
+      keep.push(steps[2].label);
+      if (steps[2].subtitle) keep.push(steps[2].subtitle);
     }
     restore(keep);
     if (cardTitle) setText(cardTitle, cardTitleReplacement);
-    if (platform === 'android') {
-      if (!mig) {
-        setText(steps[2].label, androidTitle);
-        if (steps[2].subtitle) {
-          setText(steps[2].subtitle, '');
-          steps[2].subtitle.classList.add(hiddenSubtitle);
-        }
+    if (platform === 'android' && !mig) {
+      setText(steps[2].label, androidTitle);
+      if (steps[2].subtitle) {
+        setText(steps[2].subtitle, '');
+        steps[2].subtitle.classList.add(hiddenSubtitle);
       }
-      // Re-track on node identity, not first capture only: when the
-      // SPA re-renders the step card, steps[3].row is a fresh node
-      // and the detached old row must not keep the hidden state.
-      if (hiddenRow !== steps[3].row) {
-        if (hiddenRow && hiddenRow.isConnected) hiddenRow.style.display = hiddenDisplay;
-        hiddenRow = steps[3].row;
-        hiddenDisplay = hiddenRow.style.display;
-      }
-      if (hiddenRow.style.display !== 'none') hiddenRow.style.display = 'none';
-    } else {
-      setText(steps[3].label, tutorialLabel);
     }
+    // R1-A1 P0: the fourth row is a tutorial entry on EVERY
+    // platform, Android included (it used to be hidden on Android,
+    // leaving the side-bar entry as the only way in). One unified
+    // label everywhere; the click opens this platform's tutorial
+    // by stable article ID (see handleClick).
+    setText(steps[3].label, tutorialLabel);
     const entry = infoByToken.get(token);
     showTrial(steps[0].row, entry && entry.data);
   }

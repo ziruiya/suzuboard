@@ -162,3 +162,97 @@
     color: #f4f4f5;
   }
 }
+
+/* R1-A1 (guide revamp): drawer platform switcher, phone QR block,
+   knowledge-page device picker and terms badge. */
+.suzu-platform-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0 0 0.75rem;
+}
+
+.suzu-platform-btn {
+  padding: 0.4rem 0.8rem;
+  border: 1px solid #e4e4e7;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.suzu-platform-btn-active {
+  border-color: #a16500;
+  background: rgba(161, 101, 0, 0.12);
+  font-weight: 600;
+}
+
+.suzu-qr-block {
+  margin-top: 1rem;
+  text-align: center;
+}
+
+.suzu-qr-svg {
+  width: 160px;
+  height: 160px;
+}
+
+.suzu-kb-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid #e4e4e7;
+  border-radius: 8px;
+}
+
+.suzu-kb-label {
+  font-weight: 600;
+}
+
+.suzu-kb-btn {
+  padding: 0.4rem 0.8rem;
+  border: 1px solid #e4e4e7;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.suzu-kb-first {
+  border-color: #a16500;
+  color: #a16500;
+  font-weight: 600;
+}
+
+.suzu-terms-badge {
+  display: inline-block;
+  margin-left: 0.5rem;
+  padding: 0.05rem 0.45rem;
+  border: 1px solid #a16500;
+  border-radius: 999px;
+  color: #a16500;
+  font-size: 12px;
+  font-weight: 600;
+  vertical-align: middle;
+}
+
+.suzu-platform-btn:focus-visible,
+.suzu-kb-btn:focus-visible {
+  outline: 2px solid #a16500;
+  outline-offset: 2px;
+}
+
+@media (prefers-color-scheme: dark) {
+  .suzu-platform-btn,
+  .suzu-kb-btn,
+  .suzu-kb-toolbar {
+    border-color: #3f3f46;
+  }
+}

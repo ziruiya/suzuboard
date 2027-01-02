@@ -13,7 +13,7 @@
   <script type="module" crossorigin src="/theme/{{$theme}}/assets/umi.js?v=20261228fin1"></script>
   <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-login.css?v=20261221c" />
   <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-enterprise.css?v=20261221hs1" />
-  <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-home.css?v=20261221b" />
+  <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-home.css?v=20270102r1a1" />
   <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-topup.css?v=20261210c" />
   <link rel="stylesheet" href="/theme/{{$theme}}/assets/suzu-uifix.css?v=20261217a" />
 </head>
@@ -54,7 +54,7 @@
   <script src="/theme/{{$theme}}/assets/suzu-subreset.js?v=20261215a" defer></script>
   {{-- BRC Phase 1 (spec A4-2): ops registry public config, versioned, before suzu-home.js --}}
   <script src="/runtime-config.js?v={{$ops_registry_version ?? ''}}"></script>
-  <script src="/theme/{{$theme}}/assets/suzu-home.js?v=20261210b" defer></script>
+  <script src="/theme/{{$theme}}/assets/suzu-home.js?v=20270102r1a1" defer></script>
   <script src="/theme/{{$theme}}/assets/suzu-topup.js?v=20261210c" defer></script>
   <script src="/theme/{{$theme}}/assets/suzu-noticket.js?v=20261210a" defer></script>
   {{-- GLOBAL-ENTRY-20261221: global-site sidebar entry (clones the Traffic item); talks to the same-origin SSO relay only --}}
