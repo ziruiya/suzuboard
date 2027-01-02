@@ -327,6 +327,90 @@ class CohortBootstrapDissolveTest extends TestCase
         $this->assertSame(array_slice($ids, 15), $secondIds);
     }
 
+    public function test_parse_primary_exclude_domains_normalises(): void
+    {
+        $this->assertSame(
+            ['suzu.club', 'example.com'],
+            PoolCohortsBootstrap::parsePrimaryExcludeDomains([' Suzu.CLUB, example.com ', 'suzu.club', ''])
+        );
+        $this->assertSame([], PoolCohortsBootstrap::parsePrimaryExcludeDomains([]));
+    }
+
+    public function test_primary_exclude_domains_never_primary_and_dry_run_matches(): void
+    {
+        $this->makeEligibleUsers(30);
+        $excluded = $this->domains[0]->domain;
+
+        $exit = Artisan::call('pool:cohorts-bootstrap', ['--dry-run' => true, '--primary-exclude-domains' => [$excluded]]);
+        $dryOutput = Artisan::output();
+        $this->assertSame(0, $exit, $dryOutput);
+        $this->assertSame(0, PoolCohort::count(), 'dry-run must not write');
+        $predicted = [];
+        foreach (explode("\n", $dryOutput) as $line) {
+            if (preg_match('/^group (\d+) primary (\S+) backup1 (\S+) backup2 (\S+)$/', trim($line), $m)) {
+                $predicted[(int) $m[1]] = [$m[2], $m[3], $m[4]];
+                $this->assertStringNotContainsString('.' . $excluded, $m[2], 'dry-run PRIMARY must never sit on the excluded domain');
+            }
+        }
+        $this->assertCount(2, $predicted);
+        // The dry-run domain tally must show zero PRIMARY on the excluded domain.
+        $this->assertStringNotContainsString("domain_count PRIMARY {$excluded} ", $dryOutput);
+
+        $exit = Artisan::call('pool:cohorts-bootstrap', ['--primary-exclude-domains' => [$excluded]]);
+        $this->assertSame(0, $exit, Artisan::output());
+        $cohorts = PoolCohort::query()->orderBy('id')->get();
+        $this->assertCount(2, $cohorts);
+        foreach ($cohorts as $idx => $cohort) {
+            $labels = $cohort->activeLabels()->with('parentDomain')->get();
+            $primary = $labels->firstWhere('slot_role', PoolLabel::SLOT_PRIMARY);
+            $this->assertNotSame($excluded, $primary->parentDomain->domain, 'real-run PRIMARY must never sit on the excluded domain');
+            $this->assertSame(3, $labels->pluck('parent_domain_id')->unique()->count(), '3-domain spread invariant must hold');
+            $actual = [
+                $primary->fqdn,
+                $labels->firstWhere('slot_role', PoolLabel::SLOT_BACKUP1)->fqdn,
+                $labels->firstWhere('slot_role', PoolLabel::SLOT_BACKUP2)->fqdn,
+            ];
+            $this->assertSame($predicted[$idx + 1], $actual, 'constrained dry-run prediction must equal the real activation');
+        }
+    }
+
+    public function test_primary_exclude_all_domains_skips_every_group_safely(): void
+    {
+        $this->makeEligibleUsers(30);
+        $all = array_map(fn ($d) => $d->domain, $this->domains);
+
+        $exit = Artisan::call('pool:cohorts-bootstrap', ['--dry-run' => true, '--primary-exclude-domains' => $all]);
+        $dryOutput = Artisan::output();
+        $this->assertSame(0, $exit, $dryOutput);
+        $this->assertStringContainsString('group 1 skipped: no PRIMARY-eligible parent domain', $dryOutput);
+        $this->assertStringContainsString('group 2 skipped: no PRIMARY-eligible parent domain', $dryOutput);
+        $this->assertStringContainsString('summary eligible=30 groups=0 users_grouped=0 labels_to_activate=0 leftover=30 skipped_groups=2', $dryOutput);
+        $this->assertSame(0, PoolCohort::count());
+
+        $exit = Artisan::call('pool:cohorts-bootstrap', ['--primary-exclude-domains' => $all]);
+        $realOutput = Artisan::output();
+        $this->assertSame(0, $exit, $realOutput);
+        $this->assertStringContainsString('group 1 skipped:', $realOutput);
+        $this->assertStringContainsString('skipped_groups=2', $realOutput);
+        $this->assertSame(0, PoolCohort::count(), 'a fully constrained run must create nothing, not violate the constraint');
+        $this->assertSame(0, PoolCohortMember::count());
+        $this->assertSame(0, PoolLabel::where('state', PoolLabel::STATE_ACTIVE)->count());
+    }
+
+    public function test_service_create_cohort_with_all_domains_excluded_throws_and_rolls_back(): void
+    {
+        $service = new CohortAssignmentService(new LabelStateMachine());
+        $all = array_map(fn ($d) => $d->domain, $this->domains);
+        try {
+            $service->createCohort(range(900001, 900012), null, $all);
+            $this->fail('createCohort must refuse when every domain is PRIMARY-excluded');
+        } catch (\App\Services\Pool\PrimaryDomainUnavailableException $e) {
+            $this->assertStringContainsString('PRIMARY-eligible', $e->getMessage());
+        }
+        $this->assertSame(0, PoolCohort::count());
+        $this->assertSame(0, PoolCohortMember::count());
+    }
+
     public function test_max_cohorts_rejects_non_positive_values(): void
     {
         $this->makeEligibleUsers(12);

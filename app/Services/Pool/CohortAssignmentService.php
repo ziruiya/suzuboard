@@ -39,9 +39,21 @@ final class CohortAssignmentService
      * enrols ids that have no v2_user row.
      *
      * @param list<int> $userIds 12-15 member ids (not v2_user FKs)
+     * @param list<string> $primaryExcludeDomains parent domain names
+     *        whose labels must never serve as this cohort's PRIMARY
+     *        (batch-2 grouping plan, section 2.3). BACKUP slots are
+     *        not constrained. Empty (the default) keeps the legacy
+     *        selection behaviour verbatim. When every candidate
+     *        domain is excluded, PrimaryDomainUnavailableException is
+     *        thrown and the transaction rolls back - the constraint is
+     *        never silently violated.
      */
-    public function createCohort(array $userIds, ?CarbonImmutable $at = null): PoolCohort
+    public function createCohort(array $userIds, ?CarbonImmutable $at = null, array $primaryExcludeDomains = []): PoolCohort
     {
+        $primaryExcludeDomains = array_values(array_filter(array_unique(array_map(
+            fn ($d) => strtolower(trim((string) $d)),
+            $primaryExcludeDomains
+        ))));
         $at ??= CarbonImmutable::now();
         $count = count($userIds);
         if ($count < PoolParams::COHORT_MIN_MEMBERS || $count > PoolParams::COHORT_MAX_MEMBERS) {
@@ -50,7 +62,7 @@ final class CohortAssignmentService
             );
         }
 
-        return DB::transaction(function () use ($userIds, $at, $count) {
+        return DB::transaction(function () use ($userIds, $at, $count, $primaryExcludeDomains) {
             // Filing-1 (chief review): reject duplicate user ids and
             // users already in another ACTIVE cohort explicitly at the
             // service layer (no DB unique constraint exists yet).
@@ -73,7 +85,7 @@ final class CohortAssignmentService
                 ]);
             }
 
-            $primary = $this->pickReserveLabel([], true, $count);
+            $primary = $this->pickReserveLabel([], true, $count, $primaryExcludeDomains);
             $backup1 = $this->pickReserveLabel([$primary->parent_domain_id], false, $count);
             $backup2 = $this->pickReserveLabel([$primary->parent_domain_id, $backup1->parent_domain_id], false, $count);
 
@@ -222,7 +234,7 @@ final class CohortAssignmentService
      * fleet makes it satisfiable; this interpretation is recorded in
      * the design note for chief review.
      */
-    private function pickReserveLabel(array $excludeDomainIds, bool $isPrimary, int $cohortSize): PoolLabel
+    private function pickReserveLabel(array $excludeDomainIds, bool $isPrimary, int $cohortSize, array $primaryExcludeDomains = []): PoolLabel
     {
         $candidates = PoolLabel::query()
             ->where('state', PoolLabel::STATE_RESERVE)
@@ -231,6 +243,7 @@ final class CohortAssignmentService
             // domains' reserve stock must never be assigned.
             ->whereHas('parentDomain', fn ($q) => $q->where('enabled', true))
             ->orderBy('minted_at')
+            ->with('parentDomain')
             ->get();
 
         if ($candidates->isEmpty()) {
@@ -238,6 +251,22 @@ final class CohortAssignmentService
         }
         if (!$isPrimary) {
             return $candidates->first();
+        }
+        if ($primaryExcludeDomains !== []) {
+            // PRIMARY-only domain constraint (plan section 2.3): a
+            // label whose parent domain is on the exclusion list can
+            // never be PRIMARY. The 40% share cap and the FIFO order
+            // inside selectPrimaryLabel() then run on the allowed
+            // domains only.
+            $candidates = $candidates->filter(
+                fn ($label) => !in_array(strtolower((string) ($label->parentDomain->domain ?? '')), $primaryExcludeDomains, true)
+            )->values();
+            if ($candidates->isEmpty()) {
+                throw new PrimaryDomainUnavailableException(
+                    'no reserve label on a PRIMARY-eligible parent domain (excluded: '
+                    . implode(',', $primaryExcludeDomains) . ')'
+                );
+            }
         }
         return $this->selectPrimaryLabel($candidates, $cohortSize, false);
     }

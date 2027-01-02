@@ -7,6 +7,7 @@ use App\Models\PoolLabel;
 use App\Models\User;
 use App\Services\Pool\CohortAssignmentService;
 use App\Services\Pool\PoolParams;
+use App\Services\Pool\PrimaryDomainUnavailableException;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
@@ -35,12 +36,34 @@ use RuntimeException;
  */
 class PoolCohortsBootstrap extends Command
 {
-    protected $signature = 'pool:cohorts-bootstrap {--dry-run} {--max-cohorts=}';
+    protected $signature = 'pool:cohorts-bootstrap {--dry-run} {--max-cohorts=} {--primary-exclude-domains=*}';
 
     protected $description = 'Group eligible un-grouped users into pool cohorts (12-15 per cohort)';
 
     /** Ids never grouped: 1=admin, 429=inspection, 451=probe, 488=internal test. */
     public const EXCLUDED_IDS = [1, 429, 451, 488];
+
+    /**
+     * Normalise the --primary-exclude-domains option values: the
+     * option may be repeated and each value may be comma-separated.
+     * Returns lower-cased, de-duplicated parent domain names.
+     *
+     * @param array<int, string> $values
+     * @return list<string>
+     */
+    public static function parsePrimaryExcludeDomains(array $values): array
+    {
+        $domains = [];
+        foreach ($values as $value) {
+            foreach (explode(',', (string) $value) as $part) {
+                $domain = strtolower(trim($part));
+                if ($domain !== '' && !in_array($domain, $domains, true)) {
+                    $domains[] = $domain;
+                }
+            }
+        }
+        return $domains;
+    }
 
     /**
      * Pure bin packing: split an id-ascending list into cohort-sized
@@ -173,18 +196,29 @@ class PoolCohortsBootstrap extends Command
             return self::FAILURE;
         }
 
+        $primaryExcludeDomains = self::parsePrimaryExcludeDomains((array) $this->option('primary-exclude-domains'));
+
         $groups = self::planGroups($ids, $maxCohorts);
         $leftover = self::leftoverIds($ids, $maxCohorts);
         $groupedCount = array_sum(array_map('count', $groups));
 
         if ($dryRun) {
-            $simulated = $this->simulate($groups);
+            $simulated = $this->simulate($groups, $primaryExcludeDomains);
             $primaryCounts = [];
             $backupCounts = [];
+            $skippedGroups = 0;
+            $skippedMembers = [];
             foreach ($groups as $i => $group) {
                 $n = $i + 1;
                 $this->line("group {$n} size " . count($group) . ' members ' . implode(',', $group));
                 $pick = $simulated[$i] ?? null;
+                if (is_array($pick) && ($pick['primary_domain_unavailable'] ?? false)) {
+                    $skippedGroups++;
+                    $skippedMembers = [...$skippedMembers, ...$group];
+                    $this->warn("group {$n} skipped: no PRIMARY-eligible parent domain under --primary-exclude-domains ("
+                        . implode(',', $primaryExcludeDomains) . '); members left ungrouped');
+                    continue;
+                }
                 if ($pick === null) {
                     $this->warn("group {$n} names unavailable: not enough reserve labels on distinct enabled domains");
                     continue;
@@ -201,21 +235,38 @@ class PoolCohortsBootstrap extends Command
             foreach ($backupCounts as $domain => $count) {
                 $this->line("domain_count BACKUP {$domain} {$count}");
             }
-            if ($leftover !== []) {
-                $this->line('leftover members ' . implode(',', $leftover));
+            $dryLeftover = [...$leftover, ...$skippedMembers];
+            if ($dryLeftover !== []) {
+                $this->line('leftover members ' . implode(',', $dryLeftover));
             }
             $this->line('summary eligible=' . count($ids)
-                . ' groups=' . count($groups)
-                . ' users_grouped=' . $groupedCount
-                . ' labels_to_activate=' . (3 * count($groups))
-                . ' leftover=' . count($leftover));
+                . ' groups=' . (count($groups) - $skippedGroups)
+                . ' users_grouped=' . ($groupedCount - count($skippedMembers))
+                . ' labels_to_activate=' . (3 * (count($groups) - $skippedGroups))
+                . ' leftover=' . count($dryLeftover)
+                . ($skippedGroups > 0 ? ' skipped_groups=' . $skippedGroups : ''));
             return self::SUCCESS;
         }
 
         $labelsActivated = 0;
+        $createdGroups = 0;
+        $groupedIds = [];
+        $skippedGroups = 0;
         foreach ($groups as $i => $group) {
             $n = $i + 1;
-            $cohort = $cohorts->createCohort($group);
+            try {
+                $cohort = $cohorts->createCohort($group, null, $primaryExcludeDomains);
+            } catch (PrimaryDomainUnavailableException $e) {
+                // Constraint-safe skip (plan section 2.3): never force
+                // a PRIMARY onto an excluded domain and never abort
+                // the whole run for one un-placeable group - say so
+                // and leave its members for a later run.
+                $skippedGroups++;
+                $this->warn("group {$n} skipped: {$e->getMessage()}; members left ungrouped");
+                continue;
+            }
+            $createdGroups++;
+            $groupedIds = [...$groupedIds, ...$group];
             $labels = $cohort->activeLabels()->with('parentDomain')->get()
                 ->sortBy(fn ($l) => array_search($l->slot_role, [PoolLabel::SLOT_PRIMARY, PoolLabel::SLOT_BACKUP1, PoolLabel::SLOT_BACKUP2], true))
                 ->values();
@@ -227,13 +278,15 @@ class PoolCohortsBootstrap extends Command
                 . ' backup1 ' . ($bySlot[PoolLabel::SLOT_BACKUP1]->fqdn ?? '-')
                 . ' backup2 ' . ($bySlot[PoolLabel::SLOT_BACKUP2]->fqdn ?? '-'));
         }
-        if ($leftover !== []) {
-            $this->line('leftover members ' . implode(',', $leftover));
+        $realLeftover = array_values(array_diff($ids, $groupedIds));
+        if ($realLeftover !== []) {
+            $this->line('leftover members ' . implode(',', $realLeftover));
         }
-        $this->line('summary created_groups=' . count($groups)
-            . ' users_grouped=' . $groupedCount
+        $this->line('summary created_groups=' . $createdGroups
+            . ' users_grouped=' . count($groupedIds)
             . ' labels_activated=' . $labelsActivated
-            . ' leftover=' . count($leftover));
+            . ' leftover=' . count($realLeftover)
+            . ($skippedGroups > 0 ? ' skipped_groups=' . $skippedGroups : ''));
         return self::SUCCESS;
     }
 
@@ -245,9 +298,10 @@ class PoolCohortsBootstrap extends Command
      * without writing anything.
      *
      * @param list<list<int>> $groups
-     * @return array<int, array{primary: array, backup1: array, backup2: array}|null>
+     * @param list<string> $primaryExcludeDomains
+     * @return array<int, array{primary: array, backup1: array, backup2: array}|array{primary_domain_unavailable: true}|null>
      */
-    private function simulate(array $groups): array
+    private function simulate(array $groups, array $primaryExcludeDomains = []): array
     {
         $candidates = PoolLabel::query()
             ->where('state', PoolLabel::STATE_RESERVE)
@@ -275,12 +329,22 @@ class PoolCohortsBootstrap extends Command
         foreach ($groups as $i => $group) {
             $size = count($group);
             // PRIMARY: group candidates by domain in minted order.
-            $byDomain = [];
+            $byDomainAll = [];
             foreach ($candidates as $cand) {
-                $byDomain[$cand['domain_id']] ??= $cand;
+                $byDomainAll[$cand['domain_id']] ??= $cand;
             }
-            if (count($byDomain) < 3) {
+            if (count($byDomainAll) < 3) {
                 $result[$i] = null;
+                continue;
+            }
+            // The PRIMARY exclusion list constrains only the PRIMARY
+            // pick; backups below still draw from every domain.
+            $byDomain = $primaryExcludeDomains === [] ? $byDomainAll : array_filter(
+                $byDomainAll,
+                fn ($cand) => !in_array(strtolower((string) $cand['domain']), $primaryExcludeDomains, true)
+            );
+            if ($byDomain === []) {
+                $result[$i] = ['primary_domain_unavailable' => true];
                 continue;
             }
             $bestCapped = null;
