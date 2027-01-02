@@ -6,6 +6,7 @@ use App\Models\PoolCohortMember;
 use App\Models\PoolLabel;
 use App\Models\User;
 use App\Services\Pool\CohortAssignmentService;
+use App\Services\Pool\DistributionService;
 use App\Services\Pool\PoolParams;
 use App\Services\Pool\PrimaryDomainUnavailableException;
 use Illuminate\Console\Command;
@@ -325,6 +326,20 @@ class PoolCohortsBootstrap extends Command
                 'domain' => $l->parentDomain->domain,
             ])
             ->all();
+
+        // Landing-layer names are never cohort labels in any slot
+        // (mirrors CohortAssignmentService::withoutLandingLabels()).
+        $landing = app(DistributionService::class)->landingNames();
+        if ($landing !== []) {
+            $candidates = array_values(array_filter(
+                $candidates,
+                fn ($c) => !in_array(
+                    DistributionService::normalizeName((string) $c['fqdn']),
+                    $landing,
+                    true
+                )
+            ));
+        }
 
         $virtualTotal = PoolCohortMember::query()->whereNull('left_at')->count();
         $carried = [];

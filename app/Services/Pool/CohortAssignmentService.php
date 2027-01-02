@@ -125,6 +125,7 @@ final class CohortAssignmentService
             ->whereHas('parentDomain', fn ($q) => $q->where('enabled', true))
             ->orderBy('minted_at')
             ->get();
+        $candidates = $this->withoutLandingLabels($candidates);
         if ($candidates->isEmpty()) {
             return null;
         }
@@ -223,6 +224,36 @@ final class CohortAssignmentService
     }
 
     /**
+     * Remove landing-layer names from a reserve-label candidate set.
+     *
+     * Landing names (DistributionService::landingNames(), the
+     * DIST_LANDING_NAMES config path) are public entry points, never
+     * issuance names (two-layer separation, plan sections 1.3 / R7):
+     * a landing name must never be picked as a cohort label in ANY
+     * slot (PRIMARY or BACKUP), however early it was minted. This
+     * mirrors the exclusion DistributionService applies to its own
+     * issuance set; DistributionService itself and the HRW issuance
+     * set are deliberately not modified here.
+     *
+     * @param  \Illuminate\Support\Collection<int, PoolLabel>  $candidates
+     * @return \Illuminate\Support\Collection<int, PoolLabel>
+     */
+    private function withoutLandingLabels($candidates)
+    {
+        $landing = app(DistributionService::class)->landingNames();
+        if ($landing === []) {
+            return $candidates;
+        }
+        return $candidates
+            ->filter(fn ($label) => !in_array(
+                DistributionService::normalizeName((string) $label->fqdn),
+                $landing,
+                true
+            ))
+            ->values();
+    }
+
+    /**
      * @param list<int> $excludeDomainIds
      *
      * PRIMARY selection balances the 40% per-domain user-share hard
@@ -245,6 +276,7 @@ final class CohortAssignmentService
             ->orderBy('minted_at')
             ->with('parentDomain')
             ->get();
+        $candidates = $this->withoutLandingLabels($candidates);
 
         if ($candidates->isEmpty()) {
             throw new InvalidPoolTransitionException('no reserve label available on an unused parent domain');

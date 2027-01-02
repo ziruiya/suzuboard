@@ -452,4 +452,66 @@ class CohortBootstrapDissolveTest extends TestCase
         $secondMembers = $secondCohort->currentMembers()->pluck('user_id')->map(fn ($i) => (int) $i)->sort()->values()->all();
         $this->assertSame($second, $secondMembers);
     }
+
+    public function test_landing_names_are_never_picked_for_any_slot(): void
+    {
+        $this->makeEligibleUsers(12);
+
+        // The earliest-minted reserve label of every domain is what
+        // FIFO selection reaches first (PRIMARY, BACKUP1, BACKUP2 -
+        // and the fourth domain's earliest is the first backfill
+        // candidate). Declare all four landing names via the real
+        // config path (DIST_LANDING_NAMES -> distribution.landing_names
+        // -> DistributionService::landingNames()).
+        $landingFqdns = [];
+        foreach ($this->domains as $domain) {
+            $earliest = PoolLabel::query()
+                ->where('parent_domain_id', $domain->id)
+                ->where('state', PoolLabel::STATE_RESERVE)
+                ->orderBy('minted_at')->orderBy('id')
+                ->firstOrFail();
+            $landingFqdns[] = $earliest->fqdn;
+        }
+        config(['distribution.landing_names' => $landingFqdns]);
+
+        // Dry-run must plan exactly what the real run activates, and
+        // neither may touch a landing name.
+        $exit = Artisan::call('pool:cohorts-bootstrap', ['--dry-run' => true]);
+        $dryOutput = Artisan::output();
+        $this->assertSame(0, $exit, $dryOutput);
+        $predicted = null;
+        foreach (explode("\n", $dryOutput) as $line) {
+            if (preg_match('/^group 1 primary (\S+) backup1 (\S+) backup2 (\S+)$/', trim($line), $m)) {
+                $predicted = [$m[1], $m[2], $m[3]];
+            }
+        }
+        $this->assertNotNull($predicted, 'dry-run must predict the group names');
+        foreach ($predicted as $fqdn) {
+            $this->assertNotContains($fqdn, $landingFqdns, 'dry-run must never plan a landing name');
+        }
+
+        $exit = Artisan::call('pool:cohorts-bootstrap');
+        $this->assertSame(0, $exit, Artisan::output());
+        $cohort = PoolCohort::query()->firstOrFail();
+        $labels = $cohort->activeLabels()->get();
+        $this->assertCount(3, $labels);
+        $actual = [
+            $labels->firstWhere('slot_role', PoolLabel::SLOT_PRIMARY)->fqdn,
+            $labels->firstWhere('slot_role', PoolLabel::SLOT_BACKUP1)->fqdn,
+            $labels->firstWhere('slot_role', PoolLabel::SLOT_BACKUP2)->fqdn,
+        ];
+        $this->assertSame($predicted, $actual, 'landing exclusion must hold identically in dry-run and real run');
+        foreach ($landingFqdns as $fqdn) {
+            $label = PoolLabel::query()->where('fqdn', $fqdn)->firstOrFail();
+            $this->assertSame(PoolLabel::STATE_RESERVE, $label->state, 'a landing label must stay RESERVE, never be activated');
+        }
+
+        // Backfill draws only from the one domain the cohort does not
+        // use; that domain's earliest label is a landing name and
+        // must be skipped there too.
+        $service = new CohortAssignmentService(new LabelStateMachine());
+        $backfilled = $service->backfillSlot($cohort, PoolLabel::SLOT_BACKUP2);
+        $this->assertNotNull($backfilled, 'backfill must still find a non-landing reserve label');
+        $this->assertNotContains($backfilled->fqdn, $landingFqdns, 'backfill must never activate a landing name');
+    }
 }
