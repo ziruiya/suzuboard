@@ -97,6 +97,12 @@ test('layer 1: stock button click is captured; 422 retries; success renders url 
   assert.equal(stockClicks, 0, 'stock handler never ran');
   const pw = doc.getElementById('suzu-subreset-modal-password');
   assert.ok(pw, 'password modal opened instead of the stock dialog');
+  // Batch-2 grouping plan, section 6 item 2: the confirm modal must
+  // carry the do-not-reset-when-unreachable warning verbatim.
+  assert.ok(
+    doc.getElementById('suzu-subreset-modal').textContent.includes('打不开／刷新失败时请勿重置：重置不会改变服务器地址，只会让您现在用的链接立即失效。打不开请先联系客服。'),
+    'confirm modal carries the batch-2 reset warning line'
+  );
 
   // Wrong password: layer 1 owns the fetch, so it can retry in place.
   window.__fetchQueue.push({ status: 422, body: { status: 'fail', message: 'Invalid password', data: null, error: null } });
@@ -330,6 +336,8 @@ test('layer 2 queue: a second held XHR waits for the first modal, then gets its 
   assert.equal(second.sent.length, 1);
   assert.equal(second.sent[0].method, 'GET');
   assert.equal(doc.getElementById('suzu-subreset-modal'), null, 'all modals closed, nothing left hanging');
+});
+
 // ---- F-T-03-14 (R2-P3-082): layer 1 also captures the ja card/button ----
 test('layer 1 (ja): Japanese card title + reset button opens the modal', async (t) => {
   const markup = '<div class="n-card">'

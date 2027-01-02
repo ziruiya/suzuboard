@@ -460,6 +460,7 @@
       '<div style="background:' + mc.bg + ';color:' + mc.fg + ';border-radius:12px;max-width:400px;width:100%;padding:22px 22px 18px;box-shadow:0 20px 50px rgba(0,0,0,.3);font-size:14px;line-height:1.7;">'
       + '<div style="font-weight:700;font-size:16px;margin-bottom:6px;">确定要重置订阅信息？</div>'
       + '<div>如果你的订阅地址或信息泄露可以进行此操作。重置后你的UUID及订阅将会变更，需要重新进行订阅。</div>'
+      + '<div style="margin-top:8px;color:#dc2626;">打不开／刷新失败时请勿重置：重置不会改变服务器地址，只会让您现在用的链接立即失效。打不开请先联系客服。</div>'
       + '<div style="margin-top:8px;">为确认是本人操作，请输入账号密码：</div>'
       + '<input id="suzu-subreset-modal-password" type="password" autocomplete="current-password" placeholder="账号密码" '
       + 'style="display:block;width:100%;box-sizing:border-box;margin:10px 0 4px;padding:10px 12px;border:1px solid ' + mc.border + ';border-radius:8px;font-size:15px;background:' + mc.inputBg + ';color:' + mc.fg + ';">'
