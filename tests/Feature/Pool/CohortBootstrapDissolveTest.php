@@ -273,6 +273,67 @@ class CohortBootstrapDissolveTest extends TestCase
         $this->assertSame(1, Artisan::call('pool:cohorts-dissolve', ['cohort_id' => $cohort->id]));
     }
 
+    public function test_plan_groups_max_cohorts_cap_is_a_prefix_of_the_full_packing(): void
+    {
+        $ids = range(1, 136);
+        $full = PoolCohortsBootstrap::planGroups($ids);
+        $capped = PoolCohortsBootstrap::planGroups($ids, 1);
+        $this->assertCount(1, $capped);
+        $this->assertSame($full[0], $capped[0], 'capped plan must reuse the full-packing first group verbatim');
+        $this->assertSame(array_slice($ids, count($full[0])), PoolCohortsBootstrap::leftoverIds($ids, 1));
+        $this->assertSame($full, PoolCohortsBootstrap::planGroups($ids, 99), 'a cap above the group count changes nothing');
+        $this->assertSame($full, PoolCohortsBootstrap::planGroups($ids, null), 'no cap keeps the legacy packing');
+        $this->assertSame([], PoolCohortsBootstrap::planGroups(range(1, 11), 1));
+    }
+
+    public function test_max_cohorts_one_creates_exactly_one_group_and_dry_run_matches(): void
+    {
+        $ids = $this->makeEligibleUsers(30);
+
+        $exit = Artisan::call('pool:cohorts-bootstrap', ['--dry-run' => true, '--max-cohorts' => 1]);
+        $dryOutput = Artisan::output();
+        $this->assertSame(0, $exit, $dryOutput);
+        $this->assertSame(0, PoolCohort::count(), 'dry-run must not write');
+        $this->assertStringContainsString('summary eligible=30 groups=1 users_grouped=15 labels_to_activate=3 leftover=15', $dryOutput);
+        $predicted = null;
+        foreach (explode("\n", $dryOutput) as $line) {
+            if (preg_match('/^group 1 primary (\S+) backup1 (\S+) backup2 (\S+)$/', trim($line), $m)) {
+                $predicted = [$m[1], $m[2], $m[3]];
+            }
+        }
+        $this->assertNotNull($predicted, 'dry-run must predict the single group names');
+        $this->assertStringContainsString('leftover members ' . implode(',', array_slice($ids, 15)), $dryOutput);
+
+        $exit = Artisan::call('pool:cohorts-bootstrap', ['--max-cohorts' => 1]);
+        $this->assertSame(0, $exit, Artisan::output());
+        $this->assertSame(1, PoolCohort::count(), 'capped run must create exactly one cohort');
+        $cohort = PoolCohort::query()->firstOrFail();
+        $memberIds = $cohort->currentMembers()->pluck('user_id')->map(fn ($i) => (int) $i)->sort()->values()->all();
+        $this->assertSame(array_slice($ids, 0, 15), $memberIds);
+        $labels = $cohort->activeLabels()->get();
+        $actual = [
+            $labels->firstWhere('slot_role', PoolLabel::SLOT_PRIMARY)->fqdn,
+            $labels->firstWhere('slot_role', PoolLabel::SLOT_BACKUP1)->fqdn,
+            $labels->firstWhere('slot_role', PoolLabel::SLOT_BACKUP2)->fqdn,
+        ];
+        $this->assertSame($predicted, $actual, 'capped dry-run prediction must equal the capped real run');
+
+        // The remaining users stay eligible and are grouped by the next run.
+        $exit = Artisan::call('pool:cohorts-bootstrap');
+        $this->assertSame(0, $exit, Artisan::output());
+        $this->assertSame(2, PoolCohort::count());
+        $second = PoolCohort::query()->where('id', '!=', $cohort->id)->firstOrFail();
+        $secondIds = $second->currentMembers()->pluck('user_id')->map(fn ($i) => (int) $i)->sort()->values()->all();
+        $this->assertSame(array_slice($ids, 15), $secondIds);
+    }
+
+    public function test_max_cohorts_rejects_non_positive_values(): void
+    {
+        $this->makeEligibleUsers(12);
+        $this->assertSame(1, Artisan::call('pool:cohorts-bootstrap', ['--max-cohorts' => 0]));
+        $this->assertSame(0, PoolCohort::count());
+    }
+
     public function test_bootstrap_rerun_only_groups_new_users(): void
     {
         $first = $this->makeEligibleUsers(12);

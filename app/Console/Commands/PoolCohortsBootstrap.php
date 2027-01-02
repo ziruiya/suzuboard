@@ -19,6 +19,9 @@ use RuntimeException;
  * not in any cohort yet (the transitional top-up path until the
  * batch-4 addMember mechanism lands).
  *
+ * --max-cohorts=N caps how many cohorts one run creates (wave
+ * rollout); users beyond the cap stay ungrouped for the next run.
+ *
  * Eligibility predicate (frozen by the design, do not widen):
  *   banned = 0 AND plan_id IS NOT NULL
  *   AND (expired_at IS NULL OR expired_at > now)
@@ -32,7 +35,7 @@ use RuntimeException;
  */
 class PoolCohortsBootstrap extends Command
 {
-    protected $signature = 'pool:cohorts-bootstrap {--dry-run}';
+    protected $signature = 'pool:cohorts-bootstrap {--dry-run} {--max-cohorts=}';
 
     protected $description = 'Group eligible un-grouped users into pool cohorts (12-15 per cohort)';
 
@@ -49,7 +52,7 @@ class PoolCohortsBootstrap extends Command
      * @param list<int> $ids
      * @return list<list<int>>
      */
-    public static function planGroups(array $ids): array
+    public static function planGroups(array $ids, ?int $maxCohorts = null): array
     {
         $n = count($ids);
         if ($n < PoolParams::COHORT_MIN_MEMBERS) {
@@ -58,20 +61,30 @@ class PoolCohortsBootstrap extends Command
         $minGroups = (int) ceil($n / PoolParams::COHORT_MAX_MEMBERS);
         $maxGroups = (int) floor($n / PoolParams::COHORT_MIN_MEMBERS);
         if ($minGroups > $maxGroups) {
-            return [array_slice($ids, 0, PoolParams::COHORT_MAX_MEMBERS)];
-        }
-        $g = $minGroups;
-        $base = intdiv($n, $g);
-        $remainder = $n % $g;
-        $groups = [];
-        $offset = 0;
-        for ($i = 0; $i < $g; $i++) {
-            $size = $base + ($i < $remainder ? 1 : 0);
-            if ($size < PoolParams::COHORT_MIN_MEMBERS || $size > PoolParams::COHORT_MAX_MEMBERS) {
-                throw new RuntimeException("pool:cohorts-bootstrap: planned group size {$size} outside legal cohort bounds");
+            $groups = [array_slice($ids, 0, PoolParams::COHORT_MAX_MEMBERS)];
+        } else {
+            $g = $minGroups;
+            $base = intdiv($n, $g);
+            $remainder = $n % $g;
+            $groups = [];
+            $offset = 0;
+            for ($i = 0; $i < $g; $i++) {
+                $size = $base + ($i < $remainder ? 1 : 0);
+                if ($size < PoolParams::COHORT_MIN_MEMBERS || $size > PoolParams::COHORT_MAX_MEMBERS) {
+                    throw new RuntimeException("pool:cohorts-bootstrap: planned group size {$size} outside legal cohort bounds");
+                }
+                $groups[] = array_slice($ids, $offset, $size);
+                $offset += $size;
             }
-            $groups[] = array_slice($ids, $offset, $size);
-            $offset += $size;
+        }
+        // Wave cap (batch-2 grouping plan, section 8): a capped run
+        // plans only the first $maxCohorts groups of the full packing;
+        // everyone else stays ungrouped and is picked up by a later
+        // run, exactly like the packing leftover. Group sizes are the
+        // full-packing sizes, so a capped dry-run predicts the capped
+        // real run group-for-group.
+        if ($maxCohorts !== null) {
+            $groups = array_slice($groups, 0, $maxCohorts);
         }
         return $groups;
     }
@@ -82,9 +95,9 @@ class PoolCohortsBootstrap extends Command
      * @param list<int> $ids
      * @return list<int>
      */
-    public static function leftoverIds(array $ids): array
+    public static function leftoverIds(array $ids, ?int $maxCohorts = null): array
     {
-        $placed = array_sum(array_map('count', self::planGroups($ids)));
+        $placed = array_sum(array_map('count', self::planGroups($ids, $maxCohorts)));
         return array_slice($ids, $placed);
     }
 
@@ -140,6 +153,17 @@ class PoolCohortsBootstrap extends Command
     public function handle(CohortAssignmentService $cohorts): int
     {
         $dryRun = (bool) $this->option('dry-run');
+
+        $maxCohorts = null;
+        $maxCohortsRaw = $this->option('max-cohorts');
+        if ($maxCohortsRaw !== null && $maxCohortsRaw !== '') {
+            if (!is_numeric($maxCohortsRaw) || (int) $maxCohortsRaw < 1 || (string) (int) $maxCohortsRaw !== (string) $maxCohortsRaw) {
+                $this->error('pool:cohorts-bootstrap: --max-cohorts must be a positive integer');
+                return self::FAILURE;
+            }
+            $maxCohorts = (int) $maxCohortsRaw;
+        }
+
         $ids = self::eligibleUserIds();
 
         try {
@@ -149,8 +173,8 @@ class PoolCohortsBootstrap extends Command
             return self::FAILURE;
         }
 
-        $groups = self::planGroups($ids);
-        $leftover = self::leftoverIds($ids);
+        $groups = self::planGroups($ids, $maxCohorts);
+        $leftover = self::leftoverIds($ids, $maxCohorts);
         $groupedCount = array_sum(array_map('count', $groups));
 
         if ($dryRun) {
