@@ -256,3 +256,63 @@
     border-color: #3f3f46;
   }
 }
+
+/* R1-A2 (guide revamp): first-screen CTA bar, entitlement line
+   links/buttons, narrow-screen stacking (PLAN 4.1/4.2/4.3). */
+.suzu-cta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  margin: 0 0 0.75rem;
+  padding: 0.75rem 1.25rem;
+  border: 1px solid #e4e4e7;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.suzu-cta-btn {
+  padding: 0.5rem 1rem;
+  border: 0;
+  border-radius: 8px;
+  background: #a16500;
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.suzu-ent-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #a16500;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.suzu-cta-btn:focus-visible,
+.suzu-ent-link:focus-visible {
+  outline: 2px solid #a16500;
+  outline-offset: 2px;
+}
+
+@media (max-width: 640px) {
+  .suzu-trial-line,
+  .suzu-cta-bar {
+    flex-direction: column;
+    align-items: flex-start;
+    flex-wrap: nowrap;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  .suzu-cta-bar {
+    border-color: #3f3f46;
+  }
+
+  .suzu-ent-link {
+    color: #e8b33c;
+  }
+}

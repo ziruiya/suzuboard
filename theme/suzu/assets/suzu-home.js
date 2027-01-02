@@ -427,6 +427,55 @@
       .map(part => String(part).padStart(2, '0')).join(':');
   }
 
+  // R1-A2 (guide revamp, PLAN 4.2): the six entitlement states the
+  // dashboard first screen / step 1 / countdown line render by.
+  // trialState() above stays as the legacy narrow helper (its shape
+  // is pinned by older tests); entitlementState is the robust
+  // classifier used by the UI. It never decides from the
+  // created_at+2h heuristic alone - it combines plan_id, expired_at
+  // and the traffic fields (u / d / transfer_enable):
+  //
+  //   loadFailed (info request failed, nothing cached) -> 'error' (6)
+  //   info missing / no usable created_at              -> 'pending'
+  //   plan_id null (registered, no plan ever granted)  -> 'ungranted' (1)
+  //   plan present, no expiry (lifetime)               -> 'paid' (5)
+  //   plan present, expired_at > now:
+  //     trial-shaped (0 < expired_at-created_at <= 2h + 5min slack):
+  //       traffic known and u+d >= transfer_enable     -> 'exhausted' (3)
+  //       otherwise                                      -> 'trial' (2)
+  //     not trial-shaped                               -> 'paid' (5)
+  //   plan present, expired_at <= now:
+  //     trial-shaped                                   -> 'ended' (4, trial:true)
+  //     not trial-shaped                               -> 'ended' (4, trial:false)
+  //
+  // 'error' must NEVER be presented as "no plan / buy a plan"
+  // (PLAN 4.2 state 6); the render layer owns that wording rule.
+  const TRIAL_WINDOW_SLACK_SEC = 300;
+
+  function entitlementState(info, nowSec, loadFailed) {
+    if (loadFailed) return { kind: 'error' };
+    if (!info || typeof info !== 'object') return { kind: 'pending' };
+    const created = Number(info.created_at);
+    if (!Number.isFinite(created)) return { kind: 'pending' };
+    if (info.plan_id == null) return { kind: 'ungranted' };
+    const expires = info.expired_at == null ? NaN : Number(info.expired_at);
+    const used = Number(info.u) + Number(info.d);
+    const quota = Number(info.transfer_enable);
+    const trafficKnown = Number.isFinite(used) && Number.isFinite(quota) && quota > 0;
+    const exhausted = trafficKnown && used >= quota;
+    if (!Number.isFinite(expires)) return { kind: 'paid', remain: null, exhausted };
+    const trialShaped = expires > created && (expires - created) <= TRY_HOURS * 3600 + TRIAL_WINDOW_SLACK_SEC;
+    if (nowSec < expires) {
+      if (trialShaped) {
+        return exhausted
+          ? { kind: 'exhausted', remain: expires - nowSec }
+          : { kind: 'trial', remain: expires - nowSec };
+      }
+      return { kind: 'paid', remain: expires - nowSec, exhausted };
+    }
+    return { kind: 'ended', trial: trialShaped };
+  }
+
   // URL policy for markdown links/images: validate the raw
   // URL string first (no trimming — leading/trailing whitespace or any
   // control character or backslash rejects outright), then confirm
@@ -484,7 +533,7 @@
   }
 
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { detectPlatform, trialState, fmtRemain, DOWNLOADS, platformChoices, manualMacChoices, renderMarkdownLite, isSafeUrl, PLATFORM_ARTICLES, ARTICLE_FIRST_USE, ARTICLE_TERMS, articleIdForPlatform, qrMatrix, knowledgeUrl };
+    module.exports = { detectPlatform, trialState, fmtRemain, entitlementState, DOWNLOADS, platformChoices, manualMacChoices, renderMarkdownLite, isSafeUrl, PLATFORM_ARTICLES, ARTICLE_FIRST_USE, ARTICLE_TERMS, articleIdForPlatform, qrMatrix, knowledgeUrl };
   }
   if (typeof window === 'undefined' || !window.fetch || window.__suzuHome) return;
   window.__suzuHome = true;
@@ -522,6 +571,13 @@
   let trialLine;
   let trialCount;
   let timer;
+  // R1-A2: first-screen CTA bar + entitlement render cache. The
+  // render key is kind+platform(+trial flag): while it is unchanged
+  // sync() only re-seats the elements, and the 1s timer only touches
+  // the remaining-time text nodes.
+  let ctaBar;
+  let entKey = null;
+  let entInfo = null;
   let drawer;
   let requestId = 0;
   const changedText = new Map();
@@ -593,7 +649,7 @@
       cardTitle = smallestText(scope, (text, element) =>
         !container.contains(element) && matchesVariant(element, [cardTitleText]));
     }
-    return { steps, cardTitle: cardTitle || null };
+    return { steps, cardTitle: cardTitle || null, container };
   }
 
   function setText(element, replacement) {
@@ -621,35 +677,190 @@
     if (trialLine) trialLine.remove();
     trialLine = null;
     trialCount = null;
+    if (ctaBar) ctaBar.remove();
+    ctaBar = null;
+    entKey = null;
+    entInfo = null;
   }
 
-  function updateTrial(info) {
-    const state = trialState(info, Math.floor(Date.now() / 1000));
-    const text = state.active ? fmtRemain(state.remain) : '已结束';
-    if (trialCount.textContent !== text) trialCount.textContent = text;
-    if (!state.active) {
+  // --- R1-A2 entitlement rendering (PLAN 4.1 / 4.2 / 4.3) ---
+  // One countdown/entitlement line under step 1 and one first-screen
+  // CTA bar above the steps card, both driven by entitlementState().
+  // Tutorial entries go through the A1 stable ID map
+  // (articleIdForPlatform); the support entry opens the FAQ article
+  // (id=4) because the ticket UI is removed site-wide
+  // (suzu-noticket.js) - there is no ticket page to link to.
+  const ARTICLE_FAQ = 4;
+  const PLAN_ROUTE = '#/plan';
+
+  function entTutorialButton(label) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'suzu-ent-link';
+    btn.textContent = label;
+    btn.addEventListener('click', () => {
+      const id = articleIdForPlatform(platform);
+      if (id != null) showTutorial(id);
+      else location.hash = '#/knowledge';
+    });
+    return btn;
+  }
+
+  function entFaqButton(label) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'suzu-ent-link';
+    btn.textContent = label;
+    btn.addEventListener('click', () => showTutorial(ARTICLE_FAQ));
+    return btn;
+  }
+
+  function entPlanLink(label) {
+    const link = document.createElement('a');
+    link.className = 'suzu-ent-link';
+    link.href = PLAN_ROUTE;
+    link.textContent = label;
+    return link;
+  }
+
+  function entRetryButton() {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'suzu-ent-link';
+    btn.textContent = '重试';
+    btn.addEventListener('click', () => {
+      const token = sessionToken();
+      if (token) loadInfo(token, true, true);
+    });
+    return btn;
+  }
+
+  function entText(text) {
+    const span = document.createElement('span');
+    span.textContent = text;
+    return span;
+  }
+
+  function buildEntitlement(state) {
+    trialLine = document.createElement('div');
+    trialLine.id = 'suzu-trial-line';
+    trialLine.className = 'suzu-trial-line';
+    trialCount = document.createElement('span');
+    trialCount.className = 'suzu-trial-count';
+    ctaBar = document.createElement('div');
+    ctaBar.id = 'suzu-cta-bar';
+    ctaBar.className = 'suzu-cta-bar';
+    const platformName = PLATFORM_LABELS[platform] || '当前设备';
+    const startBtn = document.createElement('button');
+    startBtn.type = 'button';
+    startBtn.className = 'suzu-cta-btn';
+    startBtn.textContent = '开始安装（' + platformName + '）';
+    startBtn.addEventListener('click', () => doStep2());
+    if (state.kind === 'trial') {
+      // PLAN 4.3 active line + PLAN 4.1 trial first screen.
+      trialLine.append(entText('试用剩余 '), trialCount, entText('｜还没连接？'), entTutorialButton('查看本设备教程'));
+      const ctaCount = document.createElement('span');
+      ctaCount.className = 'suzu-trial-count';
+      ctaBar.append(entText('试用已开通，先把设备连接起来'), entText('试用剩余 '), ctaCount, startBtn);
+      ctaBar.dataset.countMirror = '1';
+    } else if (state.kind === 'exhausted') {
+      trialLine.append(entText('试用剩余 '), trialCount, entText('｜流量已用尽'), entTutorialButton('查看本设备教程'), entPlanLink('选择套餐'));
+      ctaBar.append(entText('试用流量已用尽，选择套餐后可继续使用'), entPlanLink('选择套餐'), entTutorialButton('查看本设备教程'));
+    } else if (state.kind === 'ended') {
       trialLine.classList.add('suzu-trial-ended');
-      stopTimer();
+      trialLine.append(entText(state.trial ? '试用已结束' : '套餐已到期'), entText('｜'), entTutorialButton('查看安装教程'), entText('｜'), entPlanLink('选择套餐'));
+      ctaBar.append(entText(state.trial ? '试用已结束，教程仍可查看' : '套餐已到期，教程仍可查看'), entTutorialButton('查看安装教程'), entPlanLink('选择套餐'));
+    } else if (state.kind === 'paid') {
+      trialLine.append(entText('套餐有效'), entText('｜'), entTutorialButton('查看本设备教程'));
+      ctaBar.append(entText('开始安装'), entText('当前设备：' + platformName), startBtn);
+    } else if (state.kind === 'ungranted') {
+      trialLine.append(entText('试用权益待确认'), entText('｜'), entFaqButton('查看常见问题'));
+      ctaBar.append(entText('试用权益待确认'), entText('可先查看教程，权益确认后即可开始安装'), entTutorialButton('查看本设备教程'), entFaqButton('查看常见问题'));
+    } else if (state.kind === 'error') {
+      // PLAN 4.2 state 6: never render as unpurchased / buy-a-plan.
+      trialLine.append(entText('暂时无法确认权益状态'), entText('｜'), entRetryButton());
+      ctaBar.append(entText('暂时无法确认权益状态'), entRetryButton(), entTutorialButton('查看本设备教程'));
     }
   }
 
-  function showTrial(row, info) {
-    const state = trialState(info, Math.floor(Date.now() / 1000));
-    if (!state.show) {
+  function updateEntCounts() {
+    if (!entInfo) { stopTimer(); return; }
+    const state = entitlementState(entInfo, Math.floor(Date.now() / 1000), false);
+    if (state.kind !== 'trial' && state.kind !== 'exhausted') {
+      stopTimer();
+      sync();
+      return;
+    }
+    const text = fmtRemain(state.remain);
+    if (trialCount && trialCount.textContent !== text) trialCount.textContent = text;
+    if (ctaBar && ctaBar.dataset.countMirror) {
+      const mirror = ctaBar.querySelector('.suzu-trial-count');
+      if (mirror && mirror.textContent !== text) mirror.textContent = text;
+    }
+    if (state.remain <= 0) {
+      stopTimer();
+      sync();
+    }
+  }
+
+  // Step-1 label/subtitle per state (PLAN 4.2): the native
+  // "step 1: buy a plan" wording only survives in 'pending' (state
+  // not yet known). In particular the error state must not keep it.
+  const STEP1_TEXT = {
+    trial: ['第一步：试用已开通', '先把设备连接起来'],
+    exhausted: ['第一步：试用流量已用尽', '选择套餐后可继续使用'],
+    paid: ['第一步：套餐有效', '新设备照本页教程安装即可'],
+    ungranted: ['第一步：试用待确认', '权益正在确认中，可先查看教程'],
+    error: ['第一步：权益状态确认中', '暂时无法确认，请稍后重试'],
+  };
+
+  function step1Texts(state) {
+    if (state.kind === 'ended') {
+      return state.trial
+        ? ['第一步：试用已结束', '教程仍可查看，选择套餐后可继续使用']
+        : ['第一步：套餐已到期', '教程仍可查看，选择套餐后可继续使用'];
+    }
+    return STEP1_TEXT[state.kind] || null;
+  }
+
+  function showEntitlement(match, entry) {
+    const state = !entry
+      ? { kind: 'pending' }
+      : entitlementState(entry.data, Math.floor(Date.now() / 1000), Boolean(entry.failed && !entry.data));
+    const { steps, container } = match;
+    if (state.kind !== 'pending') {
+      const texts = step1Texts(state);
+      if (texts) {
+        setText(steps[0].label, texts[0]);
+        if (steps[0].subtitle) setText(steps[0].subtitle, texts[1]);
+      }
+    }
+    if (state.kind === 'pending') {
       removeTrial();
       return;
     }
-    if (!trialLine) {
-      trialLine = document.createElement('div');
-      trialLine.id = 'suzu-trial-line';
-      trialLine.className = 'suzu-trial-line';
-      trialCount = document.createElement('span');
-      trialCount.className = 'suzu-trial-count';
-      trialLine.append('新注册用户可以免费使用两小时', trialCount);
+    const key = state.kind + '|' + platform + '|' + (state.trial ? 't' : '');
+    if (entKey !== key || !trialLine || !trialLine.isConnected || !ctaBar || !ctaBar.isConnected) {
+      const wasLine = trialLine;
+      const wasBar = ctaBar;
+      entInfo = entry && entry.data ? entry.data : null;
+      buildEntitlement(state);
+      if (wasLine && wasLine !== trialLine) wasLine.remove();
+      if (wasBar && wasBar !== ctaBar) wasBar.remove();
+      entKey = key;
+    } else if (entry && entry.data) {
+      entInfo = entry.data;
     }
-    if (row.nextElementSibling !== trialLine) row.after(trialLine);
-    updateTrial(info);
-    if (state.active && timer == null) timer = setInterval(() => updateTrial(info), 1000);
+    if (steps[0].row.nextElementSibling !== trialLine) steps[0].row.after(trialLine);
+    if (container && container.parentElement && container.previousElementSibling !== ctaBar) {
+      container.before(ctaBar);
+    }
+    if (state.kind === 'trial' || state.kind === 'exhausted') {
+      updateEntCounts();
+      if (timer == null) timer = setInterval(updateEntCounts, 1000);
+    } else {
+      stopTimer();
+    }
   }
 
   // Info cache: a successful response is only trusted for
@@ -702,13 +913,20 @@
       if (!result.data || typeof result.data !== 'object') throw new Error('Missing user info');
       if (!isCurrent()) return;
       entry.data = result.data;
+      entry.failed = false;
       entry.fetchedAt = Date.now();
       sync();
     }).catch(() => {
       if (entry.reqGen !== reqGen) return;
       entry.pending = false;
       if (!isCurrent()) return;
+      // R1-A2 state 6: a failed load with nothing cached must be
+      // visible as "temporarily unconfirmed" (entitlementState
+      // loadFailed), never as a missing trial line. The retryAt
+      // below keeps this sync from re-issuing the request at once.
+      entry.failed = true;
       entry.retryAt = Date.now() + 5000;
+      sync();
       clearRetry();
       retryTimer = setTimeout(() => {
         retryTimer = null;
@@ -1240,6 +1458,16 @@
     const mig = migState(token) !== 'not_needed';
     const keep = [steps[3].label];
     if (cardTitle) keep.push(cardTitle);
+    // R1-A2: step-1 wording is state-driven (showEntitlement); keep
+    // its label/subtitle out of restore() once a state is known.
+    const infoEntry = infoByToken.get(token);
+    const entState = infoEntry
+      ? entitlementState(infoEntry.data, Math.floor(Date.now() / 1000), Boolean(infoEntry.failed && !infoEntry.data))
+      : { kind: 'pending' };
+    if (entState.kind !== 'pending') {
+      keep.push(steps[0].label);
+      if (steps[0].subtitle) keep.push(steps[0].subtitle);
+    }
     if (platform === 'android' && !mig) {
       keep.push(steps[2].label);
       if (steps[2].subtitle) keep.push(steps[2].subtitle);
@@ -1259,8 +1487,7 @@
     // label everywhere; the click opens this platform's tutorial
     // by stable article ID (see handleClick).
     setText(steps[3].label, tutorialLabel);
-    const entry = infoByToken.get(token);
-    showTrial(steps[0].row, entry && entry.data);
+    showEntitlement(match, infoByToken.get(token));
   }
 
   let syncScheduled = false;

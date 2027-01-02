@@ -197,7 +197,7 @@ git 史实证——基点 e801f9d 与 0a6e1ea 的 od 数组均为
 （E 段口径）、C 段 4 点、BP-9/BP-10 锚点已逐点复验在位，
 两 bundle `node --check` 通过。
 
-## F. R1-A1 教程入口批（2027-01-02，指南改版 R1 线）
+## G. R1-A1 教程入口批（2027-01-02，指南改版 R1 线）
 
 `suzu-home.js` / `suzu-home.css` 为受维护源码（非 bundle 补丁点），
 本节只登记其壳指纹递增与改动面备查：
@@ -215,3 +215,20 @@ git 史实证——基点 e801f9d 与 0a6e1ea 的 od 数组均为
   `tests/js/suzu-home-*.test.js` 与 `tests/js/suzu-r2p2075-home.test.js`
   （含 R1-A1 新增 `suzu-home-guide-r1a1.test.js`：映射断言＋QR
   矩阵与独立实现交叉对账）。
+
+## H. R1-A2 权益六状态批（2027-01-02，指南改版 R1 线）
+
+`suzu-home.js` / `suzu-home.css` 为受维护源码（非 bundle 补丁点），
+本节只登记其壳指纹递增与改动面备查：
+
+- 指纹：`theme/suzu/dashboard.blade.php` 中 `suzu-home.js?v=20270102r1a1`
+  → `?v=20270102r1a2`；`suzu-home.css?v=20270102r1a1` → `?v=20270102r1a2`。
+- 改动面：新增 `entitlementState` 六状态判定（组合 plan_id／
+  expired_at／u+d 与 transfer_enable，不单靠 created_at+2h 启发式）；
+  首屏「开始安装」CTA 条（含当前平台名，试用中显示开通文案＋实时
+  剩余时间）；第一步标题/副标题按六状态改写；倒计时行按 PLAN 4.3
+  两态文案并直达本平台教程（A1 ID 映射）；权益读取失败显示
+  「暂时无法确认」＋重试，禁止呈现为未购买；窄屏上下两行排布。
+- 复验：`node --check theme/suzu/assets/suzu-home.js`；
+  `tests/js/suzu-home-*.test.js`（含 R1-A2 新增
+  `suzu-home-guide-r1a2.test.js`：六状态判定表＋DOM 呈现断言）。
