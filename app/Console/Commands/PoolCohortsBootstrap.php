@@ -25,9 +25,18 @@ use RuntimeException;
  *
  * Eligibility predicate (frozen by the design, do not widen):
  *   banned = 0 AND plan_id IS NOT NULL
- *   AND (expired_at IS NULL OR expired_at > now)
+ *   AND expired_at IS NOT NULL AND expired_at > now
  *   AND id NOT IN (1, 429, 451, 488)
  *   AND no pool_cohort_members row with left_at NULL for the user.
+ *
+ * Count reconciliation (batch-3-pre ruling, 2027-01-02): production
+ * eligible = 134 = 136 effective paying users - id 1 - id 429 -
+ * id 488 + id 2. A NULL expired_at marks a lifetime / never-expiring
+ * account (user 351, plan 1) and is NOT eligible under this
+ * predicate; an account whose expired_at lies in the future
+ * (id 2) IS eligible. The pre-fix predicate admitted NULL-expiry
+ * accounts, which is why a production dry-run counted 135 against
+ * the audited 134.
  *
  * pool_cohort_members has no FK to v2_user and createCohort() does
  * not check that user ids exist, so this command validates every
@@ -157,9 +166,8 @@ class PoolCohortsBootstrap extends Command
         return User::query()
             ->where('banned', 0)
             ->whereNotNull('plan_id')
-            ->where(function ($q) use ($now) {
-                $q->whereNull('expired_at')->orWhere('expired_at', '>', $now);
-            })
+            ->whereNotNull('expired_at')
+            ->where('expired_at', '>', $now)
             ->whereNotIn('id', self::EXCLUDED_IDS)
             ->whereNotExists(function ($q) {
                 $q->select(DB::raw(1))

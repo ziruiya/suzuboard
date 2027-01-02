@@ -144,6 +144,24 @@ class CohortBootstrapDissolveTest extends TestCase
         }
     }
 
+    public function test_predicate_null_expiry_is_not_eligible_but_future_expiry_is(): void
+    {
+        // Batch-3-pre ruling: a NULL expired_at marks a lifetime /
+        // never-expiring account and is NOT eligible, whatever the
+        // plan (production user 351 is plan 1 with NULL expiry and
+        // must not be grouped; the audited production count is 134).
+        $nullPlan1 = $this->makeUser(['plan_id' => 1, 'expired_at' => null]);
+        $nullPlan3 = $this->makeUser(['plan_id' => 3, 'expired_at' => null]);
+        // A plan-1 account whose expired_at lies in the future IS
+        // eligible (production id 2 shape).
+        $futurePlan1 = $this->makeUser(['plan_id' => 1, 'expired_at' => time() + 86400]);
+
+        $eligible = PoolCohortsBootstrap::eligibleUserIds();
+        $this->assertNotContains((int) $nullPlan1->id, $eligible, 'NULL-expiry plan 1 must not be eligible');
+        $this->assertNotContains((int) $nullPlan3->id, $eligible, 'NULL-expiry plan 3 must not be eligible');
+        $this->assertContains((int) $futurePlan1->id, $eligible, 'future-expiry plan 1 must be eligible');
+    }
+
     public function test_existence_validation_aborts_with_zero_writes(): void
     {
         $ids = $this->makeEligibleUsers(12);
