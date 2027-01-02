@@ -118,6 +118,7 @@ class SingBox extends AbstractProtocol
         $this->config = $this->loadConfig();
         $this->buildOutbounds();
         $this->applyAiSplitRouteRules();
+        $this->applySubscribeDomainDirectRule();
         $this->adaptConfigForVersion();
         if (($this->config['route'] ?? null) === []) {
             $this->config['route'] = (object) [];
@@ -294,6 +295,103 @@ class SingBox extends AbstractProtocol
         }
         array_splice($rules, $insertAt, 0, AiDomainSplit::singBoxRules(AiDomainSplit::GROUP_NAME));
         $this->config['route']['rules'] = $rules;
+    }
+
+    /**
+     * Subscription-domain DIRECT rule (batch-2 grouping plan R5):
+     * the Clash family has always pinned the subscription host to
+     * DIRECT so a client can always re-fetch its own subscription;
+     * SingBox payloads never did, which this method closes.
+     *
+     * The host comes from the semantic trust layer
+     * (Helper::trustedSubscribeDomain - registry ACTIVE names and
+     * the admin subscribe_url list are trusted, anything else falls
+     * back to the trusted subscribe URL's host, registry faults fail
+     * open), then passes a Clash-style normalisation (port stripped,
+     * lower-cased, DNS syntax re-checked) because the fail-open
+     * branch returns the raw Host header and a port-bearing value
+     * would never match a sing-box domain rule.
+     *
+     * Deliberately NOT gated on the AI split: subscriptions without
+     * clean-exit nodes need the rule just as much. The rule is
+     * spliced immediately ahead of the AI rules (same anchor - the
+     * first rule_set / ip_is_private rule), mirroring the Clash
+     * family's "only the DIRECT rule stays in front of the AI rules"
+     * ordering. Templates without route rules or without a direct
+     * outbound simply get no rule; generation never fails over this.
+     */
+    private function applySubscribeDomainDirectRule(): void
+    {
+        if (!isset($this->config['route']['rules']) || !is_array($this->config['route']['rules'])) {
+            return;
+        }
+        $directTag = null;
+        foreach ($this->config['outbounds'] ?? [] as $outbound) {
+            if (($outbound['type'] ?? null) === 'direct') {
+                $directTag = (string) ($outbound['tag'] ?? 'direct');
+                break;
+            }
+        }
+        if ($directTag === null) {
+            Log::warning('SingBox template has no direct outbound; subscription-domain DIRECT rule skipped');
+            return;
+        }
+        $token = $this->user['token'] ?? null;
+        if (!is_string($token) || $token === '') {
+            return;
+        }
+        try {
+            $host = Helper::trustedSubscribeDomain(
+                request()->header('Host'),
+                Helper::getSubscribeUrl($token)
+            );
+        } catch (\Throwable $e) {
+            Log::warning('SingBox subscription-domain resolution failed; DIRECT rule skipped', [
+                'exception_type' => $e::class,
+            ]);
+            return;
+        }
+        $host = self::normalizeSubscribeDomain(is_string($host) ? $host : null);
+        if ($host === null) {
+            return;
+        }
+
+        $rules = $this->config['route']['rules'];
+        $insertAt = count($rules);
+        foreach ($rules as $i => $rule) {
+            if (($rule['outbound'] ?? null) === AiDomainSplit::GROUP_NAME
+                || isset($rule['rule_set']) || isset($rule['ip_is_private'])) {
+                $insertAt = $i;
+                break;
+            }
+        }
+        array_splice($rules, $insertAt, 0, [['domain' => [$host], 'outbound' => $directTag]]);
+        $this->config['route']['rules'] = $rules;
+    }
+
+    /**
+     * Clash-style Host normalisation (see Clash::subscriptionDomain):
+     * strip any port, lower-case, and require a plain DNS name, so a
+     * crafted or port-bearing value can never become a rule that
+     * silently never matches - or matches the wrong thing.
+     */
+    private static function normalizeSubscribeDomain(?string $host): ?string
+    {
+        if ($host === null) {
+            return null;
+        }
+        $host = trim($host);
+        if (str_contains($host, ':')) {
+            $host = explode(':', $host, 2)[0];
+        }
+        $host = strtolower($host);
+        if ($host === '' || strlen($host) > 253) {
+            return null;
+        }
+        if (!preg_match('/^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/', $host)) {
+            return null;
+        }
+        return $host;
     }
 
     /**

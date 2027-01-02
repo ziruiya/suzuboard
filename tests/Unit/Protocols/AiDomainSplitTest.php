@@ -136,7 +136,16 @@ class AiDomainSplitTest extends TestCase
             $this->assertNotSame(AiDomainSplit::GROUP_NAME, $rule['outbound'] ?? null);
         }
         $template = json_decode(file_get_contents(resource_path('rules/default.sing-box.json')), true);
-        $this->assertCount(count($template['route']['rules']), $config['route']['rules']);
+        // Batch-2 R5: the subscription-domain DIRECT rule is NOT gated
+        // on the AI split, so even without clean nodes the payload
+        // carries exactly one extra rule (template count + 1) and no
+        // AI rules. This replaces the previous exact-count assertion.
+        $this->assertCount(count($template['route']['rules']) + 1, $config['route']['rules']);
+        $directRules = array_values(array_filter(
+            $config['route']['rules'],
+            fn ($rule) => ($rule['outbound'] ?? null) === 'direct' && isset($rule['domain'])
+        ));
+        $this->assertCount(1, $directRules, 'exactly one subscription-domain DIRECT rule');
     }
 
     /**
