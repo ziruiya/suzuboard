@@ -62,7 +62,7 @@ class CouponController extends Controller
         // pageSize could pull the whole coupon table in one response.
         $request->validate([
             'current' => 'nullable|integer|min:1',
-            'pageSize' => 'nullable|integer|min:1|max:100',
+            'pageSize' => 'nullable|integer|min:1|max:500',
         ]);
         $current = (int) $request->input('current', 1);
         $pageSize = (int) $request->input('pageSize', 10);

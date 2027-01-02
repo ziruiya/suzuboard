@@ -40,6 +40,25 @@ class AdminFilterWhitelistTest extends TestCase
         ]);
     }
 
+    public function test_user_fetch_accepts_page_size_500(): void
+    {
+        $this->postJson($this->admin . '/user/fetch', ['pageSize' => 500])->assertOk();
+    }
+
+    public function test_user_fetch_rejects_page_size_501_with_chinese_message(): void
+    {
+        $this->app->setLocale('zh-CN');
+
+        $this->postJson($this->admin . '/user/fetch', ['pageSize' => 501])
+            ->assertStatus(422)
+            ->assertJsonPath('message', '每页数量 不能大于 500。');
+    }
+
+    public function test_coupon_fetch_accepts_page_size_500(): void
+    {
+        $this->postJson($this->admin . '/coupon/fetch', ['pageSize' => 500])->assertOk();
+    }
+
     public function test_coupon_illegal_filter_and_sort_columns_are_ignored(): void
     {
         Coupon::create(['code' => 'ALPHA', 'name' => 'Alpha', 'type' => 1, 'value' => 10, 'started_at' => 1, 'ended_at' => 2]);

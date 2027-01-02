@@ -297,7 +297,7 @@ class UserController extends Controller
     {
         $request->validate([
             'current' => 'nullable|integer|min:1',
-            'pageSize' => 'nullable|integer|min:1|max:100',
+            'pageSize' => 'nullable|integer|min:1|max:500',
         ]);
         $current = $request->input('current', 1);
         $pageSize = $request->input('pageSize', 10);
